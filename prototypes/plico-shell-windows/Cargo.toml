@@ -1,0 +1,16 @@
+[package]
+name = "kite-plico-shell"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+plico = { git = "https://github.com/SunDoge/plico", rev = "8fb5f79d59e8da46bb818d507ed23ceafb2a63c1" }
+plico-dev = { git = "https://github.com/SunDoge/plico", rev = "8fb5f79d59e8da46bb818d507ed23ceafb2a63c1" }
+plico-desktop = { git = "https://github.com/SunDoge/plico", rev = "8fb5f79d59e8da46bb818d507ed23ceafb2a63c1", default-features = false, features = ["wgpu"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
