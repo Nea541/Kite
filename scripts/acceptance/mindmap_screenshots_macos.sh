@@ -52,13 +52,16 @@ capture_window() {
     local output="$3"
     local label="$4"
     local ready="$OUT/$label.ready.json"
+    local cache="$OUT/$label.cache-display.png"
+    local backend_file="$OUT/$label.backend"
     local log="$LOG_DIR/$label.log"
-    local pid window_id
+    local pid window_id backend
 
-    rm -f "$ready" "$output" "$log"
+    rm -f "$ready" "$cache" "$backend_file" "$output" "$log"
     KITE_MINDMAP_ACCEPTANCE="$mode" \
     KITE_MINDMAP_ACCEPTANCE_PATH="$input" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready" \
+    KITE_MINDMAP_ACCEPTANCE_SCREENSHOT="$cache" \
         "$APP_EXE" >"$log" 2>&1 &
     pid=$!
     CURRENT_PID="$pid"
@@ -67,7 +70,16 @@ capture_window() {
         return 1
     fi
     window_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["windowNumber"])' "$ready")"
-    /usr/sbin/screencapture -x -o -l "$window_id" "$output"
+    if /usr/sbin/screencapture -x -o -l "$window_id" "$output"; then
+        backend="screencapture"
+    elif [[ -s "$cache" ]]; then
+        cp "$cache" "$output"
+        backend="cacheDisplay"
+    else
+        echo "screencapture failed and no cacheDisplay fallback was produced" >&2
+        return 1
+    fi
+    echo "$backend" > "$backend_file"
     test -s "$output"
 
     local width height
@@ -108,9 +120,11 @@ for mode, name in (
     ("import", "macos-text-preview.png"),
 ):
     path = out / name
+    backend_path = out / (name.removesuffix(".png") + ".backend")
     rows.append(
         {
             "mode": mode,
+            "capture_backend": backend_path.read_text(encoding="utf-8").strip(),
             "path": str(path),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }

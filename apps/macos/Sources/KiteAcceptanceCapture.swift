@@ -21,6 +21,10 @@ enum KiteAcceptanceCapture {
         ProcessInfo.processInfo.environment["KITE_MINDMAP_ACCEPTANCE_READY_FILE"]
     }
 
+    private static var screenshotFile: String? {
+        ProcessInfo.processInfo.environment["KITE_MINDMAP_ACCEPTANCE_SCREENSHOT"]
+    }
+
     static func waitUntilReady(
         window: NSWindow,
         isReady: @escaping () -> Bool,
@@ -68,6 +72,39 @@ enum KiteAcceptanceCapture {
                 deadline: deadline
             )
         }
+    }
+
+    private static func captureContentView(window: NSWindow) throws {
+        guard let screenshotFile else { return }
+        guard let view = window.contentView else {
+            throw NSError(
+                domain: "KiteAcceptanceCapture",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "window has no content view"]
+            )
+        }
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let bounds = view.bounds
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: bounds) else {
+            throw NSError(
+                domain: "KiteAcceptanceCapture",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "could not allocate bitmap"]
+            )
+        }
+        view.cacheDisplay(in: bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else {
+            throw NSError(
+                domain: "KiteAcceptanceCapture",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "could not encode PNG"]
+            )
+        }
+        try data.write(
+            to: URL(fileURLWithPath: screenshotFile),
+            options: .atomic
+        )
     }
 
     private static func writeReady(window: NSWindow) {
