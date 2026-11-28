@@ -16,6 +16,8 @@
 - Add document structure, connector styles, markers, TODO completion, date insertion, system font controls, and topic text/node styling.
 - Preserve unknown XMind JSON and ZIP data while applying supported format operations atomically.
 - Add Mindmap editor entry points and macOS UI for the new import and formatting capabilities.
+- Add the first Windows GPUI Mindmap editor and import/format parity slice, including previews, warnings, graph/connector styles, markers, TODO, dates, fonts, canvas editing, shortcuts, save, external-change protection, and undo/redo.
+- Align Windows and macOS Mindmap tree canonicalization with shared golden fixtures and a macOS parity smoke workflow.
 
 ## Git workspace and Agent UX
 
@@ -25,8 +27,8 @@
 
 ## Verification
 
-- Shared Rust library suite: 443 passed, 0 failed, 8 ignored.
-- macOS SwiftUI/AppKit build and Context Menu, Open With, and Tool Registry smoke tests passed.
+- Shared Rust library suite: 449 passed, 0 failed, 8 ignored.
+- macOS SwiftUI/AppKit release build and Context Menu, Open With, Tool Registry, Agent permission, file drag, directory watcher, and Mindmap tree parity smoke tests passed.
 - GitHub CI passed Linux checks, macOS SwiftUI/UniFFI smoke, Windows GPUI, Windows and macOS startup, and platform parity.
 - Release workflow builds and verifies the Windows ZIP/standalone EXE and macOS Apple Silicon ZIP with combined SHA-256 checksums.
 
@@ -35,7 +37,8 @@
 - Real Windows Shell extensions, MTP/UWP associations, and third-party tool launches still require machine-specific manual validation.
 - macOS Services are not a complete Finder analogue of the Windows `IContextMenu` extension plane.
 - Windows file-list rows retain the existing single-row selection model; frozen multi-target context actions are available in column mode and on macOS.
-- Windows GPUI Mindmap import and formatting UI, plus final XMind 27 visual round-trip validation, remain follow-up work.
+- Advanced Windows Mindmap capabilities such as relationships, boundaries, summaries, rich notes, hyperlink editing, drag-to-reparent, and multi-select remain follow-up work.
+- Final XMind 27.1 visual round-trip and cross-platform screenshot acceptance remain release follow-up work.
 
 ## Install
 
