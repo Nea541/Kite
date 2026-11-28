@@ -4,6 +4,8 @@
 mod actions;
 #[cfg(windows)]
 mod agent_review_window;
+#[cfg(windows)]
+mod mindmap_actions;
 
 #[cfg(windows)]
 mod agent_panel;
@@ -38,6 +40,10 @@ mod git_tools_window;
 #[cfg(windows)]
 mod global_search_window;
 #[cfg(windows)]
+mod mindmap_import_window;
+#[cfg(windows)]
+mod mindmap_window;
+#[cfg(windows)]
 mod preview_window;
 #[cfg(windows)]
 mod settings_window;
@@ -58,8 +64,8 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 #[cfg(windows)]
 pub use kite_core::{
-    archive, content_search, devices, favorites, fs, git_branches, platform, plugins, session,
-    text_editor, ui_preferences, update_notes, updater, vcs,
+    archive, content_search, devices, favorites, fs, git_branches, mindmap_ui_model, platform,
+    plugins, session, text_editor, ui_preferences, update_notes, updater, vcs,
 };
 #[cfg(windows)]
 use tabs::KiteWindow;
