@@ -61,7 +61,7 @@ capture_window() {
     local label="$4"
     local ready="$OUT/$label.ready.json"
     local cache="$OUT/$label.cache-display.png"
-    local backend_file="$OUT/$label.backend"
+    local backend_file="$OUT/$(basename "$output" .png).backend"
     local log="$LOG_DIR/$label.log"
     local pid window_id backend
 
