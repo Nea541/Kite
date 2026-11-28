@@ -1662,8 +1662,8 @@ impl MindmapWindow {
                 cx.theme().foreground
             },
         );
-        let font_size =
-            (style.font_size.unwrap_or(13.0) * f64::from(self.zoom)).clamp(8.0, 48.0) as f32;
+        let base_font_size = style.font_size.unwrap_or(13.0).clamp(8.0, 48.0);
+        let font_size = (base_font_size * f64::from(self.zoom)).max(3.0) as f32;
         let line_height = measurement_number(style.line_height.as_deref())
             .unwrap_or(1.25)
             .clamp(0.8, 2.5) as f32;
