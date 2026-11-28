@@ -487,14 +487,22 @@ private struct KiteBrowserColumn: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if column.entries.isEmpty {
+            if column.isLoading {
+                loadingState
+            } else if column.entries.isEmpty {
                 emptyState
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 2) {
-                            ForEach(column.displayRows) { row in
-                                columnRow(row)
+                            if column.group == .none {
+                                ForEach(column.entries) { entry in
+                                    columnRow(.entry(entry))
+                                }
+                            } else {
+                                ForEach(column.displayRows) { row in
+                                    columnRow(row)
+                                }
                             }
                         }
                         .padding(.horizontal, 5)
@@ -502,12 +510,7 @@ private struct KiteBrowserColumn: View {
                     }
                     .scrollIndicators(.hidden)
                     .onChange(of: column.searchQuery) { _ in
-                        let firstMatchID = column.displayRows
-                            .compactMap { row -> String? in
-                                guard case .entry(let entry) = row else { return nil }
-                                return entry.id
-                            }
-                            .first
+                        let firstMatchID = column.entries.first?.id
                         guard let firstMatchID else { return }
                         DispatchQueue.main.async {
                             proxy.scrollTo(firstMatchID, anchor: .top)
@@ -1031,6 +1034,21 @@ private struct KiteBrowserColumn: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
     }
+
+    private var loadingState: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+
+            Text("正在加载…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("正在加载 \(column.title)")
+    }
 }
 
 private struct KiteFileDropModifier: ViewModifier {
@@ -1065,7 +1083,7 @@ private struct KiteFileDropModifier: ViewModifier {
 }
 
 private struct KiteBrowserRow: View {
-    @ObservedObject var model: KiteModel
+    let model: KiteModel
     let entry: BrowserEntry
     let columnIndex: Int
     let columnPath: String
