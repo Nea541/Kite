@@ -16,3 +16,4 @@ cargo-check.log
 /docs/screenshots/
 
 __pycache__/
+!docs/acceptance/mindmap/**/*.png

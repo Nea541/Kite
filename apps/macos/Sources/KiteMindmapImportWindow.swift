@@ -400,6 +400,7 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            existing.scheduleAcceptanceCapture()
             return
         }
         guard let source = detectMindmapImportSource(path: normalized) else {
@@ -423,6 +424,7 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        controller.scheduleAcceptanceCapture()
     }
 
     static func close(sourcePath: String) {
@@ -443,6 +445,21 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
         alert.messageText = title
         alert.informativeText = message
         alert.runModal()
+    }
+
+    private func scheduleAcceptanceCapture() {
+        guard KiteAcceptanceCapture.mode == "import", let window else { return }
+        KiteAcceptanceCapture.waitUntilReady(
+            window: window,
+            isReady: { [weak self] in
+                guard let self else { return false }
+                return self.model.preview != nil && !self.model.isPreviewing
+            },
+            errorMessage: { [weak self] in
+                guard let self else { return nil }
+                return self.model.errorMessage
+            }
+        )
     }
 }
 

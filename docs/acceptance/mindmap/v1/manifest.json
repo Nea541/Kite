@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-28T14:42:28.866242+00:00",
+  "platform": {
+    "system": "Windows",
+    "release": "10",
+    "machine": "AMD64",
+    "python": "3.11.9"
+  },
+  "kite": {
+    "path": "D:\\gitRep\\Kite\\target\\debug\\kite-explorer.exe",
+    "sha256": "5652e08e76357c689e90b4dfc2de9123a9053a32d9a03afb68a097090b2583c6"
+  },
+  "xmind": {
+    "path": "<home>/AppData/Local/Programs/Xmind/Xmind.exe",
+    "version": "27.1.5088.202611110744",
+    "sha256": "70f85e013d5cc6b8a2689ff753338dfc10afee2982256aa04b08efcf8b106ded"
+  },
+  "fixtures": [
+    {
+      "path": "tests/fixtures/mindmap/import/markdown-normal.md",
+      "sha256": "5de3439d386c34a187095a439e1047cf0b319dab4e7829843c5c1d9a21e1dab2"
+    },
+    {
+      "path": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
+      "sha256": "c1c8985de9664f38c3b9f9b4481808f2418a2c2e3f9c3d64dc625c281e6ca2d7"
+    },
+    {
+      "path": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "sha256": "2103a076d7bf93e395781f21646bcd21200272e57cad987a49bb5ca5b23198a7"
+    }
+  ],
+  "captures": [
+    {
+      "mode": "import",
+      "validation": {
+        "region": {
+          "left": 448,
+          "top": 102,
+          "right": 1291,
+          "bottom": 940
+        },
+        "foreground_ratio": 0.027348627047962017,
+        "saturated_ratio": 0.02159720511753398,
+        "minimum_ratio": 0.002,
+        "checked_ratio": "foreground",
+        "passed": true
+      },
+      "input": "tests/fixtures/mindmap/import/markdown-normal.md",
+      "window_title": "Kite Mindmap 转换 · markdown-normal.md",
+      "window_class": "Zed::Window",
+      "width": 1318,
+      "height": 1022,
+      "sha256": "41e70f2e46b76994bb202b4cfd7841fb0056ba3bda39e15e218cafdee6a5a17b",
+      "path": "docs/acceptance/mindmap/v1/windows-conversion-preview.png"
+    },
+    {
+      "mode": "import",
+      "validation": {
+        "region": {
+          "left": 448,
+          "top": 102,
+          "right": 1291,
+          "bottom": 940
+        },
+        "foreground_ratio": 0.029548407919211137,
+        "saturated_ratio": 0.02315998380598895,
+        "minimum_ratio": 0.002,
+        "checked_ratio": "foreground",
+        "passed": true
+      },
+      "input": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
+      "window_title": "Kite Mindmap 转换 · low-confidence.txt",
+      "window_class": "Zed::Window",
+      "width": 1318,
+      "height": 1022,
+      "sha256": "fe51fed57c6d9c094ef18050ed409c76e9e2664e13512ab7281cb794e87dda16",
+      "path": "docs/acceptance/mindmap/v1/windows-text-preview.png"
+    },
+    {
+      "mode": "editor",
+      "validation": {
+        "region": {
+          "left": 366,
+          "top": 145,
+          "right": 1267,
+          "bottom": 987
+        },
+        "foreground_ratio": 0.055369990061188284,
+        "saturated_ratio": 0.02930104054349746,
+        "minimum_ratio": 0.002,
+        "checked_ratio": "foreground",
+        "passed": true
+      },
+      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "window_title": "Kite Mindmap · kite-mindmap-format-v1.xmind",
+      "window_class": "Zed::Window",
+      "width": 1668,
+      "height": 1122,
+      "sha256": "efff7aec746d452a7082266ffb7223f4404965499990f6e548075489b59d285d",
+      "path": "docs/acceptance/mindmap/v1/windows-mindmap-editor.png"
+    },
+    {
+      "mode": "xmind",
+      "capture_backend": "PrintWindow",
+      "capture_source": "prebuilt",
+      "validation": {
+        "region": {
+          "left": 46,
+          "top": 248,
+          "right": 2266,
+          "bottom": 1131
+        },
+        "foreground_ratio": 0.26211522961239836,
+        "saturated_ratio": 0.043398324712027994,
+        "minimum_ratio": 0.002,
+        "checked_ratio": "saturated",
+        "passed": true
+      },
+      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "xmind_version": "27.1.5088.202611110744",
+      "window_title": "XMind 27.1 readback",
+      "window_class": "Chrome_WidgetWin_1",
+      "width": 2313,
+      "height": 1380,
+      "sha256": "d27a75ad45d5d1bc17993bbf95404f4ba97733da5820d9fbbd0b48a8fa86ff5f",
+      "path": "docs/acceptance/mindmap/v1/xmind27-readback.png"
+    }
+  ]
+}

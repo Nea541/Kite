@@ -1,0 +1,3 @@
+This is a long free-form paragraph without a heading, list marker, or indentation. It should remain a body paragraph and exercise the low-confidence TXT conversion path. The second sentence contains enough words to avoid short-line inference; the third sentence continues with punctuation and version v1.2.3.
+
+This is a second long paragraph. It has no structural cue either, so the adapter must expose the uncertainty instead of claiming a heading hierarchy. The preview should still remain usable and allow the user to choose a conversion preset.

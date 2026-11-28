@@ -16,11 +16,17 @@ on:
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
+      - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
+      - apps/macos/Sources/KiteMindmapImportWindow.swift
+      - apps/macos/Sources/KiteAcceptanceCapture.swift
+      - apps/macos/Sources/GlassSurface.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+      - apps/macos/build.sh
       - apps/macos/verify.sh
+      - scripts/acceptance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -40,11 +46,17 @@ on:
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
+      - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
+      - apps/macos/Sources/KiteMindmapImportWindow.swift
+      - apps/macos/Sources/KiteAcceptanceCapture.swift
+      - apps/macos/Sources/GlassSurface.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+      - apps/macos/build.sh
       - apps/macos/verify.sh
+      - scripts/acceptance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -90,3 +102,20 @@ jobs:
 
       - name: Run macOS UI tree canonical parity smoke
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+
+      - name: Build macOS app for screenshot acceptance
+        env:
+          KITE_BUILD_PROFILE: debug
+        run: bash apps/macos/build.sh
+
+      - name: Capture Mindmap UI screenshots
+        run: bash scripts/acceptance/mindmap_screenshots_macos.sh
+
+      - name: Upload Mindmap screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mindmap-macos-screenshots
+          path: target/mindmap-acceptance/macos/
+          if-no-files-found: warn
+          retention-days: 14

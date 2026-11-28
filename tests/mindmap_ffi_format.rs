@@ -194,6 +194,37 @@ fn ffi_format_commands_save_and_preserve_unknown_package_data() {
 }
 
 #[test]
+fn acceptance_fixture_contains_modern_task_marker_date_and_unknown_data() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind");
+    let bytes = fs::read(&path).expect("read acceptance fixture");
+    let package = XmindPackage::from_bytes(bytes.clone()).expect("parse acceptance fixture");
+    let topics = package.content()[0]["rootTopic"]["children"]["attached"]
+        .as_array()
+        .expect("acceptance children");
+    assert_eq!(topics.len(), 3);
+
+    let structure = &topics[0];
+    assert!(structure["title"].as_str().unwrap().contains("2026-11-30"));
+    assert_eq!(structure["markers"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        structure["style"]["properties"]["fo:font-family"],
+        json!("Segoe UI")
+    );
+
+    let todo = &topics[1];
+    assert_eq!(todo["taskPresentation"], json!("todo-checkbox"));
+    assert_eq!(todo["todoStatus"], json!("done"));
+    assert_eq!(todo["todoProgress"].as_f64(), Some(1.0));
+    assert_eq!(todo["taskStartDate"], json!("2026-11-27T00:00:00Z"));
+    assert_eq!(todo["taskDueDate"], json!("2026-11-30T00:00:00Z"));
+    assert_eq!(
+        read_zip_entry(&bytes, "resources/audit-unknown.bin"),
+        b"KITE-AUDIT-UNKNOWN-ENTRY\0\x01\x02"
+    );
+}
+
+#[test]
 fn unmodified_ffi_open_preserves_source_hash_and_bytes() {
     let path = test_path("unchanged");
     let original = synthetic_package();

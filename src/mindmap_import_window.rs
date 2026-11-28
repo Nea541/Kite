@@ -29,11 +29,12 @@ pub(crate) fn open_mindmap_import_window(path: PathBuf, cx: &mut App) -> Result<
         window_min_size: Some(size(px(760.), px(580.))),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MindmapImportWindow::new(source.clone(), window, cx))
     })
-    .map(|_| ())
-    .map_err(|error| format!("无法打开 Mindmap 转换窗口：{error}"))
+    .map_err(|error| format!("无法打开 Mindmap 转换窗口：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
 }
 
 pub struct MindmapImportWindow {

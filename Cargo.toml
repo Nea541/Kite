@@ -43,6 +43,7 @@ required-features = ["performance"]
 
 [features]
 agent-fixture = []
+mindmap-acceptance = []
 windows-ui = ["dep:gpui-kit", "dep:raw-window-handle"]
 uniffi-bindgen = ["uniffi/cli"]
 performance = []
