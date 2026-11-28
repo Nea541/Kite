@@ -101,10 +101,15 @@ enum KiteAcceptanceCapture {
                 userInfo: [NSLocalizedDescriptionKey: "could not encode PNG"]
             )
         }
-        try data.write(
-            to: URL(fileURLWithPath: screenshotFile),
-            options: .atomic
-        )
+        let url = URL(fileURLWithPath: screenshotFile)
+        try data.write(to: url, options: .atomic)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw NSError(
+                domain: "KiteAcceptanceCapture",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "screenshot file was not written"]
+            )
+        }
     }
 
     private static func writeReady(window: NSWindow) {
@@ -114,6 +119,10 @@ enum KiteAcceptanceCapture {
             "mode": mode ?? "unknown",
             "windowNumber": window.windowNumber,
             "windowTitle": window.title,
+            "screenshotFile": screenshotFile ?? "",
+            "screenshotExists": screenshotFile.map {
+                FileManager.default.fileExists(atPath: $0)
+            } ?? false,
         ]
         do {
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])

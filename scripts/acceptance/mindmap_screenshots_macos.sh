@@ -32,7 +32,15 @@ wait_for_ready() {
     local deadline=$((SECONDS + 20))
     while (( SECONDS < deadline )); do
         if [[ -s "$ready_file" ]]; then
-            return 0
+            local status
+            status="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("status", ""))' "$ready_file")"
+            if [[ "$status" == "failed" ]]; then
+                cat "$ready_file" >&2
+                return 1
+            fi
+            if [[ "$status" == "ready" ]]; then
+                return 0
+            fi
         fi
         if ! kill -0 "$pid" 2>/dev/null; then
             echo "acceptance app exited before ready; log follows" >&2
@@ -77,6 +85,7 @@ capture_window() {
         backend="cacheDisplay"
     else
         echo "screencapture failed and no cacheDisplay fallback was produced" >&2
+        cat "$ready" >&2 || true
         return 1
     fi
     echo "$backend" > "$backend_file"
