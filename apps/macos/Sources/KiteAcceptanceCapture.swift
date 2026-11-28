@@ -58,7 +58,14 @@ enum KiteAcceptanceCapture {
         if isReady(), window.isVisible, window.windowNumber != 0 {
             window.displayIfNeeded()
             window.contentView?.layoutSubtreeIfNeeded()
-            writeReady(window: window)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                do {
+                    try captureContentView(window: window)
+                    writeReady(window: window)
+                } catch {
+                    fail("could not capture window content: \(error.localizedDescription)")
+                }
+            }
             return
         }
         if Date() >= deadline {
