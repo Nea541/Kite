@@ -61,10 +61,20 @@ connector, markers, and an unknown ZIP entry. Rust tests verify these fields and
 the unknown entry survive save/reopen; the XMind screenshot verifies external
 readback.
 
+## macOS CI screenshot evidence
+
+The hosted `macos-26-arm64` CI runner built the SwiftUI app and captured the
+real editor, Markdown preview, and low-confidence TXT preview. The committed
+images and hashes are under `docs/acceptance/mindmap/macos/`; the generated
+manifest records the `screencapture` backend. This is hosted-VM platform
+evidence, not a physical-Mac capture.
+
 ## Remaining release-gate blockers
 
-- The macOS workflow now contains a programmatic `screencapture -l` acceptance
-  step. Its artifact must be observed from a macOS CI run (or replaced by a
-  physical-Mac capture if the release gate strictly requires hardware).
-- Do not close #210, #211, #213-#217, or #230 until the macOS platform evidence
-  is recorded and reviewed.
+- A physical-Mac screenshot remains outstanding if "真机截图" is interpreted
+  strictly as physical hardware rather than the hosted macOS runner.
+- XMind's first-run quick-start overlay still obscures part of the independent
+  readback capture; a clean full-canvas XMind capture is desirable before final
+  release sign-off.
+- Do not close #210, #211, #213-#217, or #230 until those remaining gates are
+  reviewed.

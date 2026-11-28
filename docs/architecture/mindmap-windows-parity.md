@@ -111,9 +111,9 @@ are implemented.
   recorded under `docs/acceptance/mindmap/v1/`. XMind's first-run quick-start
   overlay obscures part of that capture, so TODO semantics are backed by fixture
   and round-trip tests rather than claimed from the obscured canvas.
-- The macOS screenshot workflow now builds the app and captures native windows
-  with `screencapture -l`; its artifact still needs to be observed on a macOS
-  run (and is hosted-VM evidence, not physical-hardware evidence).
+- The macOS screenshot workflow builds the app and records hosted-runner UI
+  captures under `docs/acceptance/mindmap/macos/`. This is hosted-VM evidence,
+  not physical-hardware evidence.
 - Relation lines, boundaries, summaries, rich note editing, and hyperlink editing.
 - GPUI does not expose native letter-spacing or dotted border primitives; current
   rendering is an explicit visual approximation while persisted semantics remain.
