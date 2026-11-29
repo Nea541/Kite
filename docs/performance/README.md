@@ -148,6 +148,22 @@ cargo run --locked --release --features performance --bin kite-perf -- \
 
 两个平台必须使用相同动作、相同数据规模和相同停止条件。
 
+### macOS interaction trace
+
+设置 `KITE_PERF_TRACE_PATH` 后，macOS release 应用会把 JSON Lines 事件写入指定路径。目录导航和分栏刷新新增以下事件：
+
+- `macos.directory_navigation_start`
+- `macos.directory_navigation_end`
+- `macos.directory_navigation_failed`
+- `macos.directory_navigation_cancel`
+- `macos.directory_navigation_discarded`
+- `macos.column_refresh_start`
+- `macos.column_refresh_end`
+- `macos.column_refresh_failed`
+- `macos.column_refresh_discarded`
+
+记录器只提供应用事件时间点，不替代 Instruments、合成器首帧或掉帧数据。每个 `start` 必须与同一操作序列中的 `end`、`failed` 或 `discarded` 配对。
+
 ## 7. 启动测量
 
 启动测量器使用 release 应用和新进程。macOS 事件是首批目录加载后的 `KiteColumnBrowser.onAppear`。Windows 事件是首批目录加载后的首次 `KiteApp` 渲染。

@@ -196,6 +196,7 @@ struct BrowserColumn: Identifiable {
     var directoryEntries: [BrowserEntry]
     var searchEntries: [BrowserEntry]?
     var entries: [BrowserEntry]
+    var isLoading: Bool
     var skipped: UInt64
     var gitAvailable: Bool
     var svnAvailable: Bool
@@ -218,12 +219,14 @@ struct BrowserColumn: Identifiable {
         gitAvailable: Bool,
         svnAvailable: Bool,
         selectedPath: String? = nil,
+        isLoading: Bool = false,
         rule: StoredColumnViewRule = .default
     ) {
         self.path = path
         self.directoryEntries = entries
         self.searchEntries = nil
         self.entries = []
+        self.isLoading = isLoading
         self.skipped = skipped
         self.gitAvailable = gitAvailable
         self.svnAvailable = svnAvailable
@@ -252,6 +255,9 @@ struct BrowserColumn: Identifiable {
     }
 
     var emptyLabel: String {
+        if isLoading {
+            return "正在加载…"
+        }
         if searchQuery != nil {
             return "无搜索结果"
         }
@@ -408,6 +414,7 @@ struct BrowserColumn: Identifiable {
         svnAvailable: Bool
     ) {
         directoryEntries = entries
+        isLoading = false
         self.skipped = skipped
         self.gitAvailable = gitAvailable
         self.svnAvailable = svnAvailable
@@ -784,6 +791,10 @@ final class KiteModel: ObservableObject {
     private var columnSearchDebounceTask: Task<Void, Never>?
     private var columnAutoRefreshGeneration: UInt64 = 0
     private var columnAutoRefreshTask: Task<Void, Never>?
+    private var directoryNavigationGeneration: UInt64 = 0
+    private var directoryNavigationTask: Task<Void, Never>?
+    private var columnRefreshGeneration: UInt64 = 0
+    private var columnRefreshTask: Task<Void, Never>?
     private var contentSearchPowerPolicyTask: Task<Void, Never>?
     private var columnKeyMonitor: Any?
     private var lastHoveredColumnPath: String?
@@ -850,6 +861,8 @@ final class KiteModel: ObservableObject {
     deinit {
         contentSearchPowerPolicyTask?.cancel()
         globalSearchDebounceTask?.cancel()
+        directoryNavigationTask?.cancel()
+        columnRefreshTask?.cancel()
         gitAutoFetchTask?.cancel()
         if let columnKeyMonitor {
             NSEvent.removeMonitor(columnKeyMonitor)
@@ -955,6 +968,7 @@ final class KiteModel: ObservableObject {
     var canCloseTab: Bool { tabs.count > 1 }
 
     func newTab(path: String? = nil) {
+        cancelPendingDirectoryNavigation()
         do {
             let tab = try makeTab(path: path ?? currentPath)
             resetColumnSearchUI()
@@ -969,6 +983,7 @@ final class KiteModel: ObservableObject {
     @discardableResult
     func closeActiveTab() -> Bool {
         guard canCloseTab, let index = activeTabIndex else { return false }
+        cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         let closingID = tabs[index].id
         tabs.remove(at: index)
@@ -981,6 +996,9 @@ final class KiteModel: ObservableObject {
 
     func closeTab(id: UUID) {
         guard canCloseTab, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if id == activeTabID {
+            cancelPendingDirectoryNavigation()
+        }
         let wasActive = activeTabID == id
         if wasActive {
             resetColumnSearchUI()
@@ -993,23 +1011,27 @@ final class KiteModel: ObservableObject {
 
     func activateTab(id: UUID) {
         guard tabs.contains(where: { $0.id == id }), activeTabID != id else { return }
+        cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         activeTabID = id
     }
 
     func nextTab() {
         guard tabs.count > 1, let index = activeTabIndex else { return }
+        cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         activeTabID = tabs[(index + 1) % tabs.count].id
     }
 
     func previousTab() {
         guard tabs.count > 1, let index = activeTabIndex else { return }
+        cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         activeTabID = tabs[(index + tabs.count - 1) % tabs.count].id
     }
 
     func loadRoot(_ path: String) {
+        cancelPendingDirectoryNavigation()
         guard let index = activeTabIndex else {
             newTab(path: path)
             return
@@ -1039,18 +1061,93 @@ final class KiteModel: ObservableObject {
         }
         tabs[tabIndex].columns[index].select(path: entry.path, mode: mode)
         guard mode == .replace else { return }
+        cancelPendingDirectoryNavigation()
         if tabs[tabIndex].columns.count > index + 1 {
             tabs[tabIndex].columns.removeSubrange((index + 1)..<tabs[tabIndex].columns.count)
         }
         guard entry.isDirectory else { return }
-        do {
-            let listing = try core.listDirectory(path: entry.path)
-            tabs[tabIndex].columns.append(column(from: listing))
-            tabs[tabIndex].address = listing.path
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        openDirectoryColumn(
+            path: entry.path,
+            tabID: tabs[tabIndex].id,
+            afterColumnIndex: index
+        )
+    }
+
+    private func openDirectoryColumn(
+        path: String,
+        tabID: UUID,
+        afterColumnIndex index: Int
+    ) {
+        guard let tabIndex = tabs.firstIndex(where: { $0.id == tabID }),
+              tabs[tabIndex].columns.indices.contains(index) else {
+            return
         }
+
+        let generation = directoryNavigationGeneration
+        tabs[tabIndex].columns.append(
+            BrowserColumn(
+                path: path,
+                entries: [],
+                skipped: 0,
+                gitAvailable: false,
+                svnAvailable: false,
+                isLoading: true,
+                rule: storedColumnViewRule(for: path)
+            )
+        )
+        tabs[tabIndex].address = path
+        errorMessage = nil
+        PerformanceTrace.mark("macos.directory_navigation_start")
+
+        let core = self.core
+        directoryNavigationTask = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try core.listDirectory(path: path) }
+            }.value
+
+            guard let self else { return }
+            guard !Task.isCancelled,
+                  self.directoryNavigationGeneration == generation,
+                  self.activeTabID == tabID,
+                  let currentTabIndex = self.activeTabIndex,
+                  self.tabs[currentTabIndex].columns.indices.contains(index + 1),
+                  self.tabs[currentTabIndex].columns[index + 1].path == path,
+                  self.tabs[currentTabIndex].columns[index].selectedPath == path else {
+                PerformanceTrace.mark("macos.directory_navigation_discarded")
+                return
+            }
+
+            switch result {
+            case .success(let listing):
+                self.tabs[currentTabIndex].columns[index + 1] = self.column(from: listing)
+                self.tabs[currentTabIndex].address = listing.path
+                self.errorMessage = nil
+                PerformanceTrace.mark("macos.directory_navigation_end")
+            case .failure(let error):
+                self.tabs[currentTabIndex].columns.remove(at: index + 1)
+                self.tabs[currentTabIndex].address = self.tabs[currentTabIndex].columns.last?.path ?? ""
+                self.errorMessage = error.localizedDescription
+                PerformanceTrace.mark("macos.directory_navigation_failed")
+            }
+
+            self.directoryNavigationTask = nil
+            self.syncColumnDirectoryWatchers()
+        }
+    }
+
+    private func cancelPendingDirectoryNavigation() {
+        guard directoryNavigationTask != nil else { return }
+        directoryNavigationGeneration &+= 1
+        directoryNavigationTask?.cancel()
+        directoryNavigationTask = nil
+        for tabIndex in tabs.indices {
+            guard let loadingIndex = tabs[tabIndex].columns.lastIndex(where: \.isLoading) else {
+                continue
+            }
+            tabs[tabIndex].columns.removeSubrange(loadingIndex..<tabs[tabIndex].columns.count)
+            tabs[tabIndex].address = tabs[tabIndex].columns.last?.path ?? tabs[tabIndex].address
+        }
+        PerformanceTrace.mark("macos.directory_navigation_cancel")
     }
 
     func selectAll() {
@@ -2851,28 +2948,61 @@ final class KiteModel: ObservableObject {
     }
 
     private func refreshVisibleColumns() {
-        guard let tabIndex = activeTabIndex, !tabs[tabIndex].columns.isEmpty else {
+        guard let tabIndex = activeTabIndex,
+              !tabs[tabIndex].columns.isEmpty else {
             return
         }
 
-        do {
-            var refreshedColumns = tabs[tabIndex].columns
-            for index in refreshedColumns.indices {
-                let listing = try core.listDirectory(path: refreshedColumns[index].path)
-                refreshedColumns[index].updateListing(
-                    entries: listing.entries.map(BrowserEntry.init(dto:)),
-                    skipped: listing.skipped,
-                    gitAvailable: listing.gitAvailable,
-                    svnAvailable: listing.svnAvailable
-                )
+        let tabID = tabs[tabIndex].id
+        let paths = tabs[tabIndex].columns.map(\.path)
+        let core = self.core
+        columnRefreshGeneration &+= 1
+        let generation = columnRefreshGeneration
+        columnRefreshTask?.cancel()
+        PerformanceTrace.mark("macos.column_refresh_start")
+
+        columnRefreshTask = Task { [weak self] in
+            let result: Result<([DirectoryListingDto], [VolumeDto]), Error> =
+                await Task.detached(priority: .utility) {
+                    Result {
+                        let listings = try paths.map { try core.listDirectory(path: $0) }
+                        return (listings, core.devices().volumes)
+                    }
+                }.value
+
+            guard let self else { return }
+            guard !Task.isCancelled,
+                  self.columnRefreshGeneration == generation,
+                  self.activeTabID == tabID,
+                  let currentTabIndex = self.activeTabIndex,
+                  self.tabs[currentTabIndex].columns.map(\.path) == paths else {
+                PerformanceTrace.mark("macos.column_refresh_discarded")
+                return
             }
-            tabs[tabIndex].columns = refreshedColumns
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+
+            switch result {
+            case .success(let (listings, volumes)):
+                var refreshedColumns = self.tabs[currentTabIndex].columns
+                for (index, listing) in listings.enumerated() where refreshedColumns.indices.contains(index) {
+                    refreshedColumns[index].updateListing(
+                        entries: listing.entries.map(BrowserEntry.init(dto:)),
+                        skipped: listing.skipped,
+                        gitAvailable: listing.gitAvailable,
+                        svnAvailable: listing.svnAvailable
+                    )
+                }
+                self.tabs[currentTabIndex].columns = refreshedColumns
+                self.volumes = volumes
+                self.errorMessage = nil
+                PerformanceTrace.mark("macos.column_refresh_end")
+            case .failure(let error):
+                self.errorMessage = error.localizedDescription
+                PerformanceTrace.mark("macos.column_refresh_failed")
+            }
+
+            self.columnRefreshTask = nil
+            self.syncColumnDirectoryWatchers()
         }
-        syncColumnDirectoryWatchers()
-        reloadVolumes()
     }
 
     func moveToTrash(_ entry: BrowserEntry) {
