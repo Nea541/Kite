@@ -101,9 +101,35 @@ fn main() {
                 cx.new(|cx| KiteWindow::new(window, cx))
             })
             .expect("failed to open Kite window");
+            open_mindmap_acceptance_window(cx);
             cx.activate(true);
         });
 }
 
 #[cfg(not(windows))]
 fn main() {}
+
+#[cfg(all(windows, feature = "mindmap-acceptance"))]
+fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
+    use std::path::PathBuf;
+
+    let Some(mode) = std::env::var_os("KITE_MINDMAP_ACCEPTANCE") else {
+        return;
+    };
+    let Some(path) = std::env::var_os("KITE_MINDMAP_ACCEPTANCE_PATH") else {
+        eprintln!("KITE_MINDMAP_ACCEPTANCE_PATH is required for mindmap acceptance");
+        return;
+    };
+    let path = PathBuf::from(path);
+    let result = match mode.to_string_lossy().as_ref() {
+        "import" => mindmap_import_window::open_mindmap_import_window(path, cx),
+        "editor" => mindmap_window::open_mindmap_window(path, cx),
+        other => Err(format!("unknown mindmap acceptance mode {other:?}")),
+    };
+    if let Err(error) = result {
+        eprintln!("failed to open mindmap acceptance window: {error}");
+    }
+}
+
+#[cfg(not(all(windows, feature = "mindmap-acceptance")))]
+fn open_mindmap_acceptance_window(_: &mut gpui_kit::App) {}

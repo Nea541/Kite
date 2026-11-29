@@ -558,6 +558,10 @@ impl MindmapTopic {
         self.title.clone()
     }
 
+    pub fn is_task(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub fn marker_summary(&self) -> String {
         let mut visible = self
             .markers

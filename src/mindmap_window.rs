@@ -150,11 +150,12 @@ pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), Str
         window_min_size: Some(size(px(860.), px(600.))),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MindmapWindow::new(path.clone(), window, cx))
     })
-    .map(|_| ())
-    .map_err(|error| format!("无法打开 Mindmap 编辑器：{error}"))
+    .map_err(|error| format!("无法打开 Mindmap 编辑器：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
 }
 
 impl MindmapWindow {
@@ -254,6 +255,10 @@ impl MindmapWindow {
             _inline_subscription: inline_subscription,
         };
         this.reload(cx);
+        cx.defer_in(window, |this, window, cx| {
+            this.fit_canvas(cx);
+            window.activate_window();
+        });
         this
     }
 
@@ -1421,6 +1426,7 @@ impl MindmapWindow {
             .id("mindmap-canvas")
             .relative()
             .flex_1()
+            .h_full()
             .min_w_0()
             .min_h_0()
             .w_full()
@@ -1656,7 +1662,8 @@ impl MindmapWindow {
                 cx.theme().foreground
             },
         );
-        let font_size = style.font_size.unwrap_or(13.0).clamp(8.0, 48.0) as f32;
+        let base_font_size = style.font_size.unwrap_or(13.0).clamp(8.0, 48.0);
+        let font_size = (base_font_size * f64::from(self.zoom)).max(3.0) as f32;
         let line_height = measurement_number(style.line_height.as_deref())
             .unwrap_or(1.25)
             .clamp(0.8, 2.5) as f32;
@@ -1743,7 +1750,7 @@ impl MindmapWindow {
                             )
                         }),
                 )
-                .child(checkbox)
+                .when(topic.is_task(), |this| this.child(checkbox))
                 .into_any_element()
         };
 

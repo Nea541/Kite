@@ -135,12 +135,26 @@ struct KiteMacApp: App {
                 .onAppear {
                     model.openExternalFolders(KiteOpenRequestRouter.shared.drainFolders())
                     model.revealExternalItems(KiteOpenRequestRouter.shared.drainRevealItems())
+                    let environment = ProcessInfo.processInfo.environment
                     let arguments = ProcessInfo.processInfo.arguments
-                    if arguments.contains("--mindmap-sample") {
+                    if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
+                       let path = environment["KITE_MINDMAP_ACCEPTANCE_PATH"] {
+                        switch mode {
+                        case "editor":
+                            KiteMindmapWindowController.open(path: path)
+                        case "import":
+                            KiteMindmapImportWindowController.open(sourcePath: path)
+                        default:
+                            KiteAcceptanceCapture.fail("unknown Mindmap acceptance mode: \(mode)")
+                        }
+                    } else if arguments.contains("--mindmap-sample") {
                         KiteMindmapWindowController.openSample()
                     } else if let index = arguments.firstIndex(of: "--mindmap"),
                               arguments.indices.contains(index + 1) {
                         KiteMindmapWindowController.open(path: arguments[index + 1])
+                    } else if let index = arguments.firstIndex(of: "--mindmap-import"),
+                              arguments.indices.contains(index + 1) {
+                        KiteMindmapImportWindowController.open(sourcePath: arguments[index + 1])
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .kiteOpenFolders)) { _ in

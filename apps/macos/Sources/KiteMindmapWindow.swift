@@ -2095,6 +2095,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             existing.window?.makeKeyAndOrderFront(nil)
             existing.window?.makeFirstResponder(existing.window?.contentView)
             NSApp.activate(ignoringOtherApps: true)
+            existing.scheduleAcceptanceCapture()
             return
         }
         do {
@@ -2104,6 +2105,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             controller.window?.makeKeyAndOrderFront(nil)
             controller.window?.makeFirstResponder(controller.window?.contentView)
             NSApp.activate(ignoringOtherApps: true)
+            controller.scheduleAcceptanceCapture()
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .critical
@@ -2343,6 +2345,14 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 }
                 return event
             }
+        }
+    }
+
+    private func scheduleAcceptanceCapture() {
+        guard KiteAcceptanceCapture.mode == "editor", let window else { return }
+        KiteAcceptanceCapture.waitUntilReady(window: window) { [weak self] in
+            guard let self else { return false }
+            return !self.model.layout.order.isEmpty
         }
     }
 }

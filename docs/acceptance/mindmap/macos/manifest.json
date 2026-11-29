@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "runner": "macos-26-arm64 GitHub-hosted runner",
+  "source_run": "https://github.com/wyz541/Kite/actions/runs/46165365394",
+  "captures": [
+    {
+      "mode": "editor",
+      "capture_backend": "screencapture",
+      "path": "docs/acceptance/mindmap/macos/macos-mindmap-editor.png",
+      "width": 900,
+      "height": 620,
+      "sha256": "a7f0b7953593b5979dc3f9b8e12ff03e280c7fb92c388959563e38e07774e6ec"
+    },
+    {
+      "mode": "import",
+      "capture_backend": "screencapture",
+      "path": "docs/acceptance/mindmap/macos/macos-conversion-preview.png",
+      "width": 940,
+      "height": 712,
+      "sha256": "b55e7e73bc0c075b5a7bd8d104dc21361d50694ca0706ea2a2784cf001e83fd6"
+    },
+    {
+      "mode": "import",
+      "capture_backend": "screencapture",
+      "path": "docs/acceptance/mindmap/macos/macos-text-preview.png",
+      "width": 940,
+      "height": 712,
+      "sha256": "1afcc5445d2f83cc9ed51bd0f55d60e25b794fbf2111e2344778023a7204a966"
+    }
+  ]
+}
