@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-29T09:19:48Z",
+  "capture_environment": {
+    "kind": "physical-mac",
+    "github_hosted_runner": false,
+    "virtual_machine": false,
+    "host_model": "MacBookPro18,2",
+    "cpu_model": "Apple M1 Max",
+    "logical_cores": 10,
+    "memory_bytes": 68719476736,
+    "os_version": "macOS 27.0.1 (26A434)",
+    "kern_hv_vmm_present": 0
+  },
+  "source": {
+    "commit": "b632d3d2850e5a1db45ca23d08c62abff7e1a8dc",
+    "kite_version": "0.6.98",
+    "build_profile": "debug",
+    "app_executable": "KiteMindmapDev",
+    "app_sha256": "f0f11205501e4437a9837c13bf739a4e4e17954e6fc2fdd9ea70d605eaa194fa"
+  },
+  "xmind": {
+    "version": "27.01.05089",
+    "build": "2026111606400",
+    "app_sha256": "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369",
+    "dmg_sha256": "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382",
+    "quick_start_overlay_dismissed": true
+  },
+  "fixtures": [
+    {
+      "path": "tests/fixtures/mindmap/import/markdown-normal.md",
+      "sha256": "5de3439d386c34a187095a439e1047cf0b319dab4e7829843c5c1d9a21e1dab2"
+    },
+    {
+      "path": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
+      "sha256": "c1c8985de9664f38c3b9f9b4481808f2418a2c2e3f9c3d64dc625c281e6ca2d7"
+    },
+    {
+      "path": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "sha256": "2103a076d7bf93e395781f21646bcd21200272e57cad987a49bb5ca5b23198a7"
+    }
+  ],
+  "captures": [
+    {
+      "id": "macos-mindmap-editor",
+      "mode": "editor",
+      "capture_backend": "screencapture -l",
+      "path": "docs/acceptance/mindmap/physical-mac/macos-mindmap-editor.png",
+      "width": 3116,
+      "height": 1692,
+      "sha256": "c439105aeb8f202f3b046aa8f63379ee95c216a23792f39c9dd469f8aaccf84a"
+    },
+    {
+      "id": "macos-conversion-preview",
+      "mode": "import",
+      "capture_backend": "screencapture -l",
+      "path": "docs/acceptance/mindmap/physical-mac/macos-conversion-preview.png",
+      "width": 1880,
+      "height": 1424,
+      "sha256": "f83c8e388d383fac56eb0a6257fff978ece87a776aab773c40ca82fcee07edd1"
+    },
+    {
+      "id": "macos-text-preview",
+      "mode": "import",
+      "capture_backend": "screencapture -l",
+      "path": "docs/acceptance/mindmap/physical-mac/macos-text-preview.png",
+      "width": 1880,
+      "height": 1424,
+      "sha256": "ed48045dc4bdd3f60f0831c3ffd2f74fa5900baad9a65b4e88eabba44512aa30"
+    },
+    {
+      "id": "xmind27-clean-readback",
+      "mode": "xmind-readback",
+      "capture_backend": "screencapture -l",
+      "path": "docs/acceptance/mindmap/physical-mac/xmind27-clean-readback.png",
+      "width": 2960,
+      "height": 1792,
+      "sha256": "a074f3b661cf93a25f59748ab28c3f241f2ab54fb2f904dfa26134d09b031ca4"
+    }
+  ],
+  "visual_checks": {
+    "xmind_quick_start_overlay_visible": false,
+    "all_topics_visible_in_xmind": true,
+    "topic_count": 4,
+    "markers_visible": true,
+    "date_text_visible": true,
+    "styled_font_visible": true,
+    "rounded_dashed_connectors_visible": true,
+    "todo_semantics_source": "fixture integrity plus Rust round-trip tests"
+  }
+}

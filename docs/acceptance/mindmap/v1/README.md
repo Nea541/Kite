@@ -34,10 +34,11 @@ The script writes:
 - `windows-mindmap-editor.png`: the real Windows editor rendering the acceptance
   XMind package, including outline, canvas nodes/connectors, markers, TODO state,
   and the format inspector.
-- `xmind27-readback.png`: XMind 27.1 opening the same package independently.
-  The first-run quick-start overlay is visible; marker, date, style, and
-  connector evidence is visible, while TODO semantics are verified by the
-  fixture integrity test and Rust round-trip tests.
+- `xmind27-readback.png`: historical Windows capture of XMind 27.1 opening
+  the same package independently. The first-run quick-start overlay is
+  visible. The clean full-canvas release-gate capture is
+  `../physical-mac/xmind27-clean-readback.png`; TODO semantics are verified
+  by the fixture integrity test and Rust round-trip tests.
 
 The sample package is `tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind`.
 It includes markers, modern XMind task fields, styled nodes, a rounded dashed

@@ -1,6 +1,6 @@
-# Mindmap import/format acceptance record (Windows host)
+# Mindmap import/format acceptance record (Windows host + physical Mac)
 
-Date: 2026-11-28
+Date: 2026-11-29
 Scope: #210, #211, #213-#217, #230
 
 ## Automated gates completed
@@ -69,12 +69,47 @@ images and hashes are under `docs/acceptance/mindmap/macos/`; the generated
 manifest records the `screencapture` backend. This is hosted-VM platform
 evidence, not a physical-Mac capture.
 
-## Remaining release-gate blockers
+## Physical Mac and clean XMind readback
 
-- A physical-Mac screenshot remains outstanding if "真机截图" is interpreted
-  strictly as physical hardware rather than the hosted macOS runner.
-- XMind's first-run quick-start overlay still obscures part of the independent
-  readback capture; a clean full-canvas XMind capture is desirable before final
-  release sign-off.
-- Do not close #210, #211, #213-#217, or #230 until those remaining gates are
-  reviewed.
+The physical-hardware release gate is recorded under
+`docs/acceptance/mindmap/physical-mac/`:
+
+- Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB, macOS 27.0.1
+  (`26A434`), `kern.hv_vmm_present = 0`.
+- Source: `b632d3d2850e5a1db45ca23d08c62abff7e1a8dc`.
+- Kite debug app: version `0.6.98`; all three captures used `screencapture -l`.
+- XMind: `27.01.05089` from the official DMG
+  `Xmind-for-macOS-27.01.05089-202611160640.dmg`.
+- Captures: physical Mac editor, Markdown preview, low-confidence TXT preview,
+  and a clean full-canvas XMind 27.01 readback with the quick-start overlay
+  dismissed.
+
+The XMind readback shows all four topics, the marker row, the date-labeled
+topic, styled text and node fill, and rounded dashed connectors. TODO/task
+field semantics remain covered by the fixture integrity test and Rust
+save/reopen round-trip rather than inferred from checkbox pixels.
+
+Local verification on the physical Mac:
+
+- `cargo test --locked --test mindmap_ffi_format -- --test-threads=1`
+  (5 passed)
+- `cargo test --locked --lib mindmap -- --test-threads=1`
+  (26 passed, 431 filtered out)
+- `bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh` passed
+- `bash scripts/acceptance/mindmap_screenshots_macos.sh` produced all three
+  Kite captures with the `screencapture` backend
+
+## Release-gate status
+
+- Windows CI for all Mindmap import/format tests: passed.
+- Cross-platform equivalent tree structure: passed.
+- XMind 27.01 opening generated files and checking markers, date, connector,
+  and font semantics: passed.
+- macOS physical hardware screenshot and clean full-canvas XMind readback:
+  completed on 2026-11-29.
+- Windows GPUI physical/environment screenshots remain recorded under
+  `docs/acceptance/mindmap/v1/`.
+
+The evidence package is now complete. The linked issues can be closed after
+this acceptance branch is merged; until then they remain open rather than being
+reported ahead of the merge.
