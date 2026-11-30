@@ -25,7 +25,8 @@
 
 `xmind-zen-multisheet.xmind` and `xmind-8-legacy.xmind` are public MIT-licensed
 fixtures from `tobyqin/xmindparser`. Exact source URLs and SHA-256 hashes are in
-`xmind-compatibility.manifest.json`.
+`xmind-compatibility.manifest.json`. The upstream MIT copyright and permission
+notice is reproduced in `LICENSE-xmindparser.txt`.
 
 - Modern fixture: 2 sheets, rich text/theme/style/settings fields, 27 topics and
   11 ZIP entries including resources and a thumbnail.

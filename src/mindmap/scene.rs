@@ -12,10 +12,17 @@ use thiserror::Error;
 use super::document::{MindmapDocument, MindmapTopic};
 
 const NODE_HEIGHT: f32 = 44.0;
-const VERTICAL_STEP: f32 = 64.0;
-const HORIZONTAL_STEP: f32 = 260.0;
+const VERTICAL_GAP: f32 = 18.0;
+const HORIZONTAL_GAP: f32 = 64.0;
+const ORG_ROW_GAP: f32 = 46.0;
 const MIN_NODE_WIDTH: f32 = 140.0;
-const MAX_NODE_WIDTH: f32 = 320.0;
+const MAX_NODE_WIDTH: f32 = 520.0;
+
+#[derive(Clone, Copy, Debug)]
+struct NodeMetrics {
+    width: f32,
+    height: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,17 +184,35 @@ impl MindmapScene {
                     topic_id: sheet.root_topic_id.clone(),
                 })?;
 
+        let zoom = options.zoom.clamp(0.25, 2.5);
+        let metrics = sheet
+            .topics
+            .iter()
+            .map(|(id, topic)| (id.clone(), node_metrics(topic, zoom)))
+            .collect::<BTreeMap<_, _>>();
+        let x_positions = depth_x_positions(&sheet.topics, &metrics, HORIZONTAL_GAP * zoom);
+        let y_positions = depth_y_positions(&sheet.topics, &metrics, ORG_ROW_GAP * zoom);
+
         let mut positions = BTreeMap::new();
         match options.structure {
-            SceneStructure::MindMap => {
-                layout_mindmap(root, &sheet.topics, collapsed, &mut positions)
-            }
+            SceneStructure::MindMap => layout_mindmap(
+                root,
+                &sheet.topics,
+                collapsed,
+                &metrics,
+                &x_positions,
+                zoom,
+                &mut positions,
+            ),
             SceneStructure::OrgChart => {
                 let mut next_leaf = 0.0;
                 layout_org_chart(
                     root,
                     &sheet.topics,
                     collapsed,
+                    &metrics,
+                    &y_positions,
+                    zoom,
                     &mut next_leaf,
                     &mut positions,
                 );
@@ -198,7 +223,10 @@ impl MindmapScene {
                     root,
                     &sheet.topics,
                     collapsed,
+                    &metrics,
+                    &x_positions,
                     -1.0,
+                    zoom,
                     &mut next_leaf,
                     &mut positions,
                 );
@@ -209,7 +237,10 @@ impl MindmapScene {
                     root,
                     &sheet.topics,
                     collapsed,
+                    &metrics,
+                    &x_positions,
                     1.0,
+                    zoom,
                     &mut next_leaf,
                     &mut positions,
                 );
@@ -224,10 +255,16 @@ impl MindmapScene {
             .flat_map(|topic| topic.detached_child_ids.iter())
             .collect::<BTreeSet<_>>();
         let mut detached_leaf = positions
-            .values()
-            .map(|position| position.y)
+            .iter()
+            .map(|(id, position)| {
+                position.y
+                    + metrics
+                        .get(id)
+                        .map(|metrics| metrics.height / 2.0)
+                        .unwrap_or(0.0)
+            })
             .fold(0.0_f32, f32::max)
-            + VERTICAL_STEP * 2.0;
+            + VERTICAL_GAP * zoom * 3.0;
         for id in &sheet.topic_order {
             if positions.contains_key(id) || !detached_ids.contains(id) {
                 continue;
@@ -239,16 +276,20 @@ impl MindmapScene {
                 topic,
                 &sheet.topics,
                 collapsed,
+                &metrics,
+                &x_positions,
                 1.0,
+                zoom,
                 &mut detached_leaf,
                 &mut positions,
             );
         }
 
-        let zoom = options.zoom.clamp(0.25, 2.5);
         let mut nodes = Vec::with_capacity(positions.len());
         for id in &sheet.topic_order {
-            let (Some(topic), Some(position)) = (sheet.topics.get(id), positions.get(id)) else {
+            let (Some(topic), Some(position), Some(metrics)) =
+                (sheet.topics.get(id), positions.get(id), metrics.get(id))
+            else {
                 continue;
             };
             let detached = topic.parent_id.as_deref().is_some_and(|parent_id| {
@@ -260,7 +301,7 @@ impl MindmapScene {
             nodes.push(scene_node(
                 topic,
                 *position,
-                zoom,
+                *metrics,
                 detached,
                 collapsed.contains(id),
             ));
@@ -345,94 +386,94 @@ fn visible_children<'a>(
         .collect()
 }
 
+fn node_metrics(topic: &MindmapTopic, zoom: f32) -> NodeMetrics {
+    let chars = topic.title.chars().count().max(1) as f32;
+    let width = (36.0 + chars * 7.2).clamp(MIN_NODE_WIDTH, MAX_NODE_WIDTH) * zoom;
+    let lines = ((chars + 31.0) / 32.0).clamp(1.0, 3.0);
+    let marker_row = if marker_ids(&topic.opaque_fields).is_empty() {
+        0.0
+    } else {
+        14.0
+    };
+    let height = (NODE_HEIGHT + (lines - 1.0) * 18.0 + marker_row) * zoom;
+    NodeMetrics { width, height }
+}
+
+fn depth_x_positions(
+    topics: &BTreeMap<String, MindmapTopic>,
+    metrics: &BTreeMap<String, NodeMetrics>,
+    horizontal_gap: f32,
+) -> Vec<f32> {
+    let max_depth = topics.values().map(|topic| topic.depth).max().unwrap_or(0);
+    let mut widths = vec![MIN_NODE_WIDTH; max_depth + 1];
+    for (id, topic) in topics {
+        if let Some(metrics) = metrics.get(id) {
+            widths[topic.depth] = widths[topic.depth].max(metrics.width);
+        }
+    }
+    let mut positions = vec![0.0; max_depth + 1];
+    for depth in 1..positions.len() {
+        positions[depth] =
+            positions[depth - 1] + widths[depth - 1] / 2.0 + horizontal_gap + widths[depth] / 2.0;
+    }
+    positions
+}
+
+fn depth_y_positions(
+    topics: &BTreeMap<String, MindmapTopic>,
+    metrics: &BTreeMap<String, NodeMetrics>,
+    vertical_gap: f32,
+) -> Vec<f32> {
+    let max_depth = topics.values().map(|topic| topic.depth).max().unwrap_or(0);
+    let mut heights = vec![NODE_HEIGHT; max_depth + 1];
+    for (id, topic) in topics {
+        if let Some(metrics) = metrics.get(id) {
+            heights[topic.depth] = heights[topic.depth].max(metrics.height);
+        }
+    }
+    let mut positions = vec![0.0; max_depth + 1];
+    for depth in 1..positions.len() {
+        positions[depth] =
+            positions[depth - 1] + heights[depth - 1] / 2.0 + vertical_gap + heights[depth] / 2.0;
+    }
+    positions
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_vertical(
     topic: &MindmapTopic,
     topics: &BTreeMap<String, MindmapTopic>,
     collapsed: &BTreeSet<String>,
+    metrics: &BTreeMap<String, NodeMetrics>,
+    x_positions: &[f32],
     direction: f32,
+    zoom: f32,
     next_leaf: &mut f32,
     positions: &mut BTreeMap<String, ScenePoint>,
 ) -> f32 {
     let children = visible_children(topic, topics, collapsed);
+    let height = metrics
+        .get(&topic.id)
+        .map(|metrics| metrics.height)
+        .unwrap_or(NODE_HEIGHT * zoom);
     let y = if children.is_empty() {
         let y = *next_leaf;
-        *next_leaf += VERTICAL_STEP;
-        y
-    } else {
-        let ys = children
-            .into_iter()
-            .map(|child| layout_vertical(child, topics, collapsed, direction, next_leaf, positions))
-            .collect::<Vec<_>>();
-        (ys.first().copied().unwrap_or(0.0) + ys.last().copied().unwrap_or(0.0)) / 2.0
-    };
-    positions.insert(
-        topic.id.clone(),
-        ScenePoint {
-            x: topic.depth as f32 * HORIZONTAL_STEP * direction,
-            y,
-        },
-    );
-    y
-}
-
-fn layout_mindmap(
-    root: &MindmapTopic,
-    topics: &BTreeMap<String, MindmapTopic>,
-    collapsed: &BTreeSet<String>,
-    positions: &mut BTreeMap<String, ScenePoint>,
-) {
-    let children = visible_children(root, topics, collapsed);
-    if children.is_empty() {
-        positions.insert(root.id.clone(), ScenePoint { x: 0.0, y: 0.0 });
-        return;
-    }
-
-    let split = children.len().div_ceil(2);
-    let mut right_leaf = 0.0;
-    let mut left_leaf = 0.0;
-    let mut ys = Vec::with_capacity(children.len());
-    for (index, child) in children.iter().enumerate() {
-        let direction = if index < split { 1.0 } else { -1.0 };
-        let next_leaf = if direction > 0.0 {
-            &mut right_leaf
-        } else {
-            &mut left_leaf
-        };
-        ys.push(layout_from_depth(
-            child,
-            topics,
-            collapsed,
-            direction,
-            next_leaf,
-            positions,
-            SceneStructure::MindMap,
-        ));
-    }
-    let root_y = (ys.first().copied().unwrap_or(0.0) + ys.last().copied().unwrap_or(0.0)) / 2.0;
-    positions.insert(root.id.clone(), ScenePoint { x: 0.0, y: root_y });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn layout_from_depth(
-    topic: &MindmapTopic,
-    topics: &BTreeMap<String, MindmapTopic>,
-    collapsed: &BTreeSet<String>,
-    direction: f32,
-    next_leaf: &mut f32,
-    positions: &mut BTreeMap<String, ScenePoint>,
-    structure: SceneStructure,
-) -> f32 {
-    let children = visible_children(topic, topics, collapsed);
-    let y = if children.is_empty() {
-        let y = *next_leaf;
-        *next_leaf += VERTICAL_STEP;
+        *next_leaf += height + VERTICAL_GAP * zoom;
         y
     } else {
         let ys = children
             .into_iter()
             .map(|child| {
-                layout_from_depth(
-                    child, topics, collapsed, direction, next_leaf, positions, structure,
+                layout_vertical(
+                    child,
+                    topics,
+                    collapsed,
+                    metrics,
+                    x_positions,
+                    direction,
+                    zoom,
+                    next_leaf,
+                    positions,
                 )
             })
             .collect::<Vec<_>>();
@@ -441,30 +482,116 @@ fn layout_from_depth(
     positions.insert(
         topic.id.clone(),
         ScenePoint {
-            x: topic.depth as f32 * HORIZONTAL_STEP * direction,
+            x: x_positions.get(topic.depth).copied().unwrap_or(0.0) * direction,
             y,
         },
     );
-    let _ = structure;
     y
 }
 
+#[allow(clippy::too_many_arguments)]
+fn layout_mindmap(
+    root: &MindmapTopic,
+    topics: &BTreeMap<String, MindmapTopic>,
+    collapsed: &BTreeSet<String>,
+    metrics: &BTreeMap<String, NodeMetrics>,
+    x_positions: &[f32],
+    zoom: f32,
+    positions: &mut BTreeMap<String, ScenePoint>,
+) {
+    positions.insert(root.id.clone(), ScenePoint { x: 0.0, y: 0.0 });
+    let children = visible_children(root, topics, collapsed);
+    if children.is_empty() {
+        return;
+    }
+
+    let split = children.len().div_ceil(2);
+    for (direction, side_children) in [(1.0, &children[..split]), (-1.0, &children[split..])] {
+        if side_children.is_empty() {
+            continue;
+        }
+        let mut next_leaf = 0.0;
+        let mut side_ids = Vec::new();
+        for child in side_children {
+            layout_vertical(
+                child,
+                topics,
+                collapsed,
+                metrics,
+                x_positions,
+                direction,
+                zoom,
+                &mut next_leaf,
+                positions,
+            );
+            collect_visible_subtree(child, topics, collapsed, &mut side_ids);
+        }
+        let (min_y, max_y) = side_ids
+            .iter()
+            .filter_map(|id| positions.get(id))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), point| {
+                (min.min(point.y), max.max(point.y))
+            });
+        let center = if min_y.is_finite() {
+            (min_y + max_y) / 2.0
+        } else {
+            0.0
+        };
+        for id in side_ids {
+            if let Some(position) = positions.get_mut(&id) {
+                position.y -= center;
+            }
+        }
+    }
+}
+
+fn collect_visible_subtree(
+    topic: &MindmapTopic,
+    topics: &BTreeMap<String, MindmapTopic>,
+    collapsed: &BTreeSet<String>,
+    output: &mut Vec<String>,
+) {
+    output.push(topic.id.clone());
+    for child in visible_children(topic, topics, collapsed) {
+        collect_visible_subtree(child, topics, collapsed, output);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn layout_org_chart(
     topic: &MindmapTopic,
     topics: &BTreeMap<String, MindmapTopic>,
     collapsed: &BTreeSet<String>,
+    metrics: &BTreeMap<String, NodeMetrics>,
+    y_positions: &[f32],
+    zoom: f32,
     next_leaf: &mut f32,
     positions: &mut BTreeMap<String, ScenePoint>,
 ) -> f32 {
     let children = visible_children(topic, topics, collapsed);
+    let width = metrics
+        .get(&topic.id)
+        .map(|metrics| metrics.width)
+        .unwrap_or(MIN_NODE_WIDTH * zoom);
     let x = if children.is_empty() {
-        let x = *next_leaf;
-        *next_leaf += HORIZONTAL_STEP;
+        let x = *next_leaf + width / 2.0;
+        *next_leaf += width + HORIZONTAL_GAP * zoom;
         x
     } else {
         let xs = children
             .into_iter()
-            .map(|child| layout_org_chart(child, topics, collapsed, next_leaf, positions))
+            .map(|child| {
+                layout_org_chart(
+                    child,
+                    topics,
+                    collapsed,
+                    metrics,
+                    y_positions,
+                    zoom,
+                    next_leaf,
+                    positions,
+                )
+            })
             .collect::<Vec<_>>();
         (xs.first().copied().unwrap_or(0.0) + xs.last().copied().unwrap_or(0.0)) / 2.0
     };
@@ -472,7 +599,7 @@ fn layout_org_chart(
         topic.id.clone(),
         ScenePoint {
             x,
-            y: topic.depth as f32 * 104.0,
+            y: y_positions.get(topic.depth).copied().unwrap_or(0.0),
         },
     );
     x
@@ -481,24 +608,20 @@ fn layout_org_chart(
 fn scene_node(
     topic: &MindmapTopic,
     position: ScenePoint,
-    zoom: f32,
+    metrics: NodeMetrics,
     detached: bool,
     collapsed: bool,
 ) -> SceneNode {
-    let width = (36.0 + topic.title.chars().count() as f32 * 7.2)
-        .clamp(MIN_NODE_WIDTH, MAX_NODE_WIDTH)
-        * zoom;
-    let height = NODE_HEIGHT * zoom;
     SceneNode {
         id: topic.id.clone(),
         parent_id: topic.parent_id.clone(),
         depth: topic.depth,
         title: topic.title.clone(),
         rect: SceneRect {
-            x: position.x - width / 2.0,
-            y: position.y - height / 2.0,
-            width,
-            height,
+            x: position.x - metrics.width / 2.0,
+            y: position.y - metrics.height / 2.0,
+            width: metrics.width,
+            height: metrics.height,
         },
         detached,
         collapsed,

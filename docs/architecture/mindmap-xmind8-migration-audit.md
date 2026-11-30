@@ -4,7 +4,7 @@
 - 相关 issue：https://github.com/wyz541/Kite/issues/186
 - Fixture：`tests/fixtures/mindmap/xmind-8-legacy.xmind`
 - SHA-256：`62d335c19a5b363f827fbaccbb1b7804484673ef64907c7fcb45a00bce09b856`
-- 来源：`https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_pro.xmind`（MIT）
+- 来源：`https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_pro.xmind`（MIT；通知见 `tests/fixtures/mindmap/LICENSE-xmindparser.txt`）
 
 ## 已验证
 
@@ -14,7 +14,10 @@
 - 迁移生成现代 ZIP：`content.json`、`metadata.json`、`manifest.json`。
 - 迁移结果由 `XmindPackage` 重新打开，并由 `MindmapDocument` 解析为相同 sheet/topic 数量。
 - 迁移元数据记录来源 SHA-256 和 `legacyThemeMapping: partial`。
-- 未映射高级语义会以明确 warning 返回，不静默宣称完整迁移。
+- 未映射高级语义会以 `LegacyMigrationWarning { code, message, count, entries }` 返回，不静默宣称完整迁移。
+- 迁移目标通过 canonical/symlink/hardlink 路径身份检查，不能覆盖 Legacy 源文件。
+- 真实 fixture 的每个未进入迁移包的 ZIP 条目都有 `DROPPED_ENTRY` warning，包括 comments、attachments、revisions、thumbnail 和 META-INF。
+- 检测并报告 labels、HTML/rich-text notes、note images、detached groups、markers、relationships、boundaries、summaries 和 extensions。
 
 ## 当前映射
 

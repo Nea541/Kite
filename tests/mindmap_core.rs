@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kite_core::mindmap::{
-    LegacyXmindPackage, MindmapCommand, MindmapDocument, MindmapScene, MindmapSession,
-    MindmapSessionError, SceneLayoutOptions, XmindError, XmindPackage, read_entries,
+    LegacyXmindError, LegacyXmindPackage, MindmapCommand, MindmapDocument, MindmapDocumentError,
+    MindmapScene, MindmapSession, MindmapSessionError, SceneLayoutOptions, XmindError,
+    XmindPackage, read_entries, read_entries_with_limits,
 };
 use kite_core::mindmap_ffi::{
     MindmapConnectorKindDto, MindmapGraphStructureDto, build_mindmap_scene,
@@ -140,13 +141,306 @@ fn save_failure_does_not_replace_or_mutate_the_source() {
 }
 
 #[test]
+fn recovery_and_save_reject_source_identity_aliases() {
+    let dir = test_dir("path-identity");
+    let source = dir.join("source.xmind");
+    fs::write(&source, synthetic_package()).unwrap();
+    let before = fs::read(&source).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+
+    assert!(matches!(
+        session.set_recovery_path(Some(source.clone())),
+        Err(MindmapSessionError::UnsafePath { .. })
+    ));
+    assert!(matches!(
+        session.write_recovery(&source),
+        Err(MindmapSessionError::UnsafePath { .. })
+    ));
+    assert_eq!(fs::read(&source).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        let symlink = dir.join("source-symlink.xmind");
+        std::os::unix::fs::symlink(&source, &symlink).unwrap();
+        assert!(matches!(
+            session.set_recovery_path(Some(symlink)),
+            Err(MindmapSessionError::UnsafePath { .. })
+        ));
+
+        let hardlink = dir.join("source-hardlink.xmind");
+        fs::hard_link(&source, &hardlink).unwrap();
+        assert!(matches!(
+            session.set_recovery_path(Some(hardlink)),
+            Err(MindmapSessionError::UnsafePath { .. })
+        ));
+    }
+
+    let journal = dir.join("unsaved.recovery.json");
+    session.set_recovery_path(Some(journal.clone())).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "a".to_owned(),
+            title: "Unsaved".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        session.save_as(&journal),
+        Err(MindmapSessionError::UnsafePath { .. })
+    ));
+    assert_eq!(fs::read(&source).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&journal).unwrap();
+        std::os::unix::fs::symlink(&source, &journal).unwrap();
+        assert!(matches!(
+            session.save(),
+            Err(MindmapSessionError::UnsafePath { .. })
+        ));
+        assert_eq!(fs::read(&source).unwrap(), before);
+    }
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn ffi_recovery_journal_rejects_source_or_alias_path() {
+    let dir = test_dir("ffi-path-identity");
+    let source = dir.join("source.xmind");
+    let original = synthetic_package();
+    fs::write(&source, &original).unwrap();
+    let package = XmindPackage::open(&source).unwrap();
+    let content = serde_json::to_string(package.content()).unwrap();
+    let symlink = dir.join("source-symlink.xmind");
+    std::os::unix::fs::symlink(&source, &symlink).unwrap();
+
+    for candidate in [&source, &symlink] {
+        assert!(
+            write_mindmap_recovery_journal(
+                source.to_string_lossy().into_owned(),
+                package.source_sha256().to_owned(),
+                content.clone(),
+                candidate.to_string_lossy().into_owned(),
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn recovery_transactions_roll_back_on_journal_failure() {
+    let dir = test_dir("recovery-rollback");
+    let source = dir.join("source.xmind");
+    let bad_journal = dir.join("journal-directory");
+    fs::write(&source, synthetic_package()).unwrap();
+    fs::create_dir(&bad_journal).unwrap();
+
+    let original = XmindPackage::open(&source).unwrap().content().clone();
+    let mut session = MindmapSession::open(&source).unwrap();
+    session
+        .set_recovery_path(Some(bad_journal.clone()))
+        .unwrap();
+    assert!(
+        session
+            .execute(MindmapCommand::RenameTopic {
+                sheet_index: 0,
+                topic_id: "a".to_owned(),
+                title: "Should rollback".to_owned(),
+            })
+            .is_err()
+    );
+    assert_eq!(session.package().content(), &original);
+    assert_eq!(session.undo_depth(), 0);
+    assert_eq!(session.redo_depth(), 0);
+
+    session.set_recovery_path(None).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "a".to_owned(),
+            title: "Committed".to_owned(),
+        })
+        .unwrap();
+    session
+        .set_recovery_path(Some(bad_journal.clone()))
+        .unwrap();
+    assert!(session.undo().is_err());
+    assert_eq!(session.undo_depth(), 1);
+    assert_eq!(session.redo_depth(), 0);
+    assert_eq!(
+        session.document().unwrap().topic(0, "a").unwrap().title,
+        "Committed"
+    );
+
+    session.set_recovery_path(None).unwrap();
+    session.undo().unwrap();
+    session
+        .set_recovery_path(Some(bad_journal.clone()))
+        .unwrap();
+    assert!(session.redo().is_err());
+    assert_eq!(session.undo_depth(), 0);
+    assert_eq!(session.redo_depth(), 1);
+    assert_eq!(
+        session.document().unwrap().topic(0, "a").unwrap().title,
+        "A"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn successful_save_reports_recovery_cleanup_warning() {
+    let dir = test_dir("recovery-cleanup-warning");
+    let source = dir.join("source.xmind");
+    let journal = dir.join("source.recovery.json");
+    fs::write(&source, synthetic_package()).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    session.set_recovery_path(Some(journal.clone())).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "a".to_owned(),
+            title: "Saved despite warning".to_owned(),
+        })
+        .unwrap();
+    fs::remove_file(&journal).unwrap();
+    fs::create_dir(&journal).unwrap();
+
+    let report = session.save().unwrap();
+    assert!(!report.warnings.is_empty());
+    let reopened = XmindPackage::open(&source).unwrap();
+    assert_eq!(
+        reopened.content()[0]["rootTopic"]["children"]["attached"][0]["title"],
+        "Saved despite warning"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn detached_topics_are_command_targets_and_duplicate_ids_are_validated() {
+    let dir = test_dir("detached-commands");
+    let source = dir.join("source.xmind");
+    fs::write(&source, synthetic_detached_package()).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "hidden".to_owned(),
+            title: "Renamed hidden".to_owned(),
+        })
+        .unwrap();
+    session
+        .execute(MindmapCommand::AddChild {
+            sheet_index: 0,
+            parent_id: "hidden".to_owned(),
+            topic_id: "hidden-child".to_owned(),
+            title: "Child".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        session
+            .document()
+            .unwrap()
+            .topic(0, "hidden-child")
+            .unwrap()
+            .parent_id
+            .as_deref(),
+        Some("hidden")
+    );
+
+    let before = session.package().content().clone();
+    let before_undo = session.undo_depth();
+    assert!(
+        session
+            .execute(MindmapCommand::AddChild {
+                sheet_index: 0,
+                parent_id: "root".to_owned(),
+                topic_id: "hidden".to_owned(),
+                title: "Duplicate".to_owned(),
+            })
+            .is_err()
+    );
+    assert_eq!(session.package().content(), &before);
+    assert_eq!(session.undo_depth(), before_undo);
+
+    session
+        .execute(MindmapCommand::DeleteTopic {
+            sheet_index: 0,
+            topic_id: "hidden".to_owned(),
+        })
+        .unwrap();
+    assert!(session.document().unwrap().topic(0, "hidden").is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn post_command_validation_rejects_duplicate_and_malformed_detached_trees() {
+    let dir = test_dir("post-command-validation");
+    let source = dir.join("source.xmind");
+    let duplicate_content = json!([{
+        "id": "sheet",
+        "title": "duplicate",
+        "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {
+                "attached": [],
+                "detached": [{"id": "dup", "title": "One"}, {"id": "dup", "title": "Two"}]
+            }
+        }
+    }]);
+    fs::write(&source, zip_content(duplicate_content)).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    let before = session.package().content().clone();
+    assert!(matches!(
+        session.execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "root".to_owned(),
+            title: "Changed".to_owned(),
+        }),
+        Err(MindmapSessionError::Document(
+            MindmapDocumentError::DuplicateTopicId { .. }
+        ))
+    ));
+    assert_eq!(session.package().content(), &before);
+    assert_eq!(session.undo_depth(), 0);
+
+    let bad_topic = json!({
+        "id": "root",
+        "title": "Root",
+        "children": {"attached": {"bad": true}}
+    });
+    fs::write(
+        &source,
+        zip_content(json!([{"id": "sheet", "title": "malformed", "rootTopic": bad_topic}])),
+    )
+    .unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    assert!(matches!(
+        session.execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "root".to_owned(),
+            title: "Changed".to_owned(),
+        }),
+        Err(MindmapSessionError::Document(
+            MindmapDocumentError::InvalidChildren { .. }
+        ))
+    ));
+    assert_eq!(session.undo_depth(), 0);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn recovery_rejects_source_changed_after_journal_write() {
     let dir = test_dir("recovery-external");
     let source = dir.join("source.xmind");
     let journal = dir.join("source.recovery.json");
     fs::write(&source, synthetic_package()).unwrap();
     let mut session = MindmapSession::open(&source).unwrap();
-    session.set_recovery_path(Some(journal.clone()));
+    session.set_recovery_path(Some(journal.clone())).unwrap();
     session
         .execute(MindmapCommand::RenameTopic {
             sheet_index: 0,
@@ -233,12 +527,38 @@ fn real_xmind_8_migrates_to_a_reopenable_modern_package() {
     assert_eq!(legacy.topic_count(), 41);
     let entries = read_entries(&path).unwrap();
     let migration = legacy.migrate(&entries).unwrap();
-    assert!(
-        migration
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("styles.xml"))
-    );
+    let warning_codes = migration
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect::<BTreeSet<_>>();
+    for code in [
+        "DROPPED_ENTRY",
+        "LEGACY_LABELS",
+        "LEGACY_RICH_TEXT_NOTES",
+        "LEGACY_DETACHED_GROUPS",
+        "LEGACY_MARKERS",
+        "LEGACY_RELATIONSHIPS",
+        "LEGACY_SUMMARIES",
+        "LEGACY_EXTENSIONS",
+    ] {
+        assert!(warning_codes.contains(code), "missing warning code {code}");
+    }
+    let dropped_names = migration
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == "DROPPED_ENTRY")
+        .flat_map(|warning| warning.entries.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    for name in [
+        "styles.xml",
+        "comments.xml",
+        "attachments/5mfgt4esig6h76mf72a10ctblj.png",
+        "attachments/6qbfalssbrcb48143gd7uf2614.txt",
+        "Thumbnails/thumbnail.png",
+    ] {
+        assert!(dropped_names.contains(name), "missing dropped entry {name}");
+    }
     let modern = XmindPackage::from_bytes(migration.bytes).unwrap();
     let document = MindmapDocument::from_content_value(modern.content()).unwrap();
     assert_eq!(document.sheets.len(), 2);
@@ -354,6 +674,135 @@ fn real_3019_topic_fixture_builds_scene_within_baseline() {
     assert!(parsed + layout < Duration::from_secs(10));
 }
 
+#[test]
+fn raw_zip_reads_enforce_per_entry_and_aggregate_limits() {
+    let package = XmindPackage::from_bytes(synthetic_package()).unwrap();
+    assert!(matches!(
+        package.entry_bytes_with_limits("resources/unknown.bin", 4, 1024),
+        Err(XmindError::EntryTooLarge { .. })
+    ));
+    let total = package
+        .entries()
+        .iter()
+        .map(|entry| entry.size)
+        .sum::<u64>();
+    assert!(matches!(
+        package.entry_bytes_with_limits("content.json", 1024, total - 1),
+        Err(XmindError::AggregateUncompressedTooLarge { .. })
+    ));
+
+    let legacy_path = fixture_path(LEGACY_FIXTURE);
+    assert!(matches!(
+        read_entries_with_limits(&legacy_path, 16, 1024 * 1024),
+        Err(LegacyXmindError::EntryTooLarge { .. })
+    ));
+    assert!(matches!(
+        read_entries_with_limits(&legacy_path, 1024 * 1024, 32),
+        Err(LegacyXmindError::AggregateUncompressedTooLarge { .. })
+    ));
+}
+
+#[test]
+fn legacy_migration_never_overwrites_the_source_path() {
+    let dir = test_dir("legacy-path-identity");
+    let source = dir.join("legacy.xmind");
+    fs::copy(fixture_path(LEGACY_FIXTURE), &source).unwrap();
+    let before = fs::read(&source).unwrap();
+    let legacy = LegacyXmindPackage::open(&source).unwrap();
+    let entries = read_entries(&source).unwrap();
+    assert!(matches!(
+        legacy.migrate_to_path(&entries, &source),
+        Err(LegacyXmindError::UnsafeOutputPath(_))
+    ));
+    assert_eq!(fs::read(&source).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        let symlink = dir.join("legacy-symlink.xmind");
+        std::os::unix::fs::symlink(&source, &symlink).unwrap();
+        assert!(matches!(
+            legacy.migrate_to_path(&entries, &symlink),
+            Err(LegacyXmindError::UnsafeOutputPath(_))
+        ));
+        let hardlink = dir.join("legacy-hardlink.xmind");
+        fs::hard_link(&source, &hardlink).unwrap();
+        assert!(matches!(
+            legacy.migrate_to_path(&entries, &hardlink),
+            Err(LegacyXmindError::UnsafeOutputPath(_))
+        ));
+    }
+    assert_eq!(fs::read(&source).unwrap(), before);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn search_ties_preserve_document_preorder_across_sheets() {
+    let content = json!([
+        {
+            "id": "sheet-a",
+            "title": "A",
+            "rootTopic": {
+                "id": "a-root",
+                "title": "Root A",
+                "children": {"attached": [{
+                    "id": "a-parent",
+                    "title": "Parent",
+                    "children": {"attached": [{"id": "a-match", "title": "Match"}]}
+                }]}
+            }
+        },
+        {
+            "id": "sheet-b",
+            "title": "B",
+            "rootTopic": {"id": "b-root", "title": "Match"}
+        }
+    ]);
+    let document = MindmapDocument::from_content_value(&content).unwrap();
+    let results = document.search("match", 10);
+    assert_eq!(results[0].topic_id, "a-match");
+    assert_eq!(results[1].topic_id, "b-root");
+}
+
+#[test]
+fn sheet_and_topic_identity_ambiguity_fails_closed() {
+    let missing_sheet_id = json!([{
+        "title": "missing",
+        "rootTopic": {"id": "root", "title": "Root"}
+    }]);
+    assert!(matches!(
+        MindmapDocument::from_content_value(&missing_sheet_id),
+        Err(MindmapDocumentError::MissingSheetId { .. })
+    ));
+
+    let duplicate_sheet_id = json!([
+        {"id": "same", "title": "A", "rootTopic": {"id": "root-a", "title": "A"}},
+        {"id": "same", "title": "B", "rootTopic": {"id": "root-b", "title": "B"}}
+    ]);
+    assert!(matches!(
+        MindmapDocument::from_content_value(&duplicate_sheet_id),
+        Err(MindmapDocumentError::DuplicateSheetId { .. })
+    ));
+
+    let duplicate_topic_id = json!([
+        {"id": "sheet-a", "title": "A", "rootTopic": {"id": "same", "title": "A"}},
+        {"id": "sheet-b", "title": "B", "rootTopic": {"id": "same", "title": "B"}}
+    ]);
+    assert!(matches!(
+        MindmapDocument::from_content_value(&duplicate_topic_id),
+        Err(MindmapDocumentError::DuplicateTopicIdAcrossSheets { .. })
+    ));
+
+    let malformed_children = json!([{
+        "id": "sheet",
+        "title": "bad",
+        "rootTopic": {"id": "root", "title": "Root", "children": {"attached": {}}}
+    }]);
+    assert!(matches!(
+        MindmapDocument::from_content_value(&malformed_children),
+        Err(MindmapDocumentError::InvalidChildren { .. })
+    ));
+}
+
 fn wide_document(nodes: usize) -> Value {
     let children = (1..nodes)
         .map(|index| {
@@ -377,6 +826,28 @@ fn wide_document(nodes: usize) -> Value {
             "children": {"attached": children}
         }
     }])
+}
+
+fn synthetic_detached_package() -> Vec<u8> {
+    zip_content(json!([{
+        "id": "sheet",
+        "title": "Detached",
+        "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {
+                "attached": [],
+                "detached": [{"id": "hidden", "title": "Hidden"}]
+            }
+        }
+    }]))
+}
+
+fn zip_content(content: Value) -> Vec<u8> {
+    zip_bytes(&[(
+        "content.json",
+        serde_json::to_vec(&content).unwrap().as_slice(),
+    )])
 }
 
 fn synthetic_package() -> Vec<u8> {

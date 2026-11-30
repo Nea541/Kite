@@ -4,7 +4,7 @@
 //! stable identifiers, sheet/topic lookup, search, and explicit opaque field
 //! buckets without ever serializing the typed projection back over the file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -17,8 +17,12 @@ pub enum MindmapDocumentError {
     InvalidRoot,
     #[error("content.json 根数组不能为空")]
     EmptyDocument,
-    #[error("sheet {sheet_index} 不是对象或缺少标题")]
+    #[error("sheet {sheet_index} 不是对象")]
     InvalidSheet { sheet_index: usize },
+    #[error("sheet {sheet_index} 缺少稳定的 id")]
+    MissingSheetId { sheet_index: usize },
+    #[error("sheet id {sheet_id:?} 重复")]
+    DuplicateSheetId { sheet_id: String },
     #[error("sheet {sheet_index} 缺少有效的 rootTopic")]
     MissingRootTopic { sheet_index: usize },
     #[error("subject {path} 缺少稳定的 id")]
@@ -28,8 +32,14 @@ pub enum MindmapDocumentError {
         sheet_index: usize,
         topic_id: String,
     },
+    #[error("主题 id {topic_id:?} 跨 sheet 重复")]
+    DuplicateTopicIdAcrossSheets { topic_id: String },
+    #[error("主题 id {topic_id:?} 存在歧义")]
+    AmbiguousTopicId { topic_id: String },
     #[error("subject {path} 不是对象")]
     InvalidTopic { path: String },
+    #[error("subject {path} 的 children 结构无效：{reason}")]
+    InvalidChildren { path: String, reason: String },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,8 +101,21 @@ impl MindmapDocument {
         }
 
         let mut output = Vec::with_capacity(sheets.len());
+        let mut sheet_ids = BTreeSet::new();
+        let mut topic_ids = BTreeSet::new();
         for (sheet_index, value) in sheets.iter().enumerate() {
-            output.push(MindmapSheet::from_value(sheet_index, value)?);
+            let sheet = MindmapSheet::from_value(sheet_index, value)?;
+            if !sheet_ids.insert(sheet.id.clone()) {
+                return Err(MindmapDocumentError::DuplicateSheetId { sheet_id: sheet.id });
+            }
+            for topic_id in &sheet.topic_order {
+                if !topic_ids.insert(topic_id.clone()) {
+                    return Err(MindmapDocumentError::DuplicateTopicIdAcrossSheets {
+                        topic_id: topic_id.clone(),
+                    });
+                }
+            }
+            output.push(sheet);
         }
         Ok(Self { sheets: output })
     }
@@ -106,10 +129,21 @@ impl MindmapDocument {
             .and_then(|sheet| sheet.topics.get(topic_id))
     }
 
-    pub fn find_topic(&self, topic_id: &str) -> Option<&MindmapTopic> {
-        self.sheets
+    pub fn find_unique_topic(
+        &self,
+        topic_id: &str,
+    ) -> Result<Option<&MindmapTopic>, MindmapDocumentError> {
+        let mut matches = self
+            .sheets
             .iter()
-            .find_map(|sheet| sheet.topics.get(topic_id))
+            .filter_map(|sheet| sheet.topics.get(topic_id));
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(MindmapDocumentError::AmbiguousTopicId {
+                topic_id: topic_id.to_owned(),
+            });
+        }
+        Ok(first)
     }
 
     pub fn topic_count(&self) -> usize {
@@ -172,6 +206,7 @@ impl MindmapDocument {
             return Vec::new();
         }
         let mut matches = Vec::new();
+        let mut sequence = 0_usize;
         for sheet in &self.sheets {
             for id in &sheet.topic_order {
                 let Some(topic) = sheet.topics.get(id) else {
@@ -190,18 +225,25 @@ impl MindmapDocument {
                 } else {
                     continue;
                 };
-                matches.push(MindmapSearchResult {
-                    sheet_index: sheet.index,
-                    topic_id: topic.id.clone(),
-                    title: topic.title.clone(),
-                    depth: topic.depth,
-                    rank,
-                });
+                matches.push((
+                    sequence,
+                    MindmapSearchResult {
+                        sheet_index: sheet.index,
+                        topic_id: topic.id.clone(),
+                        title: topic.title.clone(),
+                        depth: topic.depth,
+                        rank,
+                    },
+                ));
+                sequence += 1;
             }
         }
-        matches.sort_by_key(|result| (result.rank, result.sheet_index, result.depth));
-        matches.truncate(limit);
+        matches.sort_by_key(|(sequence, result)| (result.rank, *sequence));
         matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, result)| result)
+            .collect()
     }
 }
 
@@ -215,7 +257,7 @@ impl MindmapSheet {
             .and_then(Value::as_str)
             .filter(|id| !id.trim().is_empty())
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("sheet-{index}"));
+            .ok_or(MindmapDocumentError::MissingSheetId { sheet_index: index })?;
         let title = object
             .get("title")
             .and_then(Value::as_str)
@@ -289,17 +331,18 @@ fn parse_topic(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let children = object.get("children").and_then(Value::as_object);
-    let attached = children
-        .and_then(|children| children.get("attached"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let detached = children
-        .and_then(|children| children.get("detached"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let children = match object.get("children") {
+        None => None,
+        Some(Value::Object(children)) => Some(children),
+        Some(_) => {
+            return Err(MindmapDocumentError::InvalidChildren {
+                path: path.to_owned(),
+                reason: "children 必须是对象".to_string(),
+            });
+        }
+    };
+    let attached = child_branch(children, "attached", path)?;
+    let detached = child_branch(children, "detached", path)?;
 
     let mut opaque_fields = object.clone();
     opaque_fields.remove("id");
@@ -346,6 +389,21 @@ fn parse_topic(
     topic.child_ids = child_ids;
     topic.detached_child_ids = detached_child_ids;
     Ok(id)
+}
+
+fn child_branch<'a>(
+    children: Option<&'a Map<String, Value>>,
+    branch: &str,
+    path: &str,
+) -> Result<&'a [Value], MindmapDocumentError> {
+    match children.and_then(|children| children.get(branch)) {
+        None => Ok(&[]),
+        Some(Value::Array(values)) => Ok(values),
+        Some(_) => Err(MindmapDocumentError::InvalidChildren {
+            path: path.to_owned(),
+            reason: format!("children.{branch} 必须是数组"),
+        }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

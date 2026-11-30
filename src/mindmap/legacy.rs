@@ -6,18 +6,21 @@
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use roxmltree::{Document, Node};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::path_identity::ensure_distinct_path;
 use super::{
-    CONTENT_JSON_ENTRY, CONTENT_XML_ENTRY, MAX_CONTENT_JSON_BYTES, MAX_XMIND_PACKAGE_BYTES,
+    CONTENT_JSON_ENTRY, CONTENT_XML_ENTRY, MAX_CONTENT_JSON_BYTES, MAX_XMIND_ENTRY_BYTES,
+    MAX_XMIND_PACKAGE_BYTES, MAX_XMIND_UNCOMPRESSED_BYTES,
 };
 
 const CONTENT_NS: &str = "urn:xmind:xmap:xmlns:content:2.0";
@@ -44,11 +47,20 @@ pub enum LegacyXmindError {
     EmptyDocument,
     #[error("无法写入迁移后的现代 XMind：{0}")]
     Save(String),
+    #[error("迁移输出路径与 Legacy 源文件相同或指向同一文件：{0:?}")]
+    UnsafeOutputPath(PathBuf),
+    #[error("从字节构造的 Legacy 文档没有源路径，不能执行带覆盖保护的路径迁移")]
+    MissingSourcePath,
+    #[error("XMind 8 ZIP 条目 {name:?} 解压后超过 {limit} 字节上限（声明大小 {size}）")]
+    EntryTooLarge { name: String, size: u64, limit: u64 },
+    #[error("XMind 8 ZIP 解压后总大小超过 {limit} 字节上限（声明总大小 {total}）")]
+    AggregateUncompressedTooLarge { total: u64, limit: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegacyXmindPackage {
     pub source_sha256: String,
+    pub source_path: Option<PathBuf>,
     pub entries: Vec<String>,
     pub sheets: Vec<LegacySheet>,
 }
@@ -77,7 +89,16 @@ pub struct LegacyMigration {
     pub output_sha256: String,
     pub sheet_count: usize,
     pub topic_count: usize,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<LegacyMigrationWarning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyMigrationWarning {
+    pub code: String,
+    pub message: String,
+    pub count: usize,
+    pub entries: Vec<String>,
 }
 
 impl LegacyXmindPackage {
@@ -87,7 +108,9 @@ impl LegacyXmindPackage {
             return Err(LegacyXmindError::PackageTooLarge);
         }
         let bytes = fs::read(path)?;
-        Self::from_bytes(bytes)
+        let mut package = Self::from_bytes(bytes)?;
+        package.source_path = Some(dunce::canonicalize(path)?);
+        Ok(package)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, LegacyXmindError> {
@@ -134,6 +157,7 @@ impl LegacyXmindPackage {
         }
         Ok(Self {
             source_sha256,
+            source_path: None,
             entries,
             sheets,
         })
@@ -165,41 +189,7 @@ impl LegacyXmindPackage {
             content.push(Value::Object(sheet_object));
         }
 
-        let mut warnings = Vec::new();
-        if self.sheets.iter().any(|sheet| sheet.theme_id.is_some()) {
-            warnings.push(
-                "XMind 8 theme ids were retained as legacyThemeId; styles.xml visual mapping is not yet complete"
-                    .to_owned(),
-            );
-        }
-        if source_entries
-            .iter()
-            .any(|(name, bytes)| name == "styles.xml" && !bytes.is_empty())
-        {
-            warnings.push("XMind 8 styles.xml is not yet migrated".to_owned());
-        }
-        let legacy_feature_count = source_entries
-            .iter()
-            .filter(|(name, _)| name == CONTENT_XML_ENTRY)
-            .map(|(_, bytes)| {
-                [
-                    b"<marker-ref".as_slice(),
-                    b"<relationship".as_slice(),
-                    b"<boundary".as_slice(),
-                    b"<summary".as_slice(),
-                    b"<extensions".as_slice(),
-                ]
-                .into_iter()
-                .map(|needle| count_bytes(bytes, needle))
-                .sum::<usize>()
-            })
-            .next()
-            .unwrap_or(0);
-        if legacy_feature_count > 0 {
-            warnings.push(format!(
-                "{legacy_feature_count} legacy marker/relationship/boundary/summary/extension elements remain read-only in this audit"
-            ));
-        }
+        let warnings = legacy_migration_warnings(self, source_entries);
 
         let content_bytes = serde_json::to_vec(&Value::Array(content))
             .map_err(|error| LegacyXmindError::Save(error.to_string()))?;
@@ -241,6 +231,12 @@ impl LegacyXmindPackage {
         source_entries: &[(String, Vec<u8>)],
         output: &Path,
     ) -> Result<LegacyMigration, LegacyXmindError> {
+        let source_path = self
+            .source_path
+            .as_deref()
+            .ok_or(LegacyXmindError::MissingSourcePath)?;
+        ensure_distinct_path(source_path, output)
+            .map_err(|_| LegacyXmindError::UnsafeOutputPath(output.to_path_buf()))?;
         let migration = self.migrate(source_entries)?;
         AtomicFile::new(output, AllowOverwrite)
             .write(|file| file.write_all(&migration.bytes))
@@ -251,17 +247,202 @@ impl LegacyXmindPackage {
 
 /// Read every raw entry so migration callers can report unsupported capabilities.
 pub fn read_entries(path: &Path) -> Result<Vec<(String, Vec<u8>)>, LegacyXmindError> {
+    read_entries_with_limits(path, MAX_XMIND_ENTRY_BYTES, MAX_XMIND_UNCOMPRESSED_BYTES)
+}
+
+/// Read all raw entries with explicit per-entry and aggregate uncompressed budgets.
+pub fn read_entries_with_limits(
+    path: &Path,
+    per_entry_limit: u64,
+    aggregate_limit: u64,
+) -> Result<Vec<(String, Vec<u8>)>, LegacyXmindError> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() > MAX_XMIND_PACKAGE_BYTES {
+        return Err(LegacyXmindError::PackageTooLarge);
+    }
     let bytes = fs::read(path)?;
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut entries = Vec::with_capacity(archive.len());
+    let mut total = 0_u64;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
+        let entry = archive.by_index_raw(index)?;
+        let size = entry.size();
+        if size > per_entry_limit {
+            return Err(LegacyXmindError::EntryTooLarge {
+                name: entry.name().to_owned(),
+                size,
+                limit: per_entry_limit,
+            });
+        }
+        total = total.saturating_add(size);
+        if total > aggregate_limit {
+            return Err(LegacyXmindError::AggregateUncompressedTooLarge {
+                total,
+                limit: aggregate_limit,
+            });
+        }
+    }
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut bytes)?;
+        let size = entry.size();
+        if size > per_entry_limit {
+            return Err(LegacyXmindError::EntryTooLarge {
+                name,
+                size,
+                limit: per_entry_limit,
+            });
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        entry
+            .take(per_entry_limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > per_entry_limit {
+            return Err(LegacyXmindError::EntryTooLarge {
+                name,
+                size: bytes.len() as u64,
+                limit: per_entry_limit,
+            });
+        }
         entries.push((name, bytes));
     }
     Ok(entries)
+}
+
+fn legacy_migration_warnings(
+    package: &LegacyXmindPackage,
+    source_entries: &[(String, Vec<u8>)],
+) -> Vec<LegacyMigrationWarning> {
+    let mut warnings = Vec::new();
+    for (name, _) in source_entries {
+        if name == CONTENT_XML_ENTRY {
+            continue;
+        }
+        warnings.push(LegacyMigrationWarning {
+            code: "DROPPED_ENTRY".to_string(),
+            message: format!("Legacy ZIP 条目 {name} 未进入迁移包"),
+            count: 1,
+            entries: vec![name.clone()],
+        });
+    }
+
+    if package.sheets.iter().any(|sheet| sheet.theme_id.is_some()) {
+        warnings.push(LegacyMigrationWarning {
+            code: "LEGACY_THEME_REFERENCE".to_string(),
+            message: "Legacy theme ids 仅作为 legacyThemeId 保留，视觉映射尚未完成".to_string(),
+            count: package
+                .sheets
+                .iter()
+                .filter(|sheet| sheet.theme_id.is_some())
+                .count(),
+            entries: Vec::new(),
+        });
+    }
+
+    let Some(content_xml) = source_entries
+        .iter()
+        .find(|(name, _)| name == CONTENT_XML_ENTRY)
+        .map(|(_, bytes)| bytes.as_slice())
+    else {
+        return warnings;
+    };
+    let label_count = count_named_elements(content_xml, "label");
+    if label_count > 0 {
+        warnings.push(LegacyMigrationWarning {
+            code: "LEGACY_LABELS".to_string(),
+            message: "Legacy labels 尚未迁移".to_string(),
+            count: label_count,
+            entries: vec![CONTENT_XML_ENTRY.to_string()],
+        });
+    }
+    let feature_counts = [
+        (
+            "LEGACY_RICH_TEXT_NOTES",
+            b"<html>".as_slice(),
+            "notes HTML/rich-text runs 尚未迁移",
+        ),
+        (
+            "LEGACY_DETACHED_GROUPS",
+            b"type=\"detached\"".as_slice(),
+            "detached topic groups 尚未迁移",
+        ),
+        (
+            "LEGACY_MARKERS",
+            b"<marker-ref".as_slice(),
+            "markers 尚未迁移",
+        ),
+        (
+            "LEGACY_RELATIONSHIPS",
+            b"<relationship".as_slice(),
+            "relationships 尚未迁移",
+        ),
+        (
+            "LEGACY_BOUNDARIES",
+            b"<boundary".as_slice(),
+            "boundaries 尚未迁移",
+        ),
+        (
+            "LEGACY_SUMMARIES",
+            b"<summary".as_slice(),
+            "summaries 尚未迁移",
+        ),
+        (
+            "LEGACY_EXTENSIONS",
+            b"<extensions".as_slice(),
+            "extensions 尚未迁移",
+        ),
+    ];
+    for (code, needle, message) in feature_counts {
+        let count = count_bytes(content_xml, needle);
+        if count > 0 {
+            warnings.push(LegacyMigrationWarning {
+                code: code.to_string(),
+                message: message.to_string(),
+                count,
+                entries: vec![CONTENT_XML_ENTRY.to_string()],
+            });
+        }
+    }
+    let note_image_count = count_legacy_note_images(content_xml);
+    if note_image_count > 0 {
+        warnings.push(LegacyMigrationWarning {
+            code: "LEGACY_NOTE_IMAGES".to_string(),
+            message: "note image references 尚未迁移".to_string(),
+            count: note_image_count,
+            entries: vec![CONTENT_XML_ENTRY.to_string()],
+        });
+    }
+    warnings
+}
+
+fn count_named_elements(content_xml: &[u8], name: &str) -> usize {
+    let Ok(xml) = std::str::from_utf8(content_xml) else {
+        return 0;
+    };
+    let Ok(document) = Document::parse(xml) else {
+        return 0;
+    };
+    document
+        .descendants()
+        .filter(|node| is_element(*node, name))
+        .count()
+}
+
+fn count_legacy_note_images(content_xml: &[u8]) -> usize {
+    let Ok(xml) = std::str::from_utf8(content_xml) else {
+        return 0;
+    };
+    let Ok(document) = Document::parse(xml) else {
+        return 0;
+    };
+    document
+        .descendants()
+        .filter(|node| is_element(*node, "img"))
+        .filter(|node| {
+            node.ancestors()
+                .any(|ancestor| is_element(ancestor, "notes"))
+        })
+        .count()
 }
 
 fn parse_sheet(node: Node<'_, '_>) -> Result<LegacySheet, LegacyXmindError> {
@@ -410,6 +591,30 @@ mod tests {
         assert_eq!(package.sheets[0].root_topic.title, "test");
         assert!(package.entries.iter().any(|entry| entry == "styles.xml"));
         assert!(package.entries.iter().any(|entry| entry == "comments.xml"));
+    }
+
+    #[test]
+    fn structured_warnings_include_note_images_and_dropped_entries() {
+        let package = LegacyXmindPackage {
+            source_sha256: "source".to_string(),
+            source_path: None,
+            entries: vec!["content.xml".to_string(), "comments.xml".to_string()],
+            sheets: Vec::new(),
+        };
+        let note_image_xml = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet id="s"><topic id="t"><title>T</title><notes><img src="attachments/note.png"/></notes></topic></sheet></xmap-content>"#;
+        let entries = vec![
+            (CONTENT_XML_ENTRY.to_string(), note_image_xml.to_vec()),
+            ("comments.xml".to_string(), b"comments".to_vec()),
+        ];
+        let warnings = legacy_migration_warnings(&package, &entries);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| { warning.code == "LEGACY_NOTE_IMAGES" && warning.count == 1 })
+        );
+        assert!(warnings.iter().any(|warning| {
+            warning.code == "DROPPED_ENTRY" && warning.entries == vec!["comments.xml".to_string()]
+        }));
     }
 
     #[test]

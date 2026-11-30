@@ -35,6 +35,7 @@ pub struct MindmapSaveResultDto {
     pub bytes_written: u64,
     pub byte_identical: bool,
     pub rewritten_entries: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -490,7 +491,11 @@ pub fn write_mindmap_recovery_journal(
         serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
             message: format!("Mindmap 内容不是有效 JSON：{error}"),
         })?;
-    session.replace_content(content);
+    session
+        .replace_content(content)
+        .map_err(|error| KiteError::OperationFailed {
+            message: error.to_string(),
+        })?;
     session
         .write_recovery(std::path::Path::new(&journal_path))
         .map_err(|error| KiteError::OperationFailed {
@@ -618,6 +623,7 @@ pub fn save_mindmap_content(
         bytes_written: report.bytes_written as u64,
         byte_identical: report.byte_identical,
         rewritten_entries: report.rewritten_entries,
+        warnings: report.warnings,
     })
 }
 

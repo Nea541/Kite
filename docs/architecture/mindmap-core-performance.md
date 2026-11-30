@@ -10,10 +10,10 @@
 
 | 场景 | 解析 typed tree | 布局 scene | 搜索 |
 | --- | ---: | ---: | ---: |
-| 500 topics | 2.078 ms | 0.396 ms | 0.090 ms |
-| 1,000 topics | 2.067 ms | 0.839 ms | 0.173 ms |
-| 5,000 topics | 22.532 ms | 4.820 ms | 1.106 ms |
-| 真实 3,019-topic fixture | 25.628 ms | 5.676 ms | 未单独计时 |
+| 500 topics | 1.216 ms | 0.641 ms | 0.075 ms |
+| 1,000 topics | 2.228 ms | 1.302 ms | 0.144 ms |
+| 5,000 topics | 11.076 ms | 7.464 ms | 1.030 ms |
+| 真实 3,019-topic fixture | 21.680 ms | 7.078 ms | 未单独计时 |
 
 这些数字是 Core-only 基线，不是 SwiftUI/AppKit/GPUI 首帧或交互帧率。
 
@@ -21,7 +21,8 @@
 
 - ZIP 打开和 `content.json` 反序列化。
 - typed sheet/topic 索引与 opaque field 保留。
-- 逻辑图右向布局。
+- 逻辑图右向布局；几何间距按节点宽高和 zoom 计算。
+- 长标题、org-chart、双边不平衡 mind-map 和 zoom 0.5/2.5 重叠回归。
 - scene node/edge 构建。
 - 文档搜索。
 - scene JSON 序列化/反序列化与命中测试正确性。

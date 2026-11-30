@@ -8,6 +8,7 @@ pub mod date;
 pub mod document;
 pub mod graph_style;
 pub mod legacy;
+pub mod path_identity;
 pub mod scene;
 pub mod session;
 pub mod topic_markers;
@@ -30,7 +31,8 @@ pub use graph_style::{
     read_document_graph_style as read_graph_style_from_content,
 };
 pub use legacy::{
-    LegacyMigration, LegacySheet, LegacyTopic, LegacyXmindError, LegacyXmindPackage, read_entries,
+    LegacyMigration, LegacyMigrationWarning, LegacySheet, LegacyTopic, LegacyXmindError,
+    LegacyXmindPackage, read_entries, read_entries_with_limits,
 };
 pub use scene::{
     MindmapScene, SceneConnectorKind, SceneEdge, SceneError, SceneLayoutOptions, SceneNode,
@@ -75,6 +77,8 @@ pub const CONTENT_JSON_ENTRY: &str = "content.json";
 pub const CONTENT_XML_ENTRY: &str = "content.xml";
 pub const MAX_XMIND_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_CONTENT_JSON_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_XMIND_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_XMIND_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum XmindError {
@@ -106,6 +110,10 @@ pub enum XmindError {
     ExternalModification,
     #[error("无法保存 XMind 文件：{0}")]
     Save(String),
+    #[error("XMind ZIP 条目 {name:?} 解压后超过 {limit} 字节上限（声明大小 {size}）")]
+    EntryTooLarge { name: String, size: u64, limit: u64 },
+    #[error("XMind ZIP 解压后总大小超过 {limit} 字节上限（声明总大小 {total}）")]
+    AggregateUncompressedTooLarge { total: u64, limit: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +143,7 @@ pub struct XmindSaveReport {
     pub bytes_written: usize,
     pub byte_identical: bool,
     pub rewritten_entries: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,13 +267,58 @@ impl XmindPackage {
     /// tests and future feature code to inspect attachments, thumbnails, and
     /// unknown resources without changing their stored representation.
     pub fn entry_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, XmindError> {
-        if !self.entries.iter().any(|entry| entry.name == name) {
-            return Ok(None);
-        }
+        self.entry_bytes_with_limits(name, MAX_XMIND_ENTRY_BYTES, MAX_XMIND_UNCOMPRESSED_BYTES)
+    }
+
+    /// Read one raw entry with explicit uncompressed-size budgets.
+    ///
+    /// The aggregate budget covers every entry in the package, not just the
+    /// selected entry. Tests use small budgets to exercise the fail-closed paths.
+    pub fn entry_bytes_with_limits(
+        &self,
+        name: &str,
+        per_entry_limit: u64,
+        aggregate_limit: u64,
+    ) -> Result<Option<Vec<u8>>, XmindError> {
         let mut archive = ZipArchive::new(Cursor::new(&self.source_bytes))?;
-        let mut entry = archive.by_name(name)?;
+        let mut total = 0_u64;
+        let mut target_index = None;
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index)?;
+            let size = entry.size();
+            if size > per_entry_limit {
+                return Err(XmindError::EntryTooLarge {
+                    name: entry.name().to_owned(),
+                    size,
+                    limit: per_entry_limit,
+                });
+            }
+            total = total.saturating_add(size);
+            if total > aggregate_limit {
+                return Err(XmindError::AggregateUncompressedTooLarge {
+                    total,
+                    limit: aggregate_limit,
+                });
+            }
+            if entry.name() == name {
+                target_index = Some(index);
+            }
+        }
+        let Some(index) = target_index else {
+            return Ok(None);
+        };
+        let entry = archive.by_index(index)?;
         let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut bytes)?;
+        entry
+            .take(per_entry_limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > per_entry_limit {
+            return Err(XmindError::EntryTooLarge {
+                name: name.to_owned(),
+                size: bytes.len() as u64,
+                limit: per_entry_limit,
+            });
+        }
         Ok(Some(bytes))
     }
 
@@ -443,6 +497,7 @@ impl XmindPackage {
             bytes_written: bytes.len(),
             byte_identical,
             rewritten_entries,
+            warnings: Vec::new(),
         })
     }
 

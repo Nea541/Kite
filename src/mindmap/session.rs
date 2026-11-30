@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::document::{MindmapDocument, MindmapDocumentError};
+use super::path_identity::ensure_distinct_path;
 use super::{XmindError, XmindPackage, XmindSaveReport};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub enum MindmapSessionError {
     RecoveryIo(#[from] std::io::Error),
     #[error("恢复日志序列化失败：{0}")]
     RecoveryJson(#[from] serde_json::Error),
+    #[error("{role} 路径与源文件相同或指向同一文件：{path:?}")]
+    UnsafePath { role: &'static str, path: PathBuf },
 }
 
 #[derive(Debug)]
@@ -67,6 +70,13 @@ pub struct MindmapSession {
     undo: Vec<Value>,
     redo: Vec<Value>,
     recovery_path: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct SessionSnapshot {
+    content: Value,
+    undo: Vec<Value>,
+    redo: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,8 +111,10 @@ impl MindmapSession {
     ///
     /// This is intended for recovery/autosave bridges. Normal editors should use
     /// `execute` so the change enters the Core undo history.
-    pub fn replace_content(&mut self, content: Value) {
+    pub fn replace_content(&mut self, content: Value) -> Result<(), MindmapSessionError> {
+        MindmapDocument::from_content_value(&content)?;
         self.package.replace_content(content);
+        Ok(())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -122,51 +134,84 @@ impl MindmapSession {
     }
 
     pub fn execute(&mut self, command: MindmapCommand) -> Result<(), MindmapSessionError> {
-        let before = self.package.content().clone();
+        let snapshot = self.snapshot();
         self.package.edit_content_json(|content| {
             apply_command(content, &command)
                 .map_err(|message| XmindError::Save(message.to_string()))
         })?;
-        if self.package.content() == &before {
+        if self.package.content() == &snapshot.content {
             return Ok(());
         }
-        self.undo.push(before);
+        if let Err(error) = MindmapDocument::from_content_value(self.package.content()) {
+            self.restore(snapshot);
+            return Err(error.into());
+        }
+        self.undo.push(snapshot.content.clone());
         self.redo.clear();
-        if let Some(path) = self.recovery_path.clone() {
-            self.write_recovery(&path)?;
+        if let Some(path) = self.recovery_path.clone()
+            && let Err(error) = self.write_recovery(&path)
+        {
+            self.restore(snapshot);
+            return Err(error);
         }
         Ok(())
     }
 
     pub fn undo(&mut self) -> Result<bool, MindmapSessionError> {
-        let Some(previous) = self.undo.pop() else {
+        if self.undo.is_empty() {
             return Ok(false);
-        };
+        }
+        let snapshot = self.snapshot();
+        let previous = self.undo.pop().expect("undo stack checked before mutation");
         let current = self.package.content().clone();
         self.package.replace_content(previous);
         self.redo.push(current);
-        if let Some(path) = self.recovery_path.clone() {
-            self.write_recovery(&path)?;
+        if let Err(error) = MindmapDocument::from_content_value(self.package.content()) {
+            self.restore(snapshot);
+            return Err(error.into());
+        }
+        if let Some(path) = self.recovery_path.clone()
+            && let Err(error) = self.write_recovery(&path)
+        {
+            self.restore(snapshot);
+            return Err(error);
         }
         Ok(true)
     }
 
     pub fn redo(&mut self) -> Result<bool, MindmapSessionError> {
-        let Some(next) = self.redo.pop() else {
+        if self.redo.is_empty() {
             return Ok(false);
-        };
+        }
+        let snapshot = self.snapshot();
+        let next = self.redo.pop().expect("redo stack checked before mutation");
         let current = self.package.content().clone();
         self.package.replace_content(next);
         self.undo.push(current);
-        if let Some(path) = self.recovery_path.clone() {
-            self.write_recovery(&path)?;
+        if let Err(error) = MindmapDocument::from_content_value(self.package.content()) {
+            self.restore(snapshot);
+            return Err(error.into());
+        }
+        if let Some(path) = self.recovery_path.clone()
+            && let Err(error) = self.write_recovery(&path)
+        {
+            self.restore(snapshot);
+            return Err(error);
         }
         Ok(true)
     }
 
     /// Associate an atomic recovery journal with subsequent edits.
-    pub fn set_recovery_path(&mut self, path: Option<PathBuf>) {
+    pub fn set_recovery_path(&mut self, path: Option<PathBuf>) -> Result<(), MindmapSessionError> {
+        if let Some(candidate) = path.as_deref() {
+            self.ensure_recovery_is_safe(candidate, "恢复日志")?;
+        }
         self.recovery_path = path;
+        Ok(())
+    }
+
+    pub fn recovery_path(&self) -> Option<&Path> {
+        self.recovery_path.as_deref()
     }
 
     pub fn write_recovery(&self, path: &Path) -> Result<(), MindmapSessionError> {
@@ -174,6 +219,7 @@ impl MindmapSession {
             .package
             .source_path()
             .ok_or_else(|| MindmapSessionError::InvalidRecovery("文档没有源路径".to_string()))?;
+        self.ensure_recovery_is_safe(path, "恢复日志")?;
         if !self.package.is_dirty() {
             remove_if_exists(path)?;
             return Ok(());
@@ -193,19 +239,74 @@ impl MindmapSession {
     }
 
     pub fn save(&mut self) -> Result<XmindSaveReport, MindmapSessionError> {
-        let report = self.package.save()?;
         if let Some(path) = self.recovery_path.as_deref() {
-            remove_if_exists(path)?;
+            self.ensure_recovery_is_safe(path, "恢复日志")?;
         }
+        let mut report = self.package.save()?;
+        self.cleanup_recovery(&mut report);
         Ok(report)
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<XmindSaveReport, MindmapSessionError> {
-        let report = self.package.save_as(path)?;
-        if let Some(path) = self.recovery_path.as_deref() {
-            remove_if_exists(path)?;
+        if let Some(journal) = self.recovery_path.as_deref() {
+            self.ensure_recovery_is_safe(journal, "恢复日志")?;
+            if ensure_distinct_path(path, journal).is_err() {
+                return Err(MindmapSessionError::UnsafePath {
+                    role: "保存目标",
+                    path: journal.to_path_buf(),
+                });
+            }
         }
+        let mut report = self.package.save_as(path)?;
+        self.cleanup_recovery(&mut report);
         Ok(report)
+    }
+    fn snapshot(&self) -> SessionSnapshot {
+        SessionSnapshot {
+            content: self.package.content().clone(),
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+        }
+    }
+
+    fn restore(&mut self, snapshot: SessionSnapshot) {
+        self.package.replace_content(snapshot.content);
+        self.undo = snapshot.undo;
+        self.redo = snapshot.redo;
+    }
+
+    fn ensure_recovery_is_safe(
+        &self,
+        candidate: &Path,
+        role: &'static str,
+    ) -> Result<(), MindmapSessionError> {
+        let source = self
+            .package
+            .source_path()
+            .ok_or_else(|| MindmapSessionError::InvalidRecovery("文档没有源路径".to_string()))?;
+        ensure_distinct_path(source, candidate).map_err(|_| MindmapSessionError::UnsafePath {
+            role,
+            path: candidate.to_path_buf(),
+        })
+    }
+
+    fn cleanup_recovery(&mut self, report: &mut XmindSaveReport) {
+        let Some(path) = self.recovery_path.as_deref() else {
+            return;
+        };
+        if let Err(error) = self.ensure_recovery_is_safe(path, "恢复日志清理") {
+            report.warnings.push(format!(
+                "文件已成功保存，但恢复日志 {} 未删除：{error}",
+                path.display()
+            ));
+            return;
+        }
+        if let Err(error) = remove_if_exists(path) {
+            report.warnings.push(format!(
+                "文件已成功保存，但恢复日志 {} 未能删除：{error}",
+                path.display()
+            ));
+        }
     }
 
     /// Recover an unsaved edit from an atomic journal.
@@ -227,7 +328,14 @@ impl MindmapSession {
                 "content hash mismatch".to_string(),
             ));
         }
+        MindmapDocument::from_content_value(&journal.content)?;
         let source_path = PathBuf::from(&journal.source_path);
+        ensure_distinct_path(&source_path, journal_path).map_err(|_| {
+            MindmapSessionError::UnsafePath {
+                role: "恢复日志",
+                path: journal_path.to_path_buf(),
+            }
+        })?;
         let current_sha256 = format!("{:x}", Sha256::digest(fs::read(&source_path)?));
         if current_sha256 != journal.source_sha256 {
             return Err(MindmapSessionError::RecoverySourceModified);
@@ -279,7 +387,7 @@ fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), St
         } => {
             let title = normalized_title(title)?;
             let topic =
-                find_topic_mut(root, topic_id).ok_or_else(|| format!("找不到主题 {topic_id}"))?;
+                find_topic_mut(root, topic_id)?.ok_or_else(|| format!("找不到主题 {topic_id}"))?;
             topic["title"] = Value::String(title);
         }
         MindmapCommand::AddChild {
@@ -288,11 +396,11 @@ fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), St
             title,
             ..
         } => {
-            if find_topic_mut(root, topic_id).is_some() {
+            if find_topic_mut(root, topic_id)?.is_some() {
                 return Err(format!("新主题 id {topic_id:?} 已存在"));
             }
             let title = normalized_title(title)?;
-            let parent = find_topic_mut(root, parent_id)
+            let parent = find_topic_mut(root, parent_id)?
                 .ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
             let children = attached_children_mut(parent)?;
             children.push(json!({
@@ -305,15 +413,19 @@ fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), St
             if root.get("id").and_then(Value::as_str) == Some(topic_id.as_str()) {
                 return Err("根主题不能删除".to_string());
             }
-            let parent_id =
-                find_parent_id(root, topic_id).ok_or_else(|| format!("找不到主题 {topic_id}"))?;
-            let parent = find_topic_mut(root, &parent_id)
-                .ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
-            let children = attached_children_mut(parent)?;
-            let index = children
-                .iter()
-                .position(|child| child.get("id").and_then(Value::as_str) == Some(topic_id))
+            let (parent_id, branch, index) = find_child_location(root, topic_id)
                 .ok_or_else(|| format!("找不到主题 {topic_id}"))?;
+            let parent = find_topic_mut(root, &parent_id)?
+                .ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
+            let children = children_mut(parent, branch)?;
+            if children
+                .get(index)
+                .and_then(|child| child.get("id"))
+                .and_then(Value::as_str)
+                != Some(topic_id.as_str())
+            {
+                return Err(format!("主题 {topic_id} 的树位置已变化"));
+            }
             children.remove(index);
         }
     }
@@ -328,61 +440,142 @@ fn normalized_title(title: &str) -> Result<String, String> {
     Ok(title.to_owned())
 }
 
-fn find_topic_mut<'a>(topic: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+fn find_topic_mut<'a>(topic: &'a mut Value, id: &str) -> Result<Option<&'a mut Value>, String> {
     if topic.get("id").and_then(Value::as_str) == Some(id) {
-        return Some(topic);
+        return Ok(Some(topic));
     }
-    if let Some(children) = topic
-        .get_mut("children")
-        .and_then(|children| children.get_mut("attached"))
-        .and_then(Value::as_array_mut)
-    {
-        for child in children {
-            if let Some(found) = find_topic_mut(child, id) {
-                return Some(found);
+    let object = topic
+        .as_object_mut()
+        .ok_or_else(|| "主题必须是对象".to_string())?;
+    let Some(children) = object.get_mut("children") else {
+        return Ok(None);
+    };
+    let children = children
+        .as_object_mut()
+        .ok_or_else(|| "主题 children 字段格式无效".to_string())?;
+    let attached_contains = children
+        .get("attached")
+        .map(|value| contains_topic(value, id, "attached"))
+        .transpose()?
+        .unwrap_or(false);
+    if attached_contains {
+        let value = children
+            .get_mut("attached")
+            .expect("attached branch checked for target");
+        return find_topic_in_branch(value, id, "attached");
+    }
+    let detached_contains = children
+        .get("detached")
+        .map(|value| contains_topic(value, id, "detached"))
+        .transpose()?
+        .unwrap_or(false);
+    if detached_contains {
+        let value = children
+            .get_mut("detached")
+            .expect("detached branch checked for target");
+        return find_topic_in_branch(value, id, "detached");
+    }
+    Ok(None)
+}
+
+fn contains_topic(value: &Value, id: &str, branch: &str) -> Result<bool, String> {
+    let children = value
+        .as_array()
+        .ok_or_else(|| format!("主题 children.{branch} 字段格式无效"))?;
+    for child in children {
+        if child.get("id").and_then(Value::as_str) == Some(id) {
+            return Ok(true);
+        }
+        let Some(grandchildren) = child.get("children") else {
+            continue;
+        };
+        let grandchildren = grandchildren
+            .as_object()
+            .ok_or_else(|| "主题 children 字段格式无效".to_string())?;
+        for nested_branch in ["attached", "detached"] {
+            if let Some(nested) = grandchildren.get(nested_branch)
+                && contains_topic(nested, id, nested_branch)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn find_topic_in_branch<'a>(
+    value: &'a mut Value,
+    id: &str,
+    branch: &str,
+) -> Result<Option<&'a mut Value>, String> {
+    let children = value
+        .as_array_mut()
+        .ok_or_else(|| format!("主题 children.{branch} 字段格式无效"))?;
+    for child in children {
+        if let Some(found) = find_topic_mut(child, id)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChildBranch {
+    Attached,
+    Detached,
+}
+
+impl ChildBranch {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Attached => "attached",
+            Self::Detached => "detached",
+        }
+    }
+}
+
+fn find_child_location(root: &Value, id: &str) -> Option<(String, ChildBranch, usize)> {
+    let parent_id = root.get("id").and_then(Value::as_str)?;
+    if let Some(children) = root.get("children").and_then(Value::as_object) {
+        for branch in [ChildBranch::Attached, ChildBranch::Detached] {
+            let Some(child_values) = children.get(branch.key()).and_then(Value::as_array) else {
+                continue;
+            };
+            for (index, child) in child_values.iter().enumerate() {
+                if child.get("id").and_then(Value::as_str) == Some(id) {
+                    return Some((parent_id.to_owned(), branch, index));
+                }
+                if let Some(found) = find_child_location(child, id) {
+                    return Some(found);
+                }
             }
         }
     }
     None
 }
 
-fn find_parent_id(topic: &Value, id: &str) -> Option<String> {
-    let parent_id = topic.get("id").and_then(Value::as_str)?;
-    if let Some(children) = topic
-        .get("children")
-        .and_then(|children| children.get("attached"))
-        .and_then(Value::as_array)
-    {
-        for child in children {
-            if child.get("id").and_then(Value::as_str) == Some(id) {
-                return Some(parent_id.to_owned());
-            }
-            if let Some(found) = find_parent_id(child, id) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-fn attached_children_mut(topic: &mut Value) -> Result<&mut Vec<Value>, String> {
+fn children_mut(topic: &mut Value, branch: ChildBranch) -> Result<&mut Vec<Value>, String> {
     let object = topic
         .as_object_mut()
         .ok_or_else(|| "主题必须是对象".to_string())?;
     if !object.contains_key("children") {
-        object.insert("children".to_owned(), json!({"attached": []}));
+        object.insert("children".to_owned(), json!({}));
     }
     let children = object
         .get_mut("children")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| "主题 children 字段格式无效".to_string())?;
-    if !children.contains_key("attached") {
-        children.insert("attached".to_owned(), Value::Array(Vec::new()));
+    if !children.contains_key(branch.key()) {
+        children.insert(branch.key().to_owned(), Value::Array(Vec::new()));
     }
     children
-        .get_mut("attached")
+        .get_mut(branch.key())
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| "主题 children.attached 字段格式无效".to_string())
+        .ok_or_else(|| format!("主题 children.{} 字段格式无效", branch.key()))
+}
+
+fn attached_children_mut(topic: &mut Value) -> Result<&mut Vec<Value>, String> {
+    children_mut(topic, ChildBranch::Attached)
 }
 
 pub fn new_topic_id() -> String {
@@ -494,7 +687,7 @@ mod tests {
         fs::write(&source, synthetic_package(content())).unwrap();
 
         let mut session = MindmapSession::open(&source).unwrap();
-        session.set_recovery_path(Some(journal.clone()));
+        session.set_recovery_path(Some(journal.clone())).unwrap();
         session
             .execute(MindmapCommand::RenameTopic {
                 sheet_index: 0,
