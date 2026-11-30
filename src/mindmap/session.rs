@@ -220,6 +220,14 @@ impl MindmapSession {
     }
 
     pub fn write_recovery(&self, path: &Path) -> Result<(), MindmapSessionError> {
+        self.write_recovery_with_limit(path, MAX_RECOVERY_JOURNAL_BYTES)
+    }
+
+    pub fn write_recovery_with_limit(
+        &self,
+        path: &Path,
+        limit: u64,
+    ) -> Result<(), MindmapSessionError> {
         let source_path = self
             .package
             .source_path()
@@ -236,7 +244,13 @@ impl MindmapSession {
             content_sha256: hash_json(self.package.content())?,
             content: self.package.content().clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&journal)?;
+        let bytes = serde_json::to_vec(&journal)?;
+        if bytes.len() as u64 > limit {
+            return Err(MindmapSessionError::RecoveryJournalTooLarge {
+                size: bytes.len() as u64,
+                limit,
+            });
+        }
         AtomicFile::new(path, AllowOverwrite)
             .write(|file| std::io::Write::write_all(file, &bytes))
             .map_err(std::io::Error::other)?;

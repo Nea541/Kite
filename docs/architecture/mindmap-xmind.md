@@ -85,7 +85,7 @@ AtomicFile 原子写入
 - Raw ZIP 读取有每条目和聚合解压大小预算，预算按实际读取字节记账；超限返回 typed error。
 - XMind 8 已支持基础树、sheet、标题、结构 class 和纯文本备注迁移；sheet/topic 缺失或重复 ID 会失败关闭，迁移结果必须再次通过 `MindmapDocument` 校验。主题样式、marker、关系线、边界、概要、附件和图片仍未完整映射，并对每个丢弃 ZIP 条目/检测到的 Legacy feature 返回结构化 warning。
 - Core 场景是平台无关布局/命中测试协议；布局按子树实际 extent 隔离 nested internal siblings，macOS 首帧、AppKit IME、Windows GPUI 和真机视觉仍由对应 UI 工作流验收。
-- 恢复日志读取有独立文件大小预算，超限返回 typed error。
+- 恢复日志读写共享 `MAX_RECOVERY_JOURNAL_BYTES` 预算；写入使用 compact JSON 并在 atomic write 前预检长度，读写超限均返回 typed error。
 
 ## UI 与能力测试基准
 

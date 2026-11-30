@@ -13,7 +13,7 @@ use kite_core::mindmap::{
 use kite_core::mindmap_ffi::{
     MindmapConnectorKindDto, MindmapGraphStructureDto, build_mindmap_scene,
     open_mindmap_core_document, read_mindmap_recovery_journal, search_mindmap_topics,
-    write_mindmap_recovery_journal,
+    write_mindmap_recovery_journal, write_mindmap_recovery_journal_with_limit,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -453,6 +453,42 @@ fn recovery_rejects_source_changed_after_journal_write() {
         MindmapSession::recover(&journal),
         Err(MindmapSessionError::RecoverySourceModified)
     ));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn recovery_journal_write_is_bounded_before_atomic_write() {
+    let dir = test_dir("recovery-write-limit");
+    let source = dir.join("source.xmind");
+    let journal = dir.join("source.recovery.json");
+    fs::write(&source, synthetic_package()).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "a".to_owned(),
+            title: "A long enough recovery title to exceed a tiny journal budget".to_owned(),
+        })
+        .unwrap();
+    fs::write(&journal, b"sentinel").unwrap();
+    assert!(matches!(
+        session.write_recovery_with_limit(&journal, 32),
+        Err(MindmapSessionError::RecoveryJournalTooLarge { .. })
+    ));
+    assert_eq!(fs::read(&journal).unwrap(), b"sentinel");
+
+    let package = XmindPackage::open(&source).unwrap();
+    let content_json = serde_json::to_string(session.package().content()).unwrap();
+    let error = write_mindmap_recovery_journal_with_limit(
+        source.to_string_lossy().into_owned(),
+        package.source_sha256().to_owned(),
+        content_json,
+        journal.to_string_lossy().into_owned(),
+        32,
+    )
+    .expect_err("FFI recovery journal must enforce write-side limit");
+    assert!(error.to_string().contains("恢复日志超过"));
+    assert_eq!(fs::read(&journal).unwrap(), b"sentinel");
     let _ = fs::remove_dir_all(dir);
 }
 

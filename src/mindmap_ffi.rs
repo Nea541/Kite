@@ -476,6 +476,39 @@ pub fn write_mindmap_recovery_journal(
     content_json: String,
     journal_path: String,
 ) -> Result<MindmapRecoveryDto, KiteError> {
+    write_mindmap_recovery_journal_inner(
+        path,
+        expected_source_sha256,
+        content_json,
+        journal_path,
+        crate::mindmap::MAX_RECOVERY_JOURNAL_BYTES,
+    )
+}
+
+#[uniffi::export]
+pub fn write_mindmap_recovery_journal_with_limit(
+    path: String,
+    expected_source_sha256: String,
+    content_json: String,
+    journal_path: String,
+    max_journal_bytes: u64,
+) -> Result<MindmapRecoveryDto, KiteError> {
+    write_mindmap_recovery_journal_inner(
+        path,
+        expected_source_sha256,
+        content_json,
+        journal_path,
+        max_journal_bytes,
+    )
+}
+
+fn write_mindmap_recovery_journal_inner(
+    path: String,
+    expected_source_sha256: String,
+    content_json: String,
+    journal_path: String,
+    max_journal_bytes: u64,
+) -> Result<MindmapRecoveryDto, KiteError> {
     let mut session =
         crate::mindmap::MindmapSession::open(std::path::Path::new(&path)).map_err(|error| {
             KiteError::OperationFailed {
@@ -497,7 +530,7 @@ pub fn write_mindmap_recovery_journal(
             message: error.to_string(),
         })?;
     session
-        .write_recovery(std::path::Path::new(&journal_path))
+        .write_recovery_with_limit(std::path::Path::new(&journal_path), max_journal_bytes)
         .map_err(|error| KiteError::OperationFailed {
             message: error.to_string(),
         })?;
