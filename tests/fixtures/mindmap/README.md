@@ -21,6 +21,20 @@
 
 除非明确更新视觉基线，不要替换此文件。
 
+## Real XMind compatibility fixtures
+
+`xmind-zen-multisheet.xmind` and `xmind-8-legacy.xmind` are public MIT-licensed
+fixtures from `tobyqin/xmindparser`. Exact source URLs and SHA-256 hashes are in
+`xmind-compatibility.manifest.json`.
+
+- Modern fixture: 2 sheets, rich text/theme/style/settings fields, 27 topics and
+  11 ZIP entries including resources and a thumbnail.
+- Legacy fixture: XMind 8 `content.xml`, 2 sheets, 41 topics, notes, markers,
+  relationships and revisions.
+
+Use these fixtures only for format compatibility and migration tests. Do not
+replace them without updating the manifest and the expected assertions.
+
 ## `import/`
 
 `import/` 是 Markdown、DOCX、TXT、HTML、OPML 转换的固定跨平台语料。每个格式包含 normal、edge、malformed 三类文件，`import/manifest.json` 记录大小、SHA-256 和语料总哈希。

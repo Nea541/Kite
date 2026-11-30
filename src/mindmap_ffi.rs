@@ -37,6 +37,56 @@ pub struct MindmapSaveResultDto {
     pub rewritten_entries: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MindmapSheetSummaryDto {
+    pub index: u32,
+    pub id: String,
+    pub title: String,
+    pub root_topic_id: String,
+    pub topic_count: u32,
+    pub max_depth: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MindmapCoreDocumentDto {
+    pub source_sha256: String,
+    pub sheet_count: u32,
+    pub topic_count: u32,
+    pub max_depth: u32,
+    pub sheets: Vec<MindmapSheetSummaryDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MindmapSearchResultDto {
+    pub sheet_index: u32,
+    pub topic_id: String,
+    pub title: String,
+    pub depth: u32,
+    pub rank: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MindmapSceneDto {
+    pub schema_version: u32,
+    pub sheet_index: u32,
+    pub sheet_id: String,
+    pub sheet_title: String,
+    pub structure: MindmapGraphStructureDto,
+    pub connector_kind: MindmapConnectorKindDto,
+    pub zoom: f64,
+    pub node_count: u32,
+    pub edge_count: u32,
+    pub scene_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MindmapRecoveryDto {
+    pub source_path: String,
+    pub source_sha256: String,
+    pub content_json: String,
+    pub has_unsaved_changes: bool,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct MindmapImportFormatDto {
     pub id: String,
@@ -356,6 +406,171 @@ pub enum MindmapEditDto {
 pub fn open_mindmap_document(path: String) -> Result<MindmapDocumentDto, KiteError> {
     let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
     document_dto(path, &package)
+}
+
+#[uniffi::export]
+pub fn open_mindmap_core_document(path: String) -> Result<MindmapCoreDocumentDto, KiteError> {
+    let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
+    let document = crate::mindmap::MindmapDocument::from_content_value(package.content()).map_err(
+        |error| KiteError::OperationFailed {
+            message: error.to_string(),
+        },
+    )?;
+    Ok(MindmapCoreDocumentDto {
+        source_sha256: package.summary().source_sha256,
+        sheet_count: count_u32(document.sheets.len()),
+        topic_count: count_u32(document.topic_count()),
+        max_depth: count_u32(document.max_depth()),
+        sheets: document
+            .sheets
+            .iter()
+            .map(|sheet| MindmapSheetSummaryDto {
+                index: count_u32(sheet.index),
+                id: sheet.id.clone(),
+                title: sheet.title.clone(),
+                root_topic_id: sheet.root_topic_id.clone(),
+                topic_count: count_u32(sheet.topics.len()),
+                max_depth: count_u32(
+                    sheet
+                        .topics
+                        .values()
+                        .map(|topic| topic.depth)
+                        .max()
+                        .unwrap_or(0),
+                ),
+            })
+            .collect(),
+    })
+}
+
+#[uniffi::export]
+pub fn search_mindmap_topics(
+    path: String,
+    query: String,
+    limit: u32,
+) -> Result<Vec<MindmapSearchResultDto>, KiteError> {
+    let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
+    let document = crate::mindmap::MindmapDocument::from_content_value(package.content()).map_err(
+        |error| KiteError::OperationFailed {
+            message: error.to_string(),
+        },
+    )?;
+    Ok(document
+        .search(&query, limit as usize)
+        .into_iter()
+        .map(|result| MindmapSearchResultDto {
+            sheet_index: count_u32(result.sheet_index),
+            topic_id: result.topic_id,
+            title: result.title,
+            depth: count_u32(result.depth),
+            rank: u32::from(result.rank),
+        })
+        .collect())
+}
+
+#[uniffi::export]
+pub fn write_mindmap_recovery_journal(
+    path: String,
+    expected_source_sha256: String,
+    content_json: String,
+    journal_path: String,
+) -> Result<MindmapRecoveryDto, KiteError> {
+    let mut session =
+        crate::mindmap::MindmapSession::open(std::path::Path::new(&path)).map_err(|error| {
+            KiteError::OperationFailed {
+                message: error.to_string(),
+            }
+        })?;
+    if session.package().source_sha256() != expected_source_sha256 {
+        return Err(KiteError::OperationFailed {
+            message: "文件已在 Kite 外被修改，请重新打开后再保存恢复日志".to_string(),
+        });
+    }
+    let content: Value =
+        serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容不是有效 JSON：{error}"),
+        })?;
+    session.replace_content(content);
+    session
+        .write_recovery(std::path::Path::new(&journal_path))
+        .map_err(|error| KiteError::OperationFailed {
+            message: error.to_string(),
+        })?;
+    recovery_dto(&session)
+}
+
+#[uniffi::export]
+pub fn read_mindmap_recovery_journal(
+    journal_path: String,
+) -> Result<MindmapRecoveryDto, KiteError> {
+    let session = crate::mindmap::MindmapSession::recover(std::path::Path::new(&journal_path))
+        .map_err(|error| KiteError::OperationFailed {
+            message: error.to_string(),
+        })?;
+    recovery_dto(&session)
+}
+
+#[uniffi::export]
+pub fn build_mindmap_scene(
+    path: String,
+    sheet_index: u32,
+    collapsed_topic_ids: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+) -> Result<MindmapSceneDto, KiteError> {
+    let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
+    let document = crate::mindmap::MindmapDocument::from_content_value(package.content()).map_err(
+        |error| KiteError::OperationFailed {
+            message: error.to_string(),
+        },
+    )?;
+    let scene_structure = match structure {
+        MindmapGraphStructureDto::MindMap => crate::mindmap::SceneStructure::MindMap,
+        MindmapGraphStructureDto::LogicRight => crate::mindmap::SceneStructure::LogicRight,
+        MindmapGraphStructureDto::LogicLeft => crate::mindmap::SceneStructure::LogicLeft,
+        MindmapGraphStructureDto::OrgChart => crate::mindmap::SceneStructure::OrgChart,
+        MindmapGraphStructureDto::Tree => crate::mindmap::SceneStructure::Tree,
+        MindmapGraphStructureDto::Unknown => crate::mindmap::SceneStructure::Unknown,
+    };
+    let scene_connector = match connector_kind {
+        MindmapConnectorKindDto::Curved => crate::mindmap::SceneConnectorKind::Curved,
+        MindmapConnectorKindDto::Straight => crate::mindmap::SceneConnectorKind::Straight,
+        MindmapConnectorKindDto::Elbow => crate::mindmap::SceneConnectorKind::Elbow,
+        MindmapConnectorKindDto::RoundedElbow => crate::mindmap::SceneConnectorKind::RoundedElbow,
+        MindmapConnectorKindDto::Unknown => crate::mindmap::SceneConnectorKind::Unknown,
+    };
+    let collapsed = collapsed_topic_ids.into_iter().collect();
+    let scene = crate::mindmap::MindmapScene::from_document(
+        &document,
+        sheet_index as usize,
+        &collapsed,
+        crate::mindmap::SceneLayoutOptions {
+            structure: scene_structure,
+            connector: scene_connector,
+            zoom: zoom as f32,
+        },
+    )
+    .map_err(|error| KiteError::OperationFailed {
+        message: error.to_string(),
+    })?;
+    let scene_json = scene
+        .to_json()
+        .map_err(|error| KiteError::OperationFailed {
+            message: error.to_string(),
+        })?;
+    Ok(MindmapSceneDto {
+        schema_version: scene.schema_version,
+        sheet_index: count_u32(scene.sheet_index),
+        sheet_id: scene.sheet_id,
+        sheet_title: scene.sheet_title,
+        structure,
+        connector_kind,
+        zoom: f64::from(scene.zoom),
+        node_count: count_u32(scene.nodes.len()),
+        edge_count: count_u32(scene.edges.len()),
+        scene_json,
+    })
 }
 
 #[uniffi::export]
@@ -1457,6 +1672,25 @@ fn find_topic<'a>(topic: &'a Value, id: &str) -> Option<&'a Value> {
         }
     }
     None
+}
+
+fn recovery_dto(session: &crate::mindmap::MindmapSession) -> Result<MindmapRecoveryDto, KiteError> {
+    let package = session.package();
+    let source_path = package
+        .source_path()
+        .ok_or_else(|| KiteError::OperationFailed {
+            message: "恢复文档没有源路径".to_string(),
+        })?;
+    let content_json =
+        serde_json::to_string(package.content()).map_err(|error| KiteError::OperationFailed {
+            message: format!("无法序列化 Mindmap 恢复内容：{error}"),
+        })?;
+    Ok(MindmapRecoveryDto {
+        source_path: source_path.to_string_lossy().into_owned(),
+        source_sha256: package.source_sha256().to_owned(),
+        content_json,
+        has_unsaved_changes: package.is_dirty(),
+    })
 }
 
 fn document_dto(path: String, package: &XmindPackage) -> Result<MindmapDocumentDto, KiteError> {

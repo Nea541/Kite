@@ -5,7 +5,11 @@
 //! without decoding so that future XMind features and attachments survive a save.
 
 pub mod date;
+pub mod document;
 pub mod graph_style;
+pub mod legacy;
+pub mod scene;
+pub mod session;
 pub mod topic_markers;
 pub mod topic_style;
 pub mod topic_todo;
@@ -16,11 +20,24 @@ pub use date::{
     DatePrecision, DateStyle, StaticDateValue, SystemDatePattern, insert_date_into_topic,
     insert_text_into_topic,
 };
+pub use document::{
+    MindmapDocument, MindmapDocumentError, MindmapSearchResult, MindmapSheet, MindmapTopic,
+};
 pub use graph_style::{
     ConnectorColor, ConnectorCornerRadius, ConnectorKind, ConnectorLinePattern, ConnectorStyle,
     ConnectorStylePatch, ConnectorWidth, DocumentGraphStyle, DocumentGraphStylePatch,
     GraphStructure, GraphStyleError, apply_document_graph_style as apply_graph_style_to_content,
     read_document_graph_style as read_graph_style_from_content,
+};
+pub use legacy::{
+    LegacyMigration, LegacySheet, LegacyTopic, LegacyXmindError, LegacyXmindPackage, read_entries,
+};
+pub use scene::{
+    MindmapScene, SceneConnectorKind, SceneEdge, SceneError, SceneLayoutOptions, SceneNode,
+    ScenePoint, SceneRect, SceneStructure,
+};
+pub use session::{
+    MindmapCommand, MindmapSession, MindmapSessionError, RecoveryJournal, new_topic_id,
 };
 pub use topic_markers::{
     MarkerEntry, MarkerFamily, MarkerKind, OpaqueMarkerEntry, PriorityMarker, SlotUpdate,
@@ -233,6 +250,30 @@ impl XmindPackage {
 
     pub fn entries(&self) -> &[XmindEntryInfo] {
         &self.entries
+    }
+
+    /// Return the exact bytes for one ZIP entry.
+    ///
+    /// This is the raw half of the raw+typed boundary. It allows compatibility
+    /// tests and future feature code to inspect attachments, thumbnails, and
+    /// unknown resources without changing their stored representation.
+    pub fn entry_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, XmindError> {
+        if !self.entries.iter().any(|entry| entry.name == name) {
+            return Ok(None);
+        }
+        let mut archive = ZipArchive::new(Cursor::new(&self.source_bytes))?;
+        let mut entry = archive.by_name(name)?;
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        entry.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    pub fn source_path(&self) -> Option<&Path> {
+        self.source_path.as_deref()
+    }
+
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
     }
 
     /// Read the typed graph structure and connector style for one sheet.
