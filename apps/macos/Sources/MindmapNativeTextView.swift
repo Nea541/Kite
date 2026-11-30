@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+enum MindmapNativeTextPolicy {
+    static func canApplyExternalText(_ textView: NSTextView) -> Bool {
+        !textView.hasMarkedText()
+    }
+
+    static func canPublishDraft(_ textView: NSTextView) -> Bool {
+        !textView.hasMarkedText()
+    }
+}
+
 /// Native AppKit text input used by the canvas overlay. The NSTextView keeps
 /// macOS input methods, marked text, selection, undo and multi-line editing on
 /// the platform path instead of emulating them inside the SwiftUI canvas.
@@ -16,15 +26,23 @@ struct MindmapNativeTextView: NSViewRepresentable {
     let onCommit: () -> Void
     let onCancel: () -> Void
 
-    func makeNSView(context: Context) -> NSTextView {
-        let textView = NSTextView()
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.isVerticallyResizable = false
+        textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -37,19 +55,28 @@ struct MindmapNativeTextView: NSViewRepresentable {
         )
         textView.textContainer?.lineFragmentPadding = 0
         textView.string = text
+        scrollView.documentView = textView
         context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
         applyStyle(to: textView)
+        sizeTextView(textView, in: scrollView)
         focus(textView)
-        return textView
+        return scrollView
     }
 
-    func updateNSView(_ textView: NSTextView, context: Context) {
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.parent = self
-        if !context.coordinator.isUpdating, textView.string != text {
-            textView.string = text
+        context.coordinator.scrollView = scrollView
+        let canApplyExternalText = MindmapNativeTextPolicy.canApplyExternalText(textView)
+        if canApplyExternalText {
+            if !context.coordinator.isUpdating, textView.string != text {
+                textView.string = text
+            }
+            applyStyle(to: textView)
         }
         context.coordinator.isUpdating = false
-        applyStyle(to: textView)
+        sizeTextView(textView, in: scrollView)
         if focused.wrappedValue {
             focus(textView)
         }
@@ -60,7 +87,7 @@ struct MindmapNativeTextView: NSViewRepresentable {
     }
 
     private func applyStyle(to textView: NSTextView) {
-        let size = max(10, min(24, fontSize))
+        let size = max(10, min(36, fontSize))
         var font = NSFont.systemFont(ofSize: size, weight: weight)
         if italic {
             font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
@@ -86,6 +113,27 @@ struct MindmapNativeTextView: NSViewRepresentable {
             let range = NSRange(location: 0, length: (textView.string as NSString).length)
             textView.textStorage?.setAttributes(attributes, range: range)
         }
+    }
+
+    private func sizeTextView(_ textView: NSTextView, in scrollView: NSScrollView) {
+        let contentSize = scrollView.contentSize
+        guard contentSize.width > 1, contentSize.height > 1 else { return }
+        textView.setFrameSize(
+            NSSize(
+                width: contentSize.width,
+                height: max(contentSize.height, intrinsicTextHeight(textView))
+            )
+        )
+    }
+
+    private func intrinsicTextHeight(_ textView: NSTextView) -> CGFloat {
+        guard let layoutManager = textView.layoutManager,
+              let container = textView.textContainer else {
+            return 40
+        }
+        layoutManager.ensureLayout(for: container)
+        let used = layoutManager.usedRect(for: container).height
+        return max(40, ceil(used + textView.textContainerInset.height * 2))
     }
 
     private var weight: NSFont.Weight {
@@ -120,6 +168,7 @@ struct MindmapNativeTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MindmapNativeTextView
         weak var textView: NSTextView?
+        weak var scrollView: NSScrollView?
         var isUpdating = false
 
         init(parent: MindmapNativeTextView) {
@@ -127,9 +176,21 @@ struct MindmapNativeTextView: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView, !isUpdating else { return }
+            guard let textView,
+                  !isUpdating,
+                  MindmapNativeTextPolicy.canPublishDraft(textView) else {
+                return
+            }
             isUpdating = true
             parent.text = textView.string
+            if let scrollView {
+                scrollView.documentView?.setFrameSize(
+                    NSSize(
+                        width: max(1, scrollView.contentSize.width),
+                        height: max(scrollView.contentSize.height, textView.frame.height)
+                    )
+                )
+            }
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

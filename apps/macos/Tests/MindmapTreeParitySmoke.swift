@@ -59,6 +59,11 @@ struct MindmapTreeParitySmoke {
               task.taskDueDate == "2026-11-30" else {
             fail("modern task precedence or conflict normalization drifted")
         }
+        guard parsed.topics["modern-task"]?.isComplete == true,
+              parsed.topics["modern-task"]?.hasTodo == true,
+              task.effectiveTaskMarkerID == "task-done" else {
+            fail("modern done state must drive completion and the effective task control")
+        }
         guard let stringProgressTask = parsed.topics["task-string-progress"]?.task,
               stringProgressTask.effectiveStatus == "paused",
               stringProgressTask.effectiveProgress == 0.5,
@@ -109,6 +114,53 @@ struct MindmapTreeParitySmoke {
               richChild.note == "A note",
               richChild.hyperlink == "https://example.com/spec" else {
             fail("image, attachment, note, or hyperlink metadata parsing drifted")
+        }
+
+        let modernOnly = """
+        [{
+          "id": "sheet-modern",
+          "rootTopic": {
+            "id": "modern-root",
+            "title": "Root",
+            "children": {"attached": [{
+              "id": "modern-only-done",
+              "title": "Done without a legacy marker",
+              "taskPresentation": "todo-checkbox",
+              "todoStatus": "done",
+              "todoProgress": 1.0
+            }]}
+          }
+        }]
+        """
+        let modernParsed = try MindmapTreeCanonicalizer.parse(contentJSON: modernOnly)
+        guard let modernDone = modernParsed.topics["modern-only-done"],
+              modernDone.isComplete,
+              modernDone.hasTodo,
+              modernDone.task?.effectiveStatus == "done",
+              modernDone.task?.effectiveTaskMarkerID == "task-done",
+              modernDone.markers.isEmpty else {
+            fail("modern-only TODO state did not override the absent legacy marker")
+        }
+
+        let clipboardFixture = """
+        [
+          {"id":"sheet-0","rootTopic":{"id":"same","title":"From sheet zero"}},
+          {"id":"sheet-1","rootTopic":{"id":"same","title":"From sheet one"}}
+        ]
+        """
+        guard let firstSheetCopy = MindmapTopicClipboard.topicJSON(
+            contentJSON: clipboardFixture,
+            sheetIndex: 0,
+            topicID: "same"
+        ), firstSheetCopy.contains("From sheet zero") else {
+            fail("clipboard did not resolve the selected first sheet")
+        }
+        guard let secondSheetCopy = MindmapTopicClipboard.topicJSON(
+            contentJSON: clipboardFixture,
+            sheetIndex: 1,
+            topicID: "same"
+        ), secondSheetCopy.contains("From sheet one") else {
+            fail("clipboard searched beyond the selected sheet")
         }
 
         try verifyErrors(fixtureRoot: fixtureRoot)

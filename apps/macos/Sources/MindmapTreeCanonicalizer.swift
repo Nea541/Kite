@@ -41,6 +41,28 @@ struct MindmapTaskSemantics: Equatable {
     var effectiveProgress: Double?
     var source: String?
     var hasConflict: Bool
+
+    var effectiveTaskMarkerID: String? {
+        switch effectiveStatus {
+        case "done": return "task-done"
+        case "paused": return "task-pause"
+        case "not-started": return "task-start"
+        case "in-progress":
+            guard let progress = effectiveProgress else { return "task-start" }
+            switch progress {
+            case ..<0.1875: return "task-oct"
+            case ..<0.3125: return "task-quarter"
+            case ..<0.4375: return "task-3oct"
+            case ..<0.5625: return "task-half"
+            case ..<0.6875: return "task-5oct"
+            case ..<0.8125: return "task-3quar"
+            case ..<0.9375: return "task-7oct"
+            default: return "task-done"
+            }
+        default:
+            return nil
+        }
+    }
 }
 
 struct MindmapTopic: Identifiable {
@@ -62,7 +84,7 @@ struct MindmapTopic: Identifiable {
     let summaryCount: Int
 
     var hasChildren: Bool { !childIDs.isEmpty }
-    var hasTodo: Bool { markers.contains { $0.family == "task" } }
+    var hasTodo: Bool { task != nil || markers.contains { $0.family == "task" } }
     var headerMarkers: [MindmapMarkerChip] { markers }
     var hasContentBadges: Bool {
         imageSource != nil || attachmentCount > 0 || note != nil || hyperlink != nil || summaryCount > 0
@@ -216,7 +238,8 @@ enum MindmapTreeCanonicalizer {
             let markers = markerObjects.compactMap(parseMarker)
             let opaqueMarkerCount = markerObjects.count - markers.count
             let task = parseTask(object, markers: markers)
-            let isComplete = markers.contains { $0.id == "task-done" }
+            let isComplete = task?.effectiveStatus == "done"
+                || markers.contains { $0.id == "task-done" }
             let childObjects = ((object["children"] as? [String: Any])?["attached"] as? [Any]) ?? []
             var childObjectsByID: [(String, [String: Any])] = []
             for (index, value) in childObjects.enumerated() {
@@ -271,6 +294,41 @@ enum MindmapTreeCanonicalizer {
             boundaryCount: collectionCount(sheet["boundaries"]),
             summaryCount: collectionCount(sheet["summaries"])
         )
+    }
+}
+
+enum MindmapTopicClipboard {
+    static func topicJSON(contentJSON: String, sheetIndex: Int, topicID: String) -> String? {
+        guard let data = contentJSON.data(using: .utf8),
+              let sheets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              sheets.indices.contains(sheetIndex),
+              let root = sheets[sheetIndex]["rootTopic"] as? [String: Any] else {
+            return nil
+        }
+
+        func find(_ value: Any) -> [String: Any]? {
+            if let object = value as? [String: Any] {
+                if object["id"] as? String == topicID { return object }
+                if let children = (object["children"] as? [String: Any])?["attached"] as? [Any] {
+                    for child in children {
+                        if let found = find(child) { return found }
+                    }
+                }
+            }
+            if let array = value as? [Any] {
+                for child in array {
+                    if let found = find(child) { return found }
+                }
+            }
+            return nil
+        }
+
+        guard let topic = find(root),
+              let topicData = try? JSONSerialization.data(withJSONObject: topic),
+              let json = String(data: topicData, encoding: .utf8) else {
+            return nil
+        }
+        return json
     }
 }
 

@@ -10,6 +10,7 @@ xcrun swiftc \
     -framework AppKit \
     "$ROOT/apps/macos/Sources/MindmapExportRenderer.swift" \
     "$ROOT/apps/macos/Sources/MindmapFileLifecycle.swift" \
+    "$ROOT/apps/macos/Sources/MindmapPathIdentity.swift" \
     "$ROOT/apps/macos/Tests/MindmapExportSmoke.swift" \
     -o "$WORK_DIR/mindmap-export-smoke"
 

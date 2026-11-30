@@ -161,7 +161,7 @@ PY
 capture_window editor "$SAMPLE" "$OUT/macos-mindmap-editor.png" "editor"
 capture_window editor-tabs "$SAMPLE" "$OUT/macos-mindmap-tabs.png" "tabs" "$CAPABILITY"
 capture_window editor-sheet "$MULTI_SHEET" "$OUT/macos-mindmap-sheets.png" "sheets" "" "1"
-capture_window editor-edit "$SAMPLE" "$OUT/macos-mindmap-native-ime.png" "native-ime" "" "" "1"
+capture_window editor-edit "$SAMPLE" "$OUT/macos-mindmap-native-text-overlay.png" "native-text-overlay" "" "" "1"
 capture_window import "$MARKDOWN" "$OUT/macos-conversion-preview.png" "preview"
 capture_window import "$TEXT" "$OUT/macos-text-preview.png" "text-preview"
 
@@ -177,7 +177,7 @@ for mode, name in (
     ("editor", "macos-mindmap-editor.png"),
     ("editor-tabs", "macos-mindmap-tabs.png"),
     ("editor-sheet", "macos-mindmap-sheets.png"),
-    ("editor-edit", "macos-mindmap-native-ime.png"),
+    ("editor-edit", "macos-mindmap-native-text-overlay.png"),
     ("import", "macos-conversion-preview.png"),
     ("import", "macos-text-preview.png"),
 ):

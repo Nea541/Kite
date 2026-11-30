@@ -37,6 +37,15 @@ bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
 echo "Testing Mindmap PNG/SVG export..."
 bash apps/macos/Tests/run-mindmap-export-smoke.sh
 
+echo "Testing Mindmap editor lifecycle and responder routing..."
+bash apps/macos/Tests/run-mindmap-editor-lifecycle-smoke.sh
+
+echo "Testing Mindmap path identity..."
+bash apps/macos/Tests/run-mindmap-path-identity-smoke.sh
+
+echo "Testing Mindmap window session..."
+bash apps/macos/Tests/run-mindmap-window-session-smoke.sh
+
 echo "Building release app..."
 bash apps/macos/build.sh
 
