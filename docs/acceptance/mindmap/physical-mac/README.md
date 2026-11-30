@@ -8,7 +8,9 @@ Captured on 2026-11-29 from a local physical Mac, not a GitHub-hosted
 - Memory: 64 GB
 - OS: macOS 27.0.1, build `26A434`
 - Hypervisor marker: `kern.hv_vmm_present = 0`
-- Kite source: `b632d3d2850e5a1db45ca23d08c62abff7e1a8dc`
+- Original Kite captures: `b632d3d2850e5a1db45ca23d08c62abff7e1a8dc`
+- Acceptance base for the synchronized TODO fixture and clean readback:
+  `c00b6c6cf21d414ac398f2e95c2d44785d1109b6`
 - Kite app: debug `KiteMindmapDev`, version `0.6.98`
 - XMind: `27.01.05089`, build `2026111606400`
 
@@ -37,12 +39,13 @@ overlay is visible.
   confidence warning and inferred tree.
 - `xmind27-clean-readback.png`: XMind 27.01 opening
   `kite-mindmap-format-v1.xmind` with the whole canvas visible. The marker row,
-  date-labeled topic, styled/highlighted root and child, and rounded dashed
-  connectors are visible.
+  completed TODO marker, date-labeled topic, styled/highlighted root and child,
+  and rounded dashed connectors are visible.
 
-TODO/task fields are not claimed from checkbox pixels. Their semantics are
-covered by `tests/mindmap_ffi_format.rs`, which verifies the modern top-level
-task fields and fixture integrity, and by the Rust save/reopen round-trip.
+The fixture includes both XMind 27.1 top-level task fields and Kite's canonical
+`task-done` marker. XMind 27.01 renders the marker as a completed check, while
+`tests/mindmap_ffi_format.rs` verifies that both representations resolve to the
+same completed TODO state and survive save/reopen.
 
 Hashes, dimensions, app/fixture hashes, and validation text are recorded in
 `manifest.json`.

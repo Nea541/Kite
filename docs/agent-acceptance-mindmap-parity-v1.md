@@ -51,14 +51,16 @@ mouse coordinates. The captures are committed under
   and connector rendering. XMind's quick-start overlay is visible over part of
   the canvas; the image was captured with PrintWindow and recorded through the
   `--xmind-image` provenance path because the first-run wizard blocks fully
-  automated capture. TODO/task fields are verified by the fixture integrity test
-  and Rust round-trip tests rather than claimed from the obscured canvas area.
+  automated capture. The clean physical-Mac readback below supplies the
+  unobstructed TODO marker evidence.
 
 The sample package includes modern top-level XMind task fields
 (`taskPresentation`, `todoStatus`, `todoProgress`, `taskStartDate`, and
 `taskDueDate`), topic font/fill/border/corner properties, a rounded dashed
-connector, markers, and an unknown ZIP entry. Rust tests verify these fields and
-the unknown entry survive save/reopen; the XMind screenshot verifies external
+connector, markers, and an unknown ZIP entry. The completed TODO topic includes
+both the modern task fields and Kite's synchronized `task-done` marker. Rust
+tests verify both resolve to the same completed state and that the unknown entry
+survives save/reopen; XMind 27.01 renders the completed marker in the clean
 readback.
 
 ## macOS CI screenshot evidence
@@ -76,7 +78,8 @@ The physical-hardware release gate is recorded under
 
 - Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB, macOS 27.0.1
   (`26A434`), `kern.hv_vmm_present = 0`.
-- Source: `b632d3d2850e5a1db45ca23d08c62abff7e1a8dc`.
+- Source: `c00b6c6cf21d414ac398f2e95c2d44785d1109b6`, plus the acceptance
+  fixture synchronization recorded by this audit.
 - Kite debug app: version `0.6.98`; all three captures used `screencapture -l`.
 - XMind: `27.01.05089` from the official DMG
   `Xmind-for-macOS-27.01.05089-202611160640.dmg`.
@@ -84,10 +87,10 @@ The physical-hardware release gate is recorded under
   and a clean full-canvas XMind 27.01 readback with the quick-start overlay
   dismissed.
 
-The XMind readback shows all four topics, the marker row, the date-labeled
-topic, styled text and node fill, and rounded dashed connectors. TODO/task
-field semantics remain covered by the fixture integrity test and Rust
-save/reopen round-trip rather than inferred from checkbox pixels.
+The XMind readback shows all four topics, the marker row, the completed TODO
+marker, the date-labeled topic, styled text and node fill, and rounded dashed
+connectors. The fixture integrity test checks that the visible `task-done`
+marker and the modern 27.1 task fields describe the same completed state.
 
 Local verification on the physical Mac:
 
@@ -110,6 +113,6 @@ Local verification on the physical Mac:
 - Windows GPUI physical/environment screenshots remain recorded under
   `docs/acceptance/mindmap/v1/`.
 
-The evidence package is now complete. The linked issues can be closed after
-this acceptance branch is merged; until then they remain open rather than being
-reported ahead of the merge.
+The evidence package is complete and was merged in `c00b6c6`. This audit also
+synchronizes the completed TODO fixture with the legacy marker rendered by
+XMind 27.01 and records that marker in the clean readback.

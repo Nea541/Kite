@@ -1,6 +1,6 @@
 # XMind 图结构与连线格式兼容性审计
 
-- 状态：Core foundation 已实现，XMind 27.01 视觉复核待完成
+- 状态：Core foundation 已实现；XMind 27.01 图结构、连线和格式回读已记录，未确认字段继续隔离为实验性
 - Issues：#212、#213、#214、#215
 - 设计讨论：#201
 - 实现：`src/mindmap/graph_style.rs`

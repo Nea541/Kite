@@ -1,6 +1,6 @@
 # XMind 主题标记与 TODO 语义
 
-- 状态：Core foundation 已实现，XMind 27.01 视觉/写入复验待完成
+- 状态：Rust Core、macOS SwiftUI 与 Windows GPUI 已实现；XMind 27.01 回读与 fixture 同步验证已记录
 - Issues：#214、#215
 - 设计讨论：#201
 - 实现：`src/mindmap/topic_markers.rs`、`src/mindmap/topic_todo.rs`
@@ -63,15 +63,17 @@ XMind 当前任务进度使用 `task-*` marker，百分比精确表示为八分�
 
 每个 topic 最多规范化一个 task-progress marker。`ToggleCompletion` 的当前语义是：
 
-- 已完成：写回 `task-start`。
-- 未完成、进行中或暂停：写为 `task-done`。
+- 已完成：写为 `task-done`。
+- 从完成态恢复：写为 `task-start`。
+- 进行中和暂停：保留对应的 `task-*` 进度或暂停 marker。
 - 节点不移动、不删除，其他 marker 和 topic 字段不变。
 
-仓库此前没有观察到现代 XMind topic 上存在必须由 Kite 创建和重写的独立结构化 `task` 对象。因此 Kite 不把它作为权威持久化状态：
+XMind 27.1 将任务状态写在 topic 级字段中；Kite 以这些字段为权威读取来源，并在写入时同步旧版 marker：
 
-- TODO 权威字段是 `markers[].markerId` 的 `task-*` 值。
+- 权威字段是 `taskPresentation`、`todoStatus`、`todoProgress` 及 Gantt 的 `taskProgress` 等已知字段。
+- 写入同时维护 `markers[].markerId` 中的 canonical `task-*` 值，供仍按 marker 渲染的 XMind 版本和 Kite 自身使用。
 - 如果 topic 上已有未知 `task` 对象，Kite 原样保留，不合并、不删除、不重写。
-- `本机 27.01 写入回读` 完成后，才可把该映射标为发布级一比一。
+- XMind 27.01 clean readback 已验证 completed `task-done` marker 可见；fixture 测试校验它与现代 task 字段表示同一完成态。
 
 ## 完成态渲染语义
 

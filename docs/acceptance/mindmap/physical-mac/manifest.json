@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-29T09:19:48Z",
+  "generated_at": "2026-11-30T02:02:40Z",
   "capture_environment": {
     "kind": "physical-mac",
     "github_hosted_runner": false,
@@ -37,7 +37,7 @@
     },
     {
       "path": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
-      "sha256": "2103a076d7bf93e395781f21646bcd21200272e57cad987a49bb5ca5b23198a7"
+      "sha256": "bd40991cac0a3f7ca5ad96ed27524761c92454d51b17068e3f8e294e69c9aaf5"
     }
   ],
   "captures": [
@@ -73,9 +73,9 @@
       "mode": "xmind-readback",
       "capture_backend": "screencapture -l",
       "path": "docs/acceptance/mindmap/physical-mac/xmind27-clean-readback.png",
-      "width": 2960,
-      "height": 1792,
-      "sha256": "a074f3b661cf93a25f59748ab28c3f241f2ab54fb2f904dfa26134d09b031ca4"
+      "width": 3184,
+      "height": 2016,
+      "sha256": "09ec836af7ba198f5166545223a337ed2315bb02a86ac66401327408b6ed3cef"
     }
   ],
   "visual_checks": {
@@ -86,6 +86,7 @@
     "date_text_visible": true,
     "styled_font_visible": true,
     "rounded_dashed_connectors_visible": true,
-    "todo_semantics_source": "fixture integrity plus Rust round-trip tests"
+    "todo_semantics_source": "task-done marker rendered by XMind 27.01 and synchronized with modern task fields",
+    "todo_done_marker_visible": true
   }
 }
