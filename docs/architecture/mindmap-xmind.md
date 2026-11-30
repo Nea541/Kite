@@ -1,6 +1,6 @@
 # Mindmap XMind core
 
-- 状态：P0 技术验证
+- 状态：Core P0/Slice 0–1 已验证；macOS/Windows 原生交互验收仍待完成
 - Feature issue：https://github.com/wyz541/Kite/issues/186
 - 设计讨论：https://github.com/wyz541/Kite/discussions/185
 
@@ -17,7 +17,7 @@
 3. `content.json` 中未知的 JSON 字段必须随已知字段一起保留。
 4. 外部应用修改文件后，Kite 拒绝覆盖。
 5. 保存先写完整临时包，再原子替换目标文件。
-6. XMind 8 的 `content.xml` 明确返回 Legacy 错误，不伪装成现代格式成功。
+6. XMind 8 的 `content.xml` 由独立 `LegacyXmindPackage` 只读解析；迁移生成现代包，不伪装成原地 Legacy 保存。
 
 ## 核心模型
 
@@ -28,6 +28,10 @@ source_bytes
   ├── entries: ZIP 条目清单
   └── source_content: serde_json::Value
         └── content: 可编辑 Value
+
+MindmapDocument
+  ├── sheets: typed identity/title/tree
+  └── opaque_fields: theme/style/notes/future fields
 ```
 
 保存时只重建 dirty entries：
@@ -62,18 +66,26 @@ AtomicFile 原子写入
 - `XmindPackage::remove_topic_marker`
 - `XmindPackage::topic_todo`
 - `XmindPackage::apply_topic_todo`
+- `XmindPackage::entry_bytes` / `entry_bytes_with_limits`
+- `MindmapDocument` / `MindmapSheet` / `MindmapTopic`
+- `MindmapSession` / `MindmapCommand`（Core 撤销、重做、恢复日志）
+- `MindmapScene` / `SceneLayoutOptions`（布局、命中测试、JSON 场景协议）
+- `LegacyXmindPackage` / `LegacyMigration` / `LegacyMigrationWarning`（XMind 8 只读、迁移和结构化警告）
+- FFI：`open_mindmap_core_document` / `search_mindmap_topics` / `build_mindmap_scene`
+- FFI：`write_mindmap_recovery_journal` / `read_mindmap_recovery_journal`
 
-图结构、连线、主题 marker 和 TODO 的字段映射、兼容性状态与 UI 消费约束见 [XMind 图结构与连线格式兼容性审计](mindmap-xmind-format-audit.md) 和 [XMind 主题标记与 TODO 语义](mindmap-markers-todo.md)。
-
-后续应在此模块上增加 typed topic model、命令栈和布局场景，而不是让 UI 直接操作 `serde_json::Value`。
+图结构、连线、主题 marker 和 TODO 的字段映射、兼容性状态与 UI 消费约束见 [XMind 图结构与连线格式兼容性审计](mindmap-xmind-format-audit.md) 和 [XMind 主题标记与 TODO 语义](mindmap-markers-todo.md)。XMind 8 的已迁移能力与缺口见 [XMind 8 读取与迁移审计](mindmap-xmind8-migration-audit.md)。
 
 ## 限制
 
-- 当前只解析现代 `content.json`。
-- 整个包暂存于内存，上限为 512 MiB。
+- 现代包以 `content.json` 为权威；整个包暂存于内存，上限为 512 MiB。
 - `content.json` 上限为 64 MiB。
 - 外部修改检测采用“读取哈希 → 原子写入”，不是跨进程文件锁。
-- 尚未实现 XMind 8 `content.xml` 解析与迁移。
+- 恢复日志、保存目标和 Legacy 迁移目标必须通过 canonical/symlink/hardlink 路径身份检查，不能指向源文件。
+- Raw ZIP 读取有每条目和聚合解压大小预算，预算按实际读取字节记账；超限返回 typed error。
+- XMind 8 已支持基础树、sheet、标题、结构 class 和纯文本备注迁移；sheet/topic 缺失或重复 ID 会失败关闭，迁移结果必须再次通过 `MindmapDocument` 校验。主题样式、marker、关系线、边界、概要、附件和图片仍未完整映射，并对每个丢弃 ZIP 条目/检测到的 Legacy feature 返回结构化 warning。
+- Core 场景是平台无关布局/命中测试协议；布局按子树实际 extent 隔离 nested internal siblings，macOS 首帧、AppKit IME、Windows GPUI 和真机视觉仍由对应 UI 工作流验收。
+- 恢复日志读写共享 `MAX_RECOVERY_JOURNAL_BYTES` 预算；写入使用 compact JSON 并在 atomic write 前预检长度，读写超限均返回 typed error。
 
 ## UI 与能力测试基准
 
@@ -96,12 +108,25 @@ AtomicFile 原子写入
 
 跨平台键位和实现状态见 [Mindmap 快捷键映射](mindmap-shortcuts.md)。
 
+## Core 验证状态（2026-11-30）
+
+| 闸门 | 状态 | 证据 |
+| --- | --- | --- |
+| 真实现代 `.xmind`、多 sheet、主题/样式和未来字段 | 已通过 | `xmind-zen-multisheet.xmind`（2 sheets / 27 topics / 11 entries） |
+| 未知 ZIP/JSON/theme 数据 raw + typed 保留 | 已通过 | `MindmapDocument.opaque_fields` + `entry_bytes` + real fixture edit-isolation test |
+| 未编辑保存字节一致 | 已通过 | `real_multisheet_fixture_is_byte_identical_and_edit_isolation_holds` |
+| 修改单节点不影响其他未知属性 | 已通过 | real fixture 和 3,019-topic fixture tests |
+| 原子保存、外部修改检测、恢复日志 | Core 路径已通过；UI 接线待完成 | `MindmapSession`, `RecoveryJournal`, path-identity guard, transaction rollback and cleanup-warning tests |
+| 搜索结果、布局、命中测试和平台无关 scene JSON | Core 已通过；原生首帧待验收 | `MindmapScene`, typed FFI `build_mindmap_scene`, subtree-extent spacing tests |
+| 500–5,000 节点 Core 性能基线 | 已记录 | [Core 性能基线](mindmap-core-performance.md) |
+| SwiftUI/AppKit 500 节点首帧、平移缩放、命中测试 | 未完成 | 归 macOS UI 验收 |
+| NSTextView/AppKit 中文 IME、选区和提交/取消 | 未完成 | 归 macOS UI 验收 |
+
 ## 下一步
 
-1. 建立 typed topic tree，同时保留 opaque 字段。
-2. 增加命令/撤销模型。
-3. 增加 XMind 8 读取和迁移。
-4. 在 macOS 原生画布上加载该能力地图并记录 500～5,000 节点性能。
+1. 让 macOS/Windows UI 消费 `MindmapDocument`、`MindmapScene` 和 recovery FFI，不在平台层复制树/布局规则。
+2. 完成 XMind 8 主题、marker、关系和附件的字段级迁移。
+3. 完成原生首帧、交互、IME 和真机截图验收。
 
 
 ## macOS 编辑器窗口

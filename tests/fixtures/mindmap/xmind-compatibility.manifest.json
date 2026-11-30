@@ -1,0 +1,26 @@
+{
+  "files": [
+    {
+      "path": "xmind-zen-multisheet.xmind",
+      "sha256": "839c9a3caa8e3e4ff6a21ea3fc334d0ff4bfb85a89ce9a8ce56999bcb6fbf8b0",
+      "format": "modern-content-json",
+      "creator": "XMind Zen",
+      "sheets": 2,
+      "topics": 27,
+      "entries": 11,
+      "source": "https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_zen.xmind",
+      "license": "MIT; see LICENSE-xmindparser.txt"
+    },
+    {
+      "path": "xmind-8-legacy.xmind",
+      "sha256": "62d335c19a5b363f827fbaccbb1b7804484673ef64907c7fcb45a00bce09b856",
+      "format": "legacy-content-xml",
+      "creator": "XMind 8",
+      "sheets": 2,
+      "topics": 41,
+      "entries": 15,
+      "source": "https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_pro.xmind",
+      "license": "MIT; see LICENSE-xmindparser.txt"
+    }
+  ]
+}

@@ -5,7 +5,12 @@
 //! without decoding so that future XMind features and attachments survive a save.
 
 pub mod date;
+pub mod document;
 pub mod graph_style;
+pub mod legacy;
+pub mod path_identity;
+pub mod scene;
+pub mod session;
 pub mod topic_markers;
 pub mod topic_style;
 pub mod topic_todo;
@@ -16,11 +21,26 @@ pub use date::{
     DatePrecision, DateStyle, StaticDateValue, SystemDatePattern, insert_date_into_topic,
     insert_text_into_topic,
 };
+pub use document::{
+    MindmapDocument, MindmapDocumentError, MindmapSearchResult, MindmapSheet, MindmapTopic,
+};
 pub use graph_style::{
     ConnectorColor, ConnectorCornerRadius, ConnectorKind, ConnectorLinePattern, ConnectorStyle,
     ConnectorStylePatch, ConnectorWidth, DocumentGraphStyle, DocumentGraphStylePatch,
     GraphStructure, GraphStyleError, apply_document_graph_style as apply_graph_style_to_content,
     read_document_graph_style as read_graph_style_from_content,
+};
+pub use legacy::{
+    LegacyMigration, LegacyMigrationWarning, LegacySheet, LegacyTopic, LegacyXmindError,
+    LegacyXmindPackage, read_entries, read_entries_with_limits,
+};
+pub use scene::{
+    MindmapScene, SceneConnectorKind, SceneEdge, SceneError, SceneLayoutOptions, SceneNode,
+    ScenePoint, SceneRect, SceneStructure,
+};
+pub use session::{
+    MAX_RECOVERY_JOURNAL_BYTES, MindmapCommand, MindmapSession, MindmapSessionError,
+    RecoveryJournal, new_topic_id,
 };
 pub use topic_markers::{
     MarkerEntry, MarkerFamily, MarkerKind, OpaqueMarkerEntry, PriorityMarker, SlotUpdate,
@@ -58,6 +78,8 @@ pub const CONTENT_JSON_ENTRY: &str = "content.json";
 pub const CONTENT_XML_ENTRY: &str = "content.xml";
 pub const MAX_XMIND_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_CONTENT_JSON_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_XMIND_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_XMIND_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum XmindError {
@@ -89,6 +111,10 @@ pub enum XmindError {
     ExternalModification,
     #[error("无法保存 XMind 文件：{0}")]
     Save(String),
+    #[error("XMind ZIP 条目 {name:?} 解压后超过 {limit} 字节上限（声明大小 {size}）")]
+    EntryTooLarge { name: String, size: u64, limit: u64 },
+    #[error("XMind ZIP 解压后总大小超过 {limit} 字节上限（声明总大小 {total}）")]
+    AggregateUncompressedTooLarge { total: u64, limit: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +144,7 @@ pub struct XmindSaveReport {
     pub bytes_written: usize,
     pub byte_identical: bool,
     pub rewritten_entries: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -233,6 +260,75 @@ impl XmindPackage {
 
     pub fn entries(&self) -> &[XmindEntryInfo] {
         &self.entries
+    }
+
+    /// Return the exact bytes for one ZIP entry.
+    ///
+    /// This is the raw half of the raw+typed boundary. It allows compatibility
+    /// tests and future feature code to inspect attachments, thumbnails, and
+    /// unknown resources without changing their stored representation.
+    pub fn entry_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, XmindError> {
+        self.entry_bytes_with_limits(name, MAX_XMIND_ENTRY_BYTES, MAX_XMIND_UNCOMPRESSED_BYTES)
+    }
+
+    /// Read one raw entry with explicit uncompressed-size budgets.
+    ///
+    /// The aggregate budget covers every entry in the package, not just the
+    /// selected entry. Tests use small budgets to exercise the fail-closed paths.
+    pub fn entry_bytes_with_limits(
+        &self,
+        name: &str,
+        per_entry_limit: u64,
+        aggregate_limit: u64,
+    ) -> Result<Option<Vec<u8>>, XmindError> {
+        let mut archive = ZipArchive::new(Cursor::new(&self.source_bytes))?;
+        let mut total = 0_u64;
+        let mut target_bytes = None;
+        let mut buffer = [0_u8; 64 * 1024];
+
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let entry_name = entry.name().to_owned();
+            let is_target = entry_name == name;
+            let mut current = Vec::new();
+            let mut entry_total = 0_u64;
+            loop {
+                let read = entry.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                entry_total = entry_total.saturating_add(read as u64);
+                total = total.saturating_add(read as u64);
+                if entry_total > per_entry_limit {
+                    return Err(XmindError::EntryTooLarge {
+                        name: entry_name,
+                        size: entry_total,
+                        limit: per_entry_limit,
+                    });
+                }
+                if total > aggregate_limit {
+                    return Err(XmindError::AggregateUncompressedTooLarge {
+                        total,
+                        limit: aggregate_limit,
+                    });
+                }
+                if is_target {
+                    current.extend_from_slice(&buffer[..read]);
+                }
+            }
+            if is_target {
+                target_bytes = Some(current);
+            }
+        }
+        Ok(target_bytes)
+    }
+
+    pub fn source_path(&self) -> Option<&Path> {
+        self.source_path.as_deref()
+    }
+
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
     }
 
     /// Read the typed graph structure and connector style for one sheet.
@@ -402,6 +498,7 @@ impl XmindPackage {
             bytes_written: bytes.len(),
             byte_identical,
             rewritten_entries,
+            warnings: Vec::new(),
         })
     }
 

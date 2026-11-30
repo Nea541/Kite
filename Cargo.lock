@@ -3759,6 +3759,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "roxmltree 0.21.2",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

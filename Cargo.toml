@@ -66,6 +66,7 @@ notify = "8.2.0"
 open = "5"
 regex = "1"
 roxmltree = "0.21.2"
+same-file = "1"
 semver = "1"
 sysinfo = "0.39.6"
 serde = { version = "1", features = ["derive"] }
