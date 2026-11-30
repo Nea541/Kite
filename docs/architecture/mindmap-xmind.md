@@ -82,9 +82,10 @@ AtomicFile 原子写入
 - `content.json` 上限为 64 MiB。
 - 外部修改检测采用“读取哈希 → 原子写入”，不是跨进程文件锁。
 - 恢复日志、保存目标和 Legacy 迁移目标必须通过 canonical/symlink/hardlink 路径身份检查，不能指向源文件。
-- Raw ZIP 读取有每条目和聚合解压大小预算；超限返回 typed error。
-- XMind 8 已支持基础树、sheet、标题、结构 class 和纯文本备注迁移；主题样式、marker、关系线、边界、概要、附件和图片仍未完整映射，并对每个丢弃 ZIP 条目/检测到的 Legacy feature 返回结构化 warning。
-- Core 场景是平台无关布局/命中测试协议；macOS 首帧、AppKit IME、Windows GPUI 和真机视觉仍由对应 UI 工作流验收。
+- Raw ZIP 读取有每条目和聚合解压大小预算，预算按实际读取字节记账；超限返回 typed error。
+- XMind 8 已支持基础树、sheet、标题、结构 class 和纯文本备注迁移；sheet/topic 缺失或重复 ID 会失败关闭，迁移结果必须再次通过 `MindmapDocument` 校验。主题样式、marker、关系线、边界、概要、附件和图片仍未完整映射，并对每个丢弃 ZIP 条目/检测到的 Legacy feature 返回结构化 warning。
+- Core 场景是平台无关布局/命中测试协议；布局按子树实际 extent 隔离 nested internal siblings，macOS 首帧、AppKit IME、Windows GPUI 和真机视觉仍由对应 UI 工作流验收。
+- 恢复日志读取有独立文件大小预算，超限返回 typed error。
 
 ## UI 与能力测试基准
 
@@ -116,7 +117,7 @@ AtomicFile 原子写入
 | 未编辑保存字节一致 | 已通过 | `real_multisheet_fixture_is_byte_identical_and_edit_isolation_holds` |
 | 修改单节点不影响其他未知属性 | 已通过 | real fixture 和 3,019-topic fixture tests |
 | 原子保存、外部修改检测、恢复日志 | Core 路径已通过；UI 接线待完成 | `MindmapSession`, `RecoveryJournal`, path-identity guard, transaction rollback and cleanup-warning tests |
-| 搜索结果、布局、命中测试和平台无关 scene JSON | Core 已通过；原生首帧待验收 | `MindmapScene`, typed FFI `build_mindmap_scene` |
+| 搜索结果、布局、命中测试和平台无关 scene JSON | Core 已通过；原生首帧待验收 | `MindmapScene`, typed FFI `build_mindmap_scene`, subtree-extent spacing tests |
 | 500–5,000 节点 Core 性能基线 | 已记录 | [Core 性能基线](mindmap-core-performance.md) |
 | SwiftUI/AppKit 500 节点首帧、平移缩放、命中测试 | 未完成 | 归 macOS UI 验收 |
 | NSTextView/AppKit 中文 IME、选区和提交/取消 | 未完成 | 归 macOS UI 验收 |

@@ -24,6 +24,97 @@ struct NodeMetrics {
     height: f32,
 }
 
+#[derive(Debug, Default)]
+struct SubtreeLayout {
+    positions: BTreeMap<String, ScenePoint>,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+impl SubtreeLayout {
+    fn include_node(
+        &mut self,
+        topic: &MindmapTopic,
+        position: ScenePoint,
+        metrics: &BTreeMap<String, NodeMetrics>,
+    ) {
+        let node_metrics = metrics.get(&topic.id).copied().unwrap_or(NodeMetrics {
+            width: MIN_NODE_WIDTH,
+            height: NODE_HEIGHT,
+        });
+        if self.positions.is_empty() {
+            self.min_x = position.x - node_metrics.width / 2.0;
+            self.max_x = position.x + node_metrics.width / 2.0;
+            self.min_y = position.y - node_metrics.height / 2.0;
+            self.max_y = position.y + node_metrics.height / 2.0;
+        } else {
+            self.min_x = self.min_x.min(position.x - node_metrics.width / 2.0);
+            self.max_x = self.max_x.max(position.x + node_metrics.width / 2.0);
+            self.min_y = self.min_y.min(position.y - node_metrics.height / 2.0);
+            self.max_y = self.max_y.max(position.y + node_metrics.height / 2.0);
+        }
+        self.positions.insert(topic.id.clone(), position);
+    }
+
+    fn merge(&mut self, mut other: Self) {
+        if other.positions.is_empty() {
+            return;
+        }
+        if self.positions.is_empty() {
+            self.min_x = other.min_x;
+            self.min_y = other.min_y;
+            self.max_x = other.max_x;
+            self.max_y = other.max_y;
+        } else {
+            self.min_x = self.min_x.min(other.min_x);
+            self.min_y = self.min_y.min(other.min_y);
+            self.max_x = self.max_x.max(other.max_x);
+            self.max_y = self.max_y.max(other.max_y);
+        }
+        self.positions.append(&mut other.positions);
+    }
+
+    fn shift(&mut self, dx: f32, dy: f32) {
+        if self.positions.is_empty() {
+            return;
+        }
+        for position in self.positions.values_mut() {
+            position.x += dx;
+            position.y += dy;
+        }
+        self.min_x += dx;
+        self.max_x += dx;
+        self.min_y += dy;
+        self.max_y += dy;
+    }
+
+    fn width(&self) -> f32 {
+        if self.positions.is_empty() {
+            0.0
+        } else {
+            self.max_x - self.min_x
+        }
+    }
+
+    fn height(&self) -> f32 {
+        if self.positions.is_empty() {
+            0.0
+        } else {
+            self.max_y - self.min_y
+        }
+    }
+
+    fn center_y(&self) -> f32 {
+        if self.positions.is_empty() {
+            0.0
+        } else {
+            (self.min_y + self.max_y) / 2.0
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SceneStructure {
@@ -193,46 +284,23 @@ impl MindmapScene {
         let x_positions = depth_x_positions(&sheet.topics, &metrics, HORIZONTAL_GAP * zoom);
         let y_positions = depth_y_positions(&sheet.topics, &metrics, ORG_ROW_GAP * zoom);
 
-        let mut positions = BTreeMap::new();
-        match options.structure {
-            SceneStructure::MindMap => layout_mindmap(
+        let mut layout = match options.structure {
+            SceneStructure::MindMap => {
+                layout_mindmap(root, &sheet.topics, collapsed, &metrics, &x_positions, zoom)
+            }
+            SceneStructure::OrgChart => {
+                layout_org_chart(root, &sheet.topics, collapsed, &metrics, &y_positions, zoom)
+            }
+            SceneStructure::LogicLeft => layout_vertical(
                 root,
                 &sheet.topics,
                 collapsed,
                 &metrics,
                 &x_positions,
+                -1.0,
                 zoom,
-                &mut positions,
             ),
-            SceneStructure::OrgChart => {
-                let mut next_leaf = 0.0;
-                layout_org_chart(
-                    root,
-                    &sheet.topics,
-                    collapsed,
-                    &metrics,
-                    &y_positions,
-                    zoom,
-                    &mut next_leaf,
-                    &mut positions,
-                );
-            }
-            SceneStructure::LogicLeft => {
-                let mut next_leaf = 0.0;
-                layout_vertical(
-                    root,
-                    &sheet.topics,
-                    collapsed,
-                    &metrics,
-                    &x_positions,
-                    -1.0,
-                    zoom,
-                    &mut next_leaf,
-                    &mut positions,
-                );
-            }
             SceneStructure::LogicRight | SceneStructure::Tree | SceneStructure::Unknown => {
-                let mut next_leaf = 0.0;
                 layout_vertical(
                     root,
                     &sheet.topics,
@@ -241,11 +309,10 @@ impl MindmapScene {
                     &x_positions,
                     1.0,
                     zoom,
-                    &mut next_leaf,
-                    &mut positions,
-                );
+                )
             }
-        }
+        };
+        let mut positions = std::mem::take(&mut layout.positions);
 
         // Detached topics are independent visual roots. Lay their subtrees out
         // below the attached tree so native canvases can still render them.
@@ -272,7 +339,7 @@ impl MindmapScene {
             let Some(topic) = sheet.topics.get(id) else {
                 continue;
             };
-            layout_vertical(
+            let mut detached = layout_vertical(
                 topic,
                 &sheet.topics,
                 collapsed,
@@ -280,9 +347,10 @@ impl MindmapScene {
                 &x_positions,
                 1.0,
                 zoom,
-                &mut detached_leaf,
-                &mut positions,
             );
+            detached.shift(0.0, detached_leaf - detached.min_y);
+            detached_leaf = detached.max_y + VERTICAL_GAP * zoom;
+            positions.append(&mut detached.positions);
         }
 
         let mut nodes = Vec::with_capacity(positions.len());
@@ -448,45 +516,47 @@ fn layout_vertical(
     x_positions: &[f32],
     direction: f32,
     zoom: f32,
-    next_leaf: &mut f32,
-    positions: &mut BTreeMap<String, ScenePoint>,
-) -> f32 {
-    let children = visible_children(topic, topics, collapsed);
-    let height = metrics
-        .get(&topic.id)
-        .map(|metrics| metrics.height)
-        .unwrap_or(NODE_HEIGHT * zoom);
-    let y = if children.is_empty() {
-        let y = *next_leaf;
-        *next_leaf += height + VERTICAL_GAP * zoom;
-        y
-    } else {
-        let ys = children
-            .into_iter()
-            .map(|child| {
-                layout_vertical(
-                    child,
-                    topics,
-                    collapsed,
-                    metrics,
-                    x_positions,
-                    direction,
-                    zoom,
-                    next_leaf,
-                    positions,
-                )
-            })
-            .collect::<Vec<_>>();
-        (ys.first().copied().unwrap_or(0.0) + ys.last().copied().unwrap_or(0.0)) / 2.0
-    };
-    positions.insert(
-        topic.id.clone(),
+) -> SubtreeLayout {
+    let children = visible_children(topic, topics, collapsed)
+        .into_iter()
+        .map(|child| {
+            layout_vertical(
+                child,
+                topics,
+                collapsed,
+                metrics,
+                x_positions,
+                direction,
+                zoom,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut layout = stack_vertical_layouts(children, VERTICAL_GAP * zoom);
+    layout.include_node(
+        topic,
         ScenePoint {
             x: x_positions.get(topic.depth).copied().unwrap_or(0.0) * direction,
-            y,
+            y: 0.0,
         },
+        metrics,
     );
-    y
+    layout
+}
+
+fn stack_vertical_layouts(children: Vec<SubtreeLayout>, gap: f32) -> SubtreeLayout {
+    let mut output = SubtreeLayout::default();
+    if children.is_empty() {
+        return output;
+    }
+    let total_height = children.iter().map(SubtreeLayout::height).sum::<f32>()
+        + gap * children.len().saturating_sub(1) as f32;
+    let mut cursor = -total_height / 2.0;
+    for mut child in children {
+        child.shift(0.0, cursor - child.min_y);
+        cursor = child.max_y + gap;
+        output.merge(child);
+    }
+    output
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -497,64 +567,35 @@ fn layout_mindmap(
     metrics: &BTreeMap<String, NodeMetrics>,
     x_positions: &[f32],
     zoom: f32,
-    positions: &mut BTreeMap<String, ScenePoint>,
-) {
-    positions.insert(root.id.clone(), ScenePoint { x: 0.0, y: 0.0 });
+) -> SubtreeLayout {
+    let mut output = SubtreeLayout::default();
     let children = visible_children(root, topics, collapsed);
-    if children.is_empty() {
-        return;
-    }
-
     let split = children.len().div_ceil(2);
     for (direction, side_children) in [(1.0, &children[..split]), (-1.0, &children[split..])] {
-        if side_children.is_empty() {
-            continue;
-        }
-        let mut next_leaf = 0.0;
-        let mut side_ids = Vec::new();
-        for child in side_children {
-            layout_vertical(
-                child,
-                topics,
-                collapsed,
-                metrics,
-                x_positions,
-                direction,
-                zoom,
-                &mut next_leaf,
-                positions,
-            );
-            collect_visible_subtree(child, topics, collapsed, &mut side_ids);
-        }
-        let (min_y, max_y) = side_ids
-            .iter()
-            .filter_map(|id| positions.get(id))
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), point| {
-                (min.min(point.y), max.max(point.y))
-            });
-        let center = if min_y.is_finite() {
-            (min_y + max_y) / 2.0
-        } else {
-            0.0
-        };
-        for id in side_ids {
-            if let Some(position) = positions.get_mut(&id) {
-                position.y -= center;
-            }
+        let mut side = stack_vertical_layouts(
+            side_children
+                .iter()
+                .map(|child| {
+                    layout_vertical(
+                        child,
+                        topics,
+                        collapsed,
+                        metrics,
+                        x_positions,
+                        direction,
+                        zoom,
+                    )
+                })
+                .collect(),
+            VERTICAL_GAP * zoom,
+        );
+        if !side.positions.is_empty() {
+            side.shift(0.0, -side.center_y());
+            output.merge(side);
         }
     }
-}
-
-fn collect_visible_subtree(
-    topic: &MindmapTopic,
-    topics: &BTreeMap<String, MindmapTopic>,
-    collapsed: &BTreeSet<String>,
-    output: &mut Vec<String>,
-) {
-    output.push(topic.id.clone());
-    for child in visible_children(topic, topics, collapsed) {
-        collect_visible_subtree(child, topics, collapsed, output);
-    }
+    output.include_node(root, ScenePoint { x: 0.0, y: 0.0 }, metrics);
+    output
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -565,44 +606,37 @@ fn layout_org_chart(
     metrics: &BTreeMap<String, NodeMetrics>,
     y_positions: &[f32],
     zoom: f32,
-    next_leaf: &mut f32,
-    positions: &mut BTreeMap<String, ScenePoint>,
-) -> f32 {
-    let children = visible_children(topic, topics, collapsed);
-    let width = metrics
-        .get(&topic.id)
-        .map(|metrics| metrics.width)
-        .unwrap_or(MIN_NODE_WIDTH * zoom);
-    let x = if children.is_empty() {
-        let x = *next_leaf + width / 2.0;
-        *next_leaf += width + HORIZONTAL_GAP * zoom;
-        x
-    } else {
-        let xs = children
-            .into_iter()
-            .map(|child| {
-                layout_org_chart(
-                    child,
-                    topics,
-                    collapsed,
-                    metrics,
-                    y_positions,
-                    zoom,
-                    next_leaf,
-                    positions,
-                )
-            })
-            .collect::<Vec<_>>();
-        (xs.first().copied().unwrap_or(0.0) + xs.last().copied().unwrap_or(0.0)) / 2.0
-    };
-    positions.insert(
-        topic.id.clone(),
+) -> SubtreeLayout {
+    let children = visible_children(topic, topics, collapsed)
+        .into_iter()
+        .map(|child| layout_org_chart(child, topics, collapsed, metrics, y_positions, zoom))
+        .collect::<Vec<_>>();
+    let mut layout = stack_horizontal_layouts(children, HORIZONTAL_GAP * zoom);
+    layout.include_node(
+        topic,
         ScenePoint {
-            x,
+            x: 0.0,
             y: y_positions.get(topic.depth).copied().unwrap_or(0.0),
         },
+        metrics,
     );
-    x
+    layout
+}
+
+fn stack_horizontal_layouts(children: Vec<SubtreeLayout>, gap: f32) -> SubtreeLayout {
+    let mut output = SubtreeLayout::default();
+    if children.is_empty() {
+        return output;
+    }
+    let total_width = children.iter().map(SubtreeLayout::width).sum::<f32>()
+        + gap * children.len().saturating_sub(1) as f32;
+    let mut cursor = -total_width / 2.0;
+    for mut child in children {
+        child.shift(cursor - child.min_x, 0.0);
+        cursor = child.max_x + gap;
+        output.merge(child);
+    }
+    output
 }
 
 fn scene_node(

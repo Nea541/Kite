@@ -39,7 +39,8 @@ pub use scene::{
     ScenePoint, SceneRect, SceneStructure,
 };
 pub use session::{
-    MindmapCommand, MindmapSession, MindmapSessionError, RecoveryJournal, new_topic_id,
+    MAX_RECOVERY_JOURNAL_BYTES, MindmapCommand, MindmapSession, MindmapSessionError,
+    RecoveryJournal, new_topic_id,
 };
 pub use topic_markers::{
     MarkerEntry, MarkerFamily, MarkerKind, OpaqueMarkerEntry, PriorityMarker, SlotUpdate,
@@ -282,44 +283,44 @@ impl XmindPackage {
     ) -> Result<Option<Vec<u8>>, XmindError> {
         let mut archive = ZipArchive::new(Cursor::new(&self.source_bytes))?;
         let mut total = 0_u64;
-        let mut target_index = None;
+        let mut target_bytes = None;
+        let mut buffer = [0_u8; 64 * 1024];
+
         for index in 0..archive.len() {
-            let entry = archive.by_index_raw(index)?;
-            let size = entry.size();
-            if size > per_entry_limit {
-                return Err(XmindError::EntryTooLarge {
-                    name: entry.name().to_owned(),
-                    size,
-                    limit: per_entry_limit,
-                });
+            let mut entry = archive.by_index(index)?;
+            let entry_name = entry.name().to_owned();
+            let is_target = entry_name == name;
+            let mut current = Vec::new();
+            let mut entry_total = 0_u64;
+            loop {
+                let read = entry.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                entry_total = entry_total.saturating_add(read as u64);
+                total = total.saturating_add(read as u64);
+                if entry_total > per_entry_limit {
+                    return Err(XmindError::EntryTooLarge {
+                        name: entry_name,
+                        size: entry_total,
+                        limit: per_entry_limit,
+                    });
+                }
+                if total > aggregate_limit {
+                    return Err(XmindError::AggregateUncompressedTooLarge {
+                        total,
+                        limit: aggregate_limit,
+                    });
+                }
+                if is_target {
+                    current.extend_from_slice(&buffer[..read]);
+                }
             }
-            total = total.saturating_add(size);
-            if total > aggregate_limit {
-                return Err(XmindError::AggregateUncompressedTooLarge {
-                    total,
-                    limit: aggregate_limit,
-                });
-            }
-            if entry.name() == name {
-                target_index = Some(index);
+            if is_target {
+                target_bytes = Some(current);
             }
         }
-        let Some(index) = target_index else {
-            return Ok(None);
-        };
-        let entry = archive.by_index(index)?;
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry
-            .take(per_entry_limit.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > per_entry_limit {
-            return Err(XmindError::EntryTooLarge {
-                name: name.to_owned(),
-                size: bytes.len() as u64,
-                limit: per_entry_limit,
-            });
-        }
-        Ok(Some(bytes))
+        Ok(target_bytes)
     }
 
     pub fn source_path(&self) -> Option<&Path> {

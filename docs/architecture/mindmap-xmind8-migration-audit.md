@@ -13,11 +13,13 @@
 - 保留原始 Legacy 文件不变，不提供 Legacy 原地保存。
 - 迁移生成现代 ZIP：`content.json`、`metadata.json`、`manifest.json`。
 - 迁移结果由 `XmindPackage` 重新打开，并由 `MindmapDocument` 解析为相同 sheet/topic 数量。
+- Legacy sheet/topic 缺失或重复 ID 在解析阶段失败关闭；迁移内容写包前再次通过 `MindmapDocument` 校验。
+- ZIP raw entry 聚合预算按实际读取字节计算，不信任 central directory 的 declared size。
 - 迁移元数据记录来源 SHA-256 和 `legacyThemeMapping: partial`。
 - 未映射高级语义会以 `LegacyMigrationWarning { code, message, count, entries }` 返回，不静默宣称完整迁移。
 - 迁移目标通过 canonical/symlink/hardlink 路径身份检查，不能覆盖 Legacy 源文件。
 - 真实 fixture 的每个未进入迁移包的 ZIP 条目都有 `DROPPED_ENTRY` warning，包括 comments、attachments、revisions、thumbnail 和 META-INF。
-- 检测并报告 labels、HTML/rich-text notes、note images、detached groups、markers、relationships、boundaries、summaries 和 extensions。
+- 检测并报告 labels、HTML/rich-text notes、XHTML/local-name note images、detached groups、markers、relationships、boundaries、summaries 和 extensions。
 
 ## 当前映射
 

@@ -1,6 +1,7 @@
 //! Editable Mindmap session with Core-owned commands, history, and recovery.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +15,8 @@ use thiserror::Error;
 use super::document::{MindmapDocument, MindmapDocumentError};
 use super::path_identity::ensure_distinct_path;
 use super::{XmindError, XmindPackage, XmindSaveReport};
+
+pub const MAX_RECOVERY_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MindmapCommand {
@@ -62,6 +65,8 @@ pub enum MindmapSessionError {
     RecoveryJson(#[from] serde_json::Error),
     #[error("{role} 路径与源文件相同或指向同一文件：{path:?}")]
     UnsafePath { role: &'static str, path: PathBuf },
+    #[error("恢复日志超过 {limit} 字节上限（实际大小 {size}）")]
+    RecoveryJournalTooLarge { size: u64, limit: u64 },
 }
 
 #[derive(Debug)]
@@ -315,7 +320,30 @@ impl MindmapSession {
     /// written. Unknown ZIP entries are loaded from the current source package,
     /// then only `content.json` is replaced with the journaled value.
     pub fn recover(journal_path: &Path) -> Result<Self, MindmapSessionError> {
-        let bytes = fs::read(journal_path)?;
+        Self::recover_with_limit(journal_path, MAX_RECOVERY_JOURNAL_BYTES)
+    }
+
+    pub fn recover_with_limit(
+        journal_path: &Path,
+        limit: u64,
+    ) -> Result<Self, MindmapSessionError> {
+        let metadata = fs::metadata(journal_path)?;
+        if metadata.len() > limit {
+            return Err(MindmapSessionError::RecoveryJournalTooLarge {
+                size: metadata.len(),
+                limit,
+            });
+        }
+        let mut bytes = Vec::new();
+        File::open(journal_path)?
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(MindmapSessionError::RecoveryJournalTooLarge {
+                size: bytes.len() as u64,
+                limit,
+            });
+        }
         let journal: RecoveryJournal = serde_json::from_slice(&bytes)?;
         if journal.schema_version != 1 {
             return Err(MindmapSessionError::InvalidRecovery(format!(

@@ -457,6 +457,28 @@ fn recovery_rejects_source_changed_after_journal_write() {
 }
 
 #[test]
+fn recovery_journal_read_is_bounded() {
+    let dir = test_dir("recovery-read-limit");
+    let source = dir.join("source.xmind");
+    let journal = dir.join("source.recovery.json");
+    fs::write(&source, synthetic_package()).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    session.set_recovery_path(Some(journal.clone())).unwrap();
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "a".to_owned(),
+            title: "Recovery".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        MindmapSession::recover_with_limit(&journal, 8),
+        Err(MindmapSessionError::RecoveryJournalTooLarge { .. })
+    ));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn typed_ffi_recovery_journal_round_trips_without_touching_source() {
     let dir = test_dir("ffi-recovery");
     let source = dir.join("source.xmind");
@@ -703,6 +725,96 @@ fn raw_zip_reads_enforce_per_entry_and_aggregate_limits() {
 }
 
 #[test]
+fn raw_zip_actual_bytes_defeat_inconsistent_central_directory_limits() {
+    let content = json!([{
+        "id": "sheet",
+        "title": "Lie",
+        "rootTopic": {"id": "root", "title": "Root"}
+    }]);
+    let content_bytes = serde_json::to_vec(&content).unwrap();
+    let resource = b"0123456789";
+    let mut modern = zip_bytes_stored(&[
+        ("content.json", content_bytes.as_slice()),
+        ("resources/unknown.bin", resource.as_slice()),
+    ]);
+    patch_central_uncompressed_size(&mut modern, "resources/unknown.bin", 0);
+    let package = XmindPackage::from_bytes(modern).unwrap();
+    assert_eq!(
+        package
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "resources/unknown.bin")
+            .unwrap()
+            .size,
+        0
+    );
+    assert!(matches!(
+        package.entry_bytes_with_limits("resources/unknown.bin", 4, 1024),
+        Err(XmindError::EntryTooLarge { .. })
+    ));
+
+    let mut aggregate_lie = zip_bytes_stored(&[
+        ("content.json", content_bytes.as_slice()),
+        ("resources/unknown.bin", resource.as_slice()),
+    ]);
+    patch_central_uncompressed_size(&mut aggregate_lie, "content.json", 0);
+    patch_central_uncompressed_size(&mut aggregate_lie, "resources/unknown.bin", 0);
+    let package = XmindPackage::from_bytes(aggregate_lie).unwrap();
+    assert!(matches!(
+        package.entry_bytes_with_limits("content.json", 1_000_000, 10),
+        Err(XmindError::AggregateUncompressedTooLarge { .. })
+    ));
+
+    let dir = test_dir("legacy-zip-size-lie");
+    let legacy = dir.join("legacy.xmind");
+    let mut legacy_bytes = zip_bytes_stored(&[
+        (
+            "content.xml",
+            br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet id="s"><topic id="r"><title>R</title></topic></sheet></xmap-content>"#.as_slice(),
+        ),
+        ("styles.xml", b"0123456789".as_slice()),
+    ]);
+    patch_central_uncompressed_size(&mut legacy_bytes, "content.xml", 0);
+    patch_central_uncompressed_size(&mut legacy_bytes, "styles.xml", 0);
+    fs::write(&legacy, legacy_bytes).unwrap();
+    assert!(matches!(
+        read_entries_with_limits(&legacy, 1_000_000, 10),
+        Err(LegacyXmindError::AggregateUncompressedTooLarge { .. })
+    ));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn legacy_migration_does_not_accept_duplicate_or_missing_identities() {
+    let duplicate_sheet = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet id="same"><topic id="r1"><title>R1</title></topic></sheet><sheet id="same"><topic id="r2"><title>R2</title></topic></sheet></xmap-content>"#;
+    assert!(matches!(
+        LegacyXmindPackage::from_bytes(zip_bytes(&[("content.xml", duplicate_sheet.as_slice())])),
+        Err(LegacyXmindError::DuplicateSheetId { .. })
+    ));
+
+    let missing_sheet = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet><topic id="r"><title>R</title></topic></sheet></xmap-content>"#;
+    assert!(matches!(
+        LegacyXmindPackage::from_bytes(zip_bytes(&[("content.xml", missing_sheet.as_slice())])),
+        Err(LegacyXmindError::MissingSheetId)
+    ));
+
+    let duplicate_topic = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet id="s"><topic id="same"><title>R</title><children><topics type="attached"><topic id="same"><title>C</title></topic></topics></children></topic></sheet></xmap-content>"#;
+    assert!(matches!(
+        LegacyXmindPackage::from_bytes(zip_bytes(&[("content.xml", duplicate_topic.as_slice())])),
+        Err(LegacyXmindError::DuplicateTopicId { .. })
+    ));
+
+    let valid = LegacyXmindPackage::open(&fixture_path(LEGACY_FIXTURE)).unwrap();
+    let mut invalid = valid.clone();
+    invalid.sheets[1].id = invalid.sheets[0].id.clone();
+    let entries = read_entries(&fixture_path(LEGACY_FIXTURE)).unwrap();
+    assert!(matches!(
+        invalid.migrate(&entries),
+        Err(LegacyXmindError::InvalidMigration(_))
+    ));
+}
+
+#[test]
 fn legacy_migration_never_overwrites_the_source_path() {
     let dir = test_dir("legacy-path-identity");
     let source = dir.join("legacy.xmind");
@@ -873,6 +985,42 @@ fn synthetic_package() -> Vec<u8> {
         ("metadata.json", br#"{"futureMetadata":true}"#.as_slice()),
         ("resources/unknown.bin", b"\0\x01unknown".as_slice()),
     ])
+}
+
+fn zip_bytes_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut output = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut output);
+        for (name, bytes) in entries {
+            writer
+                .start_file(
+                    *name,
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    output.into_inner()
+}
+
+fn patch_central_uncompressed_size(bytes: &mut [u8], name: &str, size: u32) {
+    let mut offset = 0;
+    while let Some(relative) = bytes[offset..]
+        .windows(4)
+        .position(|window| window == b"PK\x01\x02")
+    {
+        let header = offset + relative;
+        let name_len = u16::from_le_bytes([bytes[header + 28], bytes[header + 29]]) as usize;
+        let file_name = &bytes[header + 46..header + 46 + name_len];
+        if file_name == name.as_bytes() {
+            bytes[header + 24..header + 28].copy_from_slice(&size.to_le_bytes());
+            return;
+        }
+        offset = header + 46 + name_len;
+    }
+    panic!("central directory entry {name} not found");
 }
 
 fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {

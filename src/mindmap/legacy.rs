@@ -4,6 +4,7 @@
 //! `content.json` package and reports legacy capabilities that are not yet
 //! mapped losslessly.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,16 @@ pub enum LegacyXmindError {
     PackageTooLarge,
     #[error("XMind 8 content.xml 没有可用 sheet")]
     EmptyDocument,
+    #[error("XMind 8 sheet 缺少稳定的 id")]
+    MissingSheetId,
+    #[error("XMind 8 sheet id {sheet_id:?} 重复")]
+    DuplicateSheetId { sheet_id: String },
+    #[error("XMind 8 topic 缺少稳定的 id")]
+    MissingTopicId,
+    #[error("XMind 8 topic id {topic_id:?} 重复")]
+    DuplicateTopicId { topic_id: String },
+    #[error("Legacy 迁移结果不是有效 MindmapDocument：{0}")]
+    InvalidMigration(String),
     #[error("无法写入迁移后的现代 XMind：{0}")]
     Save(String),
     #[error("迁移输出路径与 Legacy 源文件相同或指向同一文件：{0:?}")]
@@ -155,6 +166,7 @@ impl LegacyXmindPackage {
         if sheets.is_empty() {
             return Err(LegacyXmindError::EmptyDocument);
         }
+        validate_legacy_identities(&sheets)?;
         Ok(Self {
             source_sha256,
             source_path: None,
@@ -190,8 +202,11 @@ impl LegacyXmindPackage {
         }
 
         let warnings = legacy_migration_warnings(self, source_entries);
+        let content_value = Value::Array(content);
+        crate::mindmap::MindmapDocument::from_content_value(&content_value)
+            .map_err(|error| LegacyXmindError::InvalidMigration(error.to_string()))?;
 
-        let content_bytes = serde_json::to_vec(&Value::Array(content))
+        let content_bytes = serde_json::to_vec(&content_value)
             .map_err(|error| LegacyXmindError::Save(error.to_string()))?;
         let metadata = json!({
             "creator": {"name": "Kite", "version": env!("CARGO_PKG_VERSION")},
@@ -264,47 +279,36 @@ pub fn read_entries_with_limits(
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut entries = Vec::with_capacity(archive.len());
     let mut total = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+
     for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index)?;
-        let size = entry.size();
-        if size > per_entry_limit {
-            return Err(LegacyXmindError::EntryTooLarge {
-                name: entry.name().to_owned(),
-                size,
-                limit: per_entry_limit,
-            });
-        }
-        total = total.saturating_add(size);
-        if total > aggregate_limit {
-            return Err(LegacyXmindError::AggregateUncompressedTooLarge {
-                total,
-                limit: aggregate_limit,
-            });
-        }
-    }
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
+        let mut entry = archive.by_index(index)?;
         let name = entry.name().to_owned();
-        let size = entry.size();
-        if size > per_entry_limit {
-            return Err(LegacyXmindError::EntryTooLarge {
-                name,
-                size,
-                limit: per_entry_limit,
-            });
+        let mut payload = Vec::new();
+        let mut entry_total = 0_u64;
+        loop {
+            let read = entry.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            entry_total = entry_total.saturating_add(read as u64);
+            total = total.saturating_add(read as u64);
+            if entry_total > per_entry_limit {
+                return Err(LegacyXmindError::EntryTooLarge {
+                    name,
+                    size: entry_total,
+                    limit: per_entry_limit,
+                });
+            }
+            if total > aggregate_limit {
+                return Err(LegacyXmindError::AggregateUncompressedTooLarge {
+                    total,
+                    limit: aggregate_limit,
+                });
+            }
+            payload.extend_from_slice(&buffer[..read]);
         }
-        let mut bytes = Vec::with_capacity(size as usize);
-        entry
-            .take(per_entry_limit.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > per_entry_limit {
-            return Err(LegacyXmindError::EntryTooLarge {
-                name,
-                size: bytes.len() as u64,
-                limit: per_entry_limit,
-            });
-        }
-        entries.push((name, bytes));
+        entries.push((name, payload));
     }
     Ok(entries)
 }
@@ -437,16 +441,19 @@ fn count_legacy_note_images(content_xml: &[u8]) -> usize {
     };
     document
         .descendants()
-        .filter(|node| is_element(*node, "img"))
+        .filter(|node| node.is_element() && node.tag_name().name() == "img")
         .filter(|node| {
             node.ancestors()
-                .any(|ancestor| is_element(ancestor, "notes"))
+                .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "notes")
         })
         .count()
 }
 
 fn parse_sheet(node: Node<'_, '_>) -> Result<LegacySheet, LegacyXmindError> {
-    let id = node.attribute("id").unwrap_or("legacy-sheet").to_owned();
+    let id = node
+        .attribute("id")
+        .map(ToOwned::to_owned)
+        .ok_or(LegacyXmindError::MissingSheetId)?;
     let title = child_text(node, "title").unwrap_or_default();
     let theme_id = node.attribute("theme").map(ToOwned::to_owned);
     let root = child_element(node, "topic").ok_or(LegacyXmindError::EmptyDocument)?;
@@ -454,15 +461,15 @@ fn parse_sheet(node: Node<'_, '_>) -> Result<LegacySheet, LegacyXmindError> {
         id,
         title,
         theme_id,
-        root_topic: parse_topic(root),
+        root_topic: parse_topic(root)?,
     })
 }
 
-fn parse_topic(node: Node<'_, '_>) -> LegacyTopic {
+fn parse_topic(node: Node<'_, '_>) -> Result<LegacyTopic, LegacyXmindError> {
     let id = node
         .attribute("id")
         .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("legacy-topic-{}", node.id().get()));
+        .ok_or(LegacyXmindError::MissingTopicId)?;
     let title = child_text(node, "title").unwrap_or_default();
     let structure_class = node.attribute("structure-class").map(ToOwned::to_owned);
     let notes = child_element(node, "notes")
@@ -477,14 +484,43 @@ fn parse_topic(node: Node<'_, '_>) -> LegacyTopic {
         .flat_map(|topic_group| topic_group.children())
         .filter(|topic| is_element(*topic, "topic"))
         .map(parse_topic)
-        .collect();
-    LegacyTopic {
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(LegacyTopic {
         id,
         title,
         structure_class,
         notes,
         children,
+    })
+}
+
+fn validate_legacy_identities(sheets: &[LegacySheet]) -> Result<(), LegacyXmindError> {
+    let mut sheet_ids = BTreeSet::new();
+    let mut topic_ids = BTreeSet::new();
+    for sheet in sheets {
+        if !sheet_ids.insert(sheet.id.clone()) {
+            return Err(LegacyXmindError::DuplicateSheetId {
+                sheet_id: sheet.id.clone(),
+            });
+        }
+        validate_legacy_topic_identity(&sheet.root_topic, &mut topic_ids)?;
     }
+    Ok(())
+}
+
+fn validate_legacy_topic_identity(
+    topic: &LegacyTopic,
+    ids: &mut BTreeSet<String>,
+) -> Result<(), LegacyXmindError> {
+    if !ids.insert(topic.id.clone()) {
+        return Err(LegacyXmindError::DuplicateTopicId {
+            topic_id: topic.id.clone(),
+        });
+    }
+    for child in &topic.children {
+        validate_legacy_topic_identity(child, ids)?;
+    }
+    Ok(())
 }
 
 fn migrate_topic(topic: &LegacyTopic) -> Value {
@@ -601,7 +637,7 @@ mod tests {
             entries: vec!["content.xml".to_string(), "comments.xml".to_string()],
             sheets: Vec::new(),
         };
-        let note_image_xml = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet id="s"><topic id="t"><title>T</title><notes><img src="attachments/note.png"/></notes></topic></sheet></xmap-content>"#;
+        let note_image_xml = br#"<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0" xmlns:xhtml="http://www.w3.org/1999/xhtml"><sheet id="s"><topic id="t"><title>T</title><notes><xhtml:img src="attachments/note.png"/></notes></topic></sheet></xmap-content>"#;
         let entries = vec![
             (CONTENT_XML_ENTRY.to_string(), note_image_xml.to_vec()),
             ("comments.xml".to_string(), b"comments".to_vec()),

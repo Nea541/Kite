@@ -33,6 +33,34 @@ fn long_titles_do_not_overlap_at_zoom_extremes() {
 }
 
 #[test]
+fn nested_long_internal_siblings_do_not_overlap() {
+    let document =
+        MindmapDocument::from_content_value(&nested_long_parent_document()).expect("parse fixture");
+    for zoom in [0.5, 1.0, 2.5] {
+        for structure in [
+            SceneStructure::LogicRight,
+            SceneStructure::LogicLeft,
+            SceneStructure::OrgChart,
+            SceneStructure::Tree,
+            SceneStructure::MindMap,
+        ] {
+            let scene = MindmapScene::from_document(
+                &document,
+                0,
+                &BTreeSet::new(),
+                SceneLayoutOptions {
+                    structure,
+                    connector: SceneConnectorKind::Curved,
+                    zoom,
+                },
+            )
+            .unwrap();
+            assert_no_overlap(&scene, &format!("nested {structure:?} zoom {zoom}"));
+        }
+    }
+}
+
+#[test]
 fn org_chart_spacing_accounts_for_title_width_and_zoom() {
     let document = MindmapDocument::from_content_value(&long_title_document())
         .expect("parse geometry fixture");
@@ -83,19 +111,24 @@ fn unbalanced_mindmap_centers_each_side_on_the_root() {
     let root = scene.node("root").unwrap();
     let root_y = root.rect.y + root.rect.height / 2.0;
     for sign in [-1.0_f32, 1.0_f32] {
-        let ys = scene
+        let side = scene
             .nodes
             .iter()
             .filter(|node| node.id != "root")
             .filter(|node| (node.rect.x + node.rect.width / 2.0 - 0.0).signum() == sign)
-            .map(|node| node.rect.y + node.rect.height / 2.0)
             .collect::<Vec<_>>();
-        assert!(!ys.is_empty());
-        let min = ys.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(!side.is_empty());
+        let min = side
+            .iter()
+            .map(|node| node.rect.y)
+            .fold(f32::INFINITY, f32::min);
+        let max = side
+            .iter()
+            .map(|node| node.rect.y + node.rect.height)
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!(
             ((min + max) / 2.0 - root_y).abs() < 0.01,
-            "side {sign} is not centered on root: min={min} max={max} root={root_y}"
+            "side {sign} visual extent is not centered on root: min={min} max={max} root={root_y}"
         );
     }
 }
@@ -112,6 +145,46 @@ fn long_title_document() -> Value {
                 {"id": "b", "title": "Another very long child topic title with enough characters to wrap across several visual lines"},
                 {"id": "c", "title": "Short"},
                 {"id": "d", "title": "A fourth long child title that must not overlap its siblings"}
+            ]}
+        }
+    }])
+}
+
+fn nested_long_parent_document() -> Value {
+    json!([{
+        "id": "sheet",
+        "title": "Nested geometry",
+        "rootTopic": {
+            "id": "root",
+            "title": "A very long root topic title that reserves a wide internal node rectangle",
+            "children": {"attached": [
+                {
+                    "id": "branch-a",
+                    "title": "First nested internal parent with a very long title that previously overlapped its sibling",
+                    "children": {"attached": [
+                        {
+                            "id": "branch-a-child",
+                            "title": "First nested child parent with another long title and its own descendant",
+                            "children": {"attached": [
+                                {"id": "branch-a-leaf", "title": "Deep leaf A with a long descriptive title"}
+                            ]}
+                        }
+                    ]}
+                },
+                {
+                    "id": "branch-b",
+                    "title": "Second nested internal parent with an equally long title that must remain isolated",
+                    "children": {"attached": [
+                        {
+                            "id": "branch-b-child",
+                            "title": "Second nested child parent with a long title and sibling leaves",
+                            "children": {"attached": [
+                                {"id": "branch-b-leaf-1", "title": "Deep leaf B1 with a long descriptive title"},
+                                {"id": "branch-b-leaf-2", "title": "Deep leaf B2 with a long descriptive title"}
+                            ]}
+                        }
+                    ]}
+                }
             ]}
         }
     }])
