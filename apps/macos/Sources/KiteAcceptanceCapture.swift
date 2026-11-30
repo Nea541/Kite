@@ -126,6 +126,7 @@ enum KiteAcceptanceCapture {
             "mode": mode ?? "unknown",
             "windowNumber": window.windowNumber,
             "windowTitle": window.title,
+            "tabbedWindowCount": window.tabbedWindows?.count ?? 1,
             "screenshotFile": screenshotFile ?? "",
             "screenshotExists": screenshotFile.map {
                 FileManager.default.fileExists(atPath: $0)

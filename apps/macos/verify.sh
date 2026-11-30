@@ -34,6 +34,9 @@ bash apps/macos/Tests/run-tool-registry-smoke.sh
 echo "Testing Mindmap UI tree parity..."
 bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
 
+echo "Testing Mindmap PNG/SVG export..."
+bash apps/macos/Tests/run-mindmap-export-smoke.sh
+
 echo "Building release app..."
 bash apps/macos/build.sh
 

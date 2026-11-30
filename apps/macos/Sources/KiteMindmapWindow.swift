@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -71,6 +72,14 @@ private struct MindmapSnapshot {
     let sourceSha256: String
 }
 
+struct MindmapDocumentTab: Identifiable, Equatable {
+    let path: String
+    let title: String
+    let isActive: Bool
+
+    var id: String { path }
+}
+
 @MainActor
 private enum MindmapMoveDirection {
     case up
@@ -85,6 +94,11 @@ private final class MindmapEditorModel: ObservableObject {
     @Published private(set) var document: MindmapDocumentDto
     @Published private(set) var topics: [String: MindmapTopic] = [:]
     @Published private(set) var rootID: String?
+    @Published private(set) var sheetTitles: [String] = []
+    @Published private(set) var sheetIndex = 0
+    @Published private(set) var relationshipCount = 0
+    @Published private(set) var boundaryCount = 0
+    @Published private(set) var summaryCount = 0
     @Published private(set) var layout = MindmapLayout(nodes: [:], order: [], bounds: .zero)
     @Published var selectedID: String?
     @Published var collapsedIDs: Set<String> = []
@@ -101,6 +115,7 @@ private final class MindmapEditorModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var isWorking = false
     @Published var searchText = ""
+    @Published var documentTabs: [MindmapDocumentTab] = []
     @Published var graphDraft = MindmapGraphDraft()
     @Published var topicFormat = MindmapTopicFormatDraft()
     @Published var topicMarkers: [MindmapMarkerChip] = []
@@ -108,20 +123,27 @@ private final class MindmapEditorModel: ObservableObject {
     @Published var taskProgressMarkerID = ""
     @Published var topicIsComplete = false
     @Published var dateDraft = MindmapDateDraft()
+    @Published var externalChangeDetected = false
 
     private var viewportSize = CGSize(width: 1_000, height: 700)
     private var didFit = false
     private var copiedTopicJSON: String?
     private var undoStack: [MindmapSnapshot] = []
     private var redoStack: [MindmapSnapshot] = []
+    private var observedFileSize: UInt64?
+    private var observedModificationDate: Date?
 
     init(path: String) throws {
         self.path = URL(fileURLWithPath: path).standardizedFileURL.path
         self.document = try openMindmapDocument(path: self.path)
-        if let style = try? readMindmapDocumentStyle(path: self.path, sheetIndex: 0) {
+        self.sheetTitles = MindmapTreeCanonicalizer.sheetTitles(
+            contentJSON: document.contentJson
+        )
+        if let style = try? readMindmapDocumentStyle(path: self.path, sheetIndex: UInt32(sheetIndex)) {
             graphDraft = Self.graphDraft(from: style)
         }
         rebuildFromDocument(initial: true)
+        rememberFileStamp()
         status = "Rust Core 已读取 \(topics.count) 个主题"
     }
 
@@ -133,10 +155,61 @@ private final class MindmapEditorModel: ObservableObject {
         URL(fileURLWithPath: path).lastPathComponent
     }
 
+    var exportSnapshot: MindmapExportSnapshot {
+        let exportNodes = layout.order.compactMap { id -> MindmapExportNode? in
+            guard let node = layout.nodes[id], let topic = topics[id] else { return nil }
+            let isRoot = topic.parentID == nil
+            let fill = topic.style.fillColorHex
+                ?? (isRoot ? "#1B1D20" : "#FBFAF2")
+            let border = topic.style.borderColorHex
+                ?? (isRoot ? "#111111" : "#AEB2AC")
+            let text = topic.style.textColorHex
+                ?? (isRoot ? "#FFFFFF" : "#1F201E")
+            var contentBadges: [String] = []
+            if topic.imageSource != nil { contentBadges.append("IMG") }
+            if topic.attachmentCount > 0 { contentBadges.append("ATT") }
+            if topic.note != nil { contentBadges.append("NOTE") }
+            if topic.hyperlink != nil { contentBadges.append("LINK") }
+            if topic.summaryCount > 0 { contentBadges.append("SUM") }
+            return MindmapExportNode(
+                id: id,
+                parentID: node.parentID,
+                title: topic.title,
+                rect: node.rect,
+                fillHex: fill,
+                borderHex: border,
+                textHex: text,
+                fontSize: max(9, min(22, CGFloat(topic.style.fontSize) * 0.86)),
+                cornerRadius: CGFloat(topic.style.cornerRadius ?? 3),
+                isRoot: isRoot,
+                isComplete: topic.isComplete,
+                markerLabels: topic.markers.map(\.label),
+                contentBadges: contentBadges
+            )
+        }
+        let connector: MindmapExportConnector
+        switch graphDraft.connectorKind {
+        case .straight: connector = .straight
+        case .elbow: connector = .elbow
+        case .roundedElbow: connector = .roundedElbow
+        case .curved, .unknown: connector = .curved
+        }
+        return MindmapExportSnapshot(
+            documentTitle: documentName,
+            sheetTitle: sheetTitles.indices.contains(sheetIndex) ? sheetTitles[sheetIndex] : "Sheet",
+            nodes: exportNodes,
+            order: layout.order,
+            bounds: layout.bounds,
+            connector: connector,
+            connectorRadius: CGFloat(graphDraft.cornerRadius)
+        )
+    }
+
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var undoDepth: Int { undoStack.count }
     var redoDepth: Int { redoStack.count }
+    var canEditTopicTree: Bool { sheetIndex == 0 }
 
     var outlineRows: [MindmapOutlineRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -187,6 +260,17 @@ private final class MindmapEditorModel: ObservableObject {
         seedInspector(from: id.flatMap { topics[$0] })
     }
 
+    func selectSheet(_ index: Int) {
+        guard sheetTitles.indices.contains(index), index != sheetIndex else { return }
+        sheetIndex = index
+        collapsedIDs.removeAll()
+        selectedID = nil
+        editingID = nil
+        refreshGraphDraft()
+        rebuildFromDocument(initial: true)
+        status = "已切换到 \(sheetTitles[index])"
+    }
+
     func beginEditingSelected() {
         guard let id = selectedID else { return }
         beginEditing(id)
@@ -195,6 +279,10 @@ private final class MindmapEditorModel: ObservableObject {
     func beginEditing(_ id: String) {
         guard let topic = topics[id] else { return }
         select(id)
+        guard canEditTopicTree else {
+            errorMessage = "Core 主题树编辑命令目前只支持第一个 sheet；当前 sheet 可查看和编辑格式，但不能增删改名。"
+            return
+        }
         inlineTitle = topic.title
         editingID = id
     }
@@ -355,7 +443,7 @@ private final class MindmapEditorModel: ObservableObject {
             try updateMindmapDocumentStyle(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 patch: MindmapDocumentStylePatchDto(
                     structure: structure,
                     connectorKind: connectorKind,
@@ -374,7 +462,7 @@ private final class MindmapEditorModel: ObservableObject {
             try setMindmapPriority(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 level: UInt8(max(0, min(9, level)))
             )
@@ -387,7 +475,7 @@ private final class MindmapEditorModel: ObservableObject {
             try setMindmapTaskProgress(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 markerId: self.taskProgressMarkerID
             )
@@ -400,7 +488,7 @@ private final class MindmapEditorModel: ObservableObject {
             try addMindmapMarker(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 markerId: markerID
             )
@@ -413,7 +501,7 @@ private final class MindmapEditorModel: ObservableObject {
             try removeMindmapMarker(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 markerId: markerID
             )
@@ -436,7 +524,7 @@ private final class MindmapEditorModel: ObservableObject {
             try toggleMindmapTodo(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID
             )
         }
@@ -472,7 +560,7 @@ private final class MindmapEditorModel: ObservableObject {
             try insertMindmapDate(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 request: request
             ).document
@@ -504,7 +592,7 @@ private final class MindmapEditorModel: ObservableObject {
             try updateMindmapTopicStyle(
                 path: self.path,
                 expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: 0,
+                sheetIndex: UInt32(self.sheetIndex),
                 topicId: topicID,
                 style: style
             )
@@ -627,14 +715,101 @@ private final class MindmapEditorModel: ObservableObject {
                 ? "文件已是最新状态"
                 : "已保存 \(result.bytesWritten) 字节"
             document = try openMindmapDocument(path: path)
+            rememberFileStamp()
+            externalChangeDetected = false
         } catch {
             errorMessage = error.localizedDescription
             status = "保存失败"
         }
     }
 
+    @discardableResult
+    func saveAs(to destination: URL) -> URL? {
+        let normalized = destination.standardizedFileURL
+        guard !externalChangeDetected else {
+            errorMessage = "文件已在 Kite 外被修改，请先重新载入再另存为"
+            return nil
+        }
+        guard normalized.pathExtension.lowercased() == "xmind" else {
+            errorMessage = "另存为需要 .xmind 扩展名"
+            return nil
+        }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try MindmapFileLifecycle.atomicallyCopy(
+                from: URL(fileURLWithPath: path),
+                to: normalized
+            )
+
+            path = normalized.path
+            document = try openMindmapDocument(path: path)
+            sheetIndex = min(sheetIndex, max(0, Int(document.sheetCount) - 1))
+            refreshGraphDraft()
+            rebuildFromDocument(initial: true)
+            rememberFileStamp()
+            externalChangeDetected = false
+            status = "已另存为 \(normalized.lastPathComponent)"
+            return normalized
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "另存为失败"
+            return nil
+        }
+    }
+
+    func checkForExternalModification() {
+        guard !isWorking else { return }
+        do {
+            let values = try URL(fileURLWithPath: path).resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey]
+            )
+            let size = UInt64(values.fileSize ?? 0)
+            let modified = values.contentModificationDate
+            if size == observedFileSize, modified == observedModificationDate { return }
+            let digest = try MindmapFileLifecycle.sha256(path: path)
+            externalChangeDetected = digest != document.sourceSha256
+            if !externalChangeDetected {
+                rememberFileStamp()
+            }
+        } catch {
+            externalChangeDetected = true
+            status = "无法读取磁盘上的 Mindmap 文件"
+        }
+    }
+
+    func reloadFromDisk() {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            document = try openMindmapDocument(path: path)
+            rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
+            refreshGraphDraft()
+            rememberFileStamp()
+            externalChangeDetected = false
+            errorMessage = nil
+            status = "已从磁盘重新载入"
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "重新载入失败"
+        }
+    }
+
     func revealInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    private func rememberFileStamp() {
+        do {
+            let values = try URL(fileURLWithPath: path).resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey]
+            )
+            observedFileSize = UInt64(values.fileSize ?? 0)
+            observedModificationDate = values.contentModificationDate
+        } catch {
+            observedFileSize = nil
+            observedModificationDate = nil
+        }
     }
 
     private enum SelectionRule {
@@ -664,6 +839,8 @@ private final class MindmapEditorModel: ObservableObject {
                 previousIDs: previousIDs,
                 selectionRule: .keep(selectedID ?? rootID ?? "")
             )
+            rememberFileStamp()
+            externalChangeDetected = false
             if fitAfter { fit() }
             status = "\(successStatus) · 已保存"
             errorMessage = nil
@@ -707,7 +884,7 @@ private final class MindmapEditorModel: ObservableObject {
     }
 
     private func refreshGraphDraft() {
-        if let style = try? readMindmapDocumentStyle(path: path, sheetIndex: 0) {
+        if let style = try? readMindmapDocumentStyle(path: path, sheetIndex: UInt32(sheetIndex)) {
             graphDraft = Self.graphDraft(from: style)
         }
     }
@@ -737,6 +914,11 @@ private final class MindmapEditorModel: ObservableObject {
     }
 
     private func performEdit(_ edit: MindmapEditDto, selecting rule: SelectionRule) {
+        guard canEditTopicTree else {
+            errorMessage = "Core 主题树编辑命令目前只支持第一个 sheet；当前 sheet 可查看和编辑格式，但不能增删改名。"
+            status = "当前 sheet 的主题树为只读"
+            return
+        }
         isWorking = true
         defer { isWorking = false }
         let previousIDs = Set(topics.keys)
@@ -753,6 +935,8 @@ private final class MindmapEditorModel: ObservableObject {
             undoStack.append(snapshot)
             redoStack.removeAll()
             rebuildFromDocument(initial: false, previousIDs: previousIDs, selectionRule: rule)
+            rememberFileStamp()
+            externalChangeDetected = false
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -777,6 +961,8 @@ private final class MindmapEditorModel: ObservableObject {
                 previousIDs: Set(topics.keys),
                 selectionRule: .keep(selectedID ?? rootID ?? "")
             )
+            rememberFileStamp()
+            externalChangeDetected = false
             if previousGraphDraft != graphDraft { fit() }
             status = "已恢复历史版本"
             errorMessage = nil
@@ -803,9 +989,19 @@ private final class MindmapEditorModel: ObservableObject {
         selectionRule: SelectionRule = .specific("")
     ) {
         do {
-            let parsed = try MindmapTreeCanonicalizer.parse(contentJSON: document.contentJson)
+            sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+            if !sheetTitles.indices.contains(sheetIndex) {
+                sheetIndex = 0
+            }
+            let parsed = try MindmapTreeCanonicalizer.parse(
+                contentJSON: document.contentJson,
+                sheetIndex: sheetIndex
+            )
             topics = parsed.topics
             rootID = parsed.rootID
+            relationshipCount = parsed.relationshipCount
+            boundaryCount = parsed.boundaryCount
+            summaryCount = parsed.summaryCount
             if initial {
                 let collapsed = parsed.topics.values
                     .filter { $0.depth >= 1 }
@@ -849,6 +1045,7 @@ private final class MindmapEditorModel: ObservableObject {
             let width = min(390, max(112, 58 + CGFloat(characters) * 7.3 + CGFloat(markerAllowance)))
             var height: CGFloat = newlineCount > 2 ? 68 : newlineCount > 1 ? 52 : 38
             if !topic.markers.isEmpty { height += 16 }
+            if topic.hasContentBadges { height += 15 }
             return CGSize(width: width, height: height)
         }
 
@@ -1050,6 +1247,14 @@ private struct KiteMindmapEditorView: View {
                 if !model.zenMode {
                     header
                     Divider().overlay(Color.white.opacity(0.08))
+                    if model.documentTabs.count > 1 {
+                        documentTabBar
+                        Divider().overlay(Color.white.opacity(0.08))
+                    }
+                    if model.externalChangeDetected {
+                        externalChangeBanner
+                        Divider().overlay(Color.white.opacity(0.08))
+                    }
                 }
                 HStack(spacing: 0) {
                     if model.showSidebar && !model.zenMode {
@@ -1113,9 +1318,31 @@ private struct KiteMindmapEditorView: View {
                 Text(model.documentName)
                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                Text("XMind · Rust Core · 自动保存")
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text("XMind · Rust Core · 自动保存")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    if model.sheetTitles.count > 1 {
+                        Menu {
+                            ForEach(Array(model.sheetTitles.enumerated()), id: \.offset) { index, title in
+                                Button {
+                                    model.selectSheet(index)
+                                } label: {
+                                    if index == model.sheetIndex {
+                                        Label(title, systemImage: "checkmark")
+                                    } else {
+                                        Text(title)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(model.sheetTitles[model.sheetIndex], systemImage: "square.stack.3d.up")
+                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                }
             }
 
             Spacer(minLength: 20)
@@ -1128,11 +1355,28 @@ private struct KiteMindmapEditorView: View {
                     model.redo()
                 }
                 headerButton("folder", "打开") { KiteMindmapWindowController.chooseAndOpen() }
-                headerButton("arrow.clockwise", "重新载入") { KiteMindmapWindowController.open(path: model.path) }
+                headerButton("arrow.clockwise", "重新载入") { model.reloadFromDisk() }
                 headerButton("minus.magnifyingglass", "缩小") { model.zoomOut() }
                 headerButton("plus.magnifyingglass", "放大") { model.zoomIn() }
                 headerButton("arrow.up.left.and.arrow.down.right", "适应画布") { model.fit() }
-                headerButton("square.and.arrow.up", "在 Finder 中显示") { model.revealInFinder() }
+                Menu {
+                    Button("保存") { model.saveCurrentContent() }
+                    Button("另存为…") { KiteMindmapWindowController.saveAsKeyWindow() }
+                    Divider()
+                    Button("导出 PNG…") { KiteMindmapWindowController.exportKeyWindow(.png) }
+                    Button("导出 SVG…") { KiteMindmapWindowController.exportKeyWindow(.svg) }
+                    Button("打印…") { KiteMindmapWindowController.printKeyWindow() }
+                    Button("共享…") { KiteMindmapWindowController.shareKeyWindow() }
+                    Divider()
+                    Button("在 Finder 中显示") { model.revealInFinder() }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 28, height: 26)
+                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
 
             if model.isWorking {
@@ -1142,6 +1386,53 @@ private struct KiteMindmapEditorView: View {
         .padding(.horizontal, 14)
         .frame(height: 54)
         .background(.black.opacity(0.32))
+    }
+
+    private var externalChangeBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("文件已在 Kite 外被修改。继续编辑会被拒绝，请先重新载入。")
+                .font(.system(size: 11, weight: .medium))
+            Spacer()
+            Button("重新载入") { model.reloadFromDisk() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .background(Color.orange.opacity(0.12))
+    }
+
+    private var documentTabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(model.documentTabs) { tab in
+                    Button {
+                        KiteMindmapWindowController.activateDocumentTab(path: tab.path)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(tab.title)
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(tab.isActive ? Color.white : Color.white.opacity(0.58))
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(
+                            tab.isActive ? Color.white.opacity(0.11) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+        .frame(height: 36)
+        .background(.black.opacity(0.26))
     }
 
     private var sidebar: some View {
@@ -1266,6 +1557,7 @@ private struct KiteMindmapEditorView: View {
                         .foregroundStyle(.secondary)
                     TextField("主题标题", text: $model.titleDraft)
                         .textFieldStyle(.plain)
+                        .disabled(!model.canEditTopicTree)
                         .font(.system(size: 12.5, weight: .medium))
                         .focused($inspectorTitleFocused)
                         .padding(.horizontal, 9)
@@ -1276,9 +1568,11 @@ private struct KiteMindmapEditorView: View {
                         Button("应用") { model.renameSelected() }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .disabled(!model.canEditTopicTree)
                         Button("添加子主题") { model.addChild() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(!model.canEditTopicTree)
                     }
                 }
 
@@ -1295,10 +1589,12 @@ private struct KiteMindmapEditorView: View {
                     metaRow("字体", topic.style.fontFamily ?? "系统")
                 }
 
+                topicCapabilityPanel(topic)
+
                 HStack(spacing: 6) {
                     Button("添加同级") { model.addSibling() }
                         .controlSize(.small)
-                        .disabled(topic.parentID == nil)
+                        .disabled(topic.parentID == nil || !model.canEditTopicTree)
                     Button(topic.childIDs.isEmpty ? "无子级" : "展开") { model.expandSelected() }
                         .controlSize(.small)
                         .disabled(topic.childIDs.isEmpty)
@@ -1315,7 +1611,7 @@ private struct KiteMindmapEditorView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(topic.parentID == nil)
+                .disabled(topic.parentID == nil || !model.canEditTopicTree)
 
                 Text(topic.id)
                     .font(.system(size: 9, design: .monospaced))
@@ -1336,10 +1632,49 @@ private struct KiteMindmapEditorView: View {
                 Label("\(model.topics.count) 个主题", systemImage: "circle.grid.3x3")
                 Label("\(model.document.sheetCount) 个 sheet", systemImage: "square.stack.3d.up")
                 Label("\(model.document.entryCount) 个 ZIP 条目", systemImage: "archivebox")
+                Label("\(model.relationshipCount) 关系 · \(model.boundaryCount) 外框 · \(model.summaryCount) 概要", systemImage: "point.3.connected.trianglepath.dotted")
             }
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(.secondary)
         }
+    }
+
+    private func topicCapabilityPanel(_ topic: MindmapTopic) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if topic.imageSource != nil || topic.attachmentCount > 0 || topic.note != nil || topic.hyperlink != nil || topic.summaryCount > 0 {
+                Text("内容能力（保留读取）")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    if topic.imageSource != nil { capabilityChip("图片", "photo") }
+                    if topic.attachmentCount > 0 { capabilityChip("附件 \(topic.attachmentCount)", "paperclip") }
+                    if topic.note != nil { capabilityChip("备注", "note.text") }
+                    if topic.hyperlink != nil { capabilityChip("链接", "link") }
+                    if topic.summaryCount > 0 { capabilityChip("概要 \(topic.summaryCount)", "text.append") }
+                }
+                if let note = topic.note {
+                    Text(note)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                }
+                if let hyperlink = topic.hyperlink,
+                   let url = URL(string: hyperlink) {
+                    Link(hyperlink, destination: url)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func capabilityChip(_ label: String, _ symbol: String) -> some View {
+        Label(label, systemImage: symbol)
+            .font(.system(size: 8.5, weight: .semibold))
+            .padding(.horizontal, 6)
+            .frame(height: 20)
+            .background(Color.white.opacity(0.08), in: Capsule())
     }
 
     private var documentStylePanel: some View {
@@ -1663,11 +1998,18 @@ private struct KiteMindmapEditorView: View {
         let rect = screenRect(node.rect, size: size)
         let lineCount = max(1, model.inlineTitle.split(separator: "\n", omittingEmptySubsequences: false).count)
         let editorHeight = max(rect.height, CGFloat(min(4, lineCount)) * 18 + 14)
-        return TextEditor(text: $model.inlineTitle)
-            .font(.system(size: max(10, min(14, topic.style.fontSize)), weight: .medium, design: .rounded))
-            .scrollContentBackground(.hidden)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 4)
+        return MindmapNativeTextView(
+            text: $model.inlineTitle,
+            focused: $inlineEditorFocused,
+            fontSize: max(10, min(14, topic.style.fontSize)),
+            fontWeight: topic.style.fontWeight,
+            italic: topic.style.italic,
+            underline: topic.style.underline,
+            strike: topic.style.strike,
+            textColorHex: topic.style.textColorHex,
+            onCommit: model.commitInlineEdit,
+            onCancel: model.cancelInlineEdit
+        )
             .frame(width: max(130, rect.width), height: editorHeight)
             .background(
                 Color(red: 0.99, green: 0.985, blue: 0.96),
@@ -1677,9 +2019,7 @@ private struct KiteMindmapEditorView: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .stroke(Color(red: 0.72, green: 0.34, blue: 0.15), lineWidth: 2)
             )
-            .focused($inlineEditorFocused)
             .position(x: rect.midX, y: rect.midY)
-            .onExitCommand { model.cancelInlineEdit() }
     }
 
     private func screenRect(_ rect: CGRect, size: CGSize) -> CGRect {
@@ -1930,6 +2270,27 @@ private struct KiteMindmapEditorView: View {
             anchor: alignment == "center" ? .center : alignment == "right" ? .trailing : .leading
         )
 
+        if topic.hasContentBadges {
+            let symbols: [String] = [
+                topic.imageSource == nil ? nil : "▧",
+                topic.attachmentCount == 0 ? nil : "⌕",
+                topic.note == nil ? nil : "≡",
+                topic.hyperlink == nil ? nil : "↗",
+                topic.summaryCount == 0 ? nil : "＋",
+            ].compactMap { $0 }
+            var badgeX = rect.maxX - 12
+            for symbol in symbols.reversed().prefix(5) {
+                context.draw(
+                    Text(symbol)
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(textColor.opacity(0.62)),
+                    at: CGPoint(x: badgeX, y: rect.maxY - 7),
+                    anchor: .trailing
+                )
+                badgeX -= 12
+            }
+        }
+
         if topic.hasChildren {
             let badge = CGRect(x: rect.maxX - 18, y: rect.midY - 6, width: 12, height: 12)
             context.fill(Path(ellipseIn: badge), with: .color(accent.opacity(0.9)))
@@ -2057,8 +2418,13 @@ private struct KiteMindmapEditorView: View {
 @MainActor
 final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private static var controllers: [String: KiteMindmapWindowController] = [:]
+    private static let sessionDefaultsKey = "KiteMindmapOpenDocuments.v1"
+    private static var isTerminating = false
+    private static var didRestoreSession = false
+    private static weak var mostRecentController: KiteMindmapWindowController?
     private let model: MindmapEditorModel
     private var keyMonitor: Any?
+    private var externalChangeTimer: Timer?
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -2074,6 +2440,8 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 900, height: 620)
+        window.tabbingMode = .preferred
+        window.tabbingIdentifier = "com.wyz541.kite.mindmap-editor"
         window.contentViewController = NSHostingController(
             rootView: KiteMindmapEditorView(model: model)
         )
@@ -2082,6 +2450,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.center()
         installKeyboardMonitor()
+        installExternalChangeMonitor()
     }
 
     required init?(coder: NSCoder) {
@@ -2091,21 +2460,34 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     static func open(path: String) {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
         if let existing = controllers[normalized] {
+            mostRecentController = existing
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             existing.window?.makeFirstResponder(existing.window?.contentView)
             NSApp.activate(ignoringOtherApps: true)
-            existing.scheduleAcceptanceCapture()
+            refreshDocumentTabs()
             return
         }
         do {
             let controller = try KiteMindmapWindowController(path: normalized)
             controllers[normalized] = controller
+            let anchor = frontmostController()
+            mostRecentController = controller
             controller.showWindow(nil)
+            if let anchor,
+               anchor !== controller,
+                let anchorWindow = anchor.window,
+                let controllerWindow = controller.window {
+                anchorWindow.addTabbedWindow(controllerWindow, ordered: .above)
+                if anchorWindow.tabbedWindows == nil {
+                    anchorWindow.toggleTabBar(nil)
+                }
+            }
             controller.window?.makeKeyAndOrderFront(nil)
             controller.window?.makeFirstResponder(controller.window?.contentView)
             NSApp.activate(ignoringOtherApps: true)
-            controller.scheduleAcceptanceCapture()
+            rememberSessionPath(normalized)
+            refreshDocumentTabs()
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .critical
@@ -2157,12 +2539,223 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         open(path: destination.path)
     }
 
+    static func newDocument() {
+        let panel = NSSavePanel()
+        panel.title = "新建 XMind Mindmap"
+        panel.prompt = "创建"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "未命名 Mindmap.xmind"
+        if let type = UTType(filenameExtension: "xmind") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        let starter = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-mindmap-starter-\(UUID().uuidString).md")
+        let markdown = "# 未命名主题\n\n从这里开始整理你的想法。\n"
+        do {
+            try markdown.write(to: starter, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: starter) }
+            let sourceData = Data(markdown.utf8)
+            let sourceSHA = SHA256.hash(data: sourceData)
+                .map { String(format: "%02x", $0) }
+                .joined()
+            let options = MindmapConversionOptionsDto(
+                preset: .structureFirst,
+                splitContent: false,
+                preserveOriginalParagraphs: true,
+                mergeShortFragments: false,
+                minFragmentChars: 2,
+                maxTitleChars: 120,
+                maxNodes: 10_000,
+                maxDepth: 8,
+                includeSourcePath: false,
+                tableStrategy: .note,
+                codeStrategy: .topicNote,
+                imageStrategy: .topicLink
+            )
+            let result = try convertMindmapFile(
+                sourcePath: starter.path,
+                expectedSourceSha256: sourceSHA,
+                outputPath: destination.path,
+                overwriteExistingOutput: true,
+                options: options
+            )
+            open(path: result.outputPath)
+        } catch {
+            presentAlert(title: "无法新建 Mindmap", message: error.localizedDescription)
+        }
+    }
+
+    static func saveKeyWindow() {
+        frontmostController()?.model.saveCurrentContent()
+    }
+
+    static func saveAsKeyWindow() {
+        guard let controller = frontmostController() else { return }
+        let panel = NSSavePanel()
+        panel.title = "另存为 XMind"
+        panel.prompt = "存储"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = controller.model.documentName
+        if let type = UTType(filenameExtension: "xmind") {
+            panel.allowedContentTypes = [type]
+        }
+        let oldPath = controller.model.path
+        guard panel.runModal() == .OK, let destination = panel.url,
+              let savedURL = controller.model.saveAs(to: destination) else { return }
+        controller.didChangePath(from: oldPath, to: savedURL.path)
+    }
+
+    static func exportKeyWindow(_ format: MindmapExportFormat) {
+        guard let controller = frontmostController() else { return }
+        let panel = NSSavePanel()
+        panel.title = format == .png ? "导出 PNG" : "导出 SVG"
+        panel.prompt = "导出"
+        panel.canCreateDirectories = true
+        let base = (controller.model.documentName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = "\(base).\(format == .png ? "png" : "svg")"
+        panel.allowedContentTypes = [format == .png ? .png : .svg]
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            let snapshot = controller.model.exportSnapshot
+            let data: Data?
+            switch format {
+            case .png:
+                data = MindmapExportRenderer.pngData(snapshot: snapshot)
+            case .svg:
+                data = MindmapExportRenderer.svgData(snapshot: snapshot)
+            }
+            guard let data else {
+                throw NSError(
+                    domain: "KiteMindmapExport",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "画布过大，无法导出图像"]
+                )
+            }
+            try data.write(to: destination, options: .atomic)
+            controller.model.status = "已导出 \(destination.lastPathComponent)"
+        } catch {
+            presentAlert(title: "导出失败", message: error.localizedDescription)
+        }
+    }
+
+    static func printKeyWindow() {
+        guard let controller = frontmostController(),
+              let window = controller.window,
+              let data = MindmapExportRenderer.pngData(snapshot: controller.model.exportSnapshot),
+              let image = NSImage(data: data) else { return }
+        let imageView = NSImageView(frame: NSRect(origin: .zero, size: image.size))
+        imageView.image = image
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo.shared
+        printInfo.horizontalPagination = .fit
+        printInfo.verticalPagination = .fit
+        printInfo.isHorizontallyCentered = true
+        printInfo.isVerticallyCentered = true
+        let operation = NSPrintOperation(view: imageView, printInfo: printInfo)
+        operation.runModal(
+            for: window,
+            delegate: nil,
+            didRun: nil,
+            contextInfo: nil
+        )
+    }
+
+    static func shareKeyWindow() {
+        guard let controller = frontmostController(),
+              let window = controller.window,
+              let contentView = window.contentView,
+              let data = MindmapExportRenderer.pngData(snapshot: controller.model.exportSnapshot) else {
+            return
+        }
+        let base = (controller.model.documentName as NSString).deletingPathExtension
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(base)-\(UUID().uuidString).png")
+        do {
+            try data.write(to: url, options: .atomic)
+            let picker = NSSharingServicePicker(items: [url])
+            picker.show(
+                relativeTo: NSRect(x: contentView.bounds.midX, y: contentView.bounds.midY, width: 1, height: 1),
+                of: contentView,
+                preferredEdge: .minY
+            )
+        } catch {
+            presentAlert(title: "无法共享", message: error.localizedDescription)
+        }
+    }
+
+    static func restoreSessionIfNeeded() {
+        guard !didRestoreSession else { return }
+        didRestoreSession = true
+        let paths = UserDefaults.standard.stringArray(forKey: sessionDefaultsKey) ?? []
+        for path in paths where FileManager.default.fileExists(atPath: path) {
+            open(path: path)
+        }
+    }
+
+    static func prepareForTermination() {
+        isTerminating = true
+        let paths = controllers.values.map(\.model.path).sorted()
+        UserDefaults.standard.set(paths, forKey: sessionDefaultsKey)
+    }
+
+    static func configureAcceptanceState(sheetIndex: Int?, beginEditing: Bool) {
+        guard let controller = frontmostController() else { return }
+        if let sheetIndex {
+            controller.model.selectSheet(sheetIndex)
+        }
+        if beginEditing {
+            controller.model.beginEditingSelected()
+        }
+    }
+
+    static func scheduleAcceptanceCaptureForFrontmost() {
+        frontmostController()?.scheduleAcceptanceCapture()
+    }
+
+    static var isKeyWindowMindmap: Bool {
+        NSApp.keyWindow?.windowController is KiteMindmapWindowController
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
         keyMonitor = nil
+        externalChangeTimer?.invalidate()
+        externalChangeTimer = nil
+        if !KiteMindmapWindowController.isTerminating {
+            KiteMindmapWindowController.forgetSessionPath(model.path)
+        }
         KiteMindmapWindowController.controllers.removeValue(forKey: model.path)
+        KiteMindmapWindowController.refreshDocumentTabs()
+    }
+
+    private func didChangePath(from oldPath: String, to path: String) {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        KiteMindmapWindowController.controllers.removeValue(forKey: oldPath)
+        KiteMindmapWindowController.controllers[normalized] = self
+        window?.title = "Mindmap — \(URL(fileURLWithPath: normalized).lastPathComponent)"
+        KiteMindmapWindowController.forgetSessionPath(oldPath)
+        KiteMindmapWindowController.rememberSessionPath(normalized)
+        KiteMindmapWindowController.refreshDocumentTabs()
+    }
+
+    static func activateDocumentTab(path: String) {
+        open(path: path)
+    }
+
+    private func installExternalChangeMonitor() {
+        externalChangeTimer = Timer.scheduledTimer(withTimeInterval: 1.25, repeats: true) {
+            [weak self] _ in
+            Task { @MainActor in
+                self?.model.checkForExternalModification()
+            }
+        }
+        if let externalChangeTimer {
+            RunLoop.main.add(externalChangeTimer, forMode: .common)
+        }
     }
 
     private func installKeyboardMonitor() {
@@ -2176,20 +2769,6 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             let key = event.charactersIgnoringModifiers?.lowercased()
 
             if self.model.textInputFocused {
-                if self.model.editingID != nil {
-                    if event.keyCode == 53 {
-                        self.model.cancelInlineEdit()
-                        return nil
-                    }
-                    if event.keyCode == 36 {
-                        if shift {
-                            self.model.inlineTitle += "\n"
-                        } else {
-                            self.model.commitInlineEdit()
-                        }
-                        return nil
-                    }
-                }
                 return event
             }
 
@@ -2205,8 +2784,12 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 KiteMindmapWindowController.chooseAndOpen()
                 return nil
             }
+            if command, shift, key == "s" {
+                KiteMindmapWindowController.saveAsKeyWindow()
+                return nil
+            }
             if command, key == "s" {
-                self.model.saveCurrentContent()
+                KiteMindmapWindowController.saveKeyWindow()
                 return nil
             }
             if command, shift, key == "n" {
@@ -2214,7 +2797,11 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 return nil
             }
             if command, key == "n" {
-                self.model.status = "新建 XMind 文档尚未实现"
+                KiteMindmapWindowController.newDocument()
+                return nil
+            }
+            if command, key == "p" {
+                KiteMindmapWindowController.printKeyWindow()
                 return nil
             }
             if command, key == "f" {
@@ -2349,10 +2936,62 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func scheduleAcceptanceCapture() {
-        guard KiteAcceptanceCapture.mode == "editor", let window else { return }
-        KiteAcceptanceCapture.waitUntilReady(window: window) { [weak self] in
+        guard let mode = KiteAcceptanceCapture.mode,
+              mode == "editor" || mode == "editor-tabs" || mode == "editor-sheet" || mode == "editor-edit",
+              let window else { return }
+        let captureWindow = window.tabbedWindows?.first(where: { $0.isVisible })
+            ?? window.tabbedWindows?.first
+            ?? window
+        KiteAcceptanceCapture.waitUntilReady(window: captureWindow) { [weak self] in
             guard let self else { return false }
             return !self.model.layout.order.isEmpty
+        }
+    }
+
+    private static func frontmostController() -> KiteMindmapWindowController? {
+        if let controller = NSApp.keyWindow?.windowController as? KiteMindmapWindowController {
+            return controller
+        }
+        for window in NSApp.orderedWindows {
+            if let controller = window.windowController as? KiteMindmapWindowController {
+                return controller
+            }
+        }
+        if let mostRecentController { return mostRecentController }
+        return controllers.values.first { $0.window?.isVisible == true }
+    }
+
+    private static func rememberSessionPath(_ path: String) {
+        var paths = UserDefaults.standard.stringArray(forKey: sessionDefaultsKey) ?? []
+        paths.removeAll { $0 == path }
+        paths.append(path)
+        UserDefaults.standard.set(Array(paths.suffix(12)), forKey: sessionDefaultsKey)
+    }
+
+    private static func forgetSessionPath(_ path: String) {
+        var paths = UserDefaults.standard.stringArray(forKey: sessionDefaultsKey) ?? []
+        paths.removeAll { $0 == path }
+        UserDefaults.standard.set(paths, forKey: sessionDefaultsKey)
+    }
+
+    private static func presentAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    private static func refreshDocumentTabs() {
+        let sorted = controllers.values.sorted { $0.model.path < $1.model.path }
+        for controller in sorted {
+            controller.model.documentTabs = sorted.map { candidate in
+                MindmapDocumentTab(
+                    path: candidate.model.path,
+                    title: candidate.model.documentName,
+                    isActive: candidate === controller
+                )
+            }
         }
     }
 }

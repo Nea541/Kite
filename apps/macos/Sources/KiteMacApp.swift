@@ -94,6 +94,7 @@ final class KiteAppleEventRouter: NSObject {
 @MainActor
 final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = true
         let manager = NSAppleEventManager.shared()
         let router = KiteAppleEventRouter.shared
         manager.setEventHandler(
@@ -119,6 +120,10 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
             urls: urls.filter { $0.pathExtension.lowercased() != "xmind" }
         )
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        KiteMindmapWindowController.prepareForTermination()
+    }
 }
 
 @MainActor
@@ -140,8 +145,20 @@ struct KiteMacApp: App {
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
                        let path = environment["KITE_MINDMAP_ACCEPTANCE_PATH"] {
                         switch mode {
-                        case "editor":
+                        case "editor", "editor-tabs", "editor-sheet", "editor-edit":
                             KiteMindmapWindowController.open(path: path)
+                            if mode == "editor-tabs",
+                               let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"] {
+                                KiteMindmapWindowController.open(path: secondary)
+                            }
+                            let sheet = environment["KITE_MINDMAP_ACCEPTANCE_SHEET"].flatMap(Int.init)
+                            let shouldEdit = mode == "editor-edit"
+                                || environment["KITE_MINDMAP_ACCEPTANCE_EDIT"] == "1"
+                            KiteMindmapWindowController.configureAcceptanceState(
+                                sheetIndex: sheet,
+                                beginEditing: shouldEdit
+                            )
+                            KiteMindmapWindowController.scheduleAcceptanceCaptureForFrontmost()
                         case "import":
                             KiteMindmapImportWindowController.open(sourcePath: path)
                         default:
@@ -155,6 +172,8 @@ struct KiteMacApp: App {
                     } else if let index = arguments.firstIndex(of: "--mindmap-import"),
                               arguments.indices.contains(index + 1) {
                         KiteMindmapImportWindowController.open(sourcePath: arguments[index + 1])
+                    } else {
+                        KiteMindmapWindowController.restoreSessionIfNeeded()
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .kiteOpenFolders)) { _ in
@@ -185,9 +204,21 @@ struct KiteMacApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("保存") {
-                    TextEditorWindowController.saveKeyWindow()
+                    if KiteMindmapWindowController.isKeyWindowMindmap {
+                        KiteMindmapWindowController.saveKeyWindow()
+                    } else {
+                        TextEditorWindowController.saveKeyWindow()
+                    }
                 }
                 .keyboardShortcut("s", modifiers: [.command])
+
+                Button("另存为…") {
+                    if KiteMindmapWindowController.isKeyWindowMindmap {
+                        KiteMindmapWindowController.saveAsKeyWindow()
+                    }
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
             }
             CommandMenu("编辑器") {
                 Button("查找…") {
@@ -207,9 +238,40 @@ struct KiteMacApp: App {
                 .disabled(model.updateInProgress)
             }
             CommandMenu("Mindmap") {
+                Button("新建 XMind…") {
+                    KiteMindmapWindowController.newDocument()
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+
+                Button("新建标签页…") {
+                    KiteMindmapWindowController.chooseAndOpen()
+                }
+                .keyboardShortcut("t", modifiers: [.command])
+
                 Button("打开 XMind…") {
                     KiteMindmapWindowController.chooseAndOpen()
                 }
+
+                Button("导出 PNG…") {
+                    KiteMindmapWindowController.exportKeyWindow(.png)
+                }
+                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
+
+                Button("导出 SVG…") {
+                    KiteMindmapWindowController.exportKeyWindow(.svg)
+                }
+                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
+
+                Button("打印…") {
+                    KiteMindmapWindowController.printKeyWindow()
+                }
+                .keyboardShortcut("p", modifiers: [.command])
+                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
+
+                Button("共享…") {
+                    KiteMindmapWindowController.shareKeyWindow()
+                }
+                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
 
                 Button("转换文档为 Mindmap…") {
                     KiteMindmapImportWindowController.chooseSource()

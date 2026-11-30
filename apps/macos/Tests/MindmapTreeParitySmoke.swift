@@ -66,6 +66,51 @@ struct MindmapTreeParitySmoke {
             fail("string percentage task progress normalization drifted")
         }
 
+        let multiSheet = """
+        [{
+          "id": "sheet-a",
+          "title": "Overview",
+          "rootTopic": {"id": "root-a", "title": "A"}
+        }, {
+          "id": "sheet-b",
+          "title": "Delivery",
+          "rootTopic": {
+            "id": "root-b",
+            "title": "B",
+            "children": {"attached": [{
+              "id": "child-b",
+              "title": "Child",
+              "image": {"src": "xap:resources/image.png"},
+              "attachments": [{"path": "spec.pdf"}],
+              "notes": {"plain": {"content": "A note"}},
+              "href": "https://example.com/spec"
+            }]}
+          },
+          "relationships": [{"id": "rel", "end1Id": "root-b", "end2Id": "child-b"}],
+          "boundaries": [{"id": "boundary"}],
+          "summaries": [{"id": "summary", "range": "(0,1)"}]
+        }]
+        """
+        guard MindmapTreeCanonicalizer.sheetTitles(contentJSON: multiSheet) == ["Overview", "Delivery"] else {
+            fail("multi-sheet title inventory drifted")
+        }
+        let secondSheet = try MindmapTreeCanonicalizer.parse(contentJSON: multiSheet, sheetIndex: 1)
+        guard secondSheet.sheetIndex == 1,
+              secondSheet.sheetCount == 2,
+              secondSheet.sheetTitle == "Delivery",
+              secondSheet.relationshipCount == 1,
+              secondSheet.boundaryCount == 1,
+              secondSheet.summaryCount == 1 else {
+            fail("multi-sheet metadata parsing drifted")
+        }
+        guard let richChild = secondSheet.topics["child-b"],
+              richChild.imageSource == "xap:resources/image.png",
+              richChild.attachmentCount == 1,
+              richChild.note == "A note",
+              richChild.hyperlink == "https://example.com/spec" else {
+            fail("image, attachment, note, or hyperlink metadata parsing drifted")
+        }
+
         try verifyErrors(fixtureRoot: fixtureRoot)
         print("Mindmap UI tree parity smoke passed: \(expectedHash)")
     }

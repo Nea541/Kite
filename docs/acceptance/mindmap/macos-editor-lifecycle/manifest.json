@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-30T02:53:17Z",
+  "capture_environment": {
+    "kind": "physical-mac",
+    "github_hosted_runner": false,
+    "virtual_machine": false,
+    "host_model": "MacBookPro18,2",
+    "cpu_model": "Apple M1 Max",
+    "logical_cores": 10,
+    "memory_bytes": 68719476736,
+    "os_version": "27.0.1",
+    "os_build": "26A434",
+    "kern_hv_vmm_present": 0
+  },
+  "source": {
+    "base_commit": "c5cec339188158123b5fe45104198d2796c08efe",
+    "working_tree": true,
+    "build_profile": "debug",
+    "app_executable": "KiteMindmapDev",
+    "app_sha256": "957336ebe2364817073471bfc8297ef945efdf35d6d39a1271d4ab65120c610e"
+  },
+  "captures": [
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-editor.png",
+      "sha256": "c490a1a37cd67b7adfccdd0b7a9406fca9ac2d4d0dd40737085590171f30bf5e",
+      "width": 3116,
+      "height": 1692
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-ime.png",
+      "sha256": "f6410e19986fb95009f3fbe524d03665aad2803448cd0b4b291dff7a7ef4d345",
+      "width": 3116,
+      "height": 1692
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-sheets.png",
+      "sha256": "38ddd3c0a1d53db8e055561e0d17510e418c035c254d1dd04ebffe79c7de5bba",
+      "width": 3116,
+      "height": 1692
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-tabs.png",
+      "sha256": "06cc53aeb4884efc077b5d0b372b6b42ee860aab5e86d2951b0fdcfb1dfddc21",
+      "width": 3116,
+      "height": 1692
+    }
+  ]
+}
