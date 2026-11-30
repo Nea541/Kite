@@ -3,7 +3,7 @@ use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kite_core::mindmap::XmindPackage;
+use kite_core::mindmap::{TodoStatus, XmindPackage};
 use kite_core::mindmap_ffi::{
     MindmapConnectorKindDto, MindmapDateKindDto, MindmapDatePartOrderDto, MindmapDatePlacementDto,
     MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto,
@@ -218,6 +218,18 @@ fn acceptance_fixture_contains_modern_task_marker_date_and_unknown_data() {
     assert_eq!(todo["todoProgress"].as_f64(), Some(1.0));
     assert_eq!(todo["taskStartDate"], json!("2026-11-27T00:00:00Z"));
     assert_eq!(todo["taskDueDate"], json!("2026-11-30T00:00:00Z"));
+    assert_eq!(
+        todo["markers"],
+        json!([{"markerId": "task-done"}]),
+        "the fixture must include the legacy marker XMind renders for completed tasks"
+    );
+    assert_eq!(
+        package
+            .topic_todo(0, todo["id"].as_str().expect("TODO topic id"))
+            .expect("read acceptance TODO")
+            .status,
+        TodoStatus::Done
+    );
     assert_eq!(
         read_zip_entry(&bytes, "resources/audit-unknown.bin"),
         b"KITE-AUDIT-UNKNOWN-ENTRY\0\x01\x02"

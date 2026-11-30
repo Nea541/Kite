@@ -109,8 +109,9 @@ are implemented.
 
 - Windows runtime screenshots and an XMind 27.1 PrintWindow readback are
   recorded under `docs/acceptance/mindmap/v1/`. XMind's first-run quick-start
-  overlay obscures part of that capture, so TODO semantics are backed by fixture
-  and round-trip tests rather than claimed from the obscured canvas.
+  overlay obscures part of that capture. The clean physical-Mac readback shows
+  the completed `task-done` marker, and fixture/round-trip tests keep it
+  synchronized with the modern 27.1 task fields.
 - The macOS screenshot workflow builds the app and records hosted-runner UI
   captures under `docs/acceptance/mindmap/macos/`. This is hosted-VM evidence,
   not physical-hardware evidence.
@@ -121,7 +122,9 @@ are implemented.
   handling in static resource inspection, so those fields are marked experimental.
 - Parent-TODO progress aggregation and dynamic date tokens.
 
-These gaps mean #210, #211, and #213-#217 remain open even when this slice builds.
+The relation, boundary, summary, rich-note, hyperlink, parent-progress, and
+dynamic-date items above remain outside this slice. The #210, #211, and
+#213-#217 acceptance gates otherwise have recorded evidence.
 
 ## Validation
 

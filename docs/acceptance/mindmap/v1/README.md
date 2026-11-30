@@ -37,12 +37,14 @@ The script writes:
 - `xmind27-readback.png`: historical Windows capture of XMind 27.1 opening
   the same package independently. The first-run quick-start overlay is
   visible. The clean full-canvas release-gate capture is
-  `../physical-mac/xmind27-clean-readback.png`; TODO semantics are verified
-  by the fixture integrity test and Rust round-trip tests.
+  `../physical-mac/xmind27-clean-readback.png`; it shows the completed
+  `task-done` marker, whose state is synchronized with the modern 27.1 task
+  fields and checked by the fixture integrity test.
 
 The sample package is `tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind`.
-It includes markers, modern XMind task fields, styled nodes, a rounded dashed
-connector, dates, and preserved unknown package data.
+It includes markers, modern XMind task fields with the synchronized completed
+`task-done` marker, styled nodes, a rounded dashed connector, dates, and
+preserved unknown package data.
 
 The exact capture hashes, executable/file hashes, platform metadata, and
 fixture hashes are recorded in `manifest.json`. The XMind entry may be supplied

@@ -1,6 +1,6 @@
 # macOS Mindmap 格式编辑切片
 
-- 状态：Rust Core 与 macOS UI 已接通，XMind 27.01 视觉复核与 Windows GPUI 对等仍待完成
+- 状态：Rust Core、macOS SwiftUI 与 Windows GPUI 已接通；XMind 27.01 格式回读已记录，完整主题继承解析仍待后续
 - Issues：#213、#214、#215、#216、#217
 - UI：`apps/macos/Sources/KiteMindmapWindow.swift`
 - FFI：`src/mindmap_ffi.rs`
@@ -54,9 +54,9 @@ KITE_BUILD_PROFILE=debug bash apps/macos/build.sh
 - P2 与 `flag-red` marker 显示在主题头部。
 - 日期插入后标题、outline 和画布同步更新。
 
-## 仍未完成
+## 后续能力
 
-- XMind for macOS `27.01.05089` 对 marker、TODO、`line-corner`、`shape-corner` 和字体属性的写入回读/视觉复核。
+- marker、TODO、`line-corner` 和字体属性已通过 XMind for macOS `27.01.05089` 的无遮挡回读；`shape-corner` 的精确消费仍以隔离实验字段处理。
 - XMind theme/style 继承解析与完全一致的字号、换行和富文本布局。
 - 多选样式、复制/粘贴样式、主题内 marker picker 的原生图标集。
-- Windows GPUI 对等实现；当前明确没有 Windows 代码。
+- 关系线、边界、摘要、富文本备注与超链接的完整编辑能力。

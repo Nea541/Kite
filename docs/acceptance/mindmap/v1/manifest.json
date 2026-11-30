@@ -27,7 +27,7 @@
     },
     {
       "path": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
-      "sha256": "2103a076d7bf93e395781f21646bcd21200272e57cad987a49bb5ca5b23198a7"
+      "sha256": "bd40991cac0a3f7ca5ad96ed27524761c92454d51b17068e3f8e294e69c9aaf5"
     }
   ],
   "captures": [
