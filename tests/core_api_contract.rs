@@ -39,8 +39,8 @@ fn contract_snapshot_matches_committed_snapshot() {
         )
     });
     assert_eq!(
-        expected.trim_end(),
-        actual.trim_end(),
+        expected.replace("\r\n", "\n").trim_end(),
+        actual.replace("\r\n", "\n").trim_end(),
         "Core API contract snapshot drifted. Review the schema change, bump CORE_API_CONTRACT_VERSION when required, then regenerate with UPDATE_CORE_API_SNAPSHOT=1."
     );
 }
