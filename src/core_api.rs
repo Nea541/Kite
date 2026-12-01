@@ -25,6 +25,7 @@ use crate::agent::{
     test_agent_connection,
 };
 use crate::archive_capability::ArchiveOperationRegistry;
+use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::session::load_session;
 use crate::ui_preferences::load_ui_preferences;
@@ -36,7 +37,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 2;
+pub const CORE_API_CONTRACT_VERSION: u32 = 3;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -422,6 +423,59 @@ pub enum CoreRequest {
         #[serde(default)]
         wait_ms: Option<u64>,
     },
+    FilesCopy {
+        sources: Vec<String>,
+        destination: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesMove {
+        sources: Vec<String>,
+        destination: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesDelete {
+        paths: Vec<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+    },
+    FilesRename {
+        source: String,
+        new_name: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesOperationStatus {
+        operation_id: String,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_items: Option<bool>,
+        #[serde(default)]
+        item_offset: Option<u64>,
+        #[serde(default)]
+        item_limit: Option<u64>,
+    },
+    FilesOperationCancel {
+        operation_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     AppState,
 }
 
@@ -632,6 +686,89 @@ impl CoreRequest {
                 "archive_cancel",
                 json!({ "operation_id": operation_id, "wait_ms": wait_ms }),
             ),
+            Self::FilesCopy {
+                sources,
+                destination,
+                working_directory,
+                recursive,
+                conflict_policy,
+            } => (
+                "files_copy",
+                json!({
+                    "sources": sources,
+                    "destination": destination,
+                    "working_directory": working_directory,
+                    "recursive": recursive,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesMove {
+                sources,
+                destination,
+                working_directory,
+                recursive,
+                conflict_policy,
+            } => (
+                "files_move",
+                json!({
+                    "sources": sources,
+                    "destination": destination,
+                    "working_directory": working_directory,
+                    "recursive": recursive,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesDelete {
+                paths,
+                working_directory,
+                mode,
+                recursive,
+            } => (
+                "files_delete",
+                json!({
+                    "paths": paths,
+                    "working_directory": working_directory,
+                    "mode": mode,
+                    "recursive": recursive,
+                }),
+            ),
+            Self::FilesRename {
+                source,
+                new_name,
+                working_directory,
+                conflict_policy,
+            } => (
+                "files_rename",
+                json!({
+                    "source": source,
+                    "new_name": new_name,
+                    "working_directory": working_directory,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesOperationStatus {
+                operation_id,
+                wait_ms,
+                include_items,
+                item_offset,
+                item_limit,
+            } => (
+                "files_operation_status",
+                json!({
+                    "operation_id": operation_id,
+                    "wait_ms": wait_ms,
+                    "include_items": include_items,
+                    "item_offset": item_offset,
+                    "item_limit": item_limit,
+                }),
+            ),
+            Self::FilesOperationCancel {
+                operation_id,
+                reason,
+            } => (
+                "files_operation_cancel",
+                json!({ "operation_id": operation_id, "reason": reason }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -657,6 +794,7 @@ pub struct CoreApi {
     sessions: HashMap<String, CoreSession>,
     idempotency: HashMap<String, IdempotentEntry>,
     archive: Arc<ArchiveOperationRegistry>,
+    files: Arc<FilesOperationRegistry>,
 }
 
 impl Default for CoreApi {
@@ -672,6 +810,7 @@ impl CoreApi {
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
         }
     }
 
@@ -681,6 +820,7 @@ impl CoreApi {
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
         }
     }
 
@@ -734,8 +874,17 @@ impl CoreApi {
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
         apply_context_timeout(tool, &mut arguments, &context)?;
-        let archive_tool = tool.starts_with("archive_");
-        if !archive_tool
+        let registry_tool = tool.starts_with("archive_")
+            || matches!(
+                tool,
+                "files_copy"
+                    | "files_move"
+                    | "files_delete"
+                    | "files_rename"
+                    | "files_operation_status"
+                    | "files_operation_cancel"
+            );
+        if !registry_tool
             && let Some(key) = context.idempotency_key.as_deref()
             && let Some(entry) = self.idempotency.get(key)
         {
@@ -767,6 +916,11 @@ impl CoreApi {
                     .and_then(|operation| operation.get("operation_id"))
                     .and_then(Value::as_str)
                     .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("operation_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
             });
         let result = CoreResult {
             trace_id: context.trace_id.clone(),
@@ -776,7 +930,7 @@ impl CoreApi {
             idempotent_replay: outcome.idempotent_replay,
             recovery_point,
         };
-        if !archive_tool && let Some(key) = context.idempotency_key {
+        if !registry_tool && let Some(key) = context.idempotency_key {
             self.idempotency.insert(
                 key,
                 IdempotentEntry {
@@ -850,6 +1004,26 @@ impl CoreApi {
                     arguments,
                     &context.trace_id,
                     context.idempotency_key.as_deref(),
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "files_copy"
+            | "files_move"
+            | "files_delete"
+            | "files_rename"
+            | "files_operation_status"
+            | "files_operation_cancel" => self
+                .files
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                    context.confirmed,
+                    context.deadline_unix_ms,
                 )
                 .map(|(data, changed, idempotent_replay)| DispatchOutcome {
                     data,
@@ -1758,6 +1932,108 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             true,
         ),
+        spec_with_idempotent(
+            "files_copy",
+            "Copy files or directories into an existing destination through a cancellable files operation.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "destination": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "recursive": { "type": "boolean", "default": true },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "unique" }
+                }),
+                &["sources", "destination"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_move",
+            "Move files or directories into an existing destination through a cancellable files operation.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "destination": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "recursive": { "type": "boolean", "default": true },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "unique" }
+                }),
+                &["sources", "destination"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_delete",
+            "Delete files or directories to trash or permanently through a cancellable files operation.",
+            schema(
+                json!({
+                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "working_directory": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["trash", "permanent"], "default": "trash" },
+                    "recursive": { "type": "boolean", "default": true }
+                }),
+                &["paths"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_rename",
+            "Rename one item in its existing parent directory and return the shared operation snapshot.",
+            schema(
+                json!({
+                    "source": { "type": "string", "minLength": 1 },
+                    "new_name": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "error" }
+                }),
+                &["source", "new_name"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "files_operation_status",
+            "Read a files operation snapshot, optionally waiting for a terminal state and paging item results.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 300000, "default": 0 },
+                    "include_items": { "type": "boolean", "default": true },
+                    "item_offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "item_limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 100 }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "files_operation_cancel",
+            "Request cooperative cancellation of a files operation and return its current snapshot.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "maxLength": 1024 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
         spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
@@ -1824,8 +2100,12 @@ fn apply_context_timeout(
     let key = match tool {
         "agent_session_prompt" => "wait_ready_ms",
         "agent_session_wait" | "agent_run" => "timeout_ms",
-        "archive_list" | "archive_create" | "archive_extract" | "archive_status"
-        | "archive_cancel" => "wait_ms",
+        "archive_list"
+        | "archive_create"
+        | "archive_extract"
+        | "archive_status"
+        | "archive_cancel"
+        | "files_operation_status" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
@@ -2196,6 +2476,8 @@ mod tests {
         assert!(names.contains("agent_run"));
         assert!(names.contains("agent_session_prompt"));
         assert!(names.contains("files_read_text"));
+        assert!(names.contains("files_copy"));
+        assert!(names.contains("files_operation_status"));
         assert!(!resource_specs().is_empty());
     }
 

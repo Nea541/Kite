@@ -202,7 +202,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema，因此 `CORE_API_CONTRACT_VERSION` 仍为 `1`，契约快照无需变更。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更分别把契约版本推进到归档 capability 的 `2` 和文件操作 capability 的 `3`。
 
 ## 错误契约
 
@@ -233,6 +233,7 @@ pub struct CoreError {
 - Diagnostics：`agent_diagnostics`。
 - Data：`files_list`、`files_stat`、`files_read_text`、`app_state`。
 - Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
+- Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -264,6 +265,11 @@ kite-cli --confirm archive create ./sample \
   --destination ./sample.zip --format zip --overwrite fail
 kite-cli --read-only archive list ./sample.zip --format zip --max-entries 100
 kite-cli --confirm archive extract ./sample.zip --here --overwrite unique
+
+# 文件操作能力：CLI 糖与 generic call 共用同一 Core API
+kite-cli files copy ./src/a.txt --destination ./out --conflict-policy error
+kite-cli --confirm files delete ./tmp --permanent
+kite-cli files rename ./out/a.txt --name b.txt
 ```
 
 JSONL batch：
@@ -306,7 +312,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后当前版本为 `2`；后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability registry 加入后当前版本为 `3`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -348,11 +354,12 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - Agent 诊断和 one-shot 运行。
 - 文件 list、stat 和文本读取。
 - 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
+- 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
 
-- 文件复制、移动、删除和重命名。
+- 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
 - 搜索。
 - Git/SVN 完整操作面。
 - 设置、会话和导航状态。
@@ -370,6 +377,8 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 
 ```bash
 cargo test --locked --lib core_api::tests
+cargo test --locked --test core_api_contract
+cargo test --locked --test core_api_files
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

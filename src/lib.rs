@@ -18,6 +18,7 @@ pub mod ffi;
 pub mod file_operation;
 #[cfg(windows)]
 pub mod file_watcher;
+pub mod files_capability;
 pub mod fs;
 pub mod git;
 pub mod git_branches;

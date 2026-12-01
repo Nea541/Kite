@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, Read as _, Write as _};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kite_core::core_api::{CoreApi, CoreError, CoreResult, ExecutionContext, tool_specs};
 use serde_json::{Map, Value, json};
@@ -120,7 +121,25 @@ fn run_call(args: &[String], context: ExecutionContext) -> Result<(), CoreError>
         }
         index += 1;
     }
-    let result = CoreApi::new().invoke(tool, arguments, context)?;
+    let mut arguments = match arguments {
+        Value::Object(arguments) => arguments,
+        Value::Null => Map::new(),
+        _ => return Err(CoreError::invalid_args("tool arguments must be an object")),
+    };
+    let mut context = context;
+    prepare_files_arguments(tool, &mut arguments)?;
+    if is_files_start_tool(tool) {
+        ensure_idempotency_key(&mut context);
+        let mut api = CoreApi::new();
+        let (result, terminal_error) =
+            start_and_wait_files(&mut api, tool, arguments, context, false)?;
+        emit_result(result, !compact)?;
+        if let Some(error) = terminal_error {
+            return Err(error);
+        }
+        return Ok(());
+    }
+    let result = CoreApi::new().invoke(tool, Value::Object(arguments), context)?;
     emit_result(result, !compact)
 }
 
@@ -282,10 +301,16 @@ fn run_files(args: &[String], context: ExecutionContext) -> Result<(), CoreError
     match args.first().map(String::as_str) {
         None | Some("help") | Some("--help") | Some("-h") => {
             eprintln!(
-                "usage: kite-cli files <list|stat|read> [options]\n\
+                "usage: kite-cli files <list|stat|read|copy|move|delete|rename|status|cancel> [options]\n\
                  \n  list [PATH] [--sort name|modified|kind|size] [--descending]\n\
                  \n  stat PATH\n\
-                 \n  read PATH [--max-bytes N] [--truncate]"
+                 \n  read PATH [--max-bytes N] [--truncate]\n\
+                 \n  copy SOURCE... --destination DIR [--working-directory DIR] [--conflict-policy error|unique|replace] [--no-recursive] [--no-wait]\n\
+                 \n  move SOURCE... --destination DIR [--working-directory DIR] [--conflict-policy error|unique|replace] [--no-recursive] [--no-wait]\n\
+                 \n  delete PATH... [--working-directory DIR] [--permanent] [--no-recursive] [--no-wait]\n\
+                 \n  rename SOURCE --name NAME [--working-directory DIR] [--conflict-policy error|unique|replace]\n\
+                 \n  status OPERATION_ID [--wait-ms N] [--no-items] [--item-offset N] [--item-limit N]\n\
+                 \n  cancel OPERATION_ID [--reason TEXT]"
             );
             Ok(())
         }
@@ -329,10 +354,338 @@ fn run_files(args: &[String], context: ExecutionContext) -> Result<(), CoreError
                 CoreApi::new().invoke("files_read_text", Value::Object(arguments), context)?;
             emit_result(result, true)
         }
+        Some("copy") => run_files_transfer("files_copy", &args[1..], context),
+        Some("move") => run_files_transfer("files_move", &args[1..], context),
+        Some("delete") => run_files_delete(&args[1..], context),
+        Some("rename") => run_files_rename(&args[1..], context),
+        Some("status") => run_files_status(&args[1..], context),
+        Some("cancel") => run_files_cancel(&args[1..], context),
         Some(command) => Err(CoreError::invalid_args(format!(
             "unknown files command: {command}"
         ))),
     }
+}
+
+fn run_files_transfer(
+    tool: &str,
+    args: &[String],
+    mut context: ExecutionContext,
+) -> Result<(), CoreError> {
+    let mut sources = Vec::new();
+    let mut index = 0;
+    while index < args.len() && !args[index].starts_with("--") {
+        sources.push(args[index].clone());
+        index += 1;
+    }
+    if sources.is_empty() {
+        return Err(CoreError::invalid_args(format!(
+            "files {tool} requires SOURCE paths"
+        )));
+    }
+    let flags = &args[index..];
+    let destination = flag_value(flags, "--destination")?
+        .ok_or_else(|| CoreError::invalid_args("files copy/move requires --destination"))?;
+    let mut arguments = Map::new();
+    arguments.insert("sources".to_string(), json!(sources));
+    arguments.insert("destination".to_string(), json!(destination));
+    insert_files_common_flags(&mut arguments, flags)?;
+    let no_wait = flags.iter().any(|arg| arg == "--no-wait");
+    ensure_idempotency_key(&mut context);
+    prepare_files_arguments(tool, &mut arguments)?;
+    let mut api = CoreApi::new();
+    let (result, terminal_error) =
+        start_and_wait_files(&mut api, tool, arguments, context, no_wait)?;
+    emit_result(result, true)?;
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn run_files_delete(args: &[String], mut context: ExecutionContext) -> Result<(), CoreError> {
+    let mut paths = Vec::new();
+    let mut index = 0;
+    while index < args.len() && !args[index].starts_with("--") {
+        paths.push(args[index].clone());
+        index += 1;
+    }
+    if paths.is_empty() {
+        return Err(CoreError::invalid_args("files delete requires PATH paths"));
+    }
+    let flags = &args[index..];
+    let mut arguments = Map::new();
+    arguments.insert("paths".to_string(), json!(paths));
+    if flags.iter().any(|arg| arg == "--permanent") {
+        arguments.insert("mode".to_string(), json!("permanent"));
+    }
+    if flags.iter().any(|arg| arg == "--no-recursive") {
+        arguments.insert("recursive".to_string(), json!(false));
+    }
+    insert_working_directory_flag(&mut arguments, flags)?;
+    let no_wait = flags.iter().any(|arg| arg == "--no-wait");
+    ensure_idempotency_key(&mut context);
+    prepare_files_arguments("files_delete", &mut arguments)?;
+    let mut api = CoreApi::new();
+    let (result, terminal_error) =
+        start_and_wait_files(&mut api, "files_delete", arguments, context, no_wait)?;
+    emit_result(result, true)?;
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn run_files_rename(args: &[String], mut context: ExecutionContext) -> Result<(), CoreError> {
+    let source = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("files rename requires SOURCE"))?;
+    let flags = &args[1..];
+    let new_name = flag_value(flags, "--name")?
+        .ok_or_else(|| CoreError::invalid_args("files rename requires --name"))?;
+    let mut arguments = Map::new();
+    arguments.insert("source".to_string(), json!(source));
+    arguments.insert("new_name".to_string(), json!(new_name));
+    insert_files_common_flags(&mut arguments, flags)?;
+    ensure_idempotency_key(&mut context);
+    prepare_files_arguments("files_rename", &mut arguments)?;
+    let mut api = CoreApi::new();
+    let (result, terminal_error) =
+        start_and_wait_files(&mut api, "files_rename", arguments, context, false)?;
+    emit_result(result, true)?;
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn run_files_status(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("files status requires OPERATION_ID"))?;
+    let mut arguments = Map::new();
+    arguments.insert("operation_id".to_string(), json!(operation_id));
+    if let Some(value) = flag_value(&args[1..], "--wait-ms")? {
+        arguments.insert(
+            "wait_ms".to_string(),
+            json!(parse_u64_flag("--wait-ms", &value)?),
+        );
+    }
+    if args.iter().any(|arg| arg == "--no-items") {
+        arguments.insert("include_items".to_string(), json!(false));
+    }
+    if let Some(value) = flag_value(&args[1..], "--item-offset")? {
+        arguments.insert(
+            "item_offset".to_string(),
+            json!(parse_u64_flag("--item-offset", &value)?),
+        );
+    }
+    if let Some(value) = flag_value(&args[1..], "--item-limit")? {
+        arguments.insert(
+            "item_limit".to_string(),
+            json!(parse_u64_flag("--item-limit", &value)?),
+        );
+    }
+    let result =
+        CoreApi::new().invoke("files_operation_status", Value::Object(arguments), context)?;
+    emit_result(result, true)
+}
+
+fn run_files_cancel(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("files cancel requires OPERATION_ID"))?;
+    let mut arguments = Map::new();
+    arguments.insert("operation_id".to_string(), json!(operation_id));
+    if let Some(reason) = flag_value(&args[1..], "--reason")? {
+        arguments.insert("reason".to_string(), json!(reason));
+    }
+    let result =
+        CoreApi::new().invoke("files_operation_cancel", Value::Object(arguments), context)?;
+    emit_result(result, true)
+}
+
+fn insert_files_common_flags(
+    arguments: &mut Map<String, Value>,
+    args: &[String],
+) -> Result<(), CoreError> {
+    insert_working_directory_flag(arguments, args)?;
+    if let Some(value) = flag_value(args, "--conflict-policy")? {
+        arguments.insert("conflict_policy".to_string(), json!(value));
+    }
+    if args.iter().any(|arg| arg == "--no-recursive") {
+        arguments.insert("recursive".to_string(), json!(false));
+    }
+    Ok(())
+}
+
+fn insert_working_directory_flag(
+    arguments: &mut Map<String, Value>,
+    args: &[String],
+) -> Result<(), CoreError> {
+    if let Some(value) = flag_value(args, "--working-directory")? {
+        arguments.insert("working_directory".to_string(), json!(value));
+    }
+    Ok(())
+}
+
+fn is_files_start_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "files_copy" | "files_move" | "files_delete" | "files_rename"
+    )
+}
+
+fn ensure_idempotency_key(context: &mut ExecutionContext) {
+    if context.idempotency_key.as_deref().is_none_or(str::is_empty) {
+        let key = format!(
+            "kite-cli-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        eprintln!("idempotency_key={key}");
+        context.idempotency_key = Some(key);
+    }
+}
+
+fn prepare_files_arguments(
+    tool: &str,
+    arguments: &mut Map<String, Value>,
+) -> Result<(), CoreError> {
+    if !tool.starts_with("files_")
+        || matches!(tool, "files_operation_status" | "files_operation_cancel")
+        || arguments.contains_key("working_directory")
+    {
+        return Ok(());
+    }
+    let has_relative_path = match tool {
+        "files_copy" | "files_move" => {
+            arguments
+                .get("sources")
+                .and_then(Value::as_array)
+                .is_some_and(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|value| !std::path::Path::new(value).is_absolute())
+                })
+                || arguments
+                    .get("destination")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !std::path::Path::new(value).is_absolute())
+        }
+        "files_delete" => arguments
+            .get("paths")
+            .and_then(Value::as_array)
+            .is_some_and(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|value| !std::path::Path::new(value).is_absolute())
+            }),
+        "files_rename" => arguments
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !std::path::Path::new(value).is_absolute()),
+        _ => false,
+    };
+    if has_relative_path {
+        let cwd = std::env::current_dir().map_err(|error| {
+            CoreError::invalid_args(format!("cannot resolve current directory: {error}"))
+        })?;
+        arguments.insert(
+            "working_directory".to_string(),
+            json!(cwd.to_string_lossy()),
+        );
+    }
+    Ok(())
+}
+
+fn start_and_wait_files(
+    api: &mut CoreApi,
+    tool: &str,
+    arguments: Map<String, Value>,
+    context: ExecutionContext,
+    no_wait: bool,
+) -> Result<(CoreResult, Option<CoreError>), CoreError> {
+    let mut result = api.invoke(tool, Value::Object(arguments), context.clone())?;
+    let operation_id = result
+        .data
+        .get("operation_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::new("files_internal_error", "missing operation_id"))?
+        .to_string();
+    if no_wait {
+        return Ok((result, None));
+    }
+    loop {
+        let state = files_state(&result.data).unwrap_or_default();
+        if is_files_terminal_state(state) {
+            let terminal_error = files_terminal_error(&result.data);
+            return Ok((result, terminal_error));
+        }
+        result = api.invoke(
+            "files_operation_status",
+            json!({
+                "operation_id": operation_id,
+                "wait_ms": 30_000,
+            }),
+            context.clone(),
+        )?;
+    }
+}
+
+fn files_terminal_error(data: &Value) -> Option<CoreError> {
+    let state = files_state(data).unwrap_or_default();
+    if state == "completed" {
+        return None;
+    }
+    if state == "cancelled" {
+        return Some(
+            CoreError::new("cancelled", "files operation was cancelled")
+                .with_kind(kite_core::core_api::CoreErrorKind::Cancelled)
+                .retryable(true)
+                .with_details(data.clone()),
+        );
+    }
+    if matches!(state, "partial" | "failed") {
+        let first_error = data
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().find_map(|item| item.get("error")));
+        let code = first_error
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("files_operation_failed");
+        let message = first_error
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("files operation did not complete successfully");
+        let recovery = first_error
+            .and_then(|error| error.get("recovery"))
+            .and_then(Value::as_str)
+            .unwrap_or("Inspect the operation snapshot and retry failed sources.");
+        return Some(
+            CoreError::new(code, message)
+                .with_kind(kite_core::core_api::CoreErrorKind::External)
+                .retryable(true)
+                .with_recovery(recovery)
+                .with_details(data.clone()),
+        );
+    }
+    None
+}
+
+fn files_state(data: &Value) -> Option<&str> {
+    data.get("state").and_then(Value::as_str)
+}
+fn is_files_terminal_state(state: &str) -> bool {
+    matches!(state, "completed" | "partial" | "failed" | "cancelled")
 }
 
 fn run_archive(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {

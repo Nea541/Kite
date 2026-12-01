@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -834,6 +834,261 @@
       },
       "annotations": {
         "title": "archive_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_copy",
+      "description": "Copy files or directories into an existing destination through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "unique"
+          }
+        },
+        "required": [
+          "sources",
+          "destination"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_copy",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_move",
+      "description": "Move files or directories into an existing destination through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "unique"
+          }
+        },
+        "required": [
+          "sources",
+          "destination"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_move",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_delete",
+      "description": "Delete files or directories to trash or permanently through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "trash",
+              "permanent"
+            ],
+            "default": "trash"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_rename",
+      "description": "Rename one item in its existing parent directory and return the shared operation snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "new_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "error"
+          }
+        },
+        "required": [
+          "source",
+          "new_name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_rename",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_operation_status",
+      "description": "Read a files operation snapshot, optionally waiting for a terminal state and paging item results.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000,
+            "default": 0
+          },
+          "include_items": {
+            "type": "boolean",
+            "default": true
+          },
+          "item_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "item_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 100
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_operation_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "files_operation_cancel",
+      "description": "Request cooperative cancellation of a files operation and return its current snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "files_operation_cancel",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
