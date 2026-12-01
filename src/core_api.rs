@@ -24,6 +24,12 @@ use crate::agent::{
     resolve_profile_working_directory, resolve_working_directory_for_context,
     test_agent_connection,
 };
+use crate::capture::{
+    AnnotationApplyInput, AnnotationDocument, CaptureError, CaptureErrorKind, CaptureImageFormat,
+    CaptureSource, CaptureSourceKind, DocumentSaveInput, OutputConflictPolicy, OutputSaveInput,
+    annotation_apply_with_optional_output, inspect_preview, persist_temp_image, read_document,
+    save_document, save_output,
+};
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::session::load_session;
 use crate::ui_preferences::load_ui_preferences;
@@ -36,14 +42,71 @@ const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
+pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
+pub const CAPTURE_CAPABILITIES: &[&str] = &[
+    "capture.sources",
+    "capture.image",
+    "annotation.apply",
+    "ocr.recognize",
+    "capture.long",
+    "recording.gif",
+    "output.copy",
+    "output.save",
+    "output.share",
+    "preview.inspect",
+    "document.read",
+    "document.save",
+];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSpec {
     pub name: String,
+    pub capability: String,
+    pub schema_version: u32,
     pub description: String,
     pub input_schema: Value,
+    pub output_schema: Value,
     pub annotations: Value,
+    pub effects: ToolEffects,
+    pub errors: Vec<ToolErrorSpec>,
+    pub execution: ToolExecutionSpec,
+    pub platform_notes: Vec<PlatformNote>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolEffects {
+    pub read_only: bool,
+    pub destructive: bool,
+    pub idempotent: bool,
+    pub cancellable: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolErrorSpec {
+    pub code: String,
+    pub kind: CoreErrorKind,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolExecutionSpec {
+    pub timeout_ms: u64,
+    pub trace: bool,
+    pub recovery_point: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformNote {
+    pub platform: String,
+    pub support: String,
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -69,6 +132,7 @@ pub enum CoreErrorKind {
     External,
     Timeout,
     Cancelled,
+    Unsupported,
 }
 
 impl CoreErrorKind {
@@ -82,6 +146,7 @@ impl CoreErrorKind {
             Self::External => 6,
             Self::Timeout => 7,
             Self::Cancelled => 130,
+            Self::Unsupported => 5,
         }
     }
 }
@@ -156,6 +221,12 @@ impl CoreError {
             .with_kind(CoreErrorKind::Timeout)
             .retryable(true)
     }
+
+    pub fn unsupported(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::new(code, message)
+            .with_kind(CoreErrorKind::Unsupported)
+            .retryable(false)
+    }
 }
 
 impl fmt::Display for CoreError {
@@ -165,6 +236,31 @@ impl fmt::Display for CoreError {
 }
 
 impl std::error::Error for CoreError {}
+
+impl From<CaptureError> for CoreError {
+    fn from(error: CaptureError) -> Self {
+        let kind = match error.kind {
+            CaptureErrorKind::InvalidInput => CoreErrorKind::InvalidInput,
+            CaptureErrorKind::NotFound => CoreErrorKind::NotFound,
+            CaptureErrorKind::Conflict => CoreErrorKind::Conflict,
+            CaptureErrorKind::Unsupported => CoreErrorKind::Unsupported,
+            CaptureErrorKind::External => CoreErrorKind::External,
+            CaptureErrorKind::Cancelled => CoreErrorKind::Cancelled,
+            CaptureErrorKind::Timeout => CoreErrorKind::Timeout,
+            CaptureErrorKind::Internal => CoreErrorKind::Internal,
+        };
+        let mut mapped = Self::new(error.code, error.message)
+            .with_kind(kind)
+            .retryable(error.retryable);
+        if let Some(recovery) = error.recovery {
+            mapped = mapped.with_recovery(recovery);
+        }
+        if let Some(details) = error.details {
+            mapped = mapped.with_details(*details);
+        }
+        mapped
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -313,6 +409,98 @@ pub enum CoreRequest {
         #[serde(default)]
         truncate: Option<bool>,
     },
+    #[serde(rename = "capture.sources")]
+    CaptureSources {
+        #[serde(default)]
+        include_thumbnails: Option<bool>,
+    },
+    #[serde(rename = "capture.image")]
+    CaptureImage {
+        source_id: String,
+        #[serde(default)]
+        region: Option<Value>,
+        #[serde(default)]
+        include_cursor: Option<bool>,
+        #[serde(default)]
+        delay_ms: Option<u64>,
+    },
+    #[serde(rename = "annotation.apply")]
+    AnnotationApply {
+        asset_path: String,
+        document: AnnotationDocument,
+        #[serde(default)]
+        format: Option<CaptureImageFormat>,
+        #[serde(default)]
+        output_path: Option<String>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    #[serde(rename = "ocr.recognize")]
+    OcrRecognize {
+        asset_path: String,
+        #[serde(default)]
+        languages: Vec<String>,
+        #[serde(default)]
+        minimum_confidence: Option<f64>,
+    },
+    #[serde(rename = "capture.long")]
+    CaptureLong {
+        #[serde(default)]
+        operation_id: Option<String>,
+        #[serde(default)]
+        action: Option<String>,
+        #[serde(default)]
+        region: Option<Value>,
+        #[serde(default)]
+        direction: Option<String>,
+    },
+    #[serde(rename = "recording.gif")]
+    RecordingGif {
+        #[serde(default)]
+        operation_id: Option<String>,
+        #[serde(default)]
+        action: Option<String>,
+        #[serde(default)]
+        region: Option<Value>,
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    #[serde(rename = "output.copy")]
+    OutputCopy {
+        asset_path: String,
+        #[serde(default)]
+        document: Option<AnnotationDocument>,
+        #[serde(default)]
+        format: Option<CaptureImageFormat>,
+    },
+    #[serde(rename = "output.save")]
+    OutputSave {
+        input: OutputSaveInput,
+    },
+    #[serde(rename = "output.share")]
+    OutputShare {
+        asset_path: String,
+        #[serde(default)]
+        document: Option<AnnotationDocument>,
+        #[serde(default)]
+        format: Option<CaptureImageFormat>,
+    },
+    #[serde(rename = "preview.inspect")]
+    PreviewInspect {
+        path: String,
+    },
+    #[serde(rename = "document.read")]
+    DocumentRead {
+        path: String,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    #[serde(rename = "document.save")]
+    DocumentSave {
+        input: DocumentSaveInput,
+    },
     AppState,
 }
 
@@ -428,6 +616,113 @@ impl CoreRequest {
                 "files_read_text",
                 json!({ "path": path, "max_bytes": max_bytes, "truncate": truncate }),
             ),
+            Self::CaptureSources { include_thumbnails } => (
+                "capture.sources",
+                json!({ "includeThumbnails": include_thumbnails }),
+            ),
+            Self::CaptureImage {
+                source_id,
+                region,
+                include_cursor,
+                delay_ms,
+            } => (
+                "capture.image",
+                json!({
+                    "sourceId": source_id,
+                    "region": region,
+                    "includeCursor": include_cursor,
+                    "delayMs": delay_ms,
+                }),
+            ),
+            Self::AnnotationApply {
+                asset_path,
+                document,
+                format,
+                output_path,
+                conflict_policy,
+            } => (
+                "annotation.apply",
+                json!({
+                    "assetPath": asset_path,
+                    "document": document,
+                    "format": format,
+                    "outputPath": output_path,
+                    "conflictPolicy": conflict_policy,
+                }),
+            ),
+            Self::OcrRecognize {
+                asset_path,
+                languages,
+                minimum_confidence,
+            } => (
+                "ocr.recognize",
+                json!({
+                    "assetPath": asset_path,
+                    "languages": languages,
+                    "minimumConfidence": minimum_confidence,
+                }),
+            ),
+            Self::CaptureLong {
+                operation_id,
+                action,
+                region,
+                direction,
+            } => (
+                "capture.long",
+                json!({
+                    "operationId": operation_id,
+                    "action": action,
+                    "region": region,
+                    "direction": direction,
+                }),
+            ),
+            Self::RecordingGif {
+                operation_id,
+                action,
+                region,
+                fps,
+                duration_ms,
+            } => (
+                "recording.gif",
+                json!({
+                    "operationId": operation_id,
+                    "action": action,
+                    "region": region,
+                    "fps": fps,
+                    "durationMs": duration_ms,
+                }),
+            ),
+            Self::OutputCopy {
+                asset_path,
+                document,
+                format,
+            } => (
+                "output.copy",
+                json!({
+                    "assetPath": asset_path,
+                    "document": document,
+                    "format": format,
+                }),
+            ),
+            Self::OutputSave { input } => ("output.save", typed_input_value(input)),
+            Self::OutputShare {
+                asset_path,
+                document,
+                format,
+            } => (
+                "output.share",
+                json!({
+                    "assetPath": asset_path,
+                    "document": document,
+                    "format": format,
+                }),
+            ),
+            Self::PreviewInspect { path } => ("preview.inspect", json!({ "path": path })),
+            Self::DocumentRead { path, max_bytes } => (
+                "document.read",
+                json!({ "path": path, "maxBytes": max_bytes }),
+            ),
+            Self::DocumentSave { input } => ("document.save", typed_input_value(input)),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -548,13 +843,19 @@ impl CoreApi {
             .or_else(|| data.get("state").cloned());
         let recovery_point = data
             .get("session_id")
+            .or_else(|| data.get("operationId"))
+            .or_else(|| data.get("recoveryPoint"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        let changed = data
+            .get("changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(!read_only);
         let result = CoreResult {
             trace_id: context.trace_id.clone(),
             data,
             state,
-            changed: !read_only,
+            changed,
             idempotent_replay: false,
             recovery_point,
         };
@@ -602,6 +903,18 @@ impl CoreApi {
             "files_list" => self.files_list(arguments),
             "files_stat" => self.files_stat(arguments),
             "files_read_text" => self.files_read_text(arguments),
+            "capture.sources" => self.capture_sources(arguments),
+            "capture.image" => self.capture_image(arguments),
+            "annotation.apply" => self.annotation_apply(arguments),
+            "ocr.recognize" => self.ocr_recognize(arguments),
+            "capture.long" => self.capture_long(arguments),
+            "recording.gif" => self.recording_gif(arguments),
+            "output.copy" => self.output_copy(arguments),
+            "output.save" => self.output_save(arguments),
+            "output.share" => self.output_share(arguments),
+            "preview.inspect" => self.preview_inspect(arguments),
+            "document.read" => self.document_read(arguments),
+            "document.save" => self.document_save(arguments),
             "app_state" => self.app_state(),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
@@ -1080,6 +1393,137 @@ impl CoreApi {
         }))
     }
 
+    fn capture_sources(&self, _arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        Err(unsupported_capture_capability("capture.sources"))
+    }
+
+    fn capture_image(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        required_string(arguments, "sourceId")?;
+        Err(unsupported_capture_capability("capture.image"))
+    }
+
+    fn annotation_apply(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let asset_path = required_string(arguments, "assetPath")?.to_string();
+        let document_value = arguments
+            .get("document")
+            .cloned()
+            .ok_or_else(|| CoreError::invalid_args("document is required for annotation.apply"))?;
+        let document: AnnotationDocument =
+            serde_json::from_value(document_value).map_err(|error| {
+                CoreError::invalid_args(format!("invalid annotation document: {error}"))
+            })?;
+        let format = parse_optional_image_format(arguments, "format")?.unwrap_or_default();
+        let output_path = optional_string(arguments, "outputPath")?;
+        let conflict_policy = parse_conflict_policy(arguments)?;
+        let (rendered, artifact) = annotation_apply_with_optional_output(
+            AnnotationApplyInput {
+                asset_path,
+                document,
+                format,
+            },
+            output_path,
+            conflict_policy,
+        )?;
+        let rendered_meta = json!({
+            "width": rendered.width,
+            "height": rendered.height,
+            "format": rendered.format,
+            "byteLen": rendered.bytes.len() as u64,
+            "contentSha256": rendered.content_sha256,
+        });
+        match artifact {
+            Some(artifact) => Ok(json!({
+                "asset": artifact.clone(),
+                "artifact": artifact,
+                "rendered": rendered_meta,
+                "changed": true,
+            })),
+            None => {
+                let asset = persist_temp_image(
+                    &rendered.bytes,
+                    rendered.format.extension(),
+                    CaptureSource {
+                        kind: CaptureSourceKind::Derived,
+                        id: None,
+                        display_name: Some("Annotated capture".to_string()),
+                    },
+                    1.0,
+                )?;
+                Ok(json!({
+                    "asset": asset,
+                    "artifact": null,
+                    "rendered": rendered_meta,
+                    "changed": true,
+                }))
+            }
+        }
+    }
+
+    fn ocr_recognize(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        required_string(arguments, "assetPath")?;
+        Err(unsupported_capture_capability("ocr.recognize"))
+    }
+
+    fn capture_long(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        validate_operation_action(arguments, &["start", "status", "cancel", "finish"])?;
+        Err(unsupported_capture_capability("capture.long"))
+    }
+
+    fn recording_gif(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        validate_operation_action(
+            arguments,
+            &["start", "pause", "resume", "status", "cancel", "stop"],
+        )?;
+        Err(unsupported_capture_capability("recording.gif"))
+    }
+
+    fn output_copy(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        required_string(arguments, "assetPath")?;
+        Err(unsupported_capture_capability("output.copy"))
+    }
+
+    fn output_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let input: OutputSaveInput = parse_tool_input(arguments, "output.save")?;
+        let artifact = save_output(input)?;
+        Ok(json!({
+            "artifact": artifact,
+            "changed": true,
+        }))
+    }
+
+    fn output_share(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        required_string(arguments, "assetPath")?;
+        Err(unsupported_capture_capability("output.share"))
+    }
+
+    fn preview_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = required_string(arguments, "path")?;
+        let preview = inspect_preview(Path::new(path))?;
+        Ok(json!({
+            "preview": preview,
+            "changed": false,
+        }))
+    }
+
+    fn document_read(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = required_string(arguments, "path")?;
+        let max_bytes = optional_u64_alias(arguments, "maxBytes", "max_bytes")?;
+        let document = read_document(Path::new(path), max_bytes)?;
+        Ok(json!({
+            "document": document,
+            "changed": false,
+        }))
+    }
+
+    fn document_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let input: DocumentSaveInput = parse_tool_input(arguments, "document.save")?;
+        let document = save_document(input)?;
+        Ok(json!({
+            "document": document,
+            "changed": true,
+        }))
+    }
+
     fn app_state(&self) -> Result<Value, CoreError> {
         let preferences = load_ui_preferences();
         Ok(json!({
@@ -1191,7 +1635,7 @@ impl CoreClient {
 }
 
 pub fn tool_specs() -> Vec<ToolSpec> {
-    vec![
+    let mut specs = vec![
         spec(
             "agent_profiles_list",
             "List Agent profiles, the runnable default, and the shared transport capability matrix.",
@@ -1403,7 +1847,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             false,
         ),
-    ]
+    ];
+    specs.extend(crate::capture::contracts::tool_specs());
+    specs
 }
 
 fn tool_spec(name: &str) -> Result<ToolSpec, CoreError> {
@@ -1509,6 +1955,8 @@ fn infer_error_kind(code: &str) -> CoreErrorKind {
         || code.contains("unauthorized")
     {
         CoreErrorKind::Forbidden
+    } else if code.contains("unsupported") {
+        CoreErrorKind::Unsupported
     } else if code.contains("timeout") {
         CoreErrorKind::Timeout
     } else if code.contains("busy")
@@ -1550,17 +1998,34 @@ fn spec(
     destructive: bool,
     open_world: bool,
 ) -> ToolSpec {
+    let idempotent = read_only;
     ToolSpec {
         name: name.to_string(),
+        capability: name.to_string(),
+        schema_version: CORE_CAPABILITY_SCHEMA_VERSION,
         description: description.to_string(),
         input_schema,
+        output_schema: json!({ "type": "object" }),
         annotations: json!({
             "title": name,
             "readOnlyHint": read_only,
             "destructiveHint": destructive,
-            "idempotentHint": read_only,
+            "idempotentHint": idempotent,
             "openWorldHint": open_world,
         }),
+        effects: ToolEffects {
+            read_only,
+            destructive,
+            idempotent,
+            cancellable: false,
+        },
+        errors: Vec::new(),
+        execution: ToolExecutionSpec {
+            timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
+            trace: true,
+            recovery_point: None,
+        },
+        platform_notes: Vec::new(),
     }
 }
 
@@ -1571,6 +2036,107 @@ fn schema(properties: Value, required: &[&str]) -> Value {
         "required": required,
         "additionalProperties": false,
     })
+}
+
+fn typed_input_value<T: Serialize>(input: T) -> Value {
+    serde_json::to_value(input)
+        .unwrap_or_else(|error| json!({ "_serializationError": error.to_string() }))
+}
+
+fn parse_tool_input<T: serde::de::DeserializeOwned>(
+    arguments: &Map<String, Value>,
+    capability: &str,
+) -> Result<T, CoreError> {
+    serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|error| CoreError::invalid_args(format!("invalid {capability} input: {error}")))
+}
+
+fn parse_optional_image_format(
+    arguments: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<CaptureImageFormat>, CoreError> {
+    let Some(value) = arguments.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let format: CaptureImageFormat = serde_json::from_value(value.clone()).map_err(|error| {
+        CoreError::invalid_args(format!("{key} must be png, jpeg, or webp: {error}"))
+    })?;
+    if !format.is_annotation_output() {
+        return Err(CoreError::invalid_args(
+            "format must be png, jpeg, or webp for output and annotation operations",
+        ));
+    }
+    Ok(Some(format))
+}
+
+fn parse_conflict_policy(
+    arguments: &Map<String, Value>,
+) -> Result<OutputConflictPolicy, CoreError> {
+    let value = arguments
+        .get("conflictPolicy")
+        .or_else(|| arguments.get("conflict_policy"));
+    let Some(value) = value else {
+        return Ok(OutputConflictPolicy::Append);
+    };
+    if value.is_null() {
+        return Ok(OutputConflictPolicy::Append);
+    }
+    let policy = value
+        .as_str()
+        .ok_or_else(|| CoreError::invalid_args("conflictPolicy must be a string"))?;
+    match policy {
+        "append" => Ok(OutputConflictPolicy::Append),
+        "error" => Ok(OutputConflictPolicy::Error),
+        _ => Err(CoreError::invalid_args(
+            "conflictPolicy must be append or error",
+        )),
+    }
+}
+
+fn validate_operation_action(
+    arguments: &Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), CoreError> {
+    let action = optional_string(arguments, "action")?.unwrap_or("start");
+    if allowed.contains(&action) {
+        Ok(())
+    } else {
+        Err(CoreError::invalid_args(format!(
+            "action must be one of {}",
+            allowed.join(", ")
+        )))
+    }
+}
+
+fn optional_u64_alias(
+    arguments: &Map<String, Value>,
+    camel: &str,
+    snake: &str,
+) -> Result<Option<u64>, CoreError> {
+    match arguments.get(camel).or_else(|| arguments.get(snake)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|value| *value > 0)
+            .map(Some)
+            .ok_or_else(|| CoreError::invalid_args(format!("{camel} must be a positive integer"))),
+    }
+}
+
+fn unsupported_capture_capability(capability: &str) -> CoreError {
+    let platform = std::env::consts::OS;
+    CoreError::unsupported(
+        "unsupported_platform_backend",
+        format!("{capability} has no {platform} backend in this build"),
+    )
+    .with_recovery("Register the platform backend before exposing this capability in the UI.")
+    .with_details(json!({
+        "capability": capability,
+        "platform": platform,
+    }))
 }
 
 fn normalize_arguments(arguments: Value) -> Result<Map<String, Value>, CoreError> {
@@ -1880,5 +2446,278 @@ mod tests {
             )
             .expect_err("expired context must fail");
         assert_eq!(error.kind, CoreErrorKind::Timeout);
+    }
+
+    #[test]
+    fn capture_capabilities_are_registered_once_with_full_contracts() {
+        let specs = tool_specs();
+        for capability in CAPTURE_CAPABILITIES {
+            let matches = specs
+                .iter()
+                .filter(|spec| spec.capability == *capability)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                matches.len(),
+                1,
+                "{capability} must be registered exactly once"
+            );
+            let spec = matches[0];
+            assert_eq!(spec.name, *capability);
+            assert_eq!(spec.schema_version, CORE_CAPABILITY_SCHEMA_VERSION);
+            assert_eq!(spec.input_schema["type"], "object");
+            assert_eq!(spec.output_schema["type"], "object");
+            assert!(spec.execution.trace);
+            assert!(!spec.errors.is_empty());
+        }
+
+        let sources = specs
+            .iter()
+            .find(|spec| spec.capability == "capture.sources")
+            .expect("capture.sources");
+        assert!(sources.effects.read_only);
+        let long = specs
+            .iter()
+            .find(|spec| spec.capability == "capture.long")
+            .expect("capture.long");
+        assert!(long.effects.cancellable);
+        assert_eq!(
+            long.execution.recovery_point.as_deref(),
+            Some("operationId")
+        );
+        let save = specs
+            .iter()
+            .find(|spec| spec.capability == "document.save")
+            .expect("document.save");
+        assert!(save.effects.destructive);
+        assert!(
+            save.errors
+                .iter()
+                .any(|error| error.code == "document_conflict")
+        );
+    }
+
+    #[test]
+    fn capture_contract_snapshot_is_stable() {
+        use sha2::{Digest, Sha256};
+
+        let specs = tool_specs()
+            .into_iter()
+            .filter(|spec| CAPTURE_CAPABILITIES.contains(&spec.capability.as_str()))
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&specs).expect("serialize capture specs");
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(
+            digest,
+            "a80b5634130f49343a0eb327e61f741e7a0c45f2818f3091120aad5a3f23f3d5"
+        );
+    }
+
+    #[test]
+    fn unavailable_platform_capabilities_return_stable_unsupported_errors() {
+        let mut api = CoreApi::new();
+        let error = api
+            .invoke(
+                "capture.sources",
+                json!({}),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect_err("capture backend is not available in this slice");
+        assert_eq!(error.kind, CoreErrorKind::Unsupported);
+        assert_eq!(error.code, "unsupported_platform_backend");
+        assert!(!error.retryable);
+        assert_eq!(
+            error.details.as_deref().expect("details")["capability"],
+            "capture.sources"
+        );
+    }
+
+    #[test]
+    fn missing_arguments_are_reported_before_unsupported_backend() {
+        let error = CoreApi::new()
+            .invoke(
+                "capture.image",
+                json!({}),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect_err("sourceId is required");
+        assert_eq!(error.kind, CoreErrorKind::InvalidInput);
+        assert_eq!(error.code, "invalid_arguments");
+    }
+
+    #[test]
+    fn annotation_apply_dispatches_through_core_and_exports_a_real_image() {
+        use crate::capture::{AnnotationOperation, AnnotationOperationKind, AnnotationRect};
+
+        let root = test_root("annotation-core");
+        let source = root.join("source.png");
+        image::RgbaImage::from_fn(40, 24, |x, y| {
+            image::Rgba([(x * 3) as u8, (y * 5) as u8, 80, 255])
+        })
+        .save(&source)
+        .expect("fixture image");
+        let output = root.join("result.png");
+        let mut document = AnnotationDocument::new("asset-core", 40, 24);
+        document
+            .push(
+                AnnotationOperation::new("crop", AnnotationOperationKind::Crop).with_rect(
+                    AnnotationRect {
+                        x: 4.0,
+                        y: 4.0,
+                        width: 20.0,
+                        height: 12.0,
+                    },
+                ),
+            )
+            .expect("crop annotation");
+
+        let result = CoreApi::new()
+            .invoke_request(
+                CoreRequest::AnnotationApply {
+                    asset_path: source.to_string_lossy().into_owned(),
+                    document,
+                    format: Some(CaptureImageFormat::Png),
+                    output_path: Some(output.to_string_lossy().into_owned()),
+                    conflict_policy: Some("error".to_string()),
+                },
+                ExecutionContext {
+                    trace_id: "annotation-core-test".to_string(),
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("typed annotation.apply");
+        assert_eq!(result.trace_id, "annotation-core-test");
+        assert!(result.changed);
+        assert_eq!(result.data["rendered"]["width"], 20);
+        assert_eq!(result.data["rendered"]["height"], 12);
+        assert!(
+            Path::new(
+                result.data["artifact"]["path"]
+                    .as_str()
+                    .expect("artifact path")
+            )
+            .exists()
+        );
+        use image::GenericImageView as _;
+        let decoded = image::open(&output).expect("decode exported image");
+        assert_eq!(decoded.dimensions(), (20, 12));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn document_read_and_save_dispatch_share_conflict_and_confirmation_semantics() {
+        let root = test_root("document-core");
+        let path = root.join("notes.txt");
+        fs::write(&path, "old\n").expect("write document");
+        let mut api = CoreApi::new();
+        let read = api
+            .invoke(
+                "document.read",
+                json!({ "path": path }),
+                ExecutionContext {
+                    read_only: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("document.read");
+        assert!(!read.changed);
+        let expected = read.data["document"]["contentSha256"]
+            .as_str()
+            .expect("content hash")
+            .to_string();
+        let save_args = json!({
+            "path": path,
+            "text": "new\n",
+            "expectedSha256": expected,
+            "lineEnding": "lf",
+            "hasBom": false
+        });
+        let confirmation = api
+            .invoke(
+                "document.save",
+                save_args.clone(),
+                ExecutionContext::default(),
+            )
+            .expect_err("document save must require confirmation");
+        assert_eq!(confirmation.code, "confirmation_required");
+
+        let saved = api
+            .invoke(
+                "document.save",
+                save_args,
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("document.save");
+        assert!(saved.changed);
+        assert_eq!(saved.data["document"]["text"], "new\n");
+        assert_eq!(fs::read_to_string(&path).expect("saved file"), "new\n");
+
+        let stale = api
+            .invoke(
+                "document.save",
+                json!({
+                    "path": path,
+                    "text": "stale\n",
+                    "expectedSha256": expected
+                }),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect_err("stale hash must not overwrite");
+        assert_eq!(stale.kind, CoreErrorKind::Conflict);
+        assert_eq!(stale.code, "document_conflict");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn preview_typed_request_and_read_only_enforcement_use_the_same_contract() {
+        let root = test_root("preview-typed");
+        let path = root.join("README.md");
+        fs::write(&path, "# Kite\n").expect("write markdown");
+        let result = CoreApi::new()
+            .invoke_request(
+                CoreRequest::PreviewInspect {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ExecutionContext {
+                    read_only: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("typed preview request");
+        assert_eq!(result.data["preview"]["kind"], "markdown");
+        let error = CoreApi::new()
+            .invoke(
+                "document.save",
+                json!({ "path": path, "text": "", "expectedSha256": "0".repeat(64) }),
+                ExecutionContext {
+                    read_only: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect_err("read-only mode must reject document.save");
+        assert_eq!(error.code, "read_only_mode");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn test_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "kite-core-api-{label}-{}-{}",
+            std::process::id(),
+            unix_ms()
+        ));
+        fs::create_dir_all(&root).expect("create test root");
+        root
     }
 }

@@ -70,6 +70,19 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|tool| tool["name"] == "agent_session_prompt")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
+    let annotation = tools
+        .iter()
+        .find(|tool| tool["name"] == "annotation.apply")
+        .expect("annotation.apply is discoverable");
+    assert_eq!(annotation["schemaVersion"], 1);
+    assert_eq!(annotation["outputSchema"]["type"], "object");
+    assert!(
+        annotation["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+    );
+    assert!(tools.iter().any(|tool| tool["name"] == "capture.sources"));
+    assert!(tools.iter().any(|tool| tool["name"] == "document.save"));
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(

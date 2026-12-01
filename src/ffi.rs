@@ -3,7 +3,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::agent::{
     self as agent_store, AgentConnectionInfo, AgentContextRepair, AgentConversation,
@@ -18,7 +18,15 @@ use crate::agent_review::{
     AgentReviewDraft, AgentReviewError, AgentTransport,
 };
 use crate::archive::{self, ArchiveFormat, ArchivePhase, ArchiveProgress};
+use crate::capture::{
+    AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureHistory,
+    CaptureImageFormat, CaptureSource, CaptureSourceKind, DocumentReadResult, DocumentSaveInput,
+    OutputArtifact, OutputSaveInput, PinnedImageSessionState, PreviewDocument, RenderedImage,
+    apply_annotation_document, cleanup_temp_assets, default_capture_temp_root, inspect_preview,
+    persist_temp_image, read_document, save_document, save_output,
+};
 use crate::content_search::{self, ContentFileMatch, ContentLineMatch, ContentSearchSnapshot};
+use crate::core_api::{CoreApi, CoreError, ExecutionContext, tool_specs};
 use crate::devices::{self, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff::{
     self, DiffContentKind, DiffEndpoint, DiffHunk, DiffLine, DiffRow, DiffRowKind, DiffStats,
@@ -1615,6 +1623,39 @@ pub enum VcsQueryDto {
     Log,
 }
 
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct CapabilityInvocationContext {
+    pub trace_id: Option<String>,
+    pub actor: Option<String>,
+    pub deadline_ms: Option<u64>,
+    pub idempotency_key: Option<String>,
+    pub read_only: bool,
+    pub confirmed: bool,
+}
+
+impl CapabilityInvocationContext {
+    fn execution_context(&self) -> ExecutionContext {
+        let mut context = ExecutionContext::default();
+        if let Some(trace_id) = self
+            .trace_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            context.trace_id = trace_id.to_string();
+        }
+        if let Some(actor) = self.actor.clone() {
+            context.actor = Some(actor);
+        }
+        if let Some(deadline_ms) = self.deadline_ms {
+            context = context.with_timeout_ms(deadline_ms);
+        }
+        context.idempotency_key = self.idempotency_key.clone();
+        context.read_only = self.read_only;
+        context.confirmed = self.confirmed;
+        context
+    }
+}
+
 #[derive(Clone, Debug, thiserror::Error, uniffi::Error)]
 pub enum KiteError {
     #[error("{message}")]
@@ -1649,6 +1690,15 @@ pub enum KiteError {
         message: String,
         retryable: bool,
     },
+    #[error("{message}")]
+    Capability {
+        kind: String,
+        code: String,
+        message: String,
+        retryable: bool,
+        recovery: Option<String>,
+        details_json: Option<String>,
+    },
 }
 
 impl KiteError {
@@ -1656,6 +1706,27 @@ impl KiteError {
         Self::OperationFailed {
             message: message.into(),
         }
+    }
+
+    fn from_core(error: CoreError) -> Self {
+        let kind = serde_json::to_value(error.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "internal".to_string());
+        Self::Capability {
+            kind,
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+            recovery: error.recovery.map(|value| value.into_string()),
+            details_json: error
+                .details
+                .and_then(|value| serde_json::to_string(value.as_ref()).ok()),
+        }
+    }
+
+    fn from_capture(error: CaptureError) -> Self {
+        Self::from_core(error.into())
     }
 
     fn from_agent_review(error: AgentReviewError) -> Self {
@@ -1704,6 +1775,157 @@ impl KiteCore {
 
     pub fn version(&self) -> String {
         env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    pub fn capability_specs_json(&self) -> Result<String, KiteError> {
+        serde_json::to_string(&tool_specs())
+            .map_err(|error| KiteError::operation(error.to_string()))
+    }
+
+    pub fn invoke_capability_json(
+        &self,
+        capability: String,
+        arguments_json: String,
+        context: CapabilityInvocationContext,
+    ) -> Result<String, KiteError> {
+        let arguments = serde_json::from_str(&arguments_json).map_err(|error| {
+            KiteError::operation(format!("invalid capability arguments JSON: {error}"))
+        })?;
+        let result = CoreApi::new()
+            .invoke(&capability, arguments, context.execution_context())
+            .map_err(KiteError::from_core)?;
+        serde_json::to_string(&result).map_err(|error| KiteError::operation(error.to_string()))
+    }
+
+    pub fn capture_asset_from_path(
+        &self,
+        path: String,
+        scale_factor: f64,
+    ) -> Result<CaptureAsset, KiteError> {
+        CaptureAsset::from_path(Path::new(&path), CaptureSource::file(), scale_factor, None)
+            .map_err(KiteError::from_capture)
+    }
+
+    pub fn capture_temp_image(
+        &self,
+        bytes: Vec<u8>,
+        extension: String,
+        scale_factor: f64,
+    ) -> Result<CaptureAsset, KiteError> {
+        persist_temp_image(
+            &bytes,
+            &extension,
+            CaptureSource {
+                kind: CaptureSourceKind::Derived,
+                id: None,
+                display_name: Some("Kite capture".to_string()),
+            },
+            scale_factor,
+        )
+        .map_err(KiteError::from_capture)
+    }
+
+    pub fn capture_temp_cleanup(
+        &self,
+        max_age_ms: u64,
+        max_total_bytes: u64,
+    ) -> Result<Vec<String>, KiteError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        cleanup_temp_assets(
+            &default_capture_temp_root(),
+            max_age_ms,
+            max_total_bytes,
+            now,
+        )
+        .map_err(KiteError::from_capture)
+    }
+
+    pub fn annotation_document_new(
+        &self,
+        asset_id: String,
+        width: u32,
+        height: u32,
+    ) -> AnnotationDocument {
+        AnnotationDocument::new(asset_id, width, height)
+    }
+
+    pub fn annotation_apply(
+        &self,
+        asset_path: String,
+        document: AnnotationDocument,
+        format: CaptureImageFormat,
+    ) -> Result<RenderedImage, KiteError> {
+        apply_annotation_document(AnnotationApplyInput {
+            asset_path,
+            document,
+            format,
+        })
+        .map_err(KiteError::from_capture)
+    }
+
+    pub fn capture_output_save(&self, input: OutputSaveInput) -> Result<OutputArtifact, KiteError> {
+        save_output(input).map_err(KiteError::from_capture)
+    }
+
+    pub fn preview_inspect(&self, path: String) -> Result<PreviewDocument, KiteError> {
+        inspect_preview(Path::new(&path)).map_err(KiteError::from_capture)
+    }
+
+    pub fn document_read(
+        &self,
+        path: String,
+        max_bytes: Option<u64>,
+    ) -> Result<DocumentReadResult, KiteError> {
+        read_document(Path::new(&path), max_bytes).map_err(KiteError::from_capture)
+    }
+
+    pub fn document_save(&self, input: DocumentSaveInput) -> Result<DocumentReadResult, KiteError> {
+        save_document(input).map_err(KiteError::from_capture)
+    }
+
+    pub fn capture_history_load(&self, path: String) -> Result<CaptureHistory, KiteError> {
+        CaptureHistory::load(Path::new(&path)).map_err(KiteError::from_capture)
+    }
+
+    pub fn capture_history_save(
+        &self,
+        history: CaptureHistory,
+        path: String,
+    ) -> Result<(), KiteError> {
+        history
+            .save(Path::new(&path))
+            .map_err(KiteError::from_capture)
+    }
+
+    pub fn pinned_image_session_create(
+        &self,
+        session_id: String,
+        asset: CaptureAsset,
+        document: Option<AnnotationDocument>,
+        created_at_unix_ms: u64,
+    ) -> Result<PinnedImageSessionState, KiteError> {
+        PinnedImageSessionState::new(session_id, asset, document, created_at_unix_ms)
+            .map_err(KiteError::from_capture)
+    }
+
+    pub fn pinned_image_session_restore(
+        &self,
+        mut session: PinnedImageSessionState,
+    ) -> Result<PinnedImageSessionState, KiteError> {
+        session.restore().map_err(KiteError::from_capture)?;
+        Ok(session)
+    }
+
+    pub fn pinned_image_session_close(
+        &self,
+        mut session: PinnedImageSessionState,
+        closed_at_unix_ms: u64,
+    ) -> Result<PinnedImageSessionState, KiteError> {
+        session.close(closed_at_unix_ms);
+        Ok(session)
     }
 
     pub fn agent_config(&self) -> AgentProfileSnapshot {
@@ -5241,6 +5463,73 @@ fn agent_audit_event_dto(event: agent_review::AgentAuditEvent) -> AgentAuditEven
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_capability_registry_and_models_cross_the_uniffi_boundary() {
+        let core = KiteCore::new();
+        let specs = core
+            .capability_specs_json()
+            .expect("serialize capability specs");
+        let error = core
+            .invoke_capability_json(
+                "capture.sources".to_string(),
+                "{}".to_string(),
+                CapabilityInvocationContext {
+                    confirmed: true,
+                    ..CapabilityInvocationContext::default()
+                },
+            )
+            .expect_err("capture backend is unavailable");
+        match error {
+            KiteError::Capability { kind, code, .. } => {
+                assert_eq!(kind, "unsupported");
+                assert_eq!(code, "unsupported_platform_backend");
+            }
+            other => panic!("unexpected FFI error: {other:?}"),
+        }
+        for capability in [
+            "capture.sources",
+            "capture.image",
+            "annotation.apply",
+            "ocr.recognize",
+            "capture.long",
+            "recording.gif",
+            "output.copy",
+            "output.save",
+            "output.share",
+            "preview.inspect",
+            "document.read",
+            "document.save",
+        ] {
+            assert!(specs.contains(capability), "missing {capability}");
+        }
+        let root = std::env::temp_dir().join(format!(
+            "kite-ffi-capture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.png");
+        image::RgbaImage::from_pixel(16, 10, image::Rgba([1, 2, 3, 255]))
+            .save(&path)
+            .unwrap();
+        let asset = core
+            .capture_asset_from_path(path.to_string_lossy().into_owned(), 2.0)
+            .expect("capture asset DTO");
+        assert_eq!((asset.width, asset.height), (16, 10));
+        let document = core.annotation_document_new(asset.asset_id.clone(), 16, 10);
+        let session = core
+            .pinned_image_session_create("pin-ffi".into(), asset, Some(document), 1)
+            .expect("pinned session DTO");
+        let closed = core
+            .pinned_image_session_close(session, 2)
+            .expect("closed session DTO");
+        assert_eq!(closed.status, crate::capture::PinnedImageStatus::Closed);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn archive_progress_binding_keeps_destinations_and_work_per_operation() {

@@ -1,0 +1,32 @@
+//! UI-independent capture, annotation, output, history, pinned-image, and
+//! preview models shared by the Core API, CLI, MCP, and native UI shells.
+
+mod annotation;
+mod asset;
+pub(crate) mod contracts;
+mod history;
+mod model;
+mod output;
+mod pinned;
+mod preview;
+mod render;
+mod temp;
+
+pub use annotation::{
+    AnnotationColor, AnnotationDocument, AnnotationGeometry, AnnotationOperation,
+    AnnotationOperationKind, AnnotationPoint, AnnotationRect, AnnotationStyle,
+};
+pub use asset::{CaptureAsset, CaptureSource, CaptureSourceKind};
+pub use history::{CaptureHistory, CaptureHistoryConfig, CaptureHistoryEntry};
+pub use model::{CaptureError, CaptureErrorKind, CaptureImageFormat, CaptureResult};
+pub use output::{
+    OutputArtifact, OutputConflictPolicy, OutputDestination, OutputDestinationKind,
+    OutputSaveInput, annotation_apply_with_optional_output, save_output,
+};
+pub use pinned::{PinnedImageSession, PinnedImageSessionState, PinnedImageStatus};
+pub use preview::{
+    DocumentReadResult, DocumentSaveInput, PreviewCapabilities, PreviewDocument, PreviewKind,
+    inspect_preview, read_document, save_document,
+};
+pub use render::{AnnotationApplyInput, RenderedImage, apply_annotation_document};
+pub use temp::{cleanup_temp_assets, default_capture_temp_root, persist_temp_image};
