@@ -42,6 +42,7 @@ pub mod recycle_bin;
 pub mod search_capability;
 pub mod search_filters;
 pub mod session;
+pub mod settings_capability;
 pub mod text_editor;
 pub mod tool_registry;
 pub mod ui_preferences;

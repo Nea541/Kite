@@ -90,6 +90,9 @@ jobs:
       - name: Run search capability tests
         run: cargo test --locked --test core_api_search
 
+      - name: Run settings capability tests
+        run: cargo test --locked --test core_api_settings
+
       - name: Run Agent fixture contract tests
         run: cargo test --locked --test agent_fixture_protocol
 

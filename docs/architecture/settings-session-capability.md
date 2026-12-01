@@ -1,6 +1,6 @@
 # Kite 设置、会话与导航能力契约
 
-- 状态：P2.3 契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现
+- 状态：P2.3 Core API、CLI、MCP 已实现；Windows/macOS UI 迁移待 P4
 - 父任务：[Issue #275](https://github.com/wyz541/Kite/issues/275)
 - 能力实现：[Issue #287](https://github.com/wyz541/Kite/issues/287)
 - Workbench 会话消费方：[Issue #245](https://github.com/wyz541/Kite/issues/245)
@@ -25,7 +25,7 @@ settings_* / session_* / navigation_resolve / window_state_*
     kite-cli         kite-mcp      Windows / macOS UI
 ```
 
-本文件先定义契约，不表示实现已经完成，也不关闭 #287 或 #245。
+Core API、CLI 与 MCP 已按本契约实现并有临时 fixture 回归；Windows/macOS UI 迁移和 #245 的完整 Workbench 模型仍由各自 Issue 跟踪，因此 #287 保持 open。
 
 ## 规范能力标识
 
@@ -1222,17 +1222,17 @@ fixture 固定规则：
 
 ### 后续实现 Issue/PR
 
-- [ ] `settings_get/update/reset`、`session_get/save/restore`、`navigation_resolve`、`window_state_get/update` 进入 Core API registry。
-- [ ] Core API 的输入 Schema、annotations、`CORE_API_CONTRACT_VERSION` 和快照与本文一致。
-- [ ] `kite-cli list-tools --compact` 与 `kite-mcp tools/list` 自动暴露九个能力。
-- [ ] CLI 可在临时配置目录完成读取、更新、reset、save、restore 和 resolve 成功路径。
-- [ ] 只读、确认、revision 冲突、schema 迁移、损坏回退和敏感值测试通过。
-- [ ] session v1 -> v2 迁移与 #245 Workbench state round-trip 通过。
-- [ ] 路径修复只使用显式 replacement、最近祖先和已声明 fallback，不扫描猜测移动目标。
+- [x] `settings_get/update/reset`、`session_get/save/restore`、`navigation_resolve`、`window_state_get/update` 进入 Core API registry。
+- [x] Core API 的输入 Schema、annotations、`CORE_API_CONTRACT_VERSION` 和快照与本文一致。
+- [x] `kite-cli list-tools --compact` 与 `kite-mcp tools/list` 自动暴露九个能力。
+- [x] CLI 可在临时配置目录完成读取、更新、reset、save、restore 和 resolve 成功路径。
+- [x] 只读、确认、revision 冲突、schema 迁移、损坏回退和敏感值测试通过。
+- [x] session v1 -> v2 迁移与声明的 Workbench state envelope round-trip 通过；#245 的完整模型仍待其实现 Issue。
+- [x] 路径修复只使用显式 replacement、最近祖先和已声明 fallback，不扫描猜测移动目标。
 - [ ] Windows/macOS 设置、页签、Workspace、路径和窗口状态入口全部映射到同一能力。
 - [ ] UI 不再直接写 `ui.json`、`session.json`、`window-state.json` 或新增第二套 `UserDefaults` 业务状态。
 - [ ] P4 UI 边界基线只减不增，并移除本域直接依赖指纹。
-- [ ] `capability-contract.md` 迁移矩阵从“契约已定义”更新为“已迁移”，附可复现证据。
+- [x] `capability-contract.md` 迁移矩阵更新为 Core API/CLI/MCP 已迁移，并附 `tests/core_api_settings.rs` 证据；UI 迁移仍待 P4。
 - [ ] #245 完成旧会话迁移、Workspace/Document 状态持久化、未知 Provider 降级和双平台恢复验收。
 - [ ] #287 在本契约合并后仍保持 open，直到实现、CLI/MCP 和平台迁移全部完成。
 

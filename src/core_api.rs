@@ -29,6 +29,7 @@ use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
 use crate::session::load_session;
+use crate::settings_capability::SettingsCapability;
 use crate::ui_preferences::load_ui_preferences;
 
 const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
@@ -38,7 +39,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 4;
+pub const CORE_API_CONTRACT_VERSION: u32 = 5;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -542,6 +543,70 @@ pub enum CoreRequest {
     SearchCancel {
         request_id: String,
     },
+    SettingsGet {
+        #[serde(default)]
+        include_defaults: Option<bool>,
+    },
+    SettingsUpdate {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        settings: Value,
+    },
+    SettingsReset {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        groups: Vec<String>,
+    },
+    SessionGet {
+        #[serde(default)]
+        include_git_client_windows: Option<bool>,
+    },
+    SessionSave {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        session: Value,
+    },
+    SessionRestore {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        missing_path_policy: Option<String>,
+        #[serde(default)]
+        path_replacements: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        fallback_directory: Option<String>,
+        #[serde(default)]
+        include_git_client_windows: Option<bool>,
+    },
+    NavigationResolve {
+        input: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        intent: Option<String>,
+        #[serde(default)]
+        allow_file: Option<bool>,
+        #[serde(default)]
+        must_exist: Option<bool>,
+        #[serde(default)]
+        fallback_paths: Vec<String>,
+        #[serde(default)]
+        allow_shell_namespace: Option<bool>,
+    },
+    WindowStateGet {
+        window_key: String,
+        #[serde(default)]
+        surface: Option<String>,
+        #[serde(default)]
+        display_bounds: Option<Value>,
+    },
+    WindowStateUpdate {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        state: Value,
+    },
     AppState,
 }
 
@@ -926,6 +991,97 @@ impl CoreRequest {
             Self::SearchCancel { request_id } => {
                 ("search_cancel", json!({ "request_id": request_id }))
             }
+            Self::SettingsGet { include_defaults } => (
+                "settings_get",
+                json!({ "include_defaults": include_defaults }),
+            ),
+            Self::SettingsUpdate {
+                expected_revision,
+                mode,
+                settings,
+            } => (
+                "settings_update",
+                json!({
+                    "expected_revision": expected_revision,
+                    "mode": mode,
+                    "settings": settings,
+                }),
+            ),
+            Self::SettingsReset {
+                expected_revision,
+                groups,
+            } => (
+                "settings_reset",
+                json!({ "expected_revision": expected_revision, "groups": groups }),
+            ),
+            Self::SessionGet {
+                include_git_client_windows,
+            } => (
+                "session_get",
+                json!({ "include_git_client_windows": include_git_client_windows }),
+            ),
+            Self::SessionSave {
+                expected_revision,
+                session,
+            } => (
+                "session_save",
+                json!({ "expected_revision": expected_revision, "session": session }),
+            ),
+            Self::SessionRestore {
+                mode,
+                missing_path_policy,
+                path_replacements,
+                fallback_directory,
+                include_git_client_windows,
+            } => (
+                "session_restore",
+                json!({
+                    "mode": mode,
+                    "missing_path_policy": missing_path_policy,
+                    "path_replacements": path_replacements,
+                    "fallback_directory": fallback_directory,
+                    "include_git_client_windows": include_git_client_windows,
+                }),
+            ),
+            Self::NavigationResolve {
+                input,
+                working_directory,
+                intent,
+                allow_file,
+                must_exist,
+                fallback_paths,
+                allow_shell_namespace,
+            } => (
+                "navigation_resolve",
+                json!({
+                    "input": input,
+                    "working_directory": working_directory,
+                    "intent": intent,
+                    "allow_file": allow_file,
+                    "must_exist": must_exist,
+                    "fallback_paths": fallback_paths,
+                    "allow_shell_namespace": allow_shell_namespace,
+                }),
+            ),
+            Self::WindowStateGet {
+                window_key,
+                surface,
+                display_bounds,
+            } => (
+                "window_state_get",
+                json!({
+                    "window_key": window_key,
+                    "surface": surface,
+                    "display_bounds": display_bounds,
+                }),
+            ),
+            Self::WindowStateUpdate {
+                expected_revision,
+                state,
+            } => (
+                "window_state_update",
+                json!({ "expected_revision": expected_revision, "state": state }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -943,6 +1099,7 @@ struct CoreSession {
 #[derive(Clone)]
 struct IdempotentEntry {
     tool: String,
+    fingerprint: String,
     result: CoreResult,
 }
 
@@ -953,6 +1110,7 @@ pub struct CoreApi {
     archive: Arc<ArchiveOperationRegistry>,
     files: Arc<FilesOperationRegistry>,
     search: Arc<SearchOperationRegistry>,
+    settings: SettingsCapability,
 }
 
 impl Default for CoreApi {
@@ -970,6 +1128,7 @@ impl CoreApi {
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
             search: Arc::new(SearchOperationRegistry::new()),
+            settings: SettingsCapability::new(),
         }
     }
 
@@ -981,9 +1140,21 @@ impl CoreApi {
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
             search: Arc::new(SearchOperationRegistry::new()),
+            settings: SettingsCapability::new(),
         }
     }
 
+    pub fn with_settings_capability(settings: SettingsCapability) -> Self {
+        Self {
+            profiles: AgentProfileStore::new(),
+            sessions: HashMap::new(),
+            idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            settings,
+        }
+    }
     /// Compatibility entry point for in-process trusted callers.
     pub fn execute(&mut self, tool: &str, arguments: Value) -> Result<Value, CoreError> {
         self.invoke(
@@ -1036,6 +1207,21 @@ impl CoreApi {
             .with_recovery("Repeat the call with a confirmed execution context."));
         }
 
+        if requires_settings_idempotency(tool)
+            && context
+                .idempotency_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err(CoreError::new(
+                "idempotency_key_required",
+                "idempotency_key is required for this write capability",
+            )
+            .with_kind(CoreErrorKind::InvalidInput)
+            .with_recovery(
+                "Provide a non-empty ExecutionContext.idempotency_key for this write capability.",
+            ));
+        }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
         apply_context_timeout(tool, &mut arguments, &context)?;
@@ -1050,11 +1236,13 @@ impl CoreApi {
                     | "files_operation_status"
                     | "files_operation_cancel"
             );
+        let request_fingerprint = serde_json::to_string(&arguments)
+            .map_err(|error| CoreError::new("serialization", error.to_string()))?;
         if !registry_tool
             && let Some(key) = context.idempotency_key.as_deref()
             && let Some(entry) = self.idempotency.get(key)
         {
-            if entry.tool == tool {
+            if entry.tool == tool && entry.fingerprint == request_fingerprint {
                 let mut result = entry.result.clone();
                 result.idempotent_replay = true;
                 result.changed = false;
@@ -1062,7 +1250,10 @@ impl CoreApi {
             }
             return Err(CoreError::conflict(
                 "idempotency_conflict",
-                format!("idempotency key {key} was already used by {}", entry.tool),
+                format!(
+                    "idempotency key {key} was already used by {} with different arguments",
+                    entry.tool
+                ),
             ));
         }
 
@@ -1074,9 +1265,14 @@ impl CoreApi {
             .or_else(|| data.get("state").cloned())
             .or_else(|| data.get("operation").cloned());
         let recovery_point = data
-            .get("session_id")
+            .get("restore_token")
             .and_then(Value::as_str)
             .map(str::to_string)
+            .or_else(|| {
+                data.get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .or_else(|| {
                 data.get("operation")
                     .and_then(|operation| operation.get("operation_id"))
@@ -1106,6 +1302,7 @@ impl CoreApi {
                 key,
                 IdempotentEntry {
                     tool: tool.to_string(),
+                    fingerprint: request_fingerprint,
                     result: result.clone(),
                 },
             );
@@ -1216,6 +1413,23 @@ impl CoreApi {
                     changed,
                     idempotent_replay,
                 }),
+            "settings_get"
+            | "settings_update"
+            | "settings_reset"
+            | "session_get"
+            | "session_save"
+            | "session_restore"
+            | "navigation_resolve"
+            | "window_state_get"
+            | "window_state_update" => {
+                self.settings
+                    .invoke(tool, arguments)
+                    .map(|(data, changed)| DispatchOutcome {
+                        data,
+                        changed,
+                        idempotent_replay: false,
+                    })
+            }
             "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
@@ -2325,6 +2539,152 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
         ),
         spec(
+            "settings_get",
+            "Read normalized UI-independent settings, schema migration state, and revision.",
+            schema(
+                json!({
+                    "include_defaults": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "settings_update",
+            "Merge or replace normalized settings with revision, sensitive-value, and atomic-write protection.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["merge", "replace", null], "default": "merge" },
+                    "settings": settings_patch_schema()
+                }),
+                &["settings"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "settings_reset",
+            "Reset selected settings groups to their normalized defaults after explicit confirmation.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "groups": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "enum": ["startup", "appearance", "layout", "columns", "git", "tools", "all"] }
+                    }
+                }),
+                &["groups"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec(
+            "session_get",
+            "Read the persisted Workbench session envelope without repairing paths or rewriting the file.",
+            schema(
+                json!({
+                    "include_git_client_windows": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "session_save",
+            "Validate and atomically save a complete Workbench v2 session envelope.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "session": session_document_schema(false)
+                }),
+                &["session"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "session_restore",
+            "Migrate, validate, and repair paths into an in-memory Workbench restore plan without saving it.",
+            schema(
+                json!({
+                    "mode": { "type": ["string", "null"], "enum": ["strict", "repair", null], "default": "repair" },
+                    "missing_path_policy": { "type": ["string", "null"], "enum": ["skip", "parent", "fallback", "fail", null], "default": "parent" },
+                    "path_replacements": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "fallback_directory": { "type": ["string", "null"], "minLength": 1 },
+                    "include_git_client_windows": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "navigation_resolve",
+            "Resolve a user path input into a normalized directory, file selection, fallback, or stable navigation error.",
+            schema(
+                json!({
+                    "input": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": ["string", "null"], "minLength": 1 },
+                    "intent": { "type": ["string", "null"], "enum": ["open", "path_input", "back", "forward", "up", "refresh", "fallback", null], "default": "path_input" },
+                    "allow_file": { "type": "boolean", "default": true },
+                    "must_exist": { "type": "boolean", "default": true },
+                    "fallback_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                    "allow_shell_namespace": { "type": "boolean", "default": false }
+                }),
+                &["input"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "window_state_get",
+            "Read a stable window key and return display-validated, clamped geometry without writing it.",
+            schema(
+                json!({
+                    "window_key": { "type": "string", "minLength": 1 },
+                    "surface": { "type": ["string", "null"], "enum": ["main", "git_workspace", "document", "agent", "preview", "search", "other", null], "default": "main" },
+                    "display_bounds": window_display_bounds_schema()
+                }),
+                &["window_key"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "window_state_update",
+            "Atomically persist one stable window geometry while preserving other window keys.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "state": window_state_entry_schema()
+                }),
+                &["state"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
             schema(json!({}), &[]),
@@ -2379,6 +2739,12 @@ fn resource_tool(uri: &str) -> Option<&'static str> {
     }
 }
 
+fn requires_settings_idempotency(tool: &str) -> bool {
+    matches!(
+        tool,
+        "settings_update" | "settings_reset" | "session_save" | "window_state_update"
+    )
+}
 fn apply_context_timeout(
     tool: &str,
     arguments: &mut Map<String, Value>,
@@ -2548,6 +2914,242 @@ fn archive_limits_schema() -> Value {
     })
 }
 
+fn settings_document_properties() -> Value {
+    json!({
+        "schema_version": { "type": "integer", "enum": [1] },
+        "revision": { "type": "string", "minLength": 1 },
+        "updated_at_unix_ms": { "type": "integer", "minimum": 0 },
+        "startup": settings_startup_schema(),
+        "appearance": { "type": "string", "enum": ["system", "light", "dark"], "default": "system" },
+        "layout": settings_layout_schema(),
+        "columns": settings_columns_schema(),
+        "git": settings_git_schema(),
+        "tools": settings_tools_schema()
+    })
+}
+
+fn settings_patch_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": settings_document_properties(),
+        "additionalProperties": false
+    })
+}
+
+fn settings_startup_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "restore_session": { "type": "boolean", "default": true }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_layout_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sidebar_visible": { "type": "boolean", "default": true },
+            "preview_visible": { "type": "boolean", "default": true },
+            "column_details_visible": { "type": "boolean", "default": false },
+            "date_column_visible": { "type": "boolean", "default": true },
+            "kind_column_visible": { "type": "boolean", "default": true },
+            "size_column_visible": { "type": "boolean", "default": true },
+            "column_width": { "type": "integer", "minimum": 240, "maximum": 480, "default": 320 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_columns_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "default_rule": column_view_rule_schema(),
+            "rules": {
+                "type": "object",
+                "maxProperties": 512,
+                "additionalProperties": column_view_rule_schema()
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn column_view_rule_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sort": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "enum": ["name", "vcs", "modified", "kind", "size"] },
+                    "ascending": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            },
+            "group": { "type": "string", "enum": ["none", "kind", "extension", "modified"] },
+            "collapsed_groups": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_git_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "auto_fetch": { "type": "boolean", "default": false },
+            "auto_fetch_minutes": { "type": "integer", "minimum": 5, "maximum": 240, "default": 15 },
+            "branch_favorites": {
+                "type": "object",
+                "maxProperties": 128,
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            },
+            "protected_patterns": {
+                "type": "object",
+                "maxProperties": 128,
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_tools_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "pinned": { "type": "array", "items": { "type": "string" } },
+            "hidden": { "type": "array", "items": { "type": "string" } },
+            "order": { "type": "array", "items": { "type": "string" } },
+            "recent": { "type": "array", "maxItems": 5, "items": { "type": "string" } }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn session_document_schema(include_legacy: bool) -> Value {
+    let mut properties = json!({
+        "schema_version": { "type": "integer", "enum": [1, 2] },
+        "revision": { "type": ["string", "null"] },
+        "saved_at_unix_ms": { "type": "integer", "minimum": 0 },
+        "active_workspace_id": { "type": "string", "minLength": 1 },
+        "workspaces": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": session_workspace_schema()
+        },
+        "git_client_windows": { "type": "array" },
+        "active_tab": { "type": "integer", "minimum": 0 },
+        "tabs": { "type": "array" },
+        "workbench_tabs": { "type": "array" },
+        "active_workbench_tab": { "type": ["string", "null"] }
+    });
+    if !include_legacy {
+        if let Some(object) = properties.as_object_mut() {
+            object.remove("revision");
+            object.remove("saved_at_unix_ms");
+            object.remove("active_tab");
+            object.remove("tabs");
+            object.remove("workbench_tabs");
+            object.remove("active_workbench_tab");
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["schema_version"],
+        "additionalProperties": false
+    })
+}
+
+fn session_workspace_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "workspace_id": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["files", "git", "documents"] },
+            "project_root": { "type": ["string", "null"] },
+            "active_tab_id": { "type": ["string", "null"] },
+            "tabs": {
+                "type": "array",
+                "maxItems": 64,
+                "items": session_tab_schema()
+            }
+        },
+        "required": ["workspace_id", "kind"],
+        "additionalProperties": false
+    })
+}
+
+fn session_tab_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "tab_id": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["files", "git", "documents"] },
+            "title": { "type": "string" },
+            "context": { "type": "object" },
+            "state": {
+                "type": "object",
+                "properties": {
+                    "schema": {
+                        "type": "string",
+                        "enum": ["kite.files.tab", "kite.git.workspace", "kite.documents.workspace", "kite.document.tab", "kite.workbench.tab"]
+                    },
+                    "schema_version": { "type": "integer", "enum": [1] }
+                },
+                "required": ["schema", "schema_version"],
+                "additionalProperties": true
+            }
+        },
+        "required": ["tab_id", "kind", "state"],
+        "additionalProperties": false
+    })
+}
+
+fn window_display_bounds_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "x": { "type": "integer" },
+            "y": { "type": "integer" },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["x", "y", "width", "height"],
+        "additionalProperties": false
+    })
+}
+
+fn window_state_entry_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "window_key": { "type": "string", "minLength": 1 },
+            "surface": { "type": "string", "enum": ["main", "git_workspace", "document", "agent", "preview", "search", "other"], "default": "main" },
+            "geometry": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "integer", "minimum": 1 },
+                    "maximized": { "type": "boolean", "default": false },
+                    "fullscreen": { "type": "boolean", "default": false },
+                    "display_id": { "type": ["string", "null"] }
+                },
+                "required": ["x", "y", "width", "height"],
+                "additionalProperties": false
+            }
+        },
+        "required": ["window_key", "geometry"],
+        "additionalProperties": false
+    })
+}
 fn spec(
     name: &str,
     description: &str,
