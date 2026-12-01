@@ -86,3 +86,351 @@ fn tray_icon_rgba() -> Vec<u8> {
     }
     rgba
 }
+
+#[cfg(test)]
+mod capture_operation_tests {
+    use kite_core::capture::CaptureRect;
+    use kite_core::core_api::CoreError;
+    use serde_json::Value;
+
+    use crate::capture_window::{
+        CaptureOperationTarget, GifCaptureStateUi, GifCaptureUiModel, LongCaptureStateUi,
+        LongCaptureUiModel, LongDirectionUi, LongModeUi, core_operation_error,
+        gif_operation_arguments, gif_start_arguments, long_operation_arguments,
+        long_start_arguments, parse_gif_settings,
+    };
+
+    fn target(region: Option<CaptureRect>) -> CaptureOperationTarget {
+        CaptureOperationTarget {
+            source_id: "display-1".to_string(),
+            region,
+            label: "test source".to_string(),
+        }
+    }
+
+    fn capture_asset(format: &str, path: &str) -> Value {
+        let mut value: Value = serde_json::from_str(
+            r#"{
+                "schemaVersion": 1,
+                "assetId": "asset-1",
+                "source": {"kind": "derived"},
+                "width": 320,
+                "height": 200,
+                "scaleFactor": 1.0,
+                "capturedAtUnixMs": 1,
+                "tempPath": "",
+                "format": "png",
+                "byteLen": 123,
+                "contentSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            }"#,
+        )
+        .expect("capture asset fixture");
+        value["tempPath"] = Value::String(path.to_string());
+        value["format"] = Value::String(format.to_string());
+        value
+    }
+
+    fn long_status(
+        state: &str,
+        mode: &str,
+        at_end: bool,
+        cancellable: bool,
+        with_asset: bool,
+    ) -> Value {
+        let mut value: Value = serde_json::from_str(
+            r#"{
+                "schemaVersion": 1,
+                "operationId": "long-op-1",
+                "state": "running",
+                "direction": "vertical",
+                "mode": "manual",
+                "sourceId": "display-1",
+                "region": {"x": 10, "y": 20, "width": 320, "height": 200},
+                "options": {},
+                "createdAtUnixMs": 1,
+                "updatedAtUnixMs": 2,
+                "progress": {
+                    "capturedFrames": 3,
+                    "uniqueFrames": 2,
+                    "duplicateFrames": 1,
+                    "breakpointCount": 1,
+                    "capturedPixels": 64000,
+                    "estimatedWidth": 320,
+                    "estimatedHeight": 360,
+                    "percent": 0.5,
+                    "atEnd": false,
+                    "message": "capturing",
+                    "updatedAtUnixMs": 2
+                },
+                "cancellable": true,
+                "recoveryPoint": "C:/capture/long-op-1.json",
+                "frames": [{
+                    "index": 3,
+                    "capturedAtUnixMs": 2,
+                    "assetPath": "C:/capture/frame-3.png",
+                    "width": 320,
+                    "height": 200,
+                    "overlapPixels": 4,
+                    "duplicate": false,
+                    "accepted": true,
+                    "breakpoint": true
+                }],
+                "breakpoints": [{
+                    "frameIndex": 3,
+                    "reason": "low_overlap",
+                    "overlapPixels": 4,
+                    "minimumOverlapPixels": 8,
+                    "recovery": "recapture"
+                }],
+                "duplicateStreak": 0,
+                "totalExpectedFrames": 6,
+                "changed": false
+            }"#,
+        )
+        .expect("long status fixture");
+        value["state"] = Value::String(state.to_string());
+        value["mode"] = Value::String(mode.to_string());
+        value["progress"]["atEnd"] = Value::Bool(at_end);
+        value["cancellable"] = Value::Bool(cancellable);
+        if with_asset {
+            value["asset"] = capture_asset("png", "C:/capture/stitched.png");
+        }
+        value
+    }
+
+    fn gif_status(state: &str, cancellable: bool, with_asset: bool) -> Value {
+        let mut value: Value = serde_json::from_str(
+            r#"{
+                "operationId": "gif-op-1",
+                "state": "running",
+                "progress": {
+                    "capturedFrames": 12,
+                    "sampledFrames": 8,
+                    "encodedFrames": 5,
+                    "queuedFrames": 1,
+                    "droppedFrames": 2,
+                    "missedFrameIntervals": 1,
+                    "encodedBytes": 1024,
+                    "elapsedMs": 2500,
+                    "message": "recording"
+                },
+                "cancellable": true,
+                "recoveryPoint": "gif-op-1",
+                "config": {
+                    "sourceId": "display-1",
+                    "region": {"x": 0, "y": 0, "width": 640, "height": 480},
+                    "fps": 15,
+                    "durationMs": 5000,
+                    "includeCursor": true,
+                    "maxWidth": 1920,
+                    "maxHeight": 1080,
+                    "maxBytes": 52428800,
+                    "maxFrames": 75
+                },
+                "createdAtUnixMs": 1,
+                "updatedAtUnixMs": 2,
+                "changed": false
+            }"#,
+        )
+        .expect("gif status fixture");
+        value["state"] = Value::String(state.to_string());
+        value["cancellable"] = Value::Bool(cancellable);
+        if with_asset {
+            value["asset"] = capture_asset("gif", "C:/capture/result.gif");
+        }
+        value
+    }
+
+    #[test]
+    fn long_status_parses_and_derives_action_availability() {
+        let mut model = LongCaptureUiModel::new(target(Some(CaptureRect {
+            x: 10,
+            y: 20,
+            width: 320,
+            height: 200,
+        })));
+
+        model
+            .apply_status_value(long_status("running", "manual", false, true, false))
+            .expect("running long status");
+
+        assert_eq!(model.operation_id.as_deref(), Some("long-op-1"));
+        assert_eq!(
+            model.recovery_point.as_deref(),
+            Some("C:/capture/long-op-1.json")
+        );
+        assert!(model.can_manual_append());
+        assert!(!model.can_auto_drive());
+        assert!(model.can_finish());
+        assert!(model.can_cancel());
+        assert!(model.should_poll());
+        assert_eq!(model.percent(), Some(0.5));
+        assert_eq!(model.status.as_ref().unwrap().frames[0].index, 3);
+
+        model
+            .apply_status_value(long_status("finished", "manual", true, false, true))
+            .expect("finished long status");
+        assert!(!model.should_poll());
+        assert!(!model.can_manual_append());
+        assert!(model.can_open_asset());
+        assert!(model.can_reset());
+        model.reset();
+        assert!(model.operation_id.is_none());
+        assert!(model.recovery_point.is_none());
+        assert!(model.status.is_none());
+    }
+
+    #[test]
+    fn long_automatic_mode_gates_auto_drive_separately_from_manual_append() {
+        let mut model = LongCaptureUiModel::new(target(None));
+        model.mode = LongModeUi::Automatic;
+        model
+            .apply_status_value(long_status("running", "automatic", false, true, false))
+            .expect("automatic long status");
+        assert!(!model.can_manual_append());
+        assert!(model.can_auto_drive());
+        assert!(model.can_cancel());
+
+        model.auto_driving = true;
+        assert!(!model.can_auto_drive());
+        assert!(model.can_stop_auto_drive());
+    }
+
+    #[test]
+    fn operation_arguments_preserve_source_local_region_and_operation_id() {
+        let region = CaptureRect {
+            x: 12,
+            y: 34,
+            width: 320,
+            height: 200,
+        };
+        let mut long_model = LongCaptureUiModel::new(target(Some(region)));
+        long_model.direction = LongDirectionUi::Horizontal;
+        let long = long_start_arguments(&long_model);
+        assert_eq!(long["action"], "start");
+        assert_eq!(long["sourceId"], "display-1");
+        assert_eq!(long["region"]["x"], 12);
+        assert_eq!(long["region"]["y"], 34);
+        assert_eq!(long["direction"], "horizontal");
+        assert_eq!(long["mode"], "manual");
+        assert_eq!(
+            long_operation_arguments("long-op-1", "append")["operationId"],
+            "long-op-1"
+        );
+
+        let gif_model = GifCaptureUiModel::new(target(Some(region)));
+        let gif = gif_start_arguments(&gif_model, 12, 4000, true);
+        assert_eq!(gif["sourceId"], "display-1");
+        assert_eq!(gif["region"]["width"], 320);
+        assert_eq!(gif["fps"], 12);
+        assert_eq!(gif["durationMs"], 4000);
+        assert_eq!(gif["includeCursor"], true);
+        assert_eq!(
+            gif_operation_arguments("gif-op-1", "status")["action"],
+            "status"
+        );
+    }
+
+    #[test]
+    fn gif_status_transitions_through_cancel_and_finished_asset() {
+        let mut model = GifCaptureUiModel::new(target(None));
+        model
+            .apply_status_value(gif_status("running", true, false))
+            .expect("running gif status");
+        assert_eq!(model.operation_id.as_deref(), Some("gif-op-1"));
+        assert_eq!(model.recovery_point.as_deref(), Some("gif-op-1"));
+        assert!(model.can_pause());
+        assert!(!model.can_resume());
+        assert!(model.can_stop());
+        assert!(model.can_cancel());
+        assert!(model.should_poll());
+        assert_eq!(model.percent(), Some(0.5));
+
+        model
+            .apply_status_value(gif_status("paused", true, false))
+            .expect("paused gif status");
+        assert!(!model.can_pause());
+        assert!(model.can_resume());
+        assert!(model.can_stop());
+        assert!(model.can_cancel());
+
+        model
+            .apply_status_value(gif_status("cancelled", false, false))
+            .expect("cancelled gif status");
+        assert_eq!(model.state(), Some(GifCaptureStateUi::Cancelled));
+        assert!(model.can_reset());
+        assert!(!model.should_poll());
+        model.reset_for_new();
+        assert!(model.operation_id.is_none());
+        assert!(model.recovery_point.is_none());
+        assert!(model.status.is_none());
+        assert!(model.can_start());
+
+        model
+            .apply_status_value(gif_status("finished", false, true))
+            .expect("finished gif status");
+        assert!(model.can_open_asset());
+        assert!(model.can_reset());
+        assert!(!model.should_poll());
+    }
+
+    #[test]
+    fn core_error_details_restore_long_operation_identity_for_recovery_polling() {
+        let mut model = LongCaptureUiModel::new(target(None));
+        model.begin_action("starting long capture");
+        let error = CoreError::new("capture_failed", "initial frame failed").with_details(
+            serde_json::json!({
+                "operationId": "long-op-recovered",
+                "recoveryPoint": "C:/capture/recovery.json"
+            }),
+        );
+        model.apply_operation_error(core_operation_error(error));
+
+        assert_eq!(model.operation_id.as_deref(), Some("long-op-recovered"));
+        assert_eq!(
+            model.recovery_point.as_deref(),
+            Some("C:/capture/recovery.json")
+        );
+        assert!(model.should_poll());
+        assert!(model.message().contains("initial frame failed"));
+    }
+
+    #[test]
+    fn gif_settings_reject_out_of_range_values() {
+        assert_eq!(parse_gif_settings("1", "1"), Ok((1, 1)));
+        assert_eq!(parse_gif_settings("30", "30000"), Ok((30, 30_000)));
+        assert!(parse_gif_settings("0", "1000").is_err());
+        assert!(parse_gif_settings("31", "1000").is_err());
+        assert!(parse_gif_settings("15", "0").is_err());
+        assert!(parse_gif_settings("15", "30001").is_err());
+        assert!(parse_gif_settings("abc", "1000").is_err());
+    }
+
+    #[test]
+    fn start_cancel_and_error_transitions_remain_visible_to_ui() {
+        let mut long_model = LongCaptureUiModel::new(target(None));
+        long_model.begin_action("starting long capture");
+        assert!(long_model.busy);
+        long_model.finish_action_with_error("capture.long unavailable");
+        assert!(!long_model.busy);
+        assert_eq!(long_model.message(), "capture.long unavailable");
+
+        long_model.begin_action("retrying");
+        long_model
+            .apply_status_value(long_status("running", "manual", false, true, false))
+            .expect("running long status");
+        long_model.finish_action();
+        long_model
+            .apply_status_value(long_status("cancelled", "manual", true, false, false))
+            .expect("cancelled long status");
+        assert_eq!(long_model.state(), Some(LongCaptureStateUi::Cancelled));
+        assert!(!long_model.should_poll());
+
+        let mut gif_model = GifCaptureUiModel::new(target(None));
+        gif_model.begin_action("starting gif");
+        assert!(gif_model.busy);
+        gif_model.finish_action_with_error("recording.gif unavailable");
+        assert!(!gif_model.busy);
+        assert_eq!(gif_model.message(), "recording.gif unavailable");
+    }
+}
