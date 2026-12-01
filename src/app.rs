@@ -18,12 +18,11 @@ use crate::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff_viewer_window;
 use crate::favorites::{self as favorites_store, FavoriteEntryDto};
 use crate::file_clipboard::{self, ClipboardMode, FileClipboard};
-use crate::file_operation::{self, FileOperationKind};
-use crate::file_operation_window;
+use crate::file_operation_window::{self, FileOperationKind};
 use crate::fs::{
     DirectorySnapshot, FileEntry, SortKey, SortSpec, VcsStatus, create_file, create_folder,
-    format_size, load_directory, open_file, recycle_entry, rename_entry, search_directory,
-    sort_entries, transfer_entry, validate_name, worse_status,
+    format_size, load_directory, open_file, search_directory, sort_entries, validate_name,
+    worse_status,
 };
 use crate::git_branches::GitHeadSummary;
 use crate::git_branches_window;
@@ -5043,42 +5042,54 @@ impl KiteApp {
             return;
         }
         let operation_sources = sources.clone();
-        let progress =
-            file_operation_window::open(kind, sources.clone(), Some(destination_dir.clone()), cx);
-        let reporter = progress.clone();
-        let cancellation = progress.cancellation();
+        let progress = match kind {
+            FileOperationKind::Copy => {
+                file_operation_window::copy(sources.clone(), destination_dir.clone(), cx)
+            }
+            FileOperationKind::Move => {
+                file_operation_window::move_entries(sources.clone(), destination_dir.clone(), cx)
+            }
+            FileOperationKind::Delete => unreachable!("local transfer only supports copy and move"),
+        };
+        let progress = match progress {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         self.error = None;
         self.notice = Some(format!("正在{} {} 项…", kind.label(), sources.len()).into());
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    let outcome = match kind {
-                        FileOperationKind::Copy => file_operation::copy_entries_with_progress(
-                            &sources,
-                            &destination_dir,
-                            cancellation,
-                            |event| reporter.report(event),
-                        ),
-                        FileOperationKind::Move => file_operation::move_entries_with_progress(
-                            &sources,
-                            &destination_dir,
-                            cancellation,
-                            |event| reporter.report(event),
-                        ),
-                        FileOperationKind::Recycle => {
-                            unreachable!("local transfer only supports copy and move")
-                        }
-                    };
-                    progress.finish(outcome.clone());
-                    outcome
-                })
+            let result = cx
+                .background_spawn(async move { progress.drive().await })
                 .await;
-
             let _ = this.update_in(cx, |this, window, cx| {
+                let operation = match result {
+                    Ok(operation) => operation,
+                    Err(error) => {
+                        this.notice = None;
+                        this.error = Some(error.into());
+                        cx.notify();
+                        return;
+                    }
+                };
+
                 if move_source && clear_cut_clipboard {
-                    let remaining = outcome.unfinished_sources();
+                    let completed_sources = operation.completed_sources();
+                    let remaining = operation_sources
+                        .iter()
+                        .filter(|source| {
+                            !completed_sources
+                                .iter()
+                                .any(|completed| same_path(source, completed))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
                     file_clipboard::clear_if_matches(&operation_sources);
                     if remaining.is_empty() {
                         *this.clipboard.borrow_mut() = None;
@@ -5093,38 +5104,37 @@ impl KiteApp {
                     this.sync_clipboard_state(cx);
                 }
 
-                if outcome.is_success() {
+                let completed = operation.completed_count();
+                let skipped = operation.skipped_count();
+                let failed = operation.failed_count();
+                if operation.is_success() {
+                    this.error = None;
+                    this.notice = Some(if completed == 0 && skipped > 0 {
+                        "无需移动，项目已在目标位置".into()
+                    } else {
+                        format!("已{} {completed} 项", kind.label()).into()
+                    });
+                } else if operation.is_cancelled() {
                     this.error = None;
                     this.notice =
-                        Some(format!("已{} {} 项", kind.label(), outcome.completed_count()).into());
-                } else if outcome.cancelled {
-                    this.error = None;
-                    this.notice = Some(
-                        format!(
-                            "已取消{}，已完成 {} 项",
-                            kind.label(),
-                            outcome.completed_count()
-                        )
-                        .into(),
-                    );
-                } else if outcome.completed_count() == 0 {
+                        Some(format!("已取消{}，已完成 {completed} 项", kind.label()).into());
+                } else if completed == 0 {
                     this.notice = None;
                     this.error = Some(
-                        outcome
+                        operation
                             .first_error()
-                            .unwrap_or("文件操作失败")
-                            .to_string()
+                            .unwrap_or_else(|| "文件操作失败".to_string())
                             .into(),
                     );
                 } else {
                     this.error = None;
                     this.notice = Some(
                         format!(
-                            "已{} {} 项，{} 项未完成：{}",
+                            "已{} {completed} 项，{failed} 项未完成：{}",
                             kind.label(),
-                            outcome.completed_count(),
-                            outcome.failed_count(),
-                            outcome.first_error().unwrap_or("未知错误")
+                            operation
+                                .first_error()
+                                .unwrap_or_else(|| "未知错误".to_string())
                         )
                         .into(),
                     );
@@ -5145,58 +5155,63 @@ impl KiteApp {
         if paths.is_empty() {
             return;
         }
-        let progress =
-            file_operation_window::open(FileOperationKind::Recycle, paths.clone(), None, cx);
-        let reporter = progress.clone();
-        let cancellation = progress.cancellation();
+        let progress = match file_operation_window::delete(paths.clone(), cx) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         self.error = None;
         self.notice = Some(format!("正在移到回收站：{} 项…", paths.len()).into());
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    let outcome = file_operation::recycle_entries_with_progress(
-                        &paths,
-                        cancellation,
-                        |event| reporter.report(event),
-                    );
-                    progress.finish(outcome.clone());
-                    outcome
-                })
+            let result = cx
+                .background_spawn(async move { progress.drive().await })
                 .await;
-
             let _ = this.update_in(cx, |this, window, cx| {
-                if outcome.is_success() {
+                let operation = match result {
+                    Ok(operation) => operation,
+                    Err(error) => {
+                        this.notice = None;
+                        this.error = Some(error.into());
+                        cx.notify();
+                        return;
+                    }
+                };
+
+                let completed = operation.completed_count();
+                let failed = operation.failed_count();
+                if operation.is_success() {
                     this.error = None;
-                    this.notice =
-                        Some(format!("已将 {} 项移到回收站", outcome.completed_count()).into());
-                } else if outcome.cancelled {
+                    this.notice = Some(format!("已将 {completed} 项移到回收站").into());
+                } else if operation.is_cancelled() {
                     this.error = None;
-                    this.notice =
-                        Some(format!("已取消删除，已处理 {} 项", outcome.completed_count()).into());
-                } else if outcome.completed_count() == 0 {
+                    this.notice = Some(format!("已取消删除，已处理 {completed} 项").into());
+                } else if completed == 0 {
                     this.notice = None;
                     this.error = Some(
-                        outcome
+                        operation
                             .first_error()
-                            .unwrap_or("移到回收站失败")
-                            .to_string()
+                            .unwrap_or_else(|| "移到回收站失败".to_string())
                             .into(),
                     );
                 } else {
                     this.error = None;
                     this.notice = Some(
                         format!(
-                            "已处理 {} 项，{} 项失败：{}",
-                            outcome.completed_count(),
-                            outcome.failed_count(),
-                            outcome.first_error().unwrap_or("未知错误")
+                            "已处理 {completed} 项，{failed} 项失败：{}",
+                            operation
+                                .first_error()
+                                .unwrap_or_else(|| "未知错误".to_string())
                         )
                         .into(),
                     );
                 }
-                if outcome.completed_count() > 0 || outcome.is_success() {
+                if completed > 0 || operation.is_success() {
                     this.navigate_to(destination, NavigationIntent::Refresh, window, cx);
                 } else {
                     cx.notify();
@@ -5590,24 +5605,10 @@ impl KiteApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if uses_shell_operation {
-                        return match shell_fs::transfer_items(
-                            &sources,
-                            &operation_destination,
-                            move_source,
-                        ) {
-                            Ok(()) => Ok(sources.len()),
-                            Err(error) => Err((0usize, error)),
-                        };
+                    match shell_fs::transfer_items(&sources, &operation_destination, move_source) {
+                        Ok(()) => Ok(sources.len()),
+                        Err(error) => Err((0usize, error)),
                     }
-                    for (completed, source) in sources.iter().enumerate() {
-                        if let Err(error) =
-                            transfer_entry(source, &operation_destination, move_source)
-                        {
-                            return Err((completed, error));
-                        }
-                    }
-                    Ok(sources.len())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -5965,9 +5966,9 @@ impl KiteApp {
                     let result = cx
                         .background_spawn(async move {
                             if uses_shell_operation {
-                                shell_fs::rename_item(&rename_source, &name)
+                                shell_fs::rename_item(&rename_source, &name).map(|_| ())
                             } else {
-                                rename_entry(&rename_source, &name).map(|_| ())
+                                file_operation_window::rename(&rename_source, &name).map(|_| ())
                             }
                         })
                         .await;
@@ -6098,11 +6099,7 @@ impl KiteApp {
             let result = cx
                 .background_spawn(async move {
                     for (completed, path) in paths.iter().enumerate() {
-                        let result = if shell_fs::is_shell_namespace_path(path) {
-                            shell_fs::delete_item(path)
-                        } else {
-                            recycle_entry(path)
-                        };
+                        let result = shell_fs::delete_item(path);
                         if let Err(error) = result {
                             return Err((completed, error));
                         }
