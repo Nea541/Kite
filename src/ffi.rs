@@ -5532,16 +5532,32 @@ mod tests {
         let specs = core
             .capability_specs_json()
             .expect("serialize capability specs");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let share_fixture = std::env::temp_dir().join(format!(
+            "kite-ffi-share-{}-{unique}.png",
+            std::process::id()
+        ));
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+            .save(&share_fixture)
+            .expect("write share fixture");
+        let share_arguments = serde_json::json!({
+            "assetPath": share_fixture.to_string_lossy()
+        })
+        .to_string();
         let error = core
             .invoke_capability_json(
-                "capture.long".to_string(),
-                r#"{"action":"start"}"#.to_string(),
+                "output.share".to_string(),
+                share_arguments,
                 CapabilityInvocationContext {
                     confirmed: true,
                     ..CapabilityInvocationContext::default()
                 },
             )
-            .expect_err("system share backend is unavailable");
+            .expect_err("windowless system share backend is unavailable");
+        let _ = std::fs::remove_file(&share_fixture);
         match error {
             KiteError::Capability { kind, code, .. } => {
                 assert_eq!(kind, "unsupported");

@@ -12,7 +12,7 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 | `annotation.edit` | Implemented in Core | non-destructive document mutation |
 | `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
 | `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
-| `capture.long` | Contract only; cancellable long-task shape | cancellable |
+| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
 | `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
 | `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
 | `output.save` | Implemented in Core | writes a new file, never overwrites |
@@ -45,7 +45,11 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 
 ## Execution semantics
 
-Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. `recording.gif` persists operation status, pauses without counting paused time, cancels and removes partial output, samples by active timestamp, and enforces width, height, frame-count, duration, and encoded-byte limits in Core. `document.save` requires the current `expectedSha256` before writing.
+| `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
+| `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
+| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
+| `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
+| `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
 
 ## macOS backend
 
@@ -68,6 +72,7 @@ kite-cli call output.copy --args '{"text":"recognized text"}' --json
 kite-cli call output.saveText --args '{"text":"recognized text"}' --json
 kite-cli call preview.inspect --args '{"path":"README.md"}' --json
 kite-cli call document.read --args '{"path":"README.md"}' --json
+kite-cli call capture.long --args-file long-capture.json --json
 ```
 
 `kite-cli` and `kite-mcp` consume the same registry and dispatch path as native UI clients. The CLI is the primary headless acceptance surface for this slice.
@@ -80,6 +85,9 @@ kite-cli call document.read --args '{"path":"README.md"}' --json
 - `GetWindowDisplayAffinity` is checked before window capture. Protected/DRM windows return `protected_content`; missing sources return `capture_source_not_found`.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
 - The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
+| `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
+| `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
+| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
 | `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
 | `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
 
@@ -92,3 +100,8 @@ Remove-Item Env:KITE_CAPTURE_ACCEPTANCE
 ```
 
 `KITE_CAPTURE_ACCEPTANCE=1` opens the capture overlay immediately after the main window starts. For the normal entry points, use `Ctrl+Alt+S`, the application menu `文件 → 截图…`, or the tray menu.
+
+
+## Long capture
+
+See [long-capture.md](long-capture.md) for the persistent operation, frame stitching, breakpoint, recovery, and platform permission contract.

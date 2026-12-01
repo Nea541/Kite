@@ -64,6 +64,7 @@ xcrun swiftc \
     -target "$SWIFT_TARGET" \
     -parse-as-library \
     -framework AppKit \
+    -framework ApplicationServices \
     -framework ScreenCaptureKit \
     -framework CoreGraphics \
     -framework CoreMedia \

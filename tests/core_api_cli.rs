@@ -427,3 +427,102 @@ fn cli_recording_gif_encodes_fixture_frames_without_ui() {
     assert_eq!(frames.len(), 2);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn cli_runs_persistent_long_capture_fixture_stitching_without_ui() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "kite-cli-long-capture-{}-{unique}",
+        std::process::id()
+    ));
+    let state = root.join("state");
+    fs::create_dir_all(&root).expect("long-capture root");
+    let canvas = image::RgbaImage::from_fn(16, 28, |x, y| {
+        image::Rgba([(y * 7) as u8, (x * 13) as u8, 60, 255])
+    });
+    let frame_paths = [(0, 12), (8, 12), (16, 12)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (y, height))| {
+            let path = root.join(format!("frame-{index}.png"));
+            image::imageops::crop_imm(&canvas, 0, y, 16, height)
+                .to_image()
+                .save(&path)
+                .expect("save long-capture frame");
+            path
+        })
+        .collect::<Vec<_>>();
+    let operation_id = format!("cli-long-{unique}");
+    let start_arguments = json!({
+        "action": "start",
+        "operationId": operation_id,
+        "direction": "vertical",
+        "mode": "automatic",
+        "minOverlapPixels": 2,
+        "fixture": {
+            "frames": frame_paths.iter().enumerate().map(|(index, path)| json!({
+                "path": path,
+                "capturedAtUnixMs": 10_000 + index as u64
+            })).collect::<Vec<_>>()
+        }
+    })
+    .to_string();
+    let start = kite_cli_command()
+        .env("KITE_CAPTURE_LONG_STATE_DIR", &state)
+        .args([
+            "--trace-id",
+            "cli-long-start",
+            "call",
+            "capture.long",
+            "--args",
+            start_arguments.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("start long capture");
+    assert!(
+        start.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let started = serde_json::from_slice::<Value>(&start.stdout).expect("start JSON");
+    assert_eq!(started["data"]["state"], "running");
+    assert_eq!(started["data"]["progress"]["capturedFrames"], 3);
+    assert!(started["recovery_point"].as_str().is_some());
+
+    let finish_arguments = json!({
+        "action": "finish",
+        "operationId": operation_id,
+    })
+    .to_string();
+    let finish = kite_cli_command()
+        .env("KITE_CAPTURE_LONG_STATE_DIR", &state)
+        .args([
+            "--trace-id",
+            "cli-long-finish",
+            "call",
+            "capture.long",
+            "--args",
+            finish_arguments.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("finish long capture");
+    assert!(
+        finish.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&finish.stderr)
+    );
+    let finished = serde_json::from_slice::<Value>(&finish.stdout).expect("finish JSON");
+    assert_eq!(finished["data"]["state"], "finished");
+    assert_eq!(finished["data"]["progress"]["percent"], 1.0);
+    let asset_path = finished["data"]["asset"]["tempPath"]
+        .as_str()
+        .expect("stitched asset path");
+    let stitched = image::open(asset_path).expect("decode stitched long capture");
+    assert_eq!((stitched.width(), stitched.height()), (16, 28));
+    let _ = fs::remove_dir_all(root);
+}

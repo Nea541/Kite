@@ -21,6 +21,17 @@ struct KiteCaptureHelperFailure: Codable, Error {
         )
     }
 
+    static func accessibilityPermissionDenied() -> Self {
+        Self(
+            kind: "external",
+            code: "accessibility_permission_denied",
+            message: "Kite 需要“辅助功能”权限才能自动滚动长截图。",
+            retryable: false,
+            recovery: "打开“系统设置 > 隐私与安全性 > 辅助功能”，允许 Kite 后重试；也可切换到手动滚动模式。",
+            details: ["settingsURL": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]
+        )
+    }
+
     static func invalidRequest(_ message: String) -> Self {
         Self(
             kind: "invalid_input",

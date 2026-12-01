@@ -135,6 +135,8 @@ UI shell 只负责：
 - 加载态、空状态、错误提示和确认弹窗。
 - 将用户操作转换为 Core API 请求，并展示 CoreResult。
 
+长任务同样必须通过 Core API 暴露，并支持无 UI 的 CLI 验收与恢复。例如 `capture.long` 的 manifest、帧、取消标记、重叠检测、拼接和失败保留均由 Core 持有，UI 只显示进度和发送停止/重试操作。
+
 UI 不得：
 
 - 复制 Core API 的业务校验或状态机。

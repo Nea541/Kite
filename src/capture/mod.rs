@@ -6,6 +6,8 @@ mod asset;
 pub(crate) mod contracts;
 mod gif;
 mod history;
+mod long;
+pub(crate) mod long_platform;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos;
 mod model;
@@ -24,6 +26,12 @@ pub use annotation::{
 };
 pub use asset::{CaptureAsset, CaptureSource, CaptureSourceKind};
 pub use history::{CaptureHistory, CaptureHistoryConfig, CaptureHistoryEntry};
+pub use long::{
+    LongCaptureArguments, LongCaptureBreakpoint, LongCaptureBreakpointPolicy, LongCaptureDirection,
+    LongCaptureEngine, LongCaptureFailure, LongCaptureFixture, LongCaptureFixtureFrame,
+    LongCaptureFrame, LongCaptureMode, LongCaptureOperation, LongCaptureOptions,
+    LongCaptureProgress, LongCaptureStartInput, LongCaptureStatus, default_long_capture_state_root,
+};
 pub use model::{CaptureError, CaptureErrorKind, CaptureImageFormat, CaptureResult};
 pub use ocr::{OcrLanguage, OcrLine, OcrRecognition, OcrRect, OcrRegion};
 pub use output::{

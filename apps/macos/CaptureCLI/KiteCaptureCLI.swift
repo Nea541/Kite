@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 
 @main
@@ -8,7 +9,7 @@ struct KiteCaptureCLI {
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard let capability = arguments.first else {
             KiteCaptureHelperResponse.writeFailure(
-                .invalidRequest("usage: kite-capture-macos <capture.sources|capture.image|recording.gif|ocr.recognize|ocr.languages|output.copy|output.share>")
+                .invalidRequest("usage: kite-capture-macos <capture.sources|capture.image|recording.gif|capture.long.scroll|ocr.recognize|ocr.languages|output.copy|output.share>")
             )
             return
         }
@@ -50,6 +51,8 @@ struct KiteCaptureCLI {
                     "sourceId": image.sourceId,
                     "sourceName": image.sourceName
                 ])
+            case "capture.long.scroll":
+                KiteCaptureHelperResponse.writeSuccess(try postLongCaptureScroll(payload))
             case "output.copy":
                 let result = try copyToPasteboard(payload)
                 KiteCaptureHelperResponse.writeSuccess(result)
@@ -88,6 +91,43 @@ struct KiteCaptureCLI {
         if let number = value as? Double { return number }
         if let number = value as? Int { return Double(number) }
         return nil
+    }
+
+    private static func postLongCaptureScroll(_ payload: [String: Any]) throws -> [String: Any] {
+        guard let direction = payload["direction"] as? String,
+              direction == "vertical" || direction == "horizontal" else {
+            throw KiteCaptureHelperFailure.invalidRequest("capture.long.scroll requires vertical or horizontal direction.")
+        }
+        let rawAmount = payload["amount"] as? Int ?? 1
+        let amount = Int32(max(1, min(100, rawAmount)))
+        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let options = [promptKey: true] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else {
+            throw KiteCaptureHelperFailure.accessibilityPermissionDenied()
+        }
+        let vertical = direction == "vertical" ? -amount * 120 : 0
+        let horizontal = direction == "horizontal" ? amount * 120 : 0
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: vertical,
+            wheel2: horizontal,
+            wheel3: 0
+        ) else {
+            throw KiteCaptureHelperFailure.external(
+                "long_capture_scroll_failed",
+                "无法创建 macOS 滚动事件。",
+                recovery: "重试自动长截图，或切换到手动滚动模式。"
+            )
+        }
+        event.post(tap: .cghidEventTap)
+        return [
+            "posted": true,
+            "direction": direction,
+            "amount": Int(amount),
+            "accessibilityPermission": "granted"
+        ]
     }
 
     private static func copyToPasteboard(_ payload: [String: Any]) throws -> [String: Any] {
