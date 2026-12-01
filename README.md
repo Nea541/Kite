@@ -360,6 +360,7 @@ cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
 cargo test --locked --test core_api_vcs
+cargo test --locked --test core_api_updater
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
@@ -407,6 +408,7 @@ Rust domain modules
 - [默认文件管理器](docs/architecture/default-file-manager.md)
 - [文件操作任务矩阵](docs/architecture/file-operations.md)
 - [更新器架构](docs/architecture/updater.md)
+- [更新器能力契约](docs/architecture/updater-capability.md)
 - [收藏架构](docs/architecture/favorites.md)
 - [macOS 分栏显示规则](docs/architecture/macos-column-rules.md)
 - [macOS 分栏搜索](docs/architecture/macos-column-search.md)

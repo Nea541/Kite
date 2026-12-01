@@ -376,7 +376,7 @@ fn resolve_release(
     Ok(info)
 }
 
-fn parse_release_version(tag: &str) -> Result<Version, String> {
+pub(crate) fn parse_release_version(tag: &str) -> Result<Version, String> {
     let trimmed = tag.trim();
     let value = trimmed
         .strip_prefix('v')
@@ -411,7 +411,7 @@ fn asset_matches_target(name: &str, target: UpdateTarget) -> bool {
     }
 }
 
-fn validate_asset_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_asset_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || Path::new(name).file_name().and_then(|value| value.to_str()) != Some(name)
         || name.contains('/')
@@ -433,7 +433,7 @@ fn validate_asset_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_sha256(value: &str) -> Result<String, String> {
+pub(crate) fn parse_sha256(value: &str) -> Result<String, String> {
     let value = value.strip_prefix("sha256:").unwrap_or(value).trim();
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("更新包 SHA-256 摘要无效".to_string());
@@ -441,9 +441,9 @@ fn parse_sha256(value: &str) -> Result<String, String> {
     Ok(value.to_ascii_lowercase())
 }
 
-fn update_agent(proxy: Option<&str>) -> ureq::Agent {
+fn update_agent_with_https(proxy: Option<&str>, https_only: bool) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
-        .https_only(true)
+        .https_only(https_only)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
         .timeout_write(Duration::from_secs(60));
@@ -456,11 +456,15 @@ fn update_agent(proxy: Option<&str>) -> ureq::Agent {
 }
 
 fn request_agents() -> Vec<ureq::Agent> {
+    request_agents_for(true)
+}
+
+pub(crate) fn request_agents_for(https_only: bool) -> Vec<ureq::Agent> {
     let mut agents = configured_proxy_urls()
         .into_iter()
-        .map(|proxy| update_agent(Some(&proxy)))
+        .map(|proxy| update_agent_with_https(Some(&proxy), https_only))
         .collect::<Vec<_>>();
-    agents.push(update_agent(None));
+    agents.push(update_agent_with_https(None, https_only));
     agents
 }
 
@@ -868,7 +872,7 @@ pub fn sha256_file_for_performance(path: &Path) -> Result<String, String> {
     sha256_file(path)
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|error| format!("无法读取更新文件：{error}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -937,11 +941,19 @@ pub fn windows_update_target() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn install_windows_update(
+pub(crate) struct WindowsUpdateHandoff {
+    pub pid: u32,
+    pub target_path: PathBuf,
+    pub log_path: PathBuf,
+    pub helper_path: PathBuf,
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn start_windows_update_helper(
     downloaded: &Path,
     expected_sha256: &str,
     version: &str,
-) -> Result<(), String> {
+) -> Result<WindowsUpdateHandoff, String> {
     use std::os::windows::process::CommandExt as _;
     use std::process::Command;
 
@@ -986,10 +998,24 @@ pub fn install_windows_update(
         .arg(&log)
         .arg(&helper)
         .creation_flags(CREATE_NO_WINDOW);
-    command
+    let child = command
         .spawn()
         .map_err(|error| format!("无法启动更新助手：{error}"))?;
-    Ok(())
+    Ok(WindowsUpdateHandoff {
+        pid: child.id(),
+        target_path: target,
+        log_path: log,
+        helper_path: helper,
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_windows_update(
+    downloaded: &Path,
+    expected_sha256: &str,
+    version: &str,
+) -> Result<(), String> {
+    start_windows_update_helper(downloaded, expected_sha256, version).map(|_| ())
 }
 
 #[cfg(any(target_os = "windows", test))]

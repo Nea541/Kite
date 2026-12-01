@@ -32,6 +32,7 @@ use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, Se
 use crate::session::load_session;
 use crate::settings_capability::SettingsCapability;
 use crate::ui_preferences::load_ui_preferences;
+use crate::updater_capability::UpdaterCapability;
 use crate::vcs_capability::VcsOperationRegistry;
 
 const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
@@ -41,7 +42,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 7;
+pub const CORE_API_CONTRACT_VERSION: u32 = 8;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -1047,6 +1048,71 @@ pub enum CoreRequest {
         #[serde(default)]
         dirty_policy: Option<String>,
     },
+    UpdaterCheck {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        #[serde(default)]
+        channel: Option<String>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        include_release_notes: Option<bool>,
+    },
+    UpdaterDownload {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact: Value,
+        #[serde(default)]
+        resume_policy: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterVerify {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact_path: String,
+        expected: Value,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterInstall {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact_path: String,
+        artifact: Value,
+        confirmed_version: String,
+        restart: bool,
+        #[serde(default)]
+        wait_for_handoff_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterStatus {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        after_event_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_events: Option<bool>,
+    },
+    UpdaterCancel {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
     AppState,
 }
 
@@ -1975,6 +2041,104 @@ impl CoreRequest {
                     "dirty_policy": dirty_policy,
                 }),
             ),
+            Self::UpdaterCheck {
+                schema_version,
+                channel,
+                target,
+                timeout_ms,
+                include_release_notes,
+            } => (
+                "updater_check",
+                json!({
+                    "schema_version": schema_version,
+                    "channel": channel,
+                    "target": target,
+                    "timeout_ms": timeout_ms,
+                    "include_release_notes": include_release_notes,
+                }),
+            ),
+            Self::UpdaterDownload {
+                schema_version,
+                artifact,
+                resume_policy,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_download",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact": artifact,
+                    "resume_policy": resume_policy,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterVerify {
+                schema_version,
+                artifact_path,
+                expected,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_verify",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact_path": artifact_path,
+                    "expected": expected,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterInstall {
+                schema_version,
+                artifact_path,
+                artifact,
+                confirmed_version,
+                restart,
+                wait_for_handoff_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_install",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact_path": artifact_path,
+                    "artifact": artifact,
+                    "confirmed_version": confirmed_version,
+                    "restart": restart,
+                    "wait_for_handoff_ms": wait_for_handoff_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterStatus {
+                schema_version,
+                operation_id,
+                after_event_seq,
+                wait_ms,
+                include_events,
+            } => (
+                "updater_status",
+                json!({
+                    "schema_version": schema_version,
+                    "operation_id": operation_id,
+                    "after_event_seq": after_event_seq,
+                    "wait_ms": wait_ms,
+                    "include_events": include_events,
+                }),
+            ),
+            Self::UpdaterCancel {
+                schema_version,
+                operation_id,
+                reason,
+                wait_ms,
+            } => (
+                "updater_cancel",
+                json!({
+                    "schema_version": schema_version,
+                    "operation_id": operation_id,
+                    "reason": reason,
+                    "wait_ms": wait_ms,
+                }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -2006,6 +2170,7 @@ pub struct CoreApi {
     vcs: Arc<VcsOperationRegistry>,
     settings: SettingsCapability,
     document: DocumentCapability,
+    updater: UpdaterCapability,
 }
 
 impl Default for CoreApi {
@@ -2026,6 +2191,7 @@ impl CoreApi {
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
             document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
         }
     }
 
@@ -2040,6 +2206,7 @@ impl CoreApi {
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
             document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
         }
     }
 
@@ -2054,6 +2221,22 @@ impl CoreApi {
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings,
             document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
+        }
+    }
+
+    pub fn with_updater_capability(updater: UpdaterCapability) -> Self {
+        Self {
+            profiles: AgentProfileStore::new(),
+            sessions: HashMap::new(),
+            idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
+            settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
+            updater,
         }
     }
     /// Compatibility entry point for in-process trusted callers.
@@ -2143,6 +2326,7 @@ impl CoreApi {
         apply_context_timeout(tool, &mut arguments, &context)?;
         let registry_tool = tool.starts_with("archive_")
             || tool.starts_with("search_")
+            || tool.starts_with("updater_")
             || tool.starts_with("git_")
             || tool.starts_with("svn_")
             || tool.starts_with("vcs_operation_")
@@ -2398,6 +2582,20 @@ impl CoreApi {
                     data,
                     changed,
                     idempotent_replay: false,
+                }),
+            "updater_check" | "updater_download" | "updater_verify" | "updater_install"
+            | "updater_status" | "updater_cancel" => self
+                .updater
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
                 }),
             "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
@@ -3404,6 +3602,111 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
         ),
         spec(
+            "updater_check",
+            "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "channel": { "type": "string", "enum": ["stable"], "default": "stable" },
+                    "target": { "type": "string", "enum": ["auto", "windows-x86_64", "macos-aarch64"], "default": "auto" },
+                    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 },
+                    "include_release_notes": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "updater_download",
+            "Download one Release-bound artifact into Kite's cache with Range resume, progress, cancellation, and SHA-256 verification.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact": updater_artifact_schema(true),
+                    "resume_policy": { "type": "string", "enum": ["auto", "restart"], "default": "auto" },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 21600000, "default": 1800000 }
+                }),
+                &["artifact"],
+            ),
+            false,
+            false,
+            true,
+            true,
+        ),
+        spec(
+            "updater_verify",
+            "Hash a local artifact and compare its size and SHA-256 with Release-bound or local expected identity.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact_path": { "type": "string", "minLength": 1 },
+                    "expected": updater_artifact_expected_schema(),
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 1800000, "default": 300000 }
+                }),
+                &["artifact_path", "expected"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "updater_install",
+            "Re-verify a Release-bound artifact, require version-bound confirmation, write a durable helper journal, and hand off installation.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact_path": { "type": "string", "minLength": 1 },
+                    "artifact": updater_artifact_schema(true),
+                    "confirmed_version": { "type": "string", "minLength": 1 },
+                    "restart": { "type": "boolean", "const": true },
+                    "wait_for_handoff_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 10000 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 600000 }
+                }),
+                &["artifact_path", "artifact", "confirmed_version", "restart"],
+            ),
+            false,
+            true,
+            false,
+        ),
+        spec(
+            "updater_status",
+            "Read updater operation state, incremental events, progress, recovery data, or a durable install journal.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "after_event_seq": { "type": "integer", "minimum": 0, "default": 0 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "include_events": { "type": "boolean", "default": true }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "updater_cancel",
+            "Request cooperative cancellation of a download or verify operation, or report that a handed-off install is no longer cancellable.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "maxLength": 1024 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 5000 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "search_status",
             "Read search index coverage, generations, active requests, or one request snapshot.",
             schema(
@@ -4315,6 +4618,8 @@ fn apply_context_timeout(
     let key = match tool {
         "agent_session_prompt" => "wait_ready_ms",
         "agent_session_wait" | "agent_run" => "timeout_ms",
+        "updater_check" => "timeout_ms",
+        "updater_install" => "wait_for_handoff_ms",
         "archive_list"
         | "archive_create"
         | "archive_extract"
@@ -4330,7 +4635,11 @@ fn apply_context_timeout(
         | "svn_diff"
         | "svn_history"
         | "vcs_operation_status"
-        | "vcs_operation_cancel" => "wait_ms",
+        | "vcs_operation_cancel"
+        | "updater_download"
+        | "updater_verify"
+        | "updater_status"
+        | "updater_cancel" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
@@ -4476,6 +4785,57 @@ fn archive_limits_schema() -> Value {
             "max_compression_ratio": { "type": "integer", "minimum": 1 }
         },
         "additionalProperties": false
+    })
+}
+
+fn updater_artifact_schema(require_release_bound_true: bool) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "artifact_id": { "type": "string", "minLength": 1 },
+            "release_tag": { "type": "string", "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$" },
+            "version": { "type": "string", "minLength": 1 },
+            "channel": { "type": "string", "enum": ["stable"] },
+            "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
+            "asset_name": { "type": "string", "minLength": 1 },
+            "asset_url": { "type": "string", "minLength": 1 },
+            "size": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+            "release_bound": if require_release_bound_true { json!({ "type": "boolean", "const": true }) } else { json!({ "type": "boolean" }) }
+        },
+        "required": [
+            "artifact_id",
+            "release_tag",
+            "version",
+            "channel",
+            "target",
+            "asset_name",
+            "asset_url",
+            "size",
+            "sha256",
+            "release_bound"
+        ],
+        "additionalProperties": false,
+    })
+}
+
+fn updater_artifact_expected_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "artifact_id": { "type": ["string", "null"] },
+            "release_tag": { "type": ["string", "null"] },
+            "version": { "type": ["string", "null"] },
+            "channel": { "type": ["string", "null"], "enum": ["stable", null] },
+            "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
+            "asset_name": { "type": "string", "minLength": 1 },
+            "asset_url": { "type": ["string", "null"] },
+            "size": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+            "release_bound": { "type": "boolean" }
+        },
+        "required": ["asset_name", "size", "sha256", "release_bound"],
+        "additionalProperties": false,
     })
 }
 
@@ -5093,6 +5453,8 @@ mod tests {
         assert!(names.contains("files_read_text"));
         assert!(names.contains("files_copy"));
         assert!(names.contains("files_operation_status"));
+        assert!(names.contains("updater_check"));
+        assert!(names.contains("updater_install"));
         assert!(!resource_specs().is_empty());
     }
 

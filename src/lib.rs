@@ -49,6 +49,7 @@ pub mod tool_registry;
 pub mod ui_preferences;
 pub mod update_notes;
 pub mod updater;
+pub mod updater_capability;
 #[cfg(windows)]
 pub mod usn_journal;
 pub mod vcs;
