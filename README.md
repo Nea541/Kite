@@ -394,6 +394,7 @@ Rust domain modules
 - [macOS 分栏显示规则](docs/architecture/macos-column-rules.md)
 - [macOS 分栏搜索](docs/architecture/macos-column-search.md)
 - [搜索能力契约](docs/architecture/search-capability.md)
+- [设置、会话与导航能力契约](docs/architecture/settings-session-capability.md)
 - [全局文件内容搜索](docs/architecture/content-search.md)
 - [分栏自动刷新](docs/architecture/auto-refresh.md)
 - [图标系统](docs/design/icon-system.md)
