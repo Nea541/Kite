@@ -135,7 +135,13 @@ struct KiteMacApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView(model: model)
+            KiteWorkbenchShell(model: model) {
+                ContentView(model: model, embedsInWorkbench: true)
+            } git: {
+                KiteGitWorkspace(model: model)
+            } documents: {
+                KiteDocumentsWorkspace(model: model)
+            }
                 .preferredColorScheme(preferredColorScheme)
                 .onAppear {
                     model.openExternalFolders(KiteOpenRequestRouter.shared.drainFolders())
@@ -182,9 +188,6 @@ struct KiteMacApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: .kiteRevealItems)) { _ in
                     model.revealExternalItems(KiteOpenRequestRouter.shared.drainRevealItems())
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
-                    model.saveSession()
-                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.saveSession()
                 }
@@ -204,6 +207,9 @@ struct KiteMacApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("保存") {
+                    if KiteWorkbenchCommandRouter.shared.save() {
+                        return
+                    }
                     if KiteMindmapWindowController.isKeyWindowMindmap {
                         KiteMindmapWindowController.saveKeyWindow()
                     } else {
@@ -213,20 +219,28 @@ struct KiteMacApp: App {
                 .keyboardShortcut("s", modifiers: [.command])
 
                 Button("另存为…") {
+                    if KiteWorkbenchCommandRouter.shared.saveAs() {
+                        return
+                    }
                     if KiteMindmapWindowController.isKeyWindowMindmap {
                         KiteMindmapWindowController.saveAsKeyWindow()
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
             }
             CommandMenu("编辑器") {
                 Button("查找…") {
+                    if KiteWorkbenchCommandRouter.shared.showFind(replace: false) {
+                        return
+                    }
                     TextEditorWindowController.showFindInKeyWindow(replace: false)
                 }
                 .keyboardShortcut("f", modifiers: [.command])
 
                 Button("查找并替换…") {
+                    if KiteWorkbenchCommandRouter.shared.showFind(replace: true) {
+                        return
+                    }
                     TextEditorWindowController.showFindInKeyWindow(replace: true)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
@@ -381,6 +395,22 @@ struct KiteMacApp: App {
                     }
                 }
             }
+            CommandMenu("工作区") {
+                Button("Files") {
+                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.files)
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button("Git") {
+                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.git)
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
+                Button("Documents") {
+                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.documents)
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+            }
             CommandMenu("页签") {
                 Button("新建页签") {
                     model.newTab()
@@ -388,6 +418,9 @@ struct KiteMacApp: App {
                 .keyboardShortcut("t", modifiers: [.command])
 
                 Button("关闭页签") {
+                    if KiteWorkbenchCommandRouter.shared.closeTab() {
+                        return
+                    }
                     if !model.closeActiveTab() {
                         NSApp.keyWindow?.performClose(nil)
                     }
@@ -397,12 +430,16 @@ struct KiteMacApp: App {
                 Divider()
 
                 Button("下一个页签") {
-                    model.nextTab()
+                    if !KiteWorkbenchCommandRouter.shared.nextTab() {
+                        model.nextTab()
+                    }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control])
 
                 Button("上一个页签") {
-                    model.previousTab()
+                    if !KiteWorkbenchCommandRouter.shared.previousTab() {
+                        model.previousTab()
+                    }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
             }

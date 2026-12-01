@@ -144,8 +144,9 @@ private let kiteGitClientShortcuts: [KiteGitShortcutInfo] = [
 
 private let kiteF1Shortcut = KeyEquivalent(Character(UnicodeScalar(NSF1FunctionKey)!))
 
-private struct KiteGitClientWindowView: View {
+struct KiteGitClientWindowView: View {
     @ObservedObject var model: KiteModel
+    let embedsInWorkbench: Bool
     @State private var repositoryPath: String
     @State private var changes: GitRepositoryChangesDto?
     @State private var selectedPath: String?
@@ -175,8 +176,9 @@ private struct KiteGitClientWindowView: View {
     @State private var busyCancellation: VcsCancellation?
     @State private var taskGeneration: UInt64 = 0
 
-    init(model: KiteModel, repositoryPath: String) {
+    init(model: KiteModel, repositoryPath: String, embedsInWorkbench: Bool = false) {
         self.model = model
+        self.embedsInWorkbench = embedsInWorkbench
         _repositoryPath = State(initialValue: repositoryPath)
     }
 
@@ -207,7 +209,7 @@ private struct KiteGitClientWindowView: View {
                 }
             }
         }
-        .frame(minWidth: 900, minHeight: 620)
+        .frame(minWidth: embedsInWorkbench ? 0 : 900, minHeight: embedsInWorkbench ? 0 : 620)
         .task(id: repositoryPath) {
             await loadChanges()
         }
