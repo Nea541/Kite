@@ -2785,7 +2785,7 @@ fn apply_context_timeout(
     let existing = arguments
         .get(key)
         .and_then(Value::as_u64)
-        .unwrap_or_else(|| remaining);
+        .unwrap_or(remaining);
     arguments.insert(key.to_string(), json!(existing.min(remaining)));
     Ok(())
 }
@@ -3048,15 +3048,13 @@ fn session_document_schema(include_legacy: bool) -> Value {
         "workbench_tabs": { "type": "array" },
         "active_workbench_tab": { "type": ["string", "null"] }
     });
-    if !include_legacy {
-        if let Some(object) = properties.as_object_mut() {
-            object.remove("revision");
-            object.remove("saved_at_unix_ms");
-            object.remove("active_tab");
-            object.remove("tabs");
-            object.remove("workbench_tabs");
-            object.remove("active_workbench_tab");
-        }
+    if !include_legacy && let Some(object) = properties.as_object_mut() {
+        object.remove("revision");
+        object.remove("saved_at_unix_ms");
+        object.remove("active_tab");
+        object.remove("tabs");
+        object.remove("workbench_tabs");
+        object.remove("active_workbench_tab");
     }
     json!({
         "type": "object",

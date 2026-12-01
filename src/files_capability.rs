@@ -4,6 +4,9 @@
 //! path validation, conflict policy, operation snapshots, cooperative
 //! cancellation, timeout handling, retryable results, and filesystem effects.
 
+// Filesystem item errors intentionally carry rich recovery metadata by value.
+#![allow(clippy::result_large_err)]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -494,18 +497,10 @@ impl FilesOperation {
             .any(|item| item.status == ItemStatus::Failed);
         inner.state = if cancelled {
             OperationState::Cancelled
-        } else if timed_out {
-            if completed {
-                OperationState::Partial
-            } else {
-                OperationState::Failed
-            }
-        } else if failed {
-            if completed {
-                OperationState::Partial
-            } else {
-                OperationState::Failed
-            }
+        } else if (timed_out || failed) && completed {
+            OperationState::Partial
+        } else if timed_out || failed {
+            OperationState::Failed
         } else {
             OperationState::Completed
         };

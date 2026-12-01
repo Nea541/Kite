@@ -435,20 +435,11 @@ impl Default for SettingsLayout {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsColumns {
     pub default_rule: ColumnViewRule,
     pub rules: BTreeMap<String, ColumnViewRule>,
-}
-
-impl Default for SettingsColumns {
-    fn default() -> Self {
-        Self {
-            default_rule: ColumnViewRule::default(),
-            rules: BTreeMap::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,24 +462,13 @@ impl Default for SettingsGit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SettingsTools {
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
     pub order: Vec<String>,
     pub recent: Vec<String>,
-}
-
-impl Default for SettingsTools {
-    fn default() -> Self {
-        Self {
-            pinned: Vec::new(),
-            hidden: Vec::new(),
-            order: Vec::new(),
-            recent: Vec::new(),
-        }
-    }
 }
 
 struct LoadedSettings {
@@ -2365,18 +2345,16 @@ fn choose_active_id(
         if let Some(neighbor_position) = valid_indices
             .iter()
             .position(|candidate| *candidate >= index)
+            && let Some(tab) = restored_tabs.get(neighbor_position)
         {
-            if let Some(tab) = restored_tabs.get(neighbor_position) {
-                return Some(tab.tab_id.clone());
-            }
+            return Some(tab.tab_id.clone());
         }
         if let Some(previous_position) = valid_indices
             .iter()
             .rposition(|candidate| *candidate < index)
+            && let Some(tab) = restored_tabs.get(previous_position)
         {
-            if let Some(tab) = restored_tabs.get(previous_position) {
-                return Some(tab.tab_id.clone());
-            }
+            return Some(tab.tab_id.clone());
         }
     }
     restored_tabs.first().map(|tab| tab.tab_id.clone())
@@ -2511,44 +2489,46 @@ impl SettingsCapability {
         }
 
         if !must_exist {
-            return Ok(navigation_success(
-                &input_kind,
-                &raw_input,
-                &candidate,
-                None,
-                "directory",
-                false,
-                history_effect(&intent),
-                None,
-            ));
+            return Ok(navigation_success(NavigationSuccess {
+                input_kind: &input_kind,
+                requested: &raw_input,
+                directory: &candidate,
+                selected_file: None,
+                target_kind: "directory",
+                fallback_used: false,
+                history_effect: history_effect(&intent),
+                repair: None,
+            }));
         }
 
         match fs::metadata(&candidate) {
-            Ok(metadata) if metadata.is_dir() => Ok(navigation_success(
-                &input_kind,
-                &raw_input,
-                &candidate,
-                None,
-                "directory",
-                false,
-                history_effect(&intent),
-                None,
-            )),
-            Ok(metadata) if metadata.is_file() && allow_file => Ok(navigation_success(
-                &input_kind,
-                &raw_input,
-                candidate.parent().unwrap_or(&candidate),
-                Some(candidate.as_path()),
-                "file",
-                false,
-                history_effect(&intent),
-                Some(path_repair(
-                    "parent_directory",
-                    &raw_input,
-                    candidate.parent().unwrap_or(&candidate),
-                    "file_target",
-                )),
-            )),
+            Ok(metadata) if metadata.is_dir() => Ok(navigation_success(NavigationSuccess {
+                input_kind: &input_kind,
+                requested: &raw_input,
+                directory: &candidate,
+                selected_file: None,
+                target_kind: "directory",
+                fallback_used: false,
+                history_effect: history_effect(&intent),
+                repair: None,
+            })),
+            Ok(metadata) if metadata.is_file() && allow_file => {
+                Ok(navigation_success(NavigationSuccess {
+                    input_kind: &input_kind,
+                    requested: &raw_input,
+                    directory: candidate.parent().unwrap_or(&candidate),
+                    selected_file: Some(candidate.as_path()),
+                    target_kind: "file",
+                    fallback_used: false,
+                    history_effect: history_effect(&intent),
+                    repair: Some(path_repair(
+                        "parent_directory",
+                        &raw_input,
+                        candidate.parent().unwrap_or(&candidate),
+                        "file_target",
+                    )),
+                }))
+            }
             Ok(_) if !allow_file => Err(CoreError::new(
                 "navigation_not_directory",
                 "navigation target is not a directory",
@@ -2565,21 +2545,21 @@ impl SettingsCapability {
                     let (fallback_path, _) =
                         self.resolve_navigation_candidate(&fallback, working_directory.as_deref())?;
                     if fallback_path.is_dir() {
-                        return Ok(navigation_success(
-                            &input_kind,
-                            &raw_input,
-                            &canonical_path(&fallback_path),
-                            None,
-                            "directory",
-                            true,
-                            history_effect(&intent),
-                            Some(path_repair(
+                        return Ok(navigation_success(NavigationSuccess {
+                            input_kind: &input_kind,
+                            requested: &raw_input,
+                            directory: &canonical_path(&fallback_path),
+                            selected_file: None,
+                            target_kind: "directory",
+                            fallback_used: true,
+                            history_effect: history_effect(&intent),
+                            repair: Some(path_repair(
                                 "fallback_path",
                                 &raw_input,
                                 &fallback_path,
                                 "requested_path_not_found",
                             )),
-                        ));
+                        }));
                     }
                 }
                 Err(navigation_not_found(&raw_input))
@@ -2644,7 +2624,7 @@ impl SettingsCapability {
             let base = working_directory
                 .map(PathBuf::from)
                 .or_else(|| std::env::current_dir().ok())
-                .ok_or_else(|| navigation_working_directory_required())?;
+                .ok_or_else(navigation_working_directory_required)?;
             if !base.is_absolute() {
                 return Err(navigation_working_directory_required());
             }
@@ -2662,7 +2642,7 @@ impl SettingsCapability {
         }
         let working_directory = working_directory
             .map(PathBuf::from)
-            .ok_or_else(|| navigation_working_directory_required())?;
+            .ok_or_else(navigation_working_directory_required)?;
         if !working_directory.is_absolute() {
             return Err(navigation_working_directory_required());
         }
@@ -2673,29 +2653,31 @@ impl SettingsCapability {
     }
 }
 
-fn navigation_success(
-    input_kind: &str,
-    requested: &str,
-    directory: &Path,
-    selected_file: Option<&Path>,
-    target_kind: &str,
+struct NavigationSuccess<'a> {
+    input_kind: &'a str,
+    requested: &'a str,
+    directory: &'a Path,
+    selected_file: Option<&'a Path>,
+    target_kind: &'a str,
     fallback_used: bool,
-    history_effect: &str,
+    history_effect: &'a str,
     repair: Option<Value>,
-) -> Value {
+}
+
+fn navigation_success(success: NavigationSuccess<'_>) -> Value {
     json!({
         "schema_version": 1,
         "valid": true,
         "status": "resolved",
-        "input_kind": input_kind,
-        "requested": requested.trim(),
-        "resolved_directory": path_to_string(&canonical_path(directory)),
-        "selected_file": selected_file.map(path_to_string),
-        "target_kind": target_kind,
+        "input_kind": success.input_kind,
+        "requested": success.requested.trim(),
+        "resolved_directory": path_to_string(&canonical_path(success.directory)),
+        "selected_file": success.selected_file.map(path_to_string),
+        "target_kind": success.target_kind,
         "shell_namespace": false,
-        "history_effect": history_effect,
-        "fallback_used": fallback_used,
-        "repair": repair,
+        "history_effect": success.history_effect,
+        "fallback_used": success.fallback_used,
+        "repair": success.repair,
         "recovery": null,
     })
 }
@@ -2836,7 +2818,7 @@ impl SettingsCapability {
         validate_surface(&requested_surface)?;
         let display_bounds = optional_display_bounds(arguments.get("display_bounds"))?;
         let loaded = self.load_window_state()?;
-        let found = loaded.document.windows.get(window_key.trim()).is_some();
+        let found = loaded.document.windows.contains_key(window_key.trim());
         let mut entry = loaded
             .document
             .windows
@@ -2960,18 +2942,17 @@ impl SettingsCapability {
                 rotate_backup: true,
             }),
             Err(primary_error) => {
-                if backup.exists() {
-                    if let Ok(document) =
+                if backup.exists()
+                    && let Ok(document) =
                         read_bounded(&backup, MAX_WINDOW_STATE_BYTES, "window_state_invalid")
                             .and_then(|bytes| parse_window_state(&bytes))
-                    {
-                        return Ok(LoadedWindowState {
-                            document,
-                            source: "backup",
-                            warnings: vec!["window_state_backup_recovered".to_string()],
-                            rotate_backup: false,
-                        });
-                    }
+                {
+                    return Ok(LoadedWindowState {
+                        document,
+                        source: "backup",
+                        warnings: vec!["window_state_backup_recovered".to_string()],
+                        rotate_backup: false,
+                    });
                 }
                 Err(primary_error)
             }
