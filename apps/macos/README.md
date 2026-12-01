@@ -36,6 +36,7 @@ The build script creates `apps/macos/build/Kite.app`.
 - Column multi-selection with range and toggle selection.
 - Independent global search window for file names or indexed file content.
 - Independent XMind-compatible Mindmap editor window backed by the Rust core.
+- Independent multi-tab preview/editor window for images, text, code, and Markdown, with Core-backed save conflict protection.
 - Mindmap entry points in the main toolbar, File menu, `.xmind` context menu, and file double-click.
 - Mindmap outline search, inline node editing, keyboard tree operations, and undo/redo.
 - Mindmap graph/connector styles, markers, TODO completion, date insertion, and font/node formatting.
@@ -89,6 +90,7 @@ Kite handles `misc/mvis` and `FNDR/show` Apple Events for reveal requests.
 - `KiteMindmapWindow.swift`: industrial canvas, topic inspector, and Rust-backed XMind edits.
 - `KiteGitClientWindow.swift`: repository-scoped Git client shell, session, and shortcuts.
 - `KitePreviewPane.swift`: Quick Look preview, actions, and metadata.
+- `KitePreviewWindow.swift`: shared independent preview/editor window, document tabs, Markdown modes, image zoom, and dirty-close handling.
 - `GlassSurface.swift`: Liquid Glass components, fallback materials, and the Kite backdrop.
 
 All filesystem, sorting, VCS, volume, session, and file-operation logic stays in the Rust `kite_core` library.

@@ -1168,7 +1168,7 @@ private struct KiteBrowserRow: View {
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
                 if !entry.isDirectory {
-                    KitePlatform.open(entry.path)
+                    KitePlatform.openPreviewEntry(entry.path)
                 }
             }
         )
@@ -1549,7 +1549,7 @@ struct KiteContentSearchResults: View {
             .buttonStyle(.plain)
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
-                    KitePlatform.open(file.path)
+                    KitePlatform.openPreviewEntry(file.path)
                 }
             )
             .contextMenu {
@@ -1826,7 +1826,7 @@ struct KiteGlobalSearchResults: View {
                 if entry.isDirectory {
                     model.loadRoot(entry.path)
                 } else {
-                    KitePlatform.open(entry.path)
+                    KitePlatform.openPreviewEntry(entry.path)
                 }
             }
         )

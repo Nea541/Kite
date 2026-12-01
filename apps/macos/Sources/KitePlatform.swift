@@ -28,15 +28,47 @@ enum KitePlatform {
     }
 
     @MainActor
-    static func openTextEditor(_ path: String) {
+    static func openPreview(_ path: String) {
         do {
-            try TextEditorWindowController.open(path: path)
+            try KitePreviewWindowController.open(path: path)
         } catch {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "无法打开文本编辑器"
+            alert.messageText = "无法打开预览窗口"
             alert.informativeText = error.localizedDescription
             alert.runModal()
+        }
+    }
+
+    @MainActor
+    static func openTextEditor(_ path: String) {
+        do {
+            try KitePreviewWindowController.open(path: path, mode: .edit)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "无法打开编辑器"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @MainActor
+    static func openPreviewEntry(_ path: String) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            open(path)
+            return
+        }
+        if isMindmapFile(path) {
+            KiteMindmapWindowController.open(path: path)
+            return
+        }
+        do {
+            try KitePreviewWindowController.open(path: path)
+        } catch {
+            open(path)
         }
     }
 
