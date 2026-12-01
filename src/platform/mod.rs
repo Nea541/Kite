@@ -50,25 +50,24 @@ pub fn default_root_path() -> PathBuf {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn paths_equal(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }
-    #[cfg(target_os = "windows")]
-    {
-        let normalize = |path: &Path| {
-            let mut value = path.to_string_lossy().replace('/', "\\").to_lowercase();
-            while value.len() > 3 && value.ends_with('\\') {
-                value.pop();
-            }
-            value
-        };
-        normalize(left) == normalize(right)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    let normalize = |path: &Path| {
+        let mut value = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        while value.len() > 3 && value.ends_with('\\') {
+            value.pop();
+        }
+        value
+    };
+    normalize(left) == normalize(right)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    left == right
 }
 
 pub(crate) fn validate_file_name(name: &str) -> Result<(), String> {
