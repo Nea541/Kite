@@ -1,0 +1,131 @@
+import AppKit
+import Foundation
+
+@MainActor
+final class KiteCaptureCoordinator {
+    static let shared = KiteCaptureCoordinator()
+
+    private let overlay = KiteCaptureOverlayController()
+    private var busy = false
+
+    func start(core: KiteCore) {
+        guard !busy, !overlay.isActive else { return }
+        guard explainPermissionOnFirstUse() else { return }
+        busy = true
+        let client = KiteCaptureCoreClient(core: core)
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let sources = try await client.sources(includeThumbnails: false)
+                let displays = sources.filter(\.isDisplay)
+                guard !displays.isEmpty else {
+                    throw KiteCaptureClientError.invalidResponse("没有找到可截图的显示器。")
+                }
+                let windows = sources.filter(\.isWindow)
+                var snapshots: [KiteCaptureSnapshot] = []
+                var lastError: Error?
+                for display in displays {
+                    do {
+                        let asset = try await client.capture(sourceID: display.id)
+                        snapshots.append(try KiteCaptureSnapshot(source: display, asset: asset))
+                    } catch {
+                        lastError = error
+                    }
+                }
+                guard !snapshots.isEmpty else {
+                    throw lastError ?? KiteCaptureClientError.invalidResponse("无法获取任何显示器画面。")
+                }
+                let session = KiteCaptureOverlaySession(
+                    displaySources: displays,
+                    windowSources: windows,
+                    snapshots: snapshots
+                )
+                overlay.present(session: session) { [weak self] result in
+                    self?.finish(result, client: client)
+                } onCancel: {
+                    NSApp.activate(ignoringOtherApps: false)
+                }
+            } catch {
+                present(error, core: core)
+            }
+        }
+    }
+
+    func cancel() {
+        overlay.cancel()
+    }
+
+    private func finish(_ result: KiteCaptureSelectionResult, client: KiteCaptureCoreClient) {
+        Task { @MainActor in
+            if let windowSource = result.windowSource {
+                do {
+                    let windowAsset = try await client.capture(sourceID: windowSource.id)
+                    KiteCaptureEditorWindowController.open(asset: windowAsset, client: client)
+                    return
+                } catch {
+                    // The window may have moved or closed while the overlay was visible.
+                    // Fall back to the frozen display region the user selected.
+                }
+            }
+            openFrozenRegion(result, client: client)
+        }
+    }
+
+    private func openFrozenRegion(_ result: KiteCaptureSelectionResult, client: KiteCaptureCoreClient) {
+        let display = result.displaySource.displayBounds
+        let asset = result.snapshot.asset
+        let scaleX = CGFloat(asset.width) / max(1, display.width)
+        let scaleY = CGFloat(asset.height) / max(1, display.height)
+        let pixelRect = CGRect(
+            x: result.localRect.minX * scaleX,
+            y: result.localRect.minY * scaleY,
+            width: result.localRect.width * scaleX,
+            height: result.localRect.height * scaleY
+        ).integral.intersection(CGRect(x: 0, y: 0, width: asset.width, height: asset.height))
+        guard pixelRect.width >= 1, pixelRect.height >= 1 else {
+            present(KiteCaptureClientError.invalidResponse("选区超出截图边界。"), core: KiteCore())
+            return
+        }
+        Task { @MainActor in
+            do {
+                let cropped = try await client.crop(asset: asset, rect: pixelRect)
+                KiteCaptureEditorWindowController.open(asset: cropped, client: client)
+            } catch {
+                present(error, core: KiteCore())
+            }
+        }
+    }
+
+    private func explainPermissionOnFirstUse() -> Bool {
+        let key = "kite.macos.capture.permission-explained"
+        if UserDefaults.standard.bool(forKey: key) {
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Kite 截图需要屏幕录制权限"
+        alert.informativeText = "Kite 仅在本机读取屏幕帧用于截图、窗口选择和标注，不会上传屏幕内容。首次截图时 macOS 会请求授权。"
+        alert.addButton(withTitle: "继续")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        return true
+    }
+
+    private func present(_ error: Error, core: KiteCore) {
+        if (error as? KiteCaptureClientError)?.isPermissionDenied == true {
+            KiteCapturePermissionPrompt.present(error) { [weak self] in
+                DispatchQueue.main.async {
+                    self?.start(core: core)
+                }
+            }
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "无法开始截图"
+        alert.informativeText = error.localizedDescription
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+}

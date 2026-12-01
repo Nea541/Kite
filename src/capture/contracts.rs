@@ -59,8 +59,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "ScreenCaptureKit source enumeration is pending.",
+                    "implemented_unverified",
+                    "ScreenCaptureKit source enumeration is implemented in the macOS helper; local TCC/runtime verification is pending.",
                 ),
             ],
         ),
@@ -109,8 +109,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "ScreenCaptureKit backend is pending.",
+                    "implemented_unverified",
+                    "ScreenCaptureKit display, window, and region capture is implemented in the macOS helper; local runtime verification is pending.",
                 ),
             ],
         ),
@@ -311,7 +311,11 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                     "contract_only",
                     "System clipboard adapter is pending.",
                 ),
-                platform_note("macos", "contract_only", "NSPasteboard adapter is pending."),
+                platform_note(
+                    "macos",
+                    "implemented_unverified",
+                    "NSPasteboard copy is implemented through the macOS helper; local runtime verification is pending.",
+                ),
             ],
         ),
         capability_spec(

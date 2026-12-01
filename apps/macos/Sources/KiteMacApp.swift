@@ -122,6 +122,7 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        KiteGlobalCaptureHotkey.shared.unregister()
         KiteMindmapWindowController.prepareForTermination()
     }
 }
@@ -140,6 +141,9 @@ struct KiteMacApp: App {
                 .onAppear {
                     model.openExternalFolders(KiteOpenRequestRouter.shared.drainFolders())
                     model.revealExternalItems(KiteOpenRequestRouter.shared.drainRevealItems())
+                    KiteGlobalCaptureHotkey.shared.register {
+                        model.beginCapture()
+                    }
                     let environment = ProcessInfo.processInfo.environment
                     let arguments = ProcessInfo.processInfo.arguments
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
@@ -279,6 +283,22 @@ struct KiteMacApp: App {
 
                 Button("打开示例") {
                     KiteMindmapWindowController.openSample()
+                }
+            }
+            CommandMenu("截图") {
+                Button("区域截图…") {
+                    model.beginCapture()
+                }
+                .keyboardShortcut("4", modifiers: [.command, .shift, .control])
+
+                Button("全屏截图…") {
+                    model.beginCapture()
+                }
+
+                Divider()
+
+                Button("屏幕录制权限…") {
+                    KiteCapturePermissionPrompt.openSettings()
                 }
             }
             CommandMenu("Agent") {
@@ -437,6 +457,29 @@ struct KiteMacApp: App {
                 Button("恢复 Finder 为默认…") {
                     model.restoreFinderAsDefaultFileViewer()
                 }
+            }
+        }
+
+        MenuBarExtra("Kite 截图", systemImage: "camera.viewfinder") {
+            Button("区域截图…") {
+                model.beginCapture()
+            }
+            .keyboardShortcut("4", modifiers: [.command, .shift, .control])
+
+            Button("全屏截图…") {
+                model.beginCapture()
+            }
+
+            Divider()
+
+            Button("屏幕录制权限…") {
+                KiteCapturePermissionPrompt.openSettings()
+            }
+
+            if let status = KiteGlobalCaptureHotkey.shared.registrationStatus,
+               status != 0 {
+                Divider()
+                Text("全局快捷键注册失败：\(status)")
             }
         }
 

@@ -88,5 +88,7 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Kite 使用屏幕录制权限来截图、选择窗口并支持截图编辑。</string>
 </dict>
 </plist>

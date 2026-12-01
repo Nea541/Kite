@@ -9,6 +9,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - src/core_api.rs
+      - 'src/capture/**'
       - src/bin/kite-cli.rs
       - src/bin/kite-mcp.rs
       - tests/core_api_contract.rs
@@ -24,6 +25,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - src/core_api.rs
+      - 'src/capture/**'
       - src/bin/kite-cli.rs
       - src/bin/kite-mcp.rs
       - tests/core_api_contract.rs
