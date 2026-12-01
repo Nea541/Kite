@@ -37,6 +37,14 @@ struct KiteCaptureEditorView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .sheet(item: $model.presentedOperationPanel) { panel in
+            switch panel {
+            case .longCapture:
+                KiteLongCapturePanel(model: model)
+            case .gifRecording:
+                KiteGifRecordingPanel(model: model)
+            }
+        }
     }
 
     private var toolbar: some View {
@@ -111,6 +119,20 @@ struct KiteCaptureEditorView: View {
                 }
 
                 Button {
+                    model.presentedOperationPanel = .longCapture
+                } label: {
+                    Label("长截图", systemImage: "rectangle.portrait.and.arrow.forward")
+                }
+                .disabled(!model.canStartLiveOperation)
+
+                Button {
+                    model.presentedOperationPanel = .gifRecording
+                } label: {
+                    Label("GIF", systemImage: "record.circle")
+                }
+                .disabled(!model.canStartLiveOperation)
+
+                Button {
                     Task { await model.copyOCRText() }
                 } label: {
                     Label("OCR 复制", systemImage: "text.viewfinder")
@@ -149,10 +171,51 @@ struct KiteCaptureEditorView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+
+            if model.longOperation != nil || model.gifOperation != nil {
+                captureOperationStrip
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
+    }
+
+    private var captureOperationStrip: some View {
+        HStack(spacing: 10) {
+            if let operation = model.longOperation {
+                Button {
+                    model.presentedOperationPanel = .longCapture
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "rectangle.portrait.and.arrow.forward")
+                        Text("长截图 · \(operation.state.title) · \(operation.progress.capturedFrames) 帧")
+                        if model.isLongCaptureBusy {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                }
+            }
+            if let operation = model.gifOperation {
+                Button {
+                    model.presentedOperationPanel = .gifRecording
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "record.circle")
+                        Text("GIF · \(operation.state.title) · \(KiteCaptureOperationFormatting.duration(operation.progress.elapsedMs))")
+                        if !operation.state.isTerminal {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                }
+            }
+            Spacer()
+            Text("Core operation")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .buttonStyle(.plain)
     }
 
     private var editorCanvas: some View {
@@ -460,13 +523,390 @@ private struct KiteArrowHead: Shape {
     }
 }
 
+private struct KiteLongCapturePanel: View {
+    @ObservedObject var model: KiteCaptureEditorModel
+
+    private var operation: KiteLongCaptureOperation? { model.longOperation }
+    private var controls: KiteLongCaptureControlState { model.longControls }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("长截图")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("纵向或横向拼接滚动页面；拼接、重叠检测与取消恢复全部由 Kite Core 执行。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("关闭") { model.presentedOperationPanel = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            targetCard
+
+            if shouldShowOptions {
+                GroupBox("采集参数") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("方向", selection: $model.longDirection) {
+                            ForEach(KiteLongCaptureDirection.allCases) { direction in
+                                Text(direction.title).tag(direction)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Picker("模式", selection: $model.longMode) {
+                            ForEach(KiteLongCaptureMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(model.longMode == .automatic
+                             ? "自动模式由 Core 请求辅助功能滚动，并按 Core 的采样间隔连续抓取。"
+                             : "手动模式请先在目标页面滚动，再点击“抓取下一帧”。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(6)
+                }
+            }
+
+            if let operation {
+                GroupBox("Core 状态") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(operation.state.title, systemImage: stateSymbol(operation.state))
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                            Text(operation.operationId)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+
+                        if let percent = operation.progress.percent {
+                            ProgressView(value: percent)
+                        } else {
+                            ProgressView()
+                        }
+
+                        HStack(spacing: 14) {
+                            Text("已抓取 \(operation.progress.capturedFrames) 帧")
+                            Text("唯一 \(operation.progress.uniqueFrames) 帧")
+                            Text("重复 \(operation.progress.duplicateFrames) 帧")
+                            if operation.progress.breakpointCount > 0 {
+                                Text("断点 \(operation.progress.breakpointCount)")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .font(.system(size: 11, design: .monospaced))
+
+                        Text("\(operation.progress.estimatedWidth) × \(operation.progress.estimatedHeight) px · \(KiteCaptureOperationFormatting.percent(operation.progress.percent))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(operation.progress.message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+
+                        if let failure = operation.failure {
+                            Text("\(failure.message) \(failure.recovery)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if controls.canStart {
+                    Button(operation == nil ? "开始" : "开始新任务") {
+                        model.startLongCapture()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isLongCaptureBusy)
+                }
+                if controls.canResume {
+                    Button("恢复任务") { model.startLongCapture() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.isLongCaptureBusy)
+                }
+                if controls.canCaptureNext {
+                    Button("抓取下一帧") { model.appendLongCaptureFrame() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.isLongCaptureBusy)
+                }
+                if controls.canFinish {
+                    Button("停止并拼接") { model.finishLongCapture() }
+                }
+                if controls.canCancel {
+                    Button("取消") { model.cancelLongCapture() }
+                        .foregroundStyle(.red)
+                }
+                Button("刷新状态") {
+                    Task { await model.refreshLongCaptureStatus() }
+                }
+                .disabled(operation == nil)
+                Spacer()
+                if controls.canOpenResult {
+                    Button("打开结果") { model.openLongCaptureResultExternally() }
+                    Button("进入编辑器") { model.openLongCaptureResultInEditor() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if operation?.state.isActive == false {
+                    Button("清理显示") { model.resetLongCapture() }
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(18)
+        .frame(width: 600, height: 520)
+    }
+
+    private var shouldShowOptions: Bool {
+        guard let operation else { return true }
+        return operation.state == .finished || operation.state == .cancelled
+    }
+
+    private var targetCard: some View {
+        GroupBox("当前选区") {
+            VStack(alignment: .leading, spacing: 5) {
+                if let target = model.operationTarget {
+                    Text(target.displayName)
+                        .font(.system(size: 12, weight: .medium))
+                    Text(target.regionDescription)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(target.sourceID)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                } else {
+                    Text("此窗口不是从实时屏幕选区打开，长截图入口不可用。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+        }
+    }
+
+    private func stateSymbol(_ state: KiteLongCaptureState) -> String {
+        switch state {
+        case .running: return "record.circle"
+        case .paused: return "pause.circle"
+        case .finished: return "checkmark.circle"
+        case .cancelled: return "xmark.circle"
+        case .failed: return "exclamationmark.triangle"
+        }
+    }
+}
+
+private struct KiteGifRecordingPanel: View {
+    @ObservedObject var model: KiteCaptureEditorModel
+
+    private var operation: KiteGifRecordingOperation? { model.gifOperation }
+    private var controls: KiteGifRecordingControlState { model.gifControls }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("GIF 录制")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("选区录制、暂停/继续、停止、取消和 GIF 编码全部由 Kite Core 驱动。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("关闭") { model.presentedOperationPanel = nil }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            targetCard
+
+            GroupBox("录制参数") {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Stepper("帧率 \(model.gifFPS) fps", value: $model.gifFPS, in: 1...30)
+                        Spacer()
+                        Stepper(
+                            "时长 \(KiteCaptureOperationFormatting.duration(UInt64(max(0, model.gifDurationMs))))",
+                            value: $model.gifDurationMs,
+                            in: 1_000...30_000,
+                            step: 1_000
+                        )
+                    }
+                    Toggle("包含鼠标指针", isOn: $model.gifIncludeCursor)
+                        .toggleStyle(.checkbox)
+                }
+                .padding(6)
+            }
+            .disabled(containsOperation)
+
+            if let operation {
+                GroupBox("Core 状态") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label(operation.state.title, systemImage: stateSymbol(operation.state))
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                            Text(operation.operationId)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+
+                        if let progress = operation.displayProgress {
+                            ProgressView(value: progress)
+                        } else {
+                            ProgressView()
+                        }
+
+                        HStack(spacing: 14) {
+                            Text("采集 \(operation.progress.capturedFrames)")
+                            Text("采样 \(operation.progress.sampledFrames)")
+                            Text("编码 \(operation.progress.encodedFrames)")
+                            if operation.progress.droppedFrames > 0 {
+                                Text("丢帧 \(operation.progress.droppedFrames)")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .font(.system(size: 11, design: .monospaced))
+
+                        Text("\(KiteCaptureOperationFormatting.duration(operation.progress.elapsedMs)) / \(KiteCaptureOperationFormatting.duration(operation.config.durationMs)) · \(operation.config.fps) fps · \(KiteCaptureOperationFormatting.bytes(operation.progress.encodedBytes))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(operation.progress.message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if let failure = operation.error {
+                            Text("\(failure.message)\(failure.recovery.map { " \($0)" } ?? "")")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if controls.canStart {
+                    Button(operation == nil ? "开始录制" : "开始新录制") {
+                        model.startGifRecording()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isGifRecordingStarting || model.isGifControlBusy)
+                }
+                if controls.canPause {
+                    Button("暂停") {
+                        Task { await model.pauseGifRecording() }
+                    }
+                    .disabled(model.isGifControlBusy)
+                }
+                if controls.canResume {
+                    Button("继续") {
+                        Task { await model.resumeGifRecording() }
+                    }
+                    .disabled(model.isGifControlBusy)
+                }
+                if controls.canStop {
+                    Button("停止并编码") {
+                        Task { await model.stopGifRecording() }
+                    }
+                    .disabled(model.isGifControlBusy)
+                }
+                if controls.canCancel {
+                    Button("取消") {
+                        Task { await model.cancelGifRecording() }
+                    }
+                    .foregroundStyle(.red)
+                    .disabled(model.isGifControlBusy)
+                }
+                if model.isGifRecordingStarting || model.isGifControlBusy {
+                    ProgressView().controlSize(.small)
+                }
+                Button("刷新状态") {
+                    Task { await model.refreshGifStatus() }
+                }
+                .disabled(operation == nil || model.isGifControlBusy)
+                Spacer()
+                if controls.canOpenResult {
+                    Button("打开结果") { model.openGifRecordingResult() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if operation?.state.isTerminal == true {
+                    Button("清理显示") { model.resetGifRecording() }
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(18)
+        .frame(width: 600, height: 500)
+    }
+
+    private var containsOperation: Bool {
+        guard let operation else { return false }
+        return !operation.state.isTerminal
+    }
+
+    private var targetCard: some View {
+        GroupBox("当前选区") {
+            VStack(alignment: .leading, spacing: 5) {
+                if let target = model.operationTarget {
+                    Text(target.displayName)
+                        .font(.system(size: 12, weight: .medium))
+                    Text(target.regionDescription)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Text(target.sourceID)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                } else {
+                    Text("此窗口不是从实时屏幕选区打开，GIF 录制入口不可用。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+        }
+    }
+
+    private func stateSymbol(_ state: KiteGifRecordingState) -> String {
+        switch state {
+        case .pending: return "hourglass"
+        case .running: return "record.circle"
+        case .paused: return "pause.circle"
+        case .finalizing: return "gearshape.2"
+        case .finished: return "checkmark.circle"
+        case .cancelled: return "xmark.circle"
+        case .failed: return "exclamationmark.triangle"
+        }
+    }
+}
+
 @MainActor
 final class KiteCaptureEditorWindowController: NSWindowController, NSWindowDelegate {
     private static var controllers: [UUID: KiteCaptureEditorWindowController] = [:]
     private let identifier = UUID()
+    private let model: KiteCaptureEditorModel
 
-    init(asset: KiteCaptureAsset, client: KiteCaptureCoreClient) {
-        let model = KiteCaptureEditorModel(asset: asset, client: client)
+    init(
+        asset: KiteCaptureAsset,
+        client: KiteCaptureCoreClient,
+        target: KiteCaptureOperationTarget?
+    ) {
+        let model = KiteCaptureEditorModel(asset: asset, client: client, target: target)
+        self.model = model
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -486,8 +926,12 @@ final class KiteCaptureEditorWindowController: NSWindowController, NSWindowDeleg
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func open(asset: KiteCaptureAsset, client: KiteCaptureCoreClient) {
-        let controller = KiteCaptureEditorWindowController(asset: asset, client: client)
+    static func open(
+        asset: KiteCaptureAsset,
+        client: KiteCaptureCoreClient,
+        target: KiteCaptureOperationTarget? = nil
+    ) {
+        let controller = KiteCaptureEditorWindowController(asset: asset, client: client, target: target)
         controllers[controller.identifier] = controller
         controller.showWindow(nil)
         controller.window?.center()
