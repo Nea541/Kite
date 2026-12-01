@@ -198,7 +198,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | Git/SVN | 已有共享领域能力，UI 仍有直接路径 | 统一 `git_*` / `svn_*` 能力 |
 | 设置与偏好 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |
-| 压缩/解压 | 契约已定义，领域实现与 UI 尚未迁移；见 [归档能力契约](archive-capability.md) | 实现 `archive_*` Core API、CLI/MCP 与双平台 UI 映射 |
+| 压缩/解压 | `archive_*` Core API、CLI、MCP 与 operation status/cancel 已实现；Windows/macOS UI 尚未迁移，见 [归档能力契约](archive-capability.md) | 按同一 capability id 迁移双平台右键菜单、进度窗口与取消按钮 |
 | 预览/编辑器 | 领域能力存在，调用路径分散 | 统一预览和文档能力 |
 | 更新器 | 已有领域实现和平台助手 | 分阶段能力化检查、下载、校验和安装 |
 | 右键菜单 | 已有共享命令模型，未全部接 Core API | 菜单只组装能力，不执行私有业务逻辑 |

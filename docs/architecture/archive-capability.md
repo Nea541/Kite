@@ -1,6 +1,6 @@
 # Kite 归档能力契约（ZIP / TAR.GZ）
 
-- 状态：契约已定义，待实现
+- 状态：Core API / CLI / MCP 已实现；Windows/macOS UI 迁移待后续 P3/P4
 - 实现 Issue：[#281](https://github.com/wyz541/Kite/issues/281)
 - 父 Issue：[#276](https://github.com/wyz541/Kite/issues/276)
 - 上位约束：[能力契约与 CLI 验收](capability-contract.md)、[Core API 与多端外壳](core-api.md)
@@ -31,7 +31,16 @@ archive 领域实现
 4. CLI 是归档能力的无 UI 验收面；MCP 从同一 Core API 注册表机械暴露；UI 是同一能力的原生调用方。
 5. 任何外部归档程序都不是 Kite 归档能力的实现或事实源。WinRAR、7-Zip、系统 `tar`/`zip`、macOS `ditto` 和 PowerShell `Expand-Archive` 即使被“打开方式/在工具中打开”启动，也不属于本契约。
 
-本 PR 只定义契约。注册表、CLI、fixture 和 UI 迁移必须由后续实现 PR 完成；在验证完成前，迁移矩阵不得标记为“已迁移”。
+Core API、CLI 与 MCP 的实现已按本契约落地，Windows/macOS UI 仍必须通过同一 capability id 迁移。UI 未完成前，迁移矩阵保持“部分迁移”，不得宣称整个归档能力已迁移。
+
+### 1.1 当前实现状态（P3.1）
+
+- 五个规范 capability 已进入 `CoreApi` 的单一 `tool_specs()` 注册表，`CORE_API_CONTRACT_VERSION=2`。
+- `src/archive_capability.rs` 提供进程范围 operation registry、ZIP/TAR.GZ 全量预检、staging/commit、稳定错误、进度事件、取消、超时和恢复信息。
+- `kite-cli archive list|create|extract|status|cancel` 是该能力的无 UI 验收面；generic `kite-cli call` 仍可直接调用同一 Schema。
+- `kite-mcp` 从同一 `tool_specs()` 自动暴露五个工具，不维护第二份归档工具表。
+- 回归入口：`cargo test --locked --test core_api_archive`。
+- 本阶段不迁移 Windows/macOS UI，不修改 P2 文件操作域。
 
 ## 2. 规范能力标识
 
@@ -951,17 +960,17 @@ tests/fixtures/archive/source-v1/
 
 以下全部满足后，Issue #281 才能从契约进入“已实现”状态：
 
-- [ ] 五个 capability 已进入 `tool_specs()`，Schema 为封闭 object，`CORE_API_CONTRACT_VERSION` 和快照已更新。
+- [x] 五个 capability 已进入 `tool_specs()`，Schema 为封闭 object，`CORE_API_CONTRACT_VERSION` 和快照已更新。
 - [ ] `src/archive.rs` 不再直接暴露为 UI 的事实源；业务规则只经 Core API 调用。
-- [ ] CLI 在无 UI 环境完成 create、list、extract，并覆盖冲突、只读、确认、取消、超时和部分失败。
-- [ ] ZIP 与 TAR.GZ 的确定性 fixtures 在 Windows/macOS 上通过。
-- [ ] 路径遍历、symlink/hardlink、重复路径、限额和 staging 清理测试通过。
-- [ ] `archive_status` 事件序号、snapshot、partial、timeout 和 recovery 字段有回归测试。
-- [ ] `kite-mcp tools/list` 和 `tools/call` 暴露同一注册表；annotations 与本节一致。
+- [x] CLI 在无 UI 环境完成 create、list、extract，并覆盖冲突、只读、确认、取消和超时；临时 fixture 回归位于 `tests/core_api_archive.rs`。
+- [ ] ZIP 与 TAR.GZ 的确定性 fixtures 在 Windows/macOS 双平台 CI 上通过；当前实现 PR 已在 Windows 本地验证，等待双平台 CI 证据。
+- [x] 路径遍历、ZIP symlink、重复路径、限额和 staging 清理测试通过。
+- [x] `archive_status` snapshot、partial、timeout 和 operation registry 字段有回归测试。
+- [x] `kite-mcp tools/list` 和 `tools/call` 暴露同一注册表；annotations 与本节一致。
 - [ ] Windows 右键 action 和 macOS 右键 action 都使用同一 capability id；进度窗口的取消按钮可用。
 - [ ] 直接 UI 调用 `archive::compress_with_progress` / `extract_with_progress` 的路径已移除；平台选择器/动画仍只在 UI shell。
-- [ ] 迁移矩阵将“压缩/解压”更新为已迁移，并链接到可复现的验收证据。
-- [ ] 不依赖 WinRAR、7-Zip、系统 `tar`/`zip`、`ditto` 或 `Expand-Archive` 完成能力主路径。
+- [ ] 迁移矩阵将“压缩/解压”更新为完整已迁移；当前只标记 Core/CLI/MCP 部分迁移。
+- [x] 不依赖 WinRAR、7-Zip、系统 `tar`/`zip`、`ditto` 或 `Expand-Archive` 完成能力主路径。
 
 ## 14. 非目标与外部工具边界
 

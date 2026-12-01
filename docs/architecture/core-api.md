@@ -232,6 +232,7 @@ pub struct CoreError {
 - One-shot：`agent_run`。
 - Diagnostics：`agent_diagnostics`。
 - Data：`files_list`、`files_stat`、`files_read_text`、`app_state`。
+- Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -257,6 +258,12 @@ kite-cli --trace-id agent-42 \
 # 高危操作必须显式确认
 kite-cli --confirm call agent_session_close \
   --args '{"session_id":"..."}'
+
+# 归档能力：CLI 糖与 generic call 共用同一 Core API
+kite-cli --confirm archive create ./sample \
+  --destination ./sample.zip --format zip --overwrite fail
+kite-cli --read-only archive list ./sample.zip --format zip --max-entries 100
+kite-cli --confirm archive extract ./sample.zip --here --overwrite unique
 ```
 
 JSONL batch：
@@ -299,6 +306,8 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
+归档 capability 加入后当前版本为 `2`；后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+
 `tests/core_api_contract.rs` 校验：
 
 - 快照与 `tool_specs()` 一致。
@@ -338,6 +347,7 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - Agent profile、连接测试和 session 生命周期。
 - Agent 诊断和 one-shot 运行。
 - 文件 list、stat 和文本读取。
+- 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
 - app state 快照。
 
 仍在迁移中的业务域：
@@ -346,7 +356,7 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - 搜索。
 - Git/SVN 完整操作面。
 - 设置、会话和导航状态。
-- 压缩和解压。
+- 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
 - 预览和编辑器。
 - 更新器。
 - 右键菜单的全部业务动作。

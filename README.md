@@ -190,6 +190,7 @@ macOS 可与 Finder 共享文件剪贴板。
 
 - `kite-cli agent run` 可在终端完成真实 ACP Agent 的启动、提示、流式事件和关闭。
 - `kite-cli batch` 以 JSONL 保持长期 Agent session，适合脚本和回归测试。
+- `kite-cli archive list|create|extract|status|cancel` 可通过同一 Core API 完成 ZIP/TAR.GZ 的只读检查、创建、解压、进度查询和取消。
 - `kite-mcp` 通过 stdio MCP 暴露 Tools、Resources 和 Prompts，并支持只读模式与高危操作确认。
 - 详细架构和命令见 [Core API 与多端外壳](docs/architecture/core-api.md)。
 

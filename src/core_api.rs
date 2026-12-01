@@ -24,6 +24,7 @@ use crate::agent::{
     resolve_profile_working_directory, resolve_working_directory_for_context,
     test_agent_connection,
 };
+use crate::archive_capability::ArchiveOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::session::load_session;
 use crate::ui_preferences::load_ui_preferences;
@@ -35,7 +36,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 1;
+pub const CORE_API_CONTRACT_VERSION: u32 = 2;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,7 +88,7 @@ impl CoreErrorKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CoreError {
     pub kind: CoreErrorKind,
     pub code: String,
@@ -232,6 +233,7 @@ pub struct CoreResult {
 struct DispatchOutcome {
     data: Value,
     changed: bool,
+    idempotent_replay: bool,
 }
 
 impl DispatchOutcome {
@@ -239,6 +241,7 @@ impl DispatchOutcome {
         Self {
             data,
             changed: false,
+            idempotent_replay: false,
         }
     }
 
@@ -246,6 +249,7 @@ impl DispatchOutcome {
         Self {
             data,
             changed: true,
+            idempotent_replay: false,
         }
     }
 
@@ -254,7 +258,11 @@ impl DispatchOutcome {
             .get("events")
             .and_then(Value::as_array)
             .is_some_and(|events| !events.is_empty());
-        Self { data, changed }
+        Self {
+            data,
+            changed,
+            idempotent_replay: false,
+        }
     }
 }
 
@@ -342,6 +350,77 @@ pub enum CoreRequest {
         max_bytes: Option<u64>,
         #[serde(default)]
         truncate: Option<bool>,
+    },
+    ArchiveList {
+        source: String,
+        #[serde(default)]
+        format: Option<String>,
+        #[serde(default)]
+        entry_path_prefix: Option<String>,
+        #[serde(default)]
+        max_entries: Option<u64>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveCreate {
+        sources: Vec<String>,
+        #[serde(default)]
+        destination_mode: Option<String>,
+        #[serde(default)]
+        destination: Option<String>,
+        format: String,
+        #[serde(default)]
+        path_mode: Option<String>,
+        #[serde(default)]
+        include_hidden: Option<bool>,
+        #[serde(default)]
+        overwrite: Option<String>,
+        #[serde(default)]
+        preserve_times: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveExtract {
+        source: String,
+        #[serde(default)]
+        format: Option<String>,
+        destination_mode: String,
+        #[serde(default)]
+        destination_directory: Option<String>,
+        #[serde(default)]
+        overwrite: Option<String>,
+        #[serde(default)]
+        preserve_times: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveStatus {
+        operation_id: String,
+        #[serde(default)]
+        after_event_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_events: Option<bool>,
+    },
+    ArchiveCancel {
+        operation_id: String,
+        #[serde(default)]
+        wait_ms: Option<u64>,
     },
     AppState,
 }
@@ -458,6 +537,101 @@ impl CoreRequest {
                 "files_read_text",
                 json!({ "path": path, "max_bytes": max_bytes, "truncate": truncate }),
             ),
+            Self::ArchiveList {
+                source,
+                format,
+                entry_path_prefix,
+                max_entries,
+                cursor,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_list",
+                json!({
+                    "source": source,
+                    "format": format,
+                    "entry_path_prefix": entry_path_prefix,
+                    "max_entries": max_entries,
+                    "cursor": cursor,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveCreate {
+                sources,
+                destination_mode,
+                destination,
+                format,
+                path_mode,
+                include_hidden,
+                overwrite,
+                preserve_times,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_create",
+                json!({
+                    "sources": sources,
+                    "destination_mode": destination_mode,
+                    "destination": destination,
+                    "format": format,
+                    "path_mode": path_mode,
+                    "include_hidden": include_hidden,
+                    "overwrite": overwrite,
+                    "preserve_times": preserve_times,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveExtract {
+                source,
+                format,
+                destination_mode,
+                destination_directory,
+                overwrite,
+                preserve_times,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_extract",
+                json!({
+                    "source": source,
+                    "format": format,
+                    "destination_mode": destination_mode,
+                    "destination_directory": destination_directory,
+                    "overwrite": overwrite,
+                    "preserve_times": preserve_times,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveStatus {
+                operation_id,
+                after_event_seq,
+                wait_ms,
+                include_events,
+            } => (
+                "archive_status",
+                json!({
+                    "operation_id": operation_id,
+                    "after_event_seq": after_event_seq,
+                    "wait_ms": wait_ms,
+                    "include_events": include_events,
+                }),
+            ),
+            Self::ArchiveCancel {
+                operation_id,
+                wait_ms,
+            } => (
+                "archive_cancel",
+                json!({ "operation_id": operation_id, "wait_ms": wait_ms }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -482,6 +656,7 @@ pub struct CoreApi {
     profiles: Arc<AgentProfileStore>,
     sessions: HashMap<String, CoreSession>,
     idempotency: HashMap<String, IdempotentEntry>,
+    archive: Arc<ArchiveOperationRegistry>,
 }
 
 impl Default for CoreApi {
@@ -496,6 +671,7 @@ impl CoreApi {
             profiles: AgentProfileStore::new(),
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
         }
     }
 
@@ -504,6 +680,7 @@ impl CoreApi {
             profiles,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
         }
     }
 
@@ -555,7 +732,11 @@ impl CoreApi {
         }
 
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
-        if let Some(key) = context.idempotency_key.as_deref()
+        let mut arguments = normalize_arguments(arguments)?;
+        apply_context_timeout(tool, &mut arguments, &context)?;
+        let archive_tool = tool.starts_with("archive_");
+        if !archive_tool
+            && let Some(key) = context.idempotency_key.as_deref()
             && let Some(entry) = self.idempotency.get(key)
         {
             if entry.tool == tool {
@@ -570,27 +751,32 @@ impl CoreApi {
             ));
         }
 
-        let mut arguments = normalize_arguments(arguments)?;
-        apply_context_timeout(tool, &mut arguments, &context)?;
         let outcome = self.dispatch(tool, &arguments, &context)?;
         let data = outcome.data;
         let state = data
             .get("snapshot")
             .cloned()
-            .or_else(|| data.get("state").cloned());
+            .or_else(|| data.get("state").cloned())
+            .or_else(|| data.get("operation").cloned());
         let recovery_point = data
             .get("session_id")
             .and_then(Value::as_str)
-            .map(str::to_string);
+            .map(str::to_string)
+            .or_else(|| {
+                data.get("operation")
+                    .and_then(|operation| operation.get("operation_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
         let result = CoreResult {
             trace_id: context.trace_id.clone(),
             data,
             state,
             changed: outcome.changed,
-            idempotent_replay: false,
+            idempotent_replay: outcome.idempotent_replay,
             recovery_point,
         };
-        if let Some(key) = context.idempotency_key {
+        if !archive_tool && let Some(key) = context.idempotency_key {
             self.idempotency.insert(
                 key,
                 IdempotentEntry {
@@ -656,6 +842,20 @@ impl CoreApi {
             "files_read_text" => self
                 .files_read_text(arguments)
                 .map(DispatchOutcome::unchanged),
+            "archive_list" | "archive_create" | "archive_extract" | "archive_status"
+            | "archive_cancel" => self
+                .archive
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
             "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
@@ -1462,6 +1662,103 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
+            "archive_list",
+            "Inspect a ZIP or TAR.GZ archive after full path, link, collision, and limit validation.",
+            schema(
+                json!({
+                    "source": { "type": "string" },
+                    "format": { "type": ["string", "null"], "enum": ["zip", "tar_gz", null] },
+                    "entry_path_prefix": { "type": ["string", "null"] },
+                    "max_entries": { "type": ["integer", "null"], "minimum": 1, "maximum": 5000 },
+                    "cursor": { "type": ["string", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["source"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_create",
+            "Create a deterministic ZIP or TAR.GZ through a cancellable operation with staged publication.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "destination_mode": { "type": ["string", "null"], "enum": ["auto", "exact", null] },
+                    "destination": { "type": ["string", "null"] },
+                    "format": { "type": "string", "enum": ["zip", "tar_gz"] },
+                    "path_mode": { "type": ["string", "null"], "enum": ["basename", "common_parent", null] },
+                    "include_hidden": { "type": ["boolean", "null"] },
+                    "overwrite": { "type": ["string", "null"], "enum": ["fail", "replace", "unique", null] },
+                    "preserve_times": { "type": ["boolean", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["sources", "format"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_extract",
+            "Validate and extract a ZIP or TAR.GZ through a cancellable staged operation.",
+            schema(
+                json!({
+                    "source": { "type": "string" },
+                    "format": { "type": ["string", "null"], "enum": ["zip", "tar_gz", null] },
+                    "destination_mode": { "type": "string", "enum": ["auto_folder", "explicit_directory"] },
+                    "destination_directory": { "type": ["string", "null"] },
+                    "overwrite": { "type": ["string", "null"], "enum": ["fail", "replace", "unique", null] },
+                    "preserve_times": { "type": ["boolean", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["source", "destination_mode"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "archive_status",
+            "Read archive operation state, incremental events, partial results, and recovery information.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string" },
+                    "after_event_seq": { "type": ["integer", "null"], "minimum": 0 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "include_events": { "type": ["boolean", "null"] }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_cancel",
+            "Request cancellation of an archive operation and wait for a safe checkpoint.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string" },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
             schema(json!({}), &[]),
@@ -1527,13 +1824,21 @@ fn apply_context_timeout(
     let key = match tool {
         "agent_session_prompt" => "wait_ready_ms",
         "agent_session_wait" | "agent_run" => "timeout_ms",
+        "archive_list" | "archive_create" | "archive_extract" | "archive_status"
+        | "archive_cancel" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
+    if key == "wait_ms" {
+        if let Some(existing) = arguments.get(key).and_then(Value::as_u64) {
+            arguments.insert(key.to_string(), json!(existing.min(remaining)));
+        }
+        return Ok(());
+    }
     let existing = arguments
         .get(key)
         .and_then(Value::as_u64)
-        .unwrap_or(remaining);
+        .unwrap_or_else(|| remaining);
     arguments.insert(key.to_string(), json!(existing.min(remaining)));
     Ok(())
 }
@@ -1608,6 +1913,19 @@ fn new_trace_id() -> String {
 pub type ControlPlane = CoreApi;
 pub type ControlError = CoreError;
 
+fn archive_limits_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "max_entries": { "type": "integer", "minimum": 1 },
+            "max_uncompressed_bytes": { "type": "integer", "minimum": 1 },
+            "max_path_bytes": { "type": "integer", "minimum": 1 },
+            "max_compression_ratio": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn spec(
     name: &str,
     description: &str,
@@ -1615,6 +1933,26 @@ fn spec(
     read_only: bool,
     destructive: bool,
     open_world: bool,
+) -> ToolSpec {
+    spec_with_idempotent(
+        name,
+        description,
+        input_schema,
+        read_only,
+        destructive,
+        open_world,
+        read_only,
+    )
+}
+
+fn spec_with_idempotent(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    read_only: bool,
+    destructive: bool,
+    open_world: bool,
+    idempotent: bool,
 ) -> ToolSpec {
     ToolSpec {
         name: name.to_string(),
@@ -1624,7 +1962,7 @@ fn spec(
             "title": name,
             "readOnlyHint": read_only,
             "destructiveHint": destructive,
-            "idempotentHint": read_only,
+            "idempotentHint": idempotent,
             "openWorldHint": open_world,
         }),
     }
