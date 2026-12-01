@@ -477,11 +477,29 @@ pub enum CoreRequest {
         #[serde(default)]
         action: Option<String>,
         #[serde(default)]
+        source_id: Option<String>,
+        #[serde(default)]
         region: Option<Value>,
         #[serde(default)]
         fps: Option<u32>,
         #[serde(default)]
         duration_ms: Option<u64>,
+        #[serde(default)]
+        include_cursor: Option<bool>,
+        #[serde(default)]
+        max_width: Option<u32>,
+        #[serde(default)]
+        max_height: Option<u32>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        max_frames: Option<u32>,
+        #[serde(default)]
+        output_path: Option<String>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+        #[serde(default)]
+        fixture_frames: Option<Value>,
     },
     #[serde(rename = "output.copy")]
     OutputCopy {
@@ -719,17 +737,35 @@ impl CoreRequest {
             Self::RecordingGif {
                 operation_id,
                 action,
+                source_id,
                 region,
                 fps,
                 duration_ms,
+                include_cursor,
+                max_width,
+                max_height,
+                max_bytes,
+                max_frames,
+                output_path,
+                conflict_policy,
+                fixture_frames,
             } => (
                 "recording.gif",
                 json!({
                     "operationId": operation_id,
                     "action": action,
+                    "sourceId": source_id,
                     "region": region,
                     "fps": fps,
                     "durationMs": duration_ms,
+                    "includeCursor": include_cursor,
+                    "maxWidth": max_width,
+                    "maxHeight": max_height,
+                    "maxBytes": max_bytes,
+                    "maxFrames": max_frames,
+                    "outputPath": output_path,
+                    "conflictPolicy": conflict_policy,
+                    "fixtureFrames": fixture_frames,
                 }),
             ),
             Self::OutputCopy {
@@ -1461,6 +1497,7 @@ impl CoreApi {
         }
     }
 
+    #[allow(clippy::needless_return)]
     fn capture_image(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         required_string(arguments, "sourceId")?;
         #[cfg(target_os = "macos")]
@@ -1696,9 +1733,10 @@ impl CoreApi {
             arguments,
             &["start", "pause", "resume", "status", "cancel", "stop"],
         )?;
-        Err(unsupported_capture_capability("recording.gif"))
+        crate::capture::recording::invoke(arguments).map_err(CoreError::from)
     }
 
+    #[allow(clippy::needless_return)]
     fn output_copy(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let text = arguments
             .get("text")
@@ -2924,7 +2962,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "132a6a76d54546e7af5fe602aa99b35d508e7b3aaa148f1d6a725465d7acd354",
+            "4ec91bebabdb994d8cebfe278a17e737821551a3e85cd2fb9d6c04a5dd6f469d",
         );
     }
 

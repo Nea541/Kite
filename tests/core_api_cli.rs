@@ -358,3 +358,72 @@ fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
     assert_eq!((decoded.width(), decoded.height()), (16, 10));
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn cli_recording_gif_encodes_fixture_frames_without_ui() {
+    use std::fs::File;
+    use std::io::BufReader;
+
+    use image::AnimationDecoder;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("kite-cli-gif-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("temp directory");
+    let first = root.join("first.png");
+    let second = root.join("second.png");
+    image::RgbaImage::from_pixel(32, 24, image::Rgba([240, 40, 20, 255]))
+        .save(&first)
+        .expect("first fixture frame");
+    image::RgbaImage::from_pixel(32, 24, image::Rgba([20, 60, 240, 255]))
+        .save(&second)
+        .expect("second fixture frame");
+    let frames_path = root.join("frames.json");
+    fs::write(
+        &frames_path,
+        serde_json::to_vec(&json!([
+            { "path": first.to_string_lossy(), "timestampMs": 0 },
+            { "path": second.to_string_lossy(), "timestampMs": 100 }
+        ]))
+        .expect("frames json"),
+    )
+    .expect("write frames json");
+    let output_path = root.join("recording.gif");
+    let result = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "recording",
+            "gif",
+            "--frames",
+            frames_path.to_string_lossy().as_ref(),
+            "--output",
+            output_path.to_string_lossy().as_ref(),
+            "--fps",
+            "10",
+            "--max-width",
+            "16",
+            "--max-height",
+            "12",
+        ])
+        .output()
+        .expect("run fixture GIF command");
+    assert!(
+        result.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value = serde_json::from_slice::<Value>(&result.stdout).expect("CoreResult JSON");
+    assert_eq!(value["data"]["state"], "finished");
+    assert_eq!(value["data"]["progress"]["encodedFrames"], 2);
+    assert_eq!(value["data"]["asset"]["width"], 16);
+    assert_eq!(value["data"]["asset"]["height"], 12);
+
+    let decoder = image::codecs::gif::GifDecoder::new(BufReader::new(
+        File::open(&output_path).expect("open GIF"),
+    ))
+    .expect("GIF decoder");
+    let frames = decoder.into_frames().collect_frames().expect("GIF frames");
+    assert_eq!(frames.len(), 2);
+    let _ = fs::remove_dir_all(root);
+}

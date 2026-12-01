@@ -4,6 +4,7 @@
 mod annotation;
 mod asset;
 pub(crate) mod contracts;
+mod gif;
 mod history;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos;
@@ -12,6 +13,7 @@ pub(crate) mod ocr;
 mod output;
 mod pinned;
 mod preview;
+pub(crate) mod recording;
 mod render;
 mod source;
 mod temp;

@@ -33,6 +33,7 @@ fn run() -> Result<(), CoreError> {
         Some("batch") => run_batch(context),
         Some("agent") => run_agent(&args[1..], context),
         Some("files") => run_files(&args[1..], context),
+        Some("recording") => run_recording(&args[1..], context),
         Some("state") => {
             let result = CoreApi::new().invoke("app_state", json!({}), context)?;
             emit_result(result, true)
@@ -335,6 +336,142 @@ fn run_files(args: &[String], context: ExecutionContext) -> Result<(), CoreError
     }
 }
 
+fn run_recording(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        Some("gif") => run_recording_gif(&args[1..], context),
+        None | Some("help") | Some("--help") | Some("-h") => {
+            eprintln!(
+                "usage: kite-cli recording gif --frames PATH --output PATH [--fps N] [--duration-ms N]\n\
+                 \n  --frames PATH       JSON array or an object with frames, path, and timestampMs\n\
+                 \n  --output PATH       GIF file or directory destination\n\
+                 \n  --max-width N       default 1920\n\
+                 \n  --max-height N      default 1080\n\
+                 \n  --max-bytes N       default 52428800\n\
+                 \n  --max-frames N      default derived from fps and duration"
+            );
+            Ok(())
+        }
+        Some(command) => Err(CoreError::invalid_args(format!(
+            "unknown recording command: {command}"
+        ))),
+    }
+}
+
+fn run_recording_gif(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let frames_path = flag_value(args, "--frames")?
+        .or(flag_value(args, "--frames-file")?)
+        .ok_or_else(|| CoreError::invalid_args("recording gif requires --frames PATH"))?;
+    let raw = fs::read_to_string(&frames_path)
+        .map_err(|error| CoreError::new("io", format!("cannot read frames file: {error}")))?;
+    let frames_value = serde_json::from_str::<Value>(&raw)
+        .map_err(|error| CoreError::invalid_args(format!("invalid frames JSON: {error}")))?;
+    let base = fs::canonicalize(&frames_path)
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let fixture_frames = normalize_fixture_frame_paths(frames_value, &base)?;
+    let mut arguments = Map::new();
+    arguments.insert("action".to_string(), json!("start"));
+    arguments.insert("fixtureFrames".to_string(), fixture_frames);
+    if let Some(output) = flag_value(args, "--output")? {
+        arguments.insert("outputPath".to_string(), json!(output));
+    }
+    for (flag, key) in [
+        ("--fps", "fps"),
+        ("--duration-ms", "durationMs"),
+        ("--max-width", "maxWidth"),
+        ("--max-height", "maxHeight"),
+        ("--max-bytes", "maxBytes"),
+        ("--max-frames", "maxFrames"),
+    ] {
+        if let Some(value) = flag_value(args, flag)? {
+            let parsed = value
+                .parse::<u64>()
+                .map_err(|error| CoreError::invalid_args(format!("invalid {flag}: {error}")))?;
+            arguments.insert(key.to_string(), json!(parsed));
+        }
+    }
+    if args.iter().any(|arg| arg == "--include-cursor") {
+        arguments.insert("includeCursor".to_string(), json!(true));
+    }
+    let mut api = CoreApi::new();
+    let result = api.invoke("recording.gif", Value::Object(arguments), context)?;
+    let state = result
+        .data
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("finished");
+    if matches!(state, "finished" | "cancelled" | "failed") {
+        return emit_result(result, true);
+    }
+    let operation_id = result
+        .data
+        .get("operationId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::new("serialization", "recording result has no operationId"))?
+        .to_string();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let status = api.invoke(
+            "recording.gif",
+            json!({ "action": "status", "operationId": operation_id }),
+            ExecutionContext::default(),
+        )?;
+        let state = status
+            .data
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if matches!(state, "finished" | "cancelled" | "failed") {
+            return emit_result(status, true);
+        }
+    }
+}
+
+fn normalize_fixture_frame_paths(value: Value, base: &std::path::Path) -> Result<Value, CoreError> {
+    let frames = match value {
+        Value::Array(frames) => frames,
+        Value::Object(mut object) => object
+            .remove("frames")
+            .and_then(|value| value.as_array().cloned())
+            .ok_or_else(|| {
+                CoreError::invalid_args("frames JSON object must contain frames array")
+            })?,
+        _ => {
+            return Err(CoreError::invalid_args(
+                "frames JSON must be an array or an object with frames",
+            ));
+        }
+    };
+    let mut normalized = Vec::with_capacity(frames.len());
+    for mut frame in frames {
+        let object = frame
+            .as_object_mut()
+            .ok_or_else(|| CoreError::invalid_args("each fixture frame must be a JSON object"))?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::invalid_args("fixture frame requires path"))?;
+        let path = std::path::Path::new(path);
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            base.join(path)
+        };
+        object.insert(
+            "path".to_string(),
+            json!(
+                dunce::canonicalize(&absolute)
+                    .unwrap_or(absolute)
+                    .to_string_lossy()
+            ),
+        );
+        normalized.push(frame);
+    }
+    Ok(Value::Array(normalized))
+}
+
 fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, CoreError> {
     let Some(index) = args.iter().position(|arg| arg == flag) else {
         return Ok(None);
@@ -396,6 +533,7 @@ fn print_help() {
            kite-cli files list [PATH]\n\
            kite-cli files stat PATH\n\
            kite-cli files read PATH [--max-bytes N] [--truncate]\n\
+           kite-cli recording gif --frames PATH --output PATH [--fps N]\n\
            kite-cli state\n\n\
          Use '--prompt -' to read a prompt from stdin. Batch mode reads one JSON object per line\n\
          with shape {{\"tool\":\"...\",\"arguments\":{{...}},\"context\":{{...}}}}."
