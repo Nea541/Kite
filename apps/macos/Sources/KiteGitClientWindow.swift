@@ -5,18 +5,19 @@ import SwiftUI
 final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate {
     private static var controllers: [String: KiteGitClientWindowController] = [:]
 
-    private let model: KiteModel
-    private let repositoryRoot: String
+    private let workspace: KiteGitWorkspaceModel
 
-    private init(model: KiteModel, repositoryRoot: String) {
-        self.model = model
-        self.repositoryRoot = repositoryRoot
-        let saved = model.loadGitClientWindowState(repositoryRoot: repositoryRoot)
+    private var model: KiteModel { workspace.model }
+    private var repositoryRoot: String { workspace.repositoryRoot }
+
+    private init(workspace: KiteGitWorkspaceModel) {
+        self.workspace = workspace
+        let saved = workspace.model.loadGitClientWindowState(repositoryRoot: workspace.repositoryRoot)
         let width = max(CGFloat(saved?.width ?? 1_180), 900)
         let height = max(CGFloat(saved?.height ?? 760), 620)
         let hosting = NSHostingController(
             rootView: AnyView(
-                KiteGitClientWindowView(model: model, repositoryPath: repositoryRoot)
+                KiteGitWorkspaceHostView(workspace: workspace)
             )
         )
         let gitWindow = NSWindow(
@@ -25,7 +26,7 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
             backing: .buffered,
             defer: false
         )
-        gitWindow.title = "Git — \(URL(fileURLWithPath: repositoryRoot).lastPathComponent)"
+        gitWindow.title = "Git — \(URL(fileURLWithPath: workspace.repositoryRoot).lastPathComponent)"
         gitWindow.titlebarAppearsTransparent = true
         gitWindow.minSize = NSSize(width: 900, height: 620)
         gitWindow.isReleasedWhenClosed = false
@@ -42,17 +43,20 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
     static func show(model: KiteModel, repositoryPath: String) {
         Task { @MainActor in
             let root = await model.gitRepositoryRoot(path: repositoryPath) ?? repositoryPath
-            let canonical = URL(fileURLWithPath: root)
-                .standardizedFileURL
-                .resolvingSymlinksInPath()
-                .path
+            let canonical = canonicalKiteRepositoryRoot(root)
+            let saved = model.loadGitClientWindowState(repositoryRoot: canonical)
+            let workspace = KiteGitWorkspaceRegistry.shared.workspace(
+                model: model,
+                repositoryRoot: canonical,
+                savedState: saved
+            )
             if let existing = controllers[canonical] {
                 existing.showWindow(nil)
                 existing.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
-            let controller = KiteGitClientWindowController(model: model, repositoryRoot: canonical)
+            let controller = KiteGitClientWindowController(workspace: workspace)
             controllers[canonical] = controller
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
@@ -69,25 +73,12 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
             changesRatioBp: 3_300,
             detailsRatioBp: 2_900,
             consoleRatioBp: 1_800,
-            consoleExpanded: true,
-            lastView: "changes"
+            consoleExpanded: workspace.consoleExpanded,
+            lastView: workspace.section.rawValue
         )
         model.saveGitClientWindowState(state)
         Self.controllers.removeValue(forKey: repositoryRoot)
     }
-}
-
-private struct GitLineSelectionKey: Hashable {
-    let hunkIndex: UInt32
-    let oldLine: UInt32?
-    let newLine: UInt32?
-
-    init(_ selection: GitLineSelectionDto) {
-        hunkIndex = selection.hunkIndex
-        oldLine = selection.oldLine
-        newLine = selection.newLine
-    }
-
 }
 
 private enum GitDisplayRow: Identifiable {
@@ -145,41 +136,123 @@ private let kiteGitClientShortcuts: [KiteGitShortcutInfo] = [
 private let kiteF1Shortcut = KeyEquivalent(Character(UnicodeScalar(NSF1FunctionKey)!))
 
 struct KiteGitClientWindowView: View {
-    @ObservedObject var model: KiteModel
+    @ObservedObject var workspace: KiteGitWorkspaceModel
     let embedsInWorkbench: Bool
-    @State private var repositoryPath: String
-    @State private var changes: GitRepositoryChangesDto?
-    @State private var selectedPath: String?
-    @State private var selectedGroup: GitChangeGroupDto?
-    @State private var selectedIsDirectory = false
-    @State private var diff: GitFileChangesDiffDto?
-    @State private var checkedLines: Set<GitLineSelectionKey> = []
-    @State private var filter = ""
-    @State private var showIgnored = false
-    @State private var treeMode = true
-    @State private var loading = true
-    @State private var loadingDiff = false
-    @State private var operating = false
-    @State private var statusMessage: String?
-    @State private var errorMessage: String?
+
     @State private var showDiscardConfirmation = false
     @State private var pendingDiscardLines: [GitLineSelectionDto]?
     @State private var pendingDiscardPaths: [String]?
     @State private var discardDescription = "此操作无法撤销。"
-    @State private var commitMessage = ""
-    @State private var consoleExpanded = true
-    @State private var consoleLines = ["Git 客户端已就绪。"]
     @State private var notice: KiteGitNotice?
     @State private var showShortcuts = false
     @State private var showCommitOptions = false
-    @State private var busyTask: String?
-    @State private var busyCancellation: VcsCancellation?
-    @State private var taskGeneration: UInt64 = 0
 
-    init(model: KiteModel, repositoryPath: String, embedsInWorkbench: Bool = false) {
-        self.model = model
+    private var model: KiteModel { workspace.model }
+    private var repositoryPath: String { workspace.repositoryRoot }
+
+    private var changes: GitRepositoryChangesDto? {
+        get { workspace.changes }
+        nonmutating set { workspace.changes = newValue }
+    }
+
+    private var selectedPath: String? {
+        get { workspace.selectedPath }
+        nonmutating set { workspace.selectedPath = newValue }
+    }
+
+    private var selectedGroup: GitChangeGroupDto? {
+        get { workspace.selectedGroup }
+        nonmutating set { workspace.selectedGroup = newValue }
+    }
+
+    private var selectedIsDirectory: Bool {
+        get { workspace.selectedIsDirectory }
+        nonmutating set { workspace.selectedIsDirectory = newValue }
+    }
+
+    private var diff: GitFileChangesDiffDto? {
+        get { workspace.diff }
+        nonmutating set { workspace.diff = newValue }
+    }
+
+    private var checkedLines: Set<KiteGitLineSelectionKey> {
+        get { workspace.checkedLines }
+        nonmutating set { workspace.checkedLines = newValue }
+    }
+
+    private var filter: String {
+        get { workspace.filter }
+        nonmutating set { workspace.filter = newValue }
+    }
+
+    private var showIgnored: Bool {
+        get { workspace.showIgnored }
+        nonmutating set { workspace.showIgnored = newValue }
+    }
+
+    private var treeMode: Bool {
+        get { workspace.treeMode }
+        nonmutating set { workspace.treeMode = newValue }
+    }
+
+    private var loading: Bool {
+        get { workspace.loading }
+        nonmutating set { workspace.loading = newValue }
+    }
+
+    private var loadingDiff: Bool {
+        get { workspace.loadingDiff }
+        nonmutating set { workspace.loadingDiff = newValue }
+    }
+
+    private var operating: Bool {
+        get { workspace.operating }
+        nonmutating set { workspace.operating = newValue }
+    }
+
+    private var statusMessage: String? {
+        get { workspace.statusMessage }
+        nonmutating set { workspace.statusMessage = newValue }
+    }
+
+    private var errorMessage: String? {
+        get { workspace.errorMessage }
+        nonmutating set { workspace.errorMessage = newValue }
+    }
+
+    private var commitMessage: String {
+        get { workspace.commitMessage }
+        nonmutating set { workspace.commitMessage = newValue }
+    }
+
+    private var consoleExpanded: Bool {
+        get { workspace.consoleExpanded }
+        nonmutating set { workspace.consoleExpanded = newValue }
+    }
+
+    private var consoleLines: [String] {
+        get { workspace.consoleLines }
+        nonmutating set { workspace.consoleLines = newValue }
+    }
+
+    private var busyTask: String? {
+        get { workspace.busyTask }
+        nonmutating set { workspace.busyTask = newValue }
+    }
+
+    private var busyCancellation: VcsCancellation? {
+        get { workspace.busyCancellation }
+        nonmutating set { workspace.busyCancellation = newValue }
+    }
+
+    private var taskGeneration: UInt64 {
+        get { workspace.taskGeneration }
+        nonmutating set { workspace.taskGeneration = newValue }
+    }
+
+    init(workspace: KiteGitWorkspaceModel, embedsInWorkbench: Bool = false) {
+        self.workspace = workspace
         self.embedsInWorkbench = embedsInWorkbench
-        _repositoryPath = State(initialValue: repositoryPath)
     }
 
     var body: some View {
@@ -211,7 +284,9 @@ struct KiteGitClientWindowView: View {
         }
         .frame(minWidth: embedsInWorkbench ? 0 : 900, minHeight: embedsInWorkbench ? 0 : 620)
         .task(id: repositoryPath) {
-            await loadChanges()
+            if !workspace.hasLoadedChanges {
+                await loadChanges()
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             if let notice {
@@ -303,13 +378,13 @@ struct KiteGitClientWindowView: View {
                 .disabled(loading || operating)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
-                Toggle("显示忽略", isOn: $showIgnored)
+                Toggle("显示忽略", isOn: $workspace.showIgnored)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .onChange(of: showIgnored) { _ in
                         Task { await loadChanges() }
                     }
-                Toggle("目录树", isOn: $treeMode)
+                Toggle("目录树", isOn: $workspace.treeMode)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
             }
@@ -408,7 +483,7 @@ struct KiteGitClientWindowView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
 
-                TextField("按路径筛选", text: $filter)
+                TextField("按路径筛选", text: $workspace.filter)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
 
@@ -443,7 +518,7 @@ struct KiteGitClientWindowView: View {
                 Text("提交信息")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
-                TextEditor(text: $commitMessage)
+                TextEditor(text: $workspace.commitMessage)
                     .font(.system(size: 11))
                     .frame(height: 78)
                     .scrollContentBackground(.hidden)
@@ -642,7 +717,7 @@ struct KiteGitClientWindowView: View {
     }
 
     private func hunkView(diff: GitFileChangesDiffDto, hunk: GitDiffHunkDto) -> some View {
-        let hunkKeys = Set(hunk.selections.map(GitLineSelectionKey.init))
+        let hunkKeys = Set(hunk.selections.map(KiteGitLineSelectionKey.init))
         let allChecked = !hunkKeys.isEmpty && hunkKeys.isSubset(of: checkedLines)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -700,7 +775,7 @@ struct KiteGitClientWindowView: View {
         line: GitHunkLineDto
     ) -> some View {
         let canonical = canonicalSelection(hunk: hunk, line: line)
-        let checked = canonical.map { checkedLines.contains(GitLineSelectionKey($0)) } ?? false
+        let checked = canonical.map { checkedLines.contains(KiteGitLineSelectionKey($0)) } ?? false
         let foreground: Color
         let background: Color
         let symbol: String
@@ -721,7 +796,7 @@ struct KiteGitClientWindowView: View {
         return HStack(spacing: 0) {
             if let canonical {
                 Button {
-                    let key = GitLineSelectionKey(canonical)
+                    let key = KiteGitLineSelectionKey(canonical)
                     if checkedLines.remove(key) == nil {
                         checkedLines.insert(key)
                     }
@@ -1255,7 +1330,7 @@ struct KiteGitClientWindowView: View {
         guard let diff else { return [] }
         return diff.hunks
             .flatMap(\.selections)
-            .filter { checkedLines.contains(GitLineSelectionKey($0)) }
+            .filter { checkedLines.contains(KiteGitLineSelectionKey($0)) }
     }
 
     private func emptyState(_ message: String) -> some View {
@@ -1274,9 +1349,9 @@ struct KiteGitClientWindowView: View {
                 path: repositoryPath,
                 includeIgnored: showIgnored
             )
-            repositoryPath = snapshot.repositoryRoot
             changes = snapshot
             loading = false
+            workspace.hasLoadedChanges = true
 
             if let selectedPath, let selectedGroup,
                snapshot.files.contains(where: { $0.path == selectedPath && $0.group == selectedGroup }) {
@@ -1300,6 +1375,7 @@ struct KiteGitClientWindowView: View {
             }
         } catch {
             loading = false
+            workspace.hasLoadedChanges = true
             errorMessage = error.localizedDescription
             changes = nil
             diff = nil
@@ -1321,7 +1397,7 @@ struct KiteGitClientWindowView: View {
             )
             checkedLines = Set(checkedLines.filter { key in
                 diff?.hunks.contains { hunk in
-                    hunk.selections.contains { GitLineSelectionKey($0) == key }
+                    hunk.selections.contains { KiteGitLineSelectionKey($0) == key }
                 } == true
             })
         } catch {
@@ -1338,7 +1414,6 @@ struct KiteGitClientWindowView: View {
             return
         }
         changes = result.changes
-        repositoryPath = result.changes.repositoryRoot
         statusMessage = result.message
         errorMessage = nil
         checkedLines.removeAll()
