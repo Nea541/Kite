@@ -20,14 +20,17 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{
     DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference,
 };
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_WINDOW_HANDLE, GlobalFree, HANDLE, HGLOBAL, HWND, RECT,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
-    HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, RGBQUAD, ROP_CODE, ReleaseDC, SRCCOPY, SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, GetDIBits,
+    GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, RGBQUAD, ROP_CODE, ReleaseDC, SRCCOPY,
+    SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::DataExchange::{
@@ -48,7 +51,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 use windows_capture::capture::{
-    CaptureControlError, Context, GraphicsCaptureApiError, GraphicsCaptureApiHandler,
+    CaptureControl, CaptureControlError, Context, GraphicsCaptureApiError,
+    GraphicsCaptureApiHandler,
 };
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
@@ -82,12 +86,13 @@ enum ParsedSource {
     VirtualDesktop,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CaptureImageRequest<'a> {
-    pub source_id: &'a str,
+#[derive(Clone, Debug)]
+pub(crate) struct CaptureImageRequest {
+    pub source_id: String,
     pub region: Option<CaptureRect>,
     pub include_cursor: bool,
     pub delay_ms: u64,
+    pub timeout: Duration,
 }
 
 pub(crate) struct CaptureImageResult {
@@ -192,22 +197,69 @@ pub(crate) fn enumerate_sources(
     Ok(sources)
 }
 
-pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<CaptureImageResult> {
+pub(crate) fn capture_image(request: CaptureImageRequest) -> CaptureResult<CaptureImageResult> {
+    let timeout = request.timeout.max(Duration::from_millis(1));
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = Arc::clone(&cancelled);
+    thread::Builder::new()
+        .name("kite-capture-image".into())
+        .spawn(move || {
+            let _ = sender.send(capture_image_inner(request, &worker_cancelled));
+        })
+        .map_err(|error| {
+            capture_failed(
+                "capture_worker_start_failed",
+                format!("failed to start the Windows capture worker: {error}"),
+            )
+        })?;
+
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            cancelled.store(true, Ordering::Release);
+            Err(capture_timeout(
+                "Windows capture did not finish before the execution deadline",
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(capture_failed(
+            "capture_worker_failed",
+            "Windows capture worker exited without returning a result",
+        )),
+    }
+}
+
+fn capture_image_inner(
+    request: CaptureImageRequest,
+    cancelled: &AtomicBool,
+) -> CaptureResult<CaptureImageResult> {
     ensure_dpi_awareness();
     if request.delay_ms > 0 {
-        std::thread::sleep(Duration::from_millis(request.delay_ms.min(60_000)));
+        let delay = Duration::from_millis(request.delay_ms.min(60_000));
+        if delay >= request.timeout {
+            thread::sleep(request.timeout);
+            return Err(capture_timeout(
+                "Windows capture delay consumed the execution deadline",
+            ));
+        }
+        thread::sleep(delay);
     }
-    let parsed = parse_source_id(request.source_id)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(capture_timeout(
+            "Windows capture deadline expired before capture",
+        ));
+    }
+    let parsed = parse_source_id(&request.source_id)?;
     let (mut image, source, scale_factor) = match parsed {
         ParsedSource::Display => {
-            let monitor = find_monitor(request.source_id)?;
+            let monitor = find_monitor(&request.source_id)?;
             let scale_factor = monitor_scale_factor(monitor);
             let image = capture_monitor(monitor, request.include_cursor)?;
             (
                 image,
                 CaptureSource {
                     kind: CaptureSourceKind::Display,
-                    id: Some(request.source_id.to_string()),
+                    id: Some(request.source_id.clone()),
                     display_name: monitor.name().ok(),
                 },
                 scale_factor,
@@ -221,7 +273,7 @@ pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<C
                 image,
                 CaptureSource {
                     kind: CaptureSourceKind::Window,
-                    id: Some(request.source_id.to_string()),
+                    id: Some(request.source_id.clone()),
                     display_name: window.title().ok(),
                 },
                 scale_factor,
@@ -245,7 +297,7 @@ pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<C
                 capture_screen_rect(clipped)?,
                 CaptureSource {
                     kind: CaptureSourceKind::Region,
-                    id: Some(request.source_id.to_string()),
+                    id: Some(request.source_id.clone()),
                     display_name: Some("Virtual desktop".to_string()),
                 },
                 1.0,
@@ -265,7 +317,17 @@ pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<C
             "capture returned an empty frame",
         ));
     }
+    if cancelled.load(Ordering::Acquire) {
+        return Err(capture_timeout(
+            "Windows capture deadline expired before the result could be committed",
+        ));
+    }
     let bytes = encode_png(&image)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(capture_timeout(
+            "Windows capture deadline expired while encoding the result",
+        ));
+    }
     let asset = persist_temp_image(&bytes, "png", source, scale_factor)?;
     Ok(CaptureImageResult {
         asset,
@@ -331,10 +393,16 @@ pub(crate) fn start_frame_stream(
 }
 
 pub(crate) fn copy_image_to_clipboard(bytes: &[u8]) -> CaptureResult<()> {
-    let image = image::load_from_memory(bytes)
+    let clipboard_format = clipboard_image_format(bytes)?;
+    let image = image::load_from_memory_with_format(bytes, clipboard_format.image_format)
         .map_err(CaptureError::from)?
         .into_rgba8();
     let dib = dib_bytes(&image)?;
+    let native_formats = clipboard_format
+        .clipboard_names
+        .iter()
+        .map(|name| register_clipboard_format(name))
+        .collect::<CaptureResult<Vec<_>>>()?;
     let _clipboard = ClipboardGuard::open().ok_or_else(|| {
         CaptureError::new(
             CaptureErrorKind::External,
@@ -352,12 +420,10 @@ pub(crate) fn copy_image_to_clipboard(bytes: &[u8]) -> CaptureResult<()> {
         )
         .retryable(true)
     })?;
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && let Ok(png_format) = register_clipboard_format(w!("PNG"))
-    {
-        set_clipboard_bytes(bytes, png_format)?;
-    }
     set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+    for format in native_formats {
+        set_clipboard_bytes(bytes, format)?;
+    }
     Ok(())
 }
 
@@ -844,7 +910,10 @@ fn thumbnail_for_monitor(monitor: Monitor, _scale_factor: f64) -> Option<String>
 }
 
 fn thumbnail_for_window(window: Window, rect: CaptureRect) -> Option<String> {
-    let image = capture_window_gdi(HWND(window.as_raw_hwnd()), rect).ok()?;
+    if window_protection(HWND(window.as_raw_hwnd())).ok()? != WindowProtection::Capturable {
+        return None;
+    }
+    let image = capture_window_print(HWND(window.as_raw_hwnd()), rect).ok()?;
     save_thumbnail(image)
 }
 
@@ -877,23 +946,31 @@ fn capture_monitor(monitor: Monitor, include_cursor: bool) -> CaptureResult<Rgba
 
 fn capture_window(window: Window, include_cursor: bool) -> CaptureResult<RgbaImage> {
     let hwnd = HWND(window.as_raw_hwnd());
-    let rect = capturable_window_rect(window)?;
+    capturable_window_rect(window)?;
     match capture_window_wgc(window, include_cursor) {
         Ok(image) => Ok(image),
-        Err(wgc_error) => capture_window_gdi(hwnd, rect).map_err(|gdi_error| {
-            capture_failed(
-                "capture_failed",
-                format!(
-                    "WGC failed ({wgc_error}); PrintWindow/BitBlt fallback failed ({gdi_error})"
-                ),
-            )
-        }),
+        Err(wgc_error) if !wgc_error_is_fallback_eligible(&wgc_error) => Err(wgc_error),
+        Err(wgc_error) => {
+            // Re-check the live window before compatibility capture. A window can close or
+            // become protected after the WGC attempt starts, and neither case is safe to
+            // downgrade into a desktop or stale frame.
+            let rect = capturable_window_rect(window)?;
+            capture_window_print(hwnd, rect).map_err(|print_error| {
+                capture_failed(
+                    "window_capture_failed",
+                    format!(
+                        "WGC failed ({wgc_error}); PrintWindow compatibility fallback failed ({print_error})"
+                    ),
+                )
+            })
+        }
     }
 }
 
 fn capturable_window_rect(window: Window) -> CaptureResult<CaptureRect> {
-    if window_is_protected(HWND(window.as_raw_hwnd())) {
-        return Err(protected_content());
+    match window_protection(HWND(window.as_raw_hwnd()))? {
+        WindowProtection::Capturable => {}
+        WindowProtection::Protected => return Err(protected_content()),
     }
     window_capture_rect(window).ok_or_else(|| {
         CaptureError::new(
@@ -906,28 +983,17 @@ fn capturable_window_rect(window: Window) -> CaptureResult<CaptureRect> {
 }
 
 fn capture_monitor_wgc(monitor: Monitor, include_cursor: bool) -> CaptureResult<RgbaImage> {
-    one_shot_wgc(
-        monitor,
-        include_cursor,
-        DrawBorderSettings::WithoutBorder,
-        "display",
-    )
+    one_shot_wgc(monitor, include_cursor, "display")
 }
 
 fn capture_window_wgc(window: Window, include_cursor: bool) -> CaptureResult<RgbaImage> {
-    one_shot_wgc(
-        window,
-        include_cursor,
-        DrawBorderSettings::WithoutBorder,
-        "window",
-    )
+    one_shot_wgc(window, include_cursor, "window")
 }
 
 fn one_shot_wgc<T>(
     item: T,
     include_cursor: bool,
-    draw_border: DrawBorderSettings,
-    source_kind: &str,
+    source_kind: &'static str,
 ) -> CaptureResult<RgbaImage>
 where
     T: TryIntoCaptureItemWithType + Send + 'static,
@@ -936,36 +1002,67 @@ where
     let settings = Settings::new(
         item,
         cursor_capture_settings(include_cursor),
-        draw_border,
+        // Defaults intentionally avoid optional session properties that are absent on
+        // older Windows 10 Graphics Capture implementations. In particular, do not opt
+        // into secondary-window or minimum-update-interval settings for one-shot capture.
+        DrawBorderSettings::Default,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
         OneShotFlags { sender },
     );
-    let control = OneShotCapture::start_free_threaded(settings)
-        .map_err(|error| map_wgc_start_error(source_kind, error.to_string()))?;
-    match receiver.recv_timeout(WGC_WAIT_TIMEOUT) {
-        Ok(Ok(frame)) => {
-            let _ = control.stop();
-            frame.into_image()
-        }
-        Ok(Err(error)) => {
-            let _ = control.stop();
-            Err(capture_failed("capture_failed", error))
-        }
+    let deadline = Instant::now() + WGC_WAIT_TIMEOUT;
+    let control = start_one_shot_capture(settings, source_kind, deadline)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match receiver.recv_timeout(remaining) {
+        Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = control.stop();
+            stop_capture_in_background(control, "kite-wgc-oneshot-stop");
             Err(wgc_first_frame_timeout())
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let _ = control.stop();
+            stop_capture_in_background(control, "kite-wgc-oneshot-stop");
             Err(capture_failed(
                 "capture_failed",
                 "Windows Graphics Capture stopped before delivering a frame",
             ))
         }
     }
+}
+
+fn start_one_shot_capture<T>(
+    settings: Settings<OneShotFlags, T>,
+    source_kind: &'static str,
+    deadline: Instant,
+) -> CaptureResult<CaptureControl<OneShotCapture, CaptureError>>
+where
+    T: TryIntoCaptureItemWithType + Send + 'static,
+{
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("kite-wgc-oneshot-start".into())
+        .spawn(move || {
+            let result = OneShotCapture::start_free_threaded(settings)
+                .map_err(|error| map_wgc_start_error(source_kind, error.to_string()));
+            if let Err(error) = sender.send(result)
+                && let Ok(control) = error.0
+            {
+                let _ = control.stop();
+            }
+        })
+        .map_err(|error| {
+            capture_failed(
+                "wgc_capture_worker_start_failed",
+                format!("failed to start the WGC capture worker: {error}"),
+            )
+        })?;
+
+    receive_capture_control(
+        receiver,
+        deadline,
+        "Windows Graphics Capture startup did not finish before the deadline",
+    )
 }
 
 fn cursor_capture_settings(include_cursor: bool) -> CursorCaptureSettings {
@@ -1007,28 +1104,29 @@ fn run_frame_stream(
 fn stream_wgc<T: TryIntoCaptureItemWithType + Send + 'static>(
     item: T,
     include_cursor: bool,
-    source_kind: &str,
+    source_kind: &'static str,
     flags: FrameStreamFlags,
     stop_requested: &AtomicBool,
 ) -> CaptureResult<()> {
     if stop_requested.load(Ordering::Acquire) {
         return Ok(());
     }
+    let deadline = Instant::now() + WGC_WAIT_TIMEOUT;
     let settings = Settings::new(
         item,
         cursor_capture_settings(include_cursor),
+        // Keep compatibility settings at their platform defaults. Frame-rate limiting is
+        // performed in the frame callback, so WGC never depends on SetMinUpdateInterval or
+        // IncludeSecondaryWindows being available on the host Windows version.
         DrawBorderSettings::Default,
         SecondaryWindowSettings::Default,
-        // Software throttling also works on Windows versions without SetMinUpdateInterval.
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
         flags,
     );
-    let control = FrameStreamCapture::start_free_threaded(settings)
-        .map_err(|error| map_wgc_start_error(source_kind, error.to_string()))?;
+    let control = start_frame_stream_capture(settings, source_kind, deadline)?;
     let mut awaiting_first_frame = Some(control.callback());
-    let first_frame_deadline = Instant::now() + WGC_WAIT_TIMEOUT;
     while !stop_requested.load(Ordering::Acquire) {
         if control.is_finished() {
             return match control.wait() {
@@ -1049,15 +1147,81 @@ fn stream_wgc<T: TryIntoCaptureItemWithType + Send + 'static>(
         {
             if has_frame {
                 awaiting_first_frame = None;
-            } else if Instant::now() >= first_frame_deadline {
-                let _ = control.stop();
+            } else if Instant::now() >= deadline {
+                stop_capture_in_background(control, "kite-wgc-stream-start-stop");
                 return Err(wgc_first_frame_timeout());
             }
         }
         thread::park_timeout(WGC_STREAM_POLL_INTERVAL);
     }
-    let _ = control.stop();
+    stop_capture_in_background(control, "kite-wgc-stream-stop");
     Ok(())
+}
+
+fn start_frame_stream_capture<T>(
+    settings: Settings<FrameStreamFlags, T>,
+    source_kind: &'static str,
+    deadline: Instant,
+) -> CaptureResult<CaptureControl<FrameStreamCapture, CaptureError>>
+where
+    T: TryIntoCaptureItemWithType + Send + 'static,
+{
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("kite-wgc-stream-start".into())
+        .spawn(move || {
+            let result = FrameStreamCapture::start_free_threaded(settings)
+                .map_err(|error| map_wgc_start_error(source_kind, error.to_string()));
+            if let Err(error) = sender.send(result)
+                && let Ok(control) = error.0
+            {
+                let _ = control.stop();
+            }
+        })
+        .map_err(|error| {
+            capture_failed(
+                "wgc_capture_worker_start_failed",
+                format!("failed to start the WGC stream worker: {error}"),
+            )
+        })?;
+
+    receive_capture_control(
+        receiver,
+        deadline,
+        "Windows Graphics Capture stream startup did not finish before the deadline",
+    )
+}
+
+fn receive_capture_control<T>(
+    receiver: Receiver<CaptureResult<CaptureControl<T, CaptureError>>>,
+    deadline: Instant,
+    timeout_message: &'static str,
+) -> CaptureResult<CaptureControl<T, CaptureError>>
+where
+    T: GraphicsCaptureApiHandler<Error = CaptureError> + Send + 'static,
+{
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match receiver.recv_timeout(remaining) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(capture_timeout(timeout_message)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(capture_failed(
+            "wgc_capture_worker_failed",
+            "Windows Graphics Capture startup worker exited without a result",
+        )),
+    }
+}
+
+fn stop_capture_in_background<T>(
+    control: CaptureControl<T, CaptureError>,
+    thread_name: &'static str,
+) where
+    T: GraphicsCaptureApiHandler<Error = CaptureError> + Send + 'static,
+{
+    let _ = thread::Builder::new()
+        .name(thread_name.into())
+        .spawn(move || {
+            let _ = control.stop();
+        });
 }
 
 fn wgc_first_frame_timeout() -> CaptureError {
@@ -1073,12 +1237,10 @@ fn wgc_first_frame_timeout() -> CaptureError {
 fn map_wgc_start_error(source_kind: &str, message: String) -> CaptureError {
     let lower = message.to_ascii_lowercase();
     if lower.contains("access is denied") || lower.contains("0x80070005") {
-        CaptureError::new(
-            CaptureErrorKind::External,
-            "capture_permission_denied",
+        capture_permission_denied(
+            source_kind,
             format!("Windows denied Graphics Capture access for {source_kind}: {message}"),
         )
-        .with_recovery("Check capture policy or choose another source.")
     } else {
         capture_failed(
             "wgc_capture_start_failed",
@@ -1088,11 +1250,11 @@ fn map_wgc_start_error(source_kind: &str, message: String) -> CaptureError {
 }
 
 struct OneShotFlags {
-    sender: Sender<Result<WgcFrame, String>>,
+    sender: Sender<CaptureResult<RgbaImage>>,
 }
 
 struct OneShotCapture {
-    sender: Option<Sender<Result<WgcFrame, String>>>,
+    sender: Option<Sender<CaptureResult<RgbaImage>>>,
 }
 
 struct FrameStreamFlags {
@@ -1133,14 +1295,19 @@ impl GraphicsCaptureApiHandler for FrameStreamCapture {
             return Ok(());
         }
         self.last_sample = Some(now);
-        if self
-            .flags
-            .window
-            .is_some_and(|window| window_is_protected(HWND(window.as_raw_hwnd())))
-        {
-            return Err(protected_content());
+        if let Some(window) = self.flags.window {
+            match window_protection(HWND(window.as_raw_hwnd()))? {
+                WindowProtection::Capturable => {}
+                WindowProtection::Protected => return Err(protected_content()),
+            }
         }
         let image = frame_to_rgba(frame)?.into_image()?;
+        if !self.delivered_first_frame && image_is_fully_transparent_black(&image) {
+            // A zeroed first frame can be delivered while the WGC session is warming up.
+            // Keep waiting for a real frame; only display affinity may classify it as
+            // protected content.
+            return Ok(());
+        }
         let image = match self.flags.region {
             Some(region) => crop_local_region(image, region)?,
             None => image,
@@ -1182,9 +1349,9 @@ impl WgcFrame {
 
 impl GraphicsCaptureApiHandler for OneShotCapture {
     type Flags = OneShotFlags;
-    type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
+    type Error = CaptureError;
 
-    fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
+    fn new(context: Context<Self::Flags>) -> CaptureResult<Self> {
         Ok(Self {
             sender: Some(context.flags.sender),
         })
@@ -1194,19 +1361,33 @@ impl GraphicsCaptureApiHandler for OneShotCapture {
         &mut self,
         frame: &mut Frame,
         capture_control: InternalCaptureControl,
-    ) -> Result<(), Self::Error> {
-        let result = frame_to_rgba(frame);
+    ) -> CaptureResult<()> {
+        let image = match frame_to_rgba(frame).and_then(WgcFrame::into_image) {
+            Ok(image) if image_is_fully_transparent_black(&image) => return Ok(()),
+            Ok(image) => image,
+            Err(error) => {
+                if let Some(sender) = self.sender.take() {
+                    let _ = sender.send(Err(error));
+                }
+                capture_control.stop();
+                return Ok(());
+            }
+        };
         if let Some(sender) = self.sender.take() {
-            let message = result.map_err(|error| error.to_string());
-            let _ = sender.send(message);
+            let _ = sender.send(Ok(image));
         }
         capture_control.stop();
         Ok(())
     }
 
-    fn on_closed(&mut self) -> Result<(), Self::Error> {
+    fn on_closed(&mut self) -> CaptureResult<()> {
         if let Some(sender) = self.sender.take() {
-            let _ = sender.send(Err("capture item closed".to_string()));
+            let _ = sender.send(Err(CaptureError::new(
+                CaptureErrorKind::NotFound,
+                "capture_source_closed",
+                "Windows Graphics Capture source closed before delivering a frame",
+            )
+            .retryable(true)));
         }
         Ok(())
     }
@@ -1255,6 +1436,10 @@ fn frame_to_rgba(frame: &mut Frame) -> CaptureResult<WgcFrame> {
         height,
         rgba,
     })
+}
+
+fn image_is_fully_transparent_black(image: &RgbaImage) -> bool {
+    image.pixels().all(|pixel| pixel.0 == [0, 0, 0, 0])
 }
 
 fn capture_screen_rect(rect: CaptureRect) -> CaptureResult<RgbaImage> {
@@ -1329,7 +1514,7 @@ fn capture_screen_rect(rect: CaptureRect) -> CaptureResult<RgbaImage> {
     result
 }
 
-fn capture_window_gdi(hwnd: HWND, rect: CaptureRect) -> CaptureResult<RgbaImage> {
+fn capture_window_print(hwnd: HWND, rect: CaptureRect) -> CaptureResult<RgbaImage> {
     let screen = unsafe { GetDC(None) };
     if screen.is_invalid() {
         return Err(capture_failed(
@@ -1368,24 +1553,21 @@ fn capture_window_gdi(hwnd: HWND, rect: CaptureRect) -> CaptureResult<RgbaImage>
             "failed to select the capture bitmap",
         ));
     }
-    let printed = unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
-    let copied = if printed.as_bool() {
+    let mut printed =
+        unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) }.as_bool();
+    if !printed {
+        // Older applications occasionally reject PW_RENDERFULLCONTENT but still support the
+        // legacy PrintWindow path. This remains a window-only capture; never BitBlt desktop
+        // pixels here because that can return occluding windows or content from another app.
+        printed = unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(0)) }.as_bool();
+    }
+    let copied = if printed {
         Ok(())
     } else {
-        unsafe {
-            BitBlt(
-                memory,
-                0,
-                0,
-                rect.width as i32,
-                rect.height as i32,
-                Some(screen),
-                rect.x,
-                rect.y,
-                ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
-            )
-        }
-        .map_err(|error| capture_failed("window_capture_failed", error.to_string()))
+        Err(capture_failed(
+            "window_print_failed",
+            "PrintWindow could not render the requested window",
+        ))
     };
     unsafe {
         SelectObject(memory, previous);
@@ -1422,6 +1604,8 @@ fn read_bitmap_rgba(
     };
     // GetDIBits requires the bitmap to be deselected from `dc`. Both capture
     // callers restore the previous GDI object before reaching this function.
+    // Flush batched GDI drawing so PrintWindow/BitBlt pixels are visible to the read.
+    let _ = unsafe { GdiFlush() };
     let lines = unsafe {
         GetDIBits(
             dc,
@@ -1512,23 +1696,89 @@ fn encode_png(image: &RgbaImage) -> CaptureResult<Vec<u8>> {
     Ok(cursor.into_inner())
 }
 
-fn window_is_protected(hwnd: HWND) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowProtection {
+    Capturable,
+    Protected,
+}
+
+fn window_protection(hwnd: HWND) -> CaptureResult<WindowProtection> {
     let mut affinity = 0u32;
-    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok()
-        && matches!(affinity, value if value == WDA_MONITOR.0 || value == WDA_EXCLUDEFROMCAPTURE.0)
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.map_err(|error| {
+        let win32_code = win32_error_code(error.code().0);
+        if win32_code == Some(ERROR_ACCESS_DENIED.0) {
+            capture_permission_denied(
+                "window",
+                format!("Windows denied the window display-affinity check: {error}"),
+            )
+        } else if win32_code == Some(ERROR_INVALID_WINDOW_HANDLE.0) {
+            CaptureError::new(
+                CaptureErrorKind::NotFound,
+                "capture_source_not_found",
+                "the selected window is no longer available",
+            )
+            .retryable(true)
+            .with_recovery("Refresh capture sources and choose another window.")
+        } else {
+            capture_failed(
+                "window_affinity_check_failed",
+                format!("failed to read the window display affinity: {error}"),
+            )
+        }
+    })?;
+    Ok(
+        if matches!(affinity, value if value == WDA_MONITOR.0 || value == WDA_EXCLUDEFROMCAPTURE.0)
+        {
+            WindowProtection::Protected
+        } else {
+            WindowProtection::Capturable
+        },
+    )
 }
 
 fn capture_failed(code: &str, message: impl Into<String>) -> CaptureError {
     CaptureError::new(CaptureErrorKind::External, code, message).retryable(true)
 }
 
+fn capture_timeout(message: impl Into<String>) -> CaptureError {
+    CaptureError::new(CaptureErrorKind::Timeout, "timeout", message)
+        .retryable(true)
+        .with_recovery("Retry with a later deadline or choose a faster capture source.")
+}
+
+fn capture_permission_denied(source_kind: &str, message: impl Into<String>) -> CaptureError {
+    CaptureError::new(
+        CaptureErrorKind::External,
+        "capture_permission_denied",
+        message,
+    )
+    .with_recovery(format!(
+        "Check Windows capture policy or permissions for the {source_kind} source, then retry."
+    ))
+}
+
 fn protected_content() -> CaptureError {
     CaptureError::new(
         CaptureErrorKind::External,
         "protected_content",
-        "Windows returned an empty or black frame for protected content",
+        "Windows display affinity marks the selected window as protected from capture",
     )
     .with_recovery("Close protected or DRM content, or choose another window and retry.")
+}
+
+fn wgc_error_is_fallback_eligible(error: &CaptureError) -> bool {
+    !matches!(
+        error.code.as_str(),
+        "protected_content"
+            | "capture_permission_denied"
+            | "capture_source_not_found"
+            | "capture_source_closed"
+    )
+}
+
+fn win32_error_code(hresult: i32) -> Option<u32> {
+    let code = hresult as u32;
+    (code & 0xFFFF_0000 == 0x8007_0000).then_some(code & 0xFFFF)
 }
 
 fn dib_bytes(image: &RgbaImage) -> CaptureResult<Vec<u8>> {
@@ -1564,12 +1814,44 @@ fn dib_bytes(image: &RgbaImage) -> CaptureResult<Vec<u8>> {
     Ok(bytes)
 }
 
-fn register_clipboard_format(name: PCWSTR) -> CaptureResult<u32> {
-    let format = unsafe { RegisterClipboardFormatW(name) };
+#[derive(Debug)]
+struct ClipboardImageFormat {
+    image_format: ImageFormat,
+    clipboard_names: &'static [&'static str],
+}
+
+fn clipboard_image_format(bytes: &[u8]) -> CaptureResult<ClipboardImageFormat> {
+    let image_format = image::guess_format(bytes).map_err(|error| {
+        CaptureError::invalid(
+            "invalid_clipboard_image",
+            format!("clipboard image bytes are not a recognized image: {error}"),
+        )
+    })?;
+    let clipboard_names = match image_format {
+        ImageFormat::Png => &["PNG"][..],
+        ImageFormat::Jpeg => &["JFIF", "image/jpeg"][..],
+        ImageFormat::WebP => &["image/webp"][..],
+        _ => {
+            return Err(CaptureError::invalid(
+                "unsupported_clipboard_image_format",
+                "clipboard images must be encoded as PNG, JPEG, or WebP",
+            ));
+        }
+    };
+    Ok(ClipboardImageFormat {
+        image_format,
+        clipboard_names,
+    })
+}
+
+fn register_clipboard_format(name: &str) -> CaptureResult<u32> {
+    let mut wide = name.encode_utf16().collect::<Vec<_>>();
+    wide.push(0);
+    let format = unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) };
     (format != 0).then_some(format).ok_or_else(|| {
         capture_failed(
             "clipboard_write_failed",
-            "failed to register clipboard format",
+            format!("failed to register clipboard format {name}"),
         )
     })
 }
@@ -1701,13 +1983,64 @@ mod tests {
     }
 
     #[test]
-    fn dib_header_is_top_down_bgra_without_alpha_loss() {
+    fn dib_header_is_bottom_up_bgra_without_alpha_loss() {
         let image = RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 0]));
         let bytes = dib_bytes(&image).unwrap();
         assert_eq!(
             &bytes[..4],
             &(size_of::<BITMAPINFOHEADER>() as u32).to_le_bytes()
         );
+        assert_eq!(
+            i32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            1,
+            "DIB clipboard rows are bottom-up and use a positive height"
+        );
         assert_eq!(&bytes[40..44], &[3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn clipboard_format_names_follow_encoded_bytes() {
+        let png = clipboard_image_format(b"\x89PNG\r\n\x1a\n\0").unwrap();
+        assert_eq!(png.image_format, ImageFormat::Png);
+        assert_eq!(png.clipboard_names, &["PNG"]);
+
+        let jpeg = clipboard_image_format(&[0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        assert_eq!(jpeg.image_format, ImageFormat::Jpeg);
+        assert_eq!(jpeg.clipboard_names, &["JFIF", "image/jpeg"]);
+
+        let webp = clipboard_image_format(b"RIFF\x10\0\0\0WEBP").unwrap();
+        assert_eq!(webp.image_format, ImageFormat::WebP);
+        assert_eq!(webp.clipboard_names, &["image/webp"]);
+
+        assert_eq!(
+            clipboard_image_format(b"not an image")
+                .expect_err("unknown bytes must not claim an image clipboard format")
+                .code,
+            "invalid_clipboard_image"
+        );
+    }
+
+    #[test]
+    fn transparent_startup_frame_is_not_treated_as_protected_content() {
+        let transparent = RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+        assert!(image_is_fully_transparent_black(&transparent));
+
+        let opaque_black = RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
+        assert!(!image_is_fully_transparent_black(&opaque_black));
+        assert_eq!(protected_content().code, "protected_content");
+    }
+
+    #[test]
+    fn access_denial_is_not_downgraded_to_printwindow_fallback() {
+        let denied = capture_permission_denied("window", "access denied");
+        assert_eq!(denied.code, "capture_permission_denied");
+        assert!(!wgc_error_is_fallback_eligible(&denied));
+        assert!(!wgc_error_is_fallback_eligible(&protected_content()));
+
+        let timeout = wgc_first_frame_timeout();
+        assert!(wgc_error_is_fallback_eligible(&timeout));
+        assert_eq!(win32_error_code(0x8007_0005u32 as i32), Some(5));
+        assert_eq!(win32_error_code(0x8007_0578u32 as i32), Some(1400));
+        assert_eq!(win32_error_code(0x8000_4005u32 as i32), None);
     }
 }

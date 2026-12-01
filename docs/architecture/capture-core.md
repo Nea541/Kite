@@ -81,8 +81,10 @@ kite-cli call capture.long --args-file long-capture.json --json
 
 - Source IDs are `display:<GDI device name>` and `window:<HWND hex>` for the current desktop topology. Window IDs are intentionally ephemeral and must be refreshed after focus/topology changes.
 - Display and window bounds are returned in physical virtual-desktop pixels. `scaleFactor` is the monitor effective DPI divided by 96.
-- Display capture prefers Windows Graphics Capture and falls back to `BitBlt`; window capture prefers WGC and falls back to `PrintWindow`/`BitBlt`.
-- `GetWindowDisplayAffinity` is checked before window capture. Protected/DRM windows return `protected_content`; missing sources return `capture_source_not_found`.
+- Display capture prefers Windows Graphics Capture and falls back to desktop `BitBlt`. Window capture prefers WGC and falls back only to `PrintWindow`; it never substitutes desktop pixels, because those can contain occluding windows.
+- `GetWindowDisplayAffinity` is checked before and after a WGC window attempt. `WDA_MONITOR`/`WDA_EXCLUDEFROMCAPTURE` returns `protected_content`, access denial returns `capture_permission_denied`, and missing windows return `capture_source_not_found`. Black or fully transparent startup frames do not imply protected content.
+- WGC startup, first-frame waiting, and stop requests run behind bounded workers. `capture.image` uses the Core execution deadline so CLI/MCP/UI callers do not block indefinitely on `start_free_threaded`, `PrintWindow`, or `stop()`.
+- Image clipboard copies always include `CF_DIB` plus a native format matching the encoded bytes: `PNG`, `JFIF`/`image/jpeg`, or `image/webp`. The owner is a real message-only HWND even in headless CLI use.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
 - The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
 | `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
