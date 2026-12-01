@@ -9,7 +9,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::*;
 use crate::agent_panel::AgentPanel;
-use crate::archive::{self, ArchiveFormat};
 use crate::archive_progress_window;
 use crate::capture_window;
 use crate::context_menu::{
@@ -3812,10 +3811,10 @@ impl KiteApp {
             }
             ContextMenuCommand::Reveal => self.reveal_agent_path(action.target.clone(), window, cx),
             ContextMenuCommand::CompressZip => {
-                self.compress_path(action.target.clone(), ArchiveFormat::Zip, window, cx)
+                self.compress_path(action.target.clone(), "zip", "ZIP", window, cx)
             }
             ContextMenuCommand::CompressTarGz => {
-                self.compress_path(action.target.clone(), ArchiveFormat::TarGz, window, cx)
+                self.compress_path(action.target.clone(), "tar_gz", "TAR.GZ", window, cx)
             }
             ContextMenuCommand::ExtractHere => {
                 self.extract_archive(action.target.clone(), None, window, cx);
@@ -5344,29 +5343,27 @@ impl KiteApp {
     fn compress_path(
         &mut self,
         source: PathBuf,
-        format: ArchiveFormat,
+        format: &'static str,
+        format_label: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let format_name = match format {
-            ArchiveFormat::Zip => "ZIP",
-            ArchiveFormat::TarGz => "TAR.GZ",
-        };
         self.error = None;
-        self.notice = Some(format!("正在创建 {format_name} 文件…").into());
+        self.notice = Some(format!("正在创建 {format_label} 文件…").into());
         cx.notify();
 
-        let progress =
-            archive_progress_window::open("压缩", Some(format), &source, source.parent(), cx);
+        let progress = match archive_progress_window::create(&source, format, format_label, cx) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    let result = archive::compress_with_progress(&source, format, |event| {
-                        progress.report(event)
-                    });
-                    progress.finish(&result);
-                    result
-                })
+                .background_spawn(async move { progress.drive().await })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(created) => {
@@ -5456,29 +5453,21 @@ impl KiteApp {
         self.notice = Some("正在解压文件…".into());
         cx.notify();
 
-        let progress = archive_progress_window::open(
-            "解压",
-            archive::format_for_path(&source),
-            &source,
-            destination.as_deref().or_else(|| source.parent()),
-            cx,
-        );
+        let progress = match archive_progress_window::extract(&source, destination.as_deref(), cx) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             let refresh_dir = destination
                 .clone()
                 .or_else(|| source.parent().map(Path::to_path_buf));
             let result = cx
-                .background_spawn(async move {
-                    let result = if let Some(destination) = destination {
-                        archive::extract_with_progress(&source, &destination, |event| {
-                            progress.report(event)
-                        })
-                    } else {
-                        archive::extract_here_with_progress(&source, |event| progress.report(event))
-                    };
-                    progress.finish(&result);
-                    result
-                })
+                .background_spawn(async move { progress.drive().await })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(extracted_to) => {
