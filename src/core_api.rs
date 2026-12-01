@@ -229,6 +229,35 @@ pub struct CoreResult {
     pub recovery_point: Option<String>,
 }
 
+struct DispatchOutcome {
+    data: Value,
+    changed: bool,
+}
+
+impl DispatchOutcome {
+    fn unchanged(data: Value) -> Self {
+        Self {
+            data,
+            changed: false,
+        }
+    }
+
+    fn changed(data: Value) -> Self {
+        Self {
+            data,
+            changed: true,
+        }
+    }
+
+    fn after_event_drain(data: Value) -> Self {
+        let changed = data
+            .get("events")
+            .and_then(Value::as_array)
+            .is_some_and(|events| !events.is_empty());
+        Self { data, changed }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "tool", content = "arguments", rename_all = "snake_case")]
 pub enum CoreRequest {
@@ -532,6 +561,7 @@ impl CoreApi {
             if entry.tool == tool {
                 let mut result = entry.result.clone();
                 result.idempotent_replay = true;
+                result.changed = false;
                 return Ok(result);
             }
             return Err(CoreError::conflict(
@@ -542,7 +572,8 @@ impl CoreApi {
 
         let mut arguments = normalize_arguments(arguments)?;
         apply_context_timeout(tool, &mut arguments, &context)?;
-        let data = self.dispatch(tool, &arguments, &context)?;
+        let outcome = self.dispatch(tool, &arguments, &context)?;
+        let data = outcome.data;
         let state = data
             .get("snapshot")
             .cloned()
@@ -555,7 +586,7 @@ impl CoreApi {
             trace_id: context.trace_id.clone(),
             data,
             state,
-            changed: !read_only,
+            changed: outcome.changed,
             idempotent_replay: false,
             recovery_point,
         };
@@ -585,25 +616,47 @@ impl CoreApi {
         tool: &str,
         arguments: &Map<String, Value>,
         context: &ExecutionContext,
-    ) -> Result<Value, CoreError> {
+    ) -> Result<DispatchOutcome, CoreError> {
         match tool {
-            "agent_profiles_list" => self.agent_profiles_list(),
-            "agent_connection_test" => self.agent_connection_test(arguments),
-            "agent_working_directory_resolve" => self.agent_working_directory_resolve(arguments),
-            "agent_session_start" => self.agent_session_start(arguments, context),
-            "agent_session_prompt" => self.agent_session_prompt(arguments),
-            "agent_session_status" => self.agent_session_status(arguments),
-            "agent_session_events" => self.agent_session_events(arguments),
-            "agent_session_wait" => self.agent_session_wait(arguments),
-            "agent_session_cancel" => self.agent_session_cancel(arguments),
-            "agent_session_permission" => self.agent_session_permission(arguments),
-            "agent_session_close" => self.agent_session_close(arguments),
-            "agent_run" => self.agent_run(arguments),
-            "agent_diagnostics" => self.agent_diagnostics(),
-            "files_list" => self.files_list(arguments),
-            "files_stat" => self.files_stat(arguments),
-            "files_read_text" => self.files_read_text(arguments),
-            "app_state" => self.app_state(),
+            "agent_profiles_list" => self.agent_profiles_list().map(DispatchOutcome::unchanged),
+            "agent_connection_test" => self
+                .agent_connection_test(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_working_directory_resolve" => self
+                .agent_working_directory_resolve(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_session_start" => self
+                .agent_session_start(arguments, context)
+                .map(DispatchOutcome::changed),
+            "agent_session_prompt" => self
+                .agent_session_prompt(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_status" => self
+                .agent_session_status(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_session_events" => self
+                .agent_session_events(arguments)
+                .map(DispatchOutcome::after_event_drain),
+            "agent_session_wait" => self
+                .agent_session_wait(arguments)
+                .map(DispatchOutcome::after_event_drain),
+            "agent_session_cancel" => self
+                .agent_session_cancel(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_permission" => self
+                .agent_session_permission(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_close" => self
+                .agent_session_close(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_run" => self.agent_run(arguments).map(DispatchOutcome::changed),
+            "agent_diagnostics" => self.agent_diagnostics().map(DispatchOutcome::unchanged),
+            "files_list" => self.files_list(arguments).map(DispatchOutcome::unchanged),
+            "files_stat" => self.files_stat(arguments).map(DispatchOutcome::unchanged),
+            "files_read_text" => self
+                .files_read_text(arguments)
+                .map(DispatchOutcome::unchanged),
+            "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
                 format!("unknown control tool: {tool}"),
@@ -1857,8 +1910,20 @@ mod tests {
             .expect("replay");
         assert!(!first.idempotent_replay);
         assert!(second.idempotent_replay);
+        assert!(!first.changed);
+        assert!(!second.changed);
         assert_eq!(first.data, second.data);
         assert_eq!(first.trace_id, second.trace_id);
+    }
+
+    #[test]
+    fn dispatch_outcome_marks_only_consumed_events_as_changed() {
+        let empty = DispatchOutcome::after_event_drain(json!({ "events": [] }));
+        let consumed =
+            DispatchOutcome::after_event_drain(json!({ "events": [{ "kind": "message" }] }));
+
+        assert!(!empty.changed);
+        assert!(consumed.changed);
     }
 
     #[test]

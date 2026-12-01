@@ -196,9 +196,13 @@ pub struct CoreResult {
 
 - `data`：领域结果，不包含 UI 文案。
 - `state`：最新业务状态（如 Agent runtime snapshot）。
-- `changed`：本次调用是否改变业务状态。
-- `idempotent_replay`：是否来自幂等缓存。
+- `changed`：本次成功调用是否改变了业务或可观察状态。它由能力分发结果显式返回，不从 `readOnlyHint` 推断；只读查询为 `false`，幂等 replay 也为 `false`。
+- `idempotent_replay`：是否来自幂等缓存。Replay 返回首次调用缓存的 `data`、`state`、`trace_id` 和恢复点，但不会再次执行副作用，因此不得再次声称 `changed=true`。
 - `recovery_point`：部分生效或长任务可恢复的位置，例如 Agent session id。
+
+`readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
+
+该修正不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema，因此 `CORE_API_CONTRACT_VERSION` 仍为 `1`，契约快照无需变更。
 
 ## 错误契约
 
