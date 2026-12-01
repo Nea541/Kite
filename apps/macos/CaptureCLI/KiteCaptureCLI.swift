@@ -53,10 +53,33 @@ struct KiteCaptureCLI {
                 ])
             case "capture.long.scroll":
                 KiteCaptureHelperResponse.writeSuccess(try postLongCaptureScroll(payload))
+            case "recording.gif":
+                let request = try JSONDecoder().decode(RecordingRequest.self, from: input)
+                KiteCaptureHelperResponse.writeSuccess(try await request.collect())
             case "output.copy":
-                let result = try copyToPasteboard(payload)
-                KiteCaptureHelperResponse.writeSuccess(result)
-                .invalidRequest("usage: kite-capture-macos <capture.sources|capture.image|recording.gif|ocr.recognize|ocr.languages|output.copy|output.share>")
+                KiteCaptureHelperResponse.writeSuccess(try copyToPasteboard(payload))
+            case "ocr.languages":
+                let languages = try KiteOcrBackend().languages()
+                KiteCaptureHelperResponse.writeSuccess([
+                    "languages": languages,
+                    "localOnly": true
+                ])
+            case "ocr.recognize":
+                guard let path = payload["path"] as? String, !path.isEmpty else {
+                    throw KiteCaptureHelperFailure.invalidRequest("ocr.recognize requires path.")
+                }
+                let languages = payload["languages"] as? [String] ?? []
+                let result = try KiteOcrBackend().recognize(path: path, languages: languages)
+                let language: Any = result.language ?? NSNull()
+                KiteCaptureHelperResponse.writeSuccess([
+                    "language": language,
+                    "lines": result.lines
+                ])
+            case "output.share":
+                guard let path = payload["path"] as? String, !path.isEmpty else {
+                    throw KiteCaptureHelperFailure.invalidRequest("output.share requires path.")
+                }
+                KiteCaptureHelperResponse.writeSuccess(try await KiteShareBackend().share(path: path))
             default:
                 throw KiteCaptureHelperFailure.invalidRequest("unsupported capability: \(capability)")
             }
