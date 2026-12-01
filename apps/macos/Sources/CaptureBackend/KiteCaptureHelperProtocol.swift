@@ -54,6 +54,39 @@ struct KiteCaptureHelperFailure: Codable, Error {
         )
     }
 
+    static func unauthorized(_ code: String, _ message: String, recovery: String? = nil) -> Self {
+        Self(
+            kind: "unauthorized",
+            code: code,
+            message: message,
+            retryable: false,
+            recovery: recovery,
+            details: nil
+        )
+    }
+
+    static func unsupported(_ code: String, _ message: String, recovery: String? = nil) -> Self {
+        Self(
+            kind: "unsupported",
+            code: code,
+            message: message,
+            retryable: false,
+            recovery: recovery,
+            details: nil
+        )
+    }
+
+    static func cancelled(_ code: String, _ message: String) -> Self {
+        Self(
+            kind: "cancelled",
+            code: code,
+            message: message,
+            retryable: false,
+            recovery: nil,
+            details: nil
+        )
+    }
+
     static func internalFailure(_ message: String) -> Self {
         Self(
             kind: "internal",

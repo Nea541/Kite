@@ -1146,10 +1146,11 @@ enum EditorTool {
     Pen,
     Text,
     Mosaic,
+    Ocr,
 }
 
 impl EditorTool {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Crop,
         Self::Rect,
         Self::Ellipse,
@@ -1158,6 +1159,7 @@ impl EditorTool {
         Self::Pen,
         Self::Text,
         Self::Mosaic,
+        Self::Ocr,
     ];
 
     fn label(self) -> &'static str {
@@ -1170,6 +1172,7 @@ impl EditorTool {
             Self::Pen => "画笔",
             Self::Text => "文字",
             Self::Mosaic => "马赛克",
+            Self::Ocr => "OCR选区",
         }
     }
 }
@@ -1186,6 +1189,8 @@ struct CaptureEditorWindow {
     draft_rect: Option<AnnotationRect>,
     pen_points: Vec<AnnotationPoint>,
     text_input: Entity<InputState>,
+    ocr_region: Option<AnnotationRect>,
+    ocr_text: Option<String>,
     color: AnnotationColor,
     stroke_width: f64,
     busy: bool,
@@ -1231,6 +1236,8 @@ impl CaptureEditorWindow {
             draft_rect: None,
             pen_points: Vec::new(),
             text_input,
+            ocr_region: None,
+            ocr_text: None,
             color: AnnotationColor::default(),
             stroke_width: 3.0,
             busy: false,
@@ -1362,6 +1369,16 @@ impl CaptureEditorWindow {
         }
         let rect = self.draft_rect.take();
         let points = std::mem::take(&mut self.pen_points);
+        if self.tool == EditorTool::Ocr {
+            self.ocr_region = rect.filter(|rect| annotation_rect_positive(*rect));
+            self.ocr_text = None;
+            self.message = self
+                .ocr_region
+                .map(|_| "已选择 OCR 区域，点击“OCR复制”或“TXT”".into())
+                .or_else(|| Some("请拖选 OCR 区域".into()));
+            cx.notify();
+            return;
+        }
         let operation = match self.tool {
             EditorTool::Crop | EditorTool::Rect | EditorTool::Ellipse | EditorTool::Mosaic => rect
                 .filter(|rect| annotation_rect_positive(*rect))
@@ -1400,6 +1417,7 @@ impl CaptureEditorWindow {
                 operation
             }),
             EditorTool::Text => None,
+            EditorTool::Ocr => unreachable!(),
         };
         if let Some(operation) = operation {
             self.apply_edit("push", Some(operation), cx);
@@ -1441,6 +1459,8 @@ impl CaptureEditorWindow {
                         this.rendered_width = image.width();
                         this.rendered_height = image.height();
                         this.render_image = render_image_from_rgba(image);
+                        this.ocr_region = None;
+                        this.ocr_text = None;
                         this.message = None;
                     }
                     Err(error) => this.message = Some(error.into()),
@@ -1522,7 +1542,84 @@ impl CaptureEditorWindow {
         });
     }
 
-    fn share(&mut self, cx: &mut Context<Self>) {
+    fn ocr_copy(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let core = self.core.clone();
+        let asset_path = self.asset.temp_path.clone();
+        let region = self.ocr_region.and_then(annotation_rect_value);
+        self._task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let text = recognize_ocr_text(core.clone(), asset_path, region)?;
+                    if text.trim().is_empty() {
+                        return Err("没有识别到文字".to_string());
+                    }
+                    core.invoke("output.copy", json!({ "text": text }))
+                        .map_err(core_error_message)?;
+                    Ok(text)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.message = Some(match result {
+                    Ok(text) => {
+                        let characters = text.chars().count();
+                        this.ocr_text = Some(text);
+                        format!("已复制 OCR 文本（{characters} 字）").into()
+                    }
+                    Err(error) => error.into(),
+                });
+                cx.notify();
+            });
+        });
+    }
+
+    fn save_ocr_text(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let core = self.core.clone();
+        let asset_path = self.asset.temp_path.clone();
+        let region = self.ocr_region.and_then(annotation_rect_value);
+        self._task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let text = recognize_ocr_text(core.clone(), asset_path, region)?;
+                    if text.trim().is_empty() {
+                        return Err("没有识别到文字".to_string());
+                    }
+                    let saved = core
+                        .invoke("output.saveText", json!({ "text": text }))
+                        .map_err(core_error_message)?;
+                    let path = saved
+                        .data
+                        .get("artifact")
+                        .and_then(|artifact| artifact.get("path"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| "output.saveText 未返回文件路径".to_string())?;
+                    Ok((text, path))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.message = Some(match result {
+                    Ok((text, path)) => {
+                        this.ocr_text = Some(text);
+                        format!("OCR 文本已保存：{path}").into()
+                    }
+                    Err(error) => error.into(),
+                });
+                cx.notify();
+            });
+        });
+    }
+
+    fn share(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -1530,29 +1627,26 @@ impl CaptureEditorWindow {
         let core = self.core.clone();
         let asset_path = self.asset.temp_path.clone();
         let document = self.document.clone();
-        self._task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    core.invoke(
-                        "output.share",
-                        json!({
-                            "assetPath": asset_path,
-                            "document": document,
-                            "format": "png",
-                        }),
-                    )
-                    .map_err(core_error_message)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                this.message = Some(match result {
-                    Ok(_) => "已打开系统分享".into(),
-                    Err(error) => format!("系统分享不可用：{error}").into(),
-                });
-                cx.notify();
-            });
+        let window_handle = crate::file_clipboard::window_hwnd(window)
+            .ok()
+            .map(|hwnd| hwnd.0 as usize as u64);
+        let result = core
+            .invoke(
+                "output.share",
+                json!({
+                    "assetPath": asset_path,
+                    "document": document,
+                    "format": "png",
+                    "windowHandle": window_handle,
+                }),
+            )
+            .map_err(core_error_message);
+        self.busy = false;
+        self.message = Some(match result {
+            Ok(_) => "已打开系统分享".into(),
+            Err(error) => format!("系统分享不可用：{error}").into(),
         });
+        cx.notify();
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1614,6 +1708,20 @@ impl CaptureEditorWindow {
             )
             .child(div().flex_1())
             .child(
+                Button::new("capture-editor-ocr-copy")
+                    .small()
+                    .outline()
+                    .label("OCR复制")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ocr_copy(cx))),
+            )
+            .child(
+                Button::new("capture-editor-ocr-txt")
+                    .small()
+                    .outline()
+                    .label("TXT")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_ocr_text(cx))),
+            )
+            .child(
                 Button::new("capture-editor-copy")
                     .small()
                     .label("复制")
@@ -1631,7 +1739,9 @@ impl CaptureEditorWindow {
                     .small()
                     .outline()
                     .label("分享")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.share(cx))),
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.share(window, cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -1641,6 +1751,7 @@ impl CaptureEditorWindow {
         let image_width = self.rendered_width.max(1) as f32;
         let image_height = self.rendered_height.max(1) as f32;
         let draft_rect = self.draft_rect;
+        let ocr_region = self.ocr_region;
         let pen_points = self.pen_points.clone();
         let tool = self.tool;
         let color = self.color;
@@ -1682,6 +1793,18 @@ impl CaptureEditorWindow {
                         BorderStyle::default(),
                     ));
                 }
+                if let Some(rect) = ocr_region {
+                    let rect =
+                        annotation_rect_to_bounds(rect, image_bounds, image_width, image_height);
+                    window.paint_quad(quad(
+                        rect,
+                        Corners::default(),
+                        rgba(0xf59e0b12),
+                        px(2.),
+                        rgba(0xf59e0bff),
+                        BorderStyle::default(),
+                    ));
+                }
                 if matches!(tool, EditorTool::Arrow | EditorTool::Line | EditorTool::Pen)
                     && pen_points.len() >= 2
                 {
@@ -1720,6 +1843,9 @@ impl CaptureEditorWindow {
             .text_color(cx.theme().muted_foreground)
             .child(format!("{} × {}", self.asset.width, self.asset.height))
             .child(format!("{} 个标注", self.document.operations.len()))
+            .when_some(self.ocr_text.as_ref(), |this, text| {
+                this.child(format!("OCR {} 字", text.chars().count()))
+            })
             .when(self.busy, |this| this.child("处理中…"))
             .when_some(self.message.clone(), |this, message| {
                 this.child(div().ml_auto().max_w(px(680.)).truncate().child(message))
@@ -1807,6 +1933,38 @@ fn edit_and_render(
         .map_err(|error| format!("无法读取渲染图片：{error}"))?
         .into_rgba8();
     Ok((document, image))
+}
+
+fn annotation_rect_value(rect: AnnotationRect) -> Option<Value> {
+    Some(json!({
+        "x": rect.x.max(0.0).round() as u64,
+        "y": rect.y.max(0.0).round() as u64,
+        "width": rect.width.max(0.0).round() as u64,
+        "height": rect.height.max(0.0).round() as u64,
+    }))
+}
+
+fn recognize_ocr_text(
+    core: CoreClient,
+    asset_path: String,
+    region: Option<Value>,
+) -> Result<String, String> {
+    let result = core
+        .invoke(
+            "ocr.recognize",
+            json!({
+                "assetPath": asset_path,
+                "region": region,
+                "minimumConfidence": 0.0,
+            }),
+        )
+        .map_err(core_error_message)?;
+    result
+        .data
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "ocr.recognize 未返回文本".to_string())
 }
 
 fn fitted_bounds(

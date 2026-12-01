@@ -8,6 +8,16 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use image::{ImageFormat, RgbaImage};
+use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
+use windows::Foundation::TypedEventHandler;
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, SoftwareBitmap,
+};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::{
+    DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference,
+};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -22,17 +32,19 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_DIB;
+use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Shell::IDataTransferManagerInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDesktopWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, IsIconic,
-    PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
+    CreateWindowExW, DestroyWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect,
+    HWND_MESSAGE, IsIconic, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
@@ -45,6 +57,9 @@ use windows_capture::window::Window;
 
 use super::asset::{CaptureAsset, CaptureSource, CaptureSourceKind, normalized_path};
 use super::model::{CaptureError, CaptureErrorKind, CaptureResult};
+use super::ocr::{
+    OcrLanguage, RawOcrLine, RawOcrRect, RawOcrRegion, RawOcrResult, ocr_backend_error,
+};
 use super::source::{CapturePermission, CaptureRect, CaptureSourceDescriptor};
 use super::temp::{create_unique_file, default_capture_temp_root, persist_temp_image};
 
@@ -260,6 +275,352 @@ pub(crate) fn copy_image_to_clipboard(bytes: &[u8]) -> CaptureResult<()> {
     }
     set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
     Ok(())
+}
+
+pub(crate) fn copy_text_to_clipboard(text: &str) -> CaptureResult<()> {
+    if text.is_empty() {
+        return Err(CaptureError::invalid(
+            "empty_clipboard_text",
+            "clipboard text must not be empty",
+        ));
+    }
+    let mut utf16 = text.encode_utf16().collect::<Vec<_>>();
+    utf16.push(0);
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            utf16.as_ptr().cast::<u8>(),
+            utf16.len() * std::mem::size_of::<u16>(),
+        )
+    };
+    let _clipboard = ClipboardGuard::open().ok_or_else(|| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "clipboard_unavailable",
+            "the Windows clipboard is busy or unavailable",
+        )
+        .retryable(true)
+        .with_recovery("Close the application holding the clipboard and retry.")
+    })?;
+    unsafe { EmptyClipboard() }.map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "clipboard_write_failed",
+            format!("failed to clear the Windows clipboard: {error}"),
+        )
+        .retryable(true)
+    })?;
+    set_clipboard_bytes(bytes, CF_UNICODETEXT.0 as u32)
+}
+
+pub(crate) fn ocr_languages() -> CaptureResult<Vec<OcrLanguage>> {
+    let languages = OcrEngine::AvailableRecognizerLanguages().map_err(|error| {
+        ocr_backend_error(
+            "ocr_engine_unavailable",
+            format!("Windows OCR is unavailable: {error}"),
+            false,
+        )
+    })?;
+    let mut result = Vec::new();
+    for language in languages {
+        let tag = language
+            .LanguageTag()
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if tag.is_empty() {
+            continue;
+        }
+        let name = language
+            .DisplayName()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|_| tag.clone());
+        result.push(OcrLanguage { tag, name });
+    }
+    result.sort_by(|left, right| left.tag.cmp(&right.tag));
+    Ok(result)
+}
+
+pub(crate) fn recognize_ocr(bytes: &[u8], languages: &[String]) -> CaptureResult<RawOcrResult> {
+    let bitmap = decode_ocr_bitmap(bytes)?;
+    let engine = create_ocr_engine(languages)?;
+    let language = engine
+        .RecognizerLanguage()
+        .ok()
+        .and_then(|language| language.LanguageTag().ok())
+        .map(|value| value.to_string());
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .and_then(|operation| operation.join())
+        .map_err(|error| {
+            ocr_backend_error(
+                "ocr_recognition_failed",
+                format!("Windows OCR recognition failed: {error}"),
+                true,
+            )
+        })?;
+    let mut lines = Vec::new();
+    let ocr_lines = result.Lines().map_err(|error| {
+        ocr_backend_error(
+            "ocr_recognition_failed",
+            format!("Windows OCR returned no readable lines: {error}"),
+            true,
+        )
+    })?;
+    for line in ocr_lines {
+        let text = line
+            .Text()
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let mut regions = Vec::new();
+        if let Ok(words) = line.Words() {
+            for word in words {
+                let text = word
+                    .Text()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                let rect = word.BoundingRect().unwrap_or_default();
+                regions.push(RawOcrRegion {
+                    text,
+                    confidence: None,
+                    bounding_box: RawOcrRect {
+                        x: rect.X as f64,
+                        y: rect.Y as f64,
+                        width: rect.Width.max(0.0) as f64,
+                        height: rect.Height.max(0.0) as f64,
+                    },
+                });
+            }
+        }
+        let bounding_box = union_raw_regions(&regions);
+        lines.push(RawOcrLine {
+            text,
+            confidence: None,
+            bounding_box,
+            regions,
+        });
+    }
+    Ok(RawOcrResult { language, lines })
+}
+
+fn create_ocr_engine(languages: &[String]) -> CaptureResult<OcrEngine> {
+    if languages.is_empty() {
+        return OcrEngine::TryCreateFromUserProfileLanguages().map_err(|error| {
+            ocr_backend_error(
+                "ocr_engine_unavailable",
+                format!("no Windows OCR language is available: {error}"),
+                false,
+            )
+        });
+    }
+    for tag in languages {
+        let language = Language::CreateLanguage(&HSTRING::from(tag.as_str())).map_err(|error| {
+            ocr_backend_error(
+                "invalid_ocr_language",
+                format!("invalid Windows OCR language {tag}: {error}"),
+                false,
+            )
+        })?;
+        let supported = OcrEngine::IsLanguageSupported(&language).unwrap_or(false);
+        if supported && let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
+            return Ok(engine);
+        }
+    }
+    Err(ocr_backend_error(
+        "ocr_language_unsupported",
+        format!(
+            "none of the requested Windows OCR languages are installed: {}",
+            languages.join(", ")
+        ),
+        false,
+    ))
+}
+
+fn decode_ocr_bitmap(bytes: &[u8]) -> CaptureResult<SoftwareBitmap> {
+    let stream = InMemoryRandomAccessStream::new().map_err(|error| {
+        ocr_backend_error(
+            "ocr_image_stream_failed",
+            format!("cannot create the Windows OCR image stream: {error}"),
+            true,
+        )
+    })?;
+    let writer = DataWriter::new().map_err(|error| {
+        ocr_backend_error(
+            "ocr_image_stream_failed",
+            format!("cannot create the Windows OCR data writer: {error}"),
+            true,
+        )
+    })?;
+    writer.WriteBytes(bytes).map_err(|error| {
+        ocr_backend_error(
+            "ocr_image_stream_failed",
+            format!("cannot write the Windows OCR image: {error}"),
+            true,
+        )
+    })?;
+    let buffer = writer.DetachBuffer().map_err(|error| {
+        ocr_backend_error(
+            "ocr_image_stream_failed",
+            format!("cannot detach the Windows OCR image buffer: {error}"),
+            true,
+        )
+    })?;
+    stream
+        .WriteAsync(&buffer)
+        .and_then(|operation| operation.join())
+        .map_err(|error| {
+            ocr_backend_error(
+                "ocr_image_stream_failed",
+                format!("cannot upload the Windows OCR image: {error}"),
+                true,
+            )
+        })?;
+    stream.Seek(0).map_err(|error| {
+        ocr_backend_error(
+            "ocr_image_stream_failed",
+            format!("cannot rewind the Windows OCR image stream: {error}"),
+            true,
+        )
+    })?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .and_then(|operation| operation.join())
+        .map_err(|error| {
+            ocr_backend_error(
+                "image_decode_failed",
+                format!("cannot decode the Windows OCR image: {error}"),
+                false,
+            )
+        })?;
+    let bitmap = decoder
+        .GetSoftwareBitmapAsync()
+        .and_then(|operation| operation.join())
+        .map_err(|error| {
+            ocr_backend_error(
+                "image_decode_failed",
+                format!("cannot read the Windows OCR bitmap: {error}"),
+                false,
+            )
+        })?;
+    SoftwareBitmap::ConvertWithAlpha(
+        &bitmap,
+        BitmapPixelFormat::Bgra8,
+        BitmapAlphaMode::Premultiplied,
+    )
+    .map_err(|error| {
+        ocr_backend_error(
+            "image_decode_failed",
+            format!("cannot convert the Windows OCR bitmap: {error}"),
+            false,
+        )
+    })
+}
+
+fn union_raw_regions(regions: &[RawOcrRegion]) -> Option<RawOcrRect> {
+    let first = regions.first()?.bounding_box;
+    let mut min_x = first.x;
+    let mut min_y = first.y;
+    let mut max_x = first.x + first.width;
+    let mut max_y = first.y + first.height;
+    for region in regions.iter().skip(1) {
+        min_x = min_x.min(region.bounding_box.x);
+        min_y = min_y.min(region.bounding_box.y);
+        max_x = max_x.max(region.bounding_box.x + region.bounding_box.width);
+        max_y = max_y.max(region.bounding_box.y + region.bounding_box.height);
+    }
+    Some(RawOcrRect {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(0.0),
+        height: (max_y - min_y).max(0.0),
+    })
+}
+
+pub(crate) fn share_image_to_system(bytes: &[u8], window_handle: u64) -> CaptureResult<()> {
+    if window_handle == 0 {
+        return Err(CaptureError::new(
+            CaptureErrorKind::Unsupported,
+            "unsupported_platform_backend",
+            "output.share requires a host window on Windows",
+        )
+        .with_recovery("Invoke system sharing from the Kite capture editor window.")
+        .with_details(serde_json::json!({
+            "capability": "output.share",
+            "platform": "windows",
+            "reason": "window_required",
+        })));
+    }
+    let hwnd = HWND(window_handle as usize as *mut c_void);
+    let interop: IDataTransferManagerInterop =
+        windows::core::factory::<DataTransferManager, IDataTransferManagerInterop>().map_err(
+            |error| {
+                share_ui_error(format!(
+                    "Windows system sharing is unavailable on this system: {error}"
+                ))
+            },
+        )?;
+    let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd) }.map_err(|error| {
+        share_ui_error(format!(
+            "cannot attach Windows system sharing to the Kite window: {error}"
+        ))
+    })?;
+    let stream_reference = png_stream_reference(bytes)?;
+    let handler =
+        TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(move |_, args| {
+            let args = args.ok()?;
+            let request = args.Request()?;
+            let data = request.Data()?;
+            data.SetBitmap(&stream_reference)?;
+            Ok(())
+        });
+    let token = manager.DataRequested(&handler).map_err(|error| {
+        share_ui_error(format!(
+            "cannot register the Windows share payload: {error}"
+        ))
+    })?;
+    if let Err(error) = unsafe { interop.ShowShareUIForWindow(hwnd) } {
+        let _ = manager.RemoveDataRequested(token);
+        return Err(share_ui_error(format!(
+            "cannot open the Windows system share UI: {error}"
+        )));
+    }
+    Ok(())
+}
+
+fn png_stream_reference(bytes: &[u8]) -> CaptureResult<RandomAccessStreamReference> {
+    let stream = InMemoryRandomAccessStream::new().map_err(|error| {
+        share_ui_error(format!("cannot create the Windows share stream: {error}"))
+    })?;
+    let writer = DataWriter::new().map_err(|error| {
+        share_ui_error(format!("cannot create the Windows share writer: {error}"))
+    })?;
+    writer.WriteBytes(bytes).map_err(|error| {
+        share_ui_error(format!("cannot write the Windows share image: {error}"))
+    })?;
+    let buffer = writer.DetachBuffer().map_err(|error| {
+        share_ui_error(format!(
+            "cannot detach the Windows share image buffer: {error}"
+        ))
+    })?;
+    stream
+        .WriteAsync(&buffer)
+        .and_then(|operation| operation.join())
+        .map_err(|error| {
+            share_ui_error(format!("cannot upload the Windows share image: {error}"))
+        })?;
+    stream.Seek(0).map_err(|error| {
+        share_ui_error(format!("cannot rewind the Windows share image: {error}"))
+    })?;
+    RandomAccessStreamReference::CreateFromStream(&stream).map_err(|error| {
+        share_ui_error(format!(
+            "cannot prepare the Windows share image reference: {error}"
+        ))
+    })
+}
+
+fn share_ui_error(message: impl Into<String>) -> CaptureError {
+    CaptureError::new(CaptureErrorKind::External, "share_ui_unavailable", message)
+        .retryable(true)
+        .with_recovery(
+            "Verify Windows sharing is enabled, then retry from the Kite capture editor.",
+        )
 }
 
 fn ensure_dpi_awareness() {
@@ -682,6 +1043,17 @@ fn capture_screen_rect(rect: CaptureRect) -> CaptureResult<RgbaImage> {
         ));
     }
     let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
+    if previous.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+        }
+        return Err(capture_failed(
+            "capture_bitmap_select_failed",
+            "failed to select the capture bitmap",
+        ));
+    }
     let copied = unsafe {
         BitBlt(
             memory,
@@ -737,6 +1109,17 @@ fn capture_window_gdi(hwnd: HWND, rect: CaptureRect) -> CaptureResult<RgbaImage>
         ));
     }
     let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
+    if previous.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+        }
+        return Err(capture_failed(
+            "capture_bitmap_select_failed",
+            "failed to select the capture bitmap",
+        ));
+    }
     let printed = unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
     let copied = if printed.as_bool() {
         Ok(())
@@ -789,6 +1172,8 @@ fn read_bitmap_rgba(
         },
         bmiColors: [RGBQUAD::default()],
     };
+    // GetDIBits requires the bitmap to be deselected from `dc`. Both capture
+    // callers restore the previous GDI object before reaching this function.
     let lines = unsafe {
         GetDIBits(
             dc,
@@ -981,19 +1366,41 @@ fn hglobal_from_bytes(data: &[u8]) -> CaptureResult<HGLOBAL> {
     }
 }
 
-struct ClipboardGuard;
+struct ClipboardGuard {
+    hwnd: HWND,
+}
 
 impl ClipboardGuard {
     fn open() -> Option<Self> {
-        unsafe { OpenClipboard(Some(GetDesktopWindow())) }
-            .ok()
-            .map(|_| Self)
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("KiteClipboardOwner"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .ok()?;
+        if unsafe { OpenClipboard(Some(hwnd)) }.is_err() {
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return None;
+        }
+        Some(Self { hwnd })
     }
 }
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
         let _ = unsafe { CloseClipboard() };
+        let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }
 
@@ -1016,6 +1423,15 @@ mod tests {
             parse_source_id("region:virtual-desktop").unwrap(),
             ParsedSource::VirtualDesktop
         );
+    }
+
+    #[test]
+    fn share_failures_have_stable_codes_and_recovery() {
+        let error = share_ui_error("share denied");
+        assert_eq!(error.code, "share_ui_unavailable");
+        assert_eq!(error.kind, CaptureErrorKind::External);
+        assert!(error.retryable);
+        assert!(error.recovery.is_some());
     }
 
     #[test]

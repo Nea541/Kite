@@ -1956,7 +1956,30 @@
             "default": []
           },
           "region": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false
           },
           "minimumConfidence": {
             "type": "number",
@@ -1978,8 +2001,189 @@
           "lines": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "object",
+              "required": [
+                "text",
+                "boundingBox",
+                "confidence",
+                "regions"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "boundingBox": {
+                  "type": "object",
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "height": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "confidence": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "regions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "text",
+                      "boundingBox",
+                      "confidence",
+                      "lineIndex",
+                      "wordIndex"
+                    ],
+                    "properties": {
+                      "text": {
+                        "type": "string"
+                      },
+                      "boundingBox": {
+                        "type": "object",
+                        "required": [
+                          "x",
+                          "y",
+                          "width",
+                          "height"
+                        ],
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "width": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "height": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "confidence": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "lineIndex": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "wordIndex": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
             }
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "text",
+                "boundingBox",
+                "confidence",
+                "lineIndex",
+                "wordIndex"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "boundingBox": {
+                  "type": "object",
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "width": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "height": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "confidence": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "lineIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "wordIndex": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
           },
           "language": {
             "type": [
@@ -1995,6 +2199,9 @@
         "required": [
           "text",
           "lines",
+          "regions",
+          "confidence",
+          "language",
           "localOnly"
         ],
         "additionalProperties": false
@@ -2039,33 +2246,58 @@
           "retryable": false
         },
         {
-          "code": "unsupported_platform_backend",
-          "kind": "unsupported",
-          "retryable": false
-        },
-        {
-          "code": "capture_failed",
-          "kind": "external",
-          "retryable": true
-        },
-        {
-          "code": "capture_permission_denied",
-          "kind": "external",
-          "retryable": false
-        },
-        {
-          "code": "protected_content",
-          "kind": "external",
-          "retryable": false
-        },
-        {
-          "code": "capture_source_not_found",
+          "code": "asset_not_found",
           "kind": "not_found",
-          "retryable": true
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
         },
         {
           "code": "invalid_capture_region",
           "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_ocr_confidence",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_ocr_language",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "ocr_language_unsupported",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "ocr_engine_unavailable",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "ocr_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "ocr_recognition_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "ocr_image_stream_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
           "retryable": false
         }
       ],
@@ -2077,13 +2309,169 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "Windows.Media.Ocr adapter is pending."
+          "support": "implemented",
+          "note": "Uses Windows.Media.Ocr locally. Windows does not expose per-word confidence, so confidence is null; minimumConfidence filters only known macOS Vision confidence values."
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "Vision VNRecognizeTextRequest adapter is pending."
+          "support": "implemented_unverified",
+          "note": "Uses a local Vision VNRecognizeTextRequest helper; local macOS runtime verification is pending."
+        }
+      ]
+    },
+    {
+      "name": "ocr.languages",
+      "capability": "ocr.languages",
+      "schemaVersion": 1,
+      "description": "List locally installed OCR languages without contacting a network service.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "tag",
+                "name"
+              ],
+              "properties": {
+                "tag": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "localOnly": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "languages",
+          "localOnly"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "ocr.languages",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_ocr_confidence",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_ocr_language",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "ocr_language_unsupported",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "ocr_engine_unavailable",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "ocr_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "ocr_recognition_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "ocr_image_stream_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Lists OcrEngine.AvailableRecognizerLanguages."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented_unverified",
+          "note": "Queries Vision supported recognition languages in the local helper; runtime verification is pending."
         }
       ]
     },
@@ -2480,12 +2868,16 @@
       "name": "output.copy",
       "capability": "output.copy",
       "schemaVersion": 1,
-      "description": "Copy a rendered capture or annotated image to the system clipboard.",
+      "description": "Copy rendered image bytes or plain text to the system clipboard.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "assetPath": {
             "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
           },
           "document": {
             "type": "object",
@@ -2673,10 +3065,30 @@
             "default": "png"
           }
         },
-        "required": [
-          "assetPath"
-        ],
-        "additionalProperties": false
+        "required": [],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "assetPath"
+            ],
+            "not": {
+              "required": [
+                "text"
+              ]
+            }
+          },
+          {
+            "required": [
+              "text"
+            ],
+            "not": {
+              "required": [
+                "assetPath"
+              ]
+            }
+          }
+        ]
       },
       "outputSchema": {
         "type": "object",
@@ -2766,6 +3178,41 @@
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
           "retryable": false
+        },
+        {
+          "code": "clipboard_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "clipboard_write_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_ui_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "share_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "empty_clipboard_text",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "empty_output_text",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -2777,7 +3224,7 @@
         {
           "platform": "windows",
           "support": "implemented",
-          "note": "Writes CF_DIB and PNG clipboard formats."
+          "note": "Uses a message-only owner HWND. Image copies always write CF_DIB; a native PNG format is written only when the rendered bytes are PNG. The reported mimeType is the actual rendered format."
         },
         {
           "platform": "macos",
@@ -3163,6 +3610,41 @@
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
           "retryable": false
+        },
+        {
+          "code": "clipboard_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "clipboard_write_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_ui_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "share_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "empty_clipboard_text",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "empty_output_text",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -3180,6 +3662,241 @@
           "platform": "macos",
           "support": "implemented",
           "note": "Core writes files and appends conflict suffixes."
+        }
+      ]
+    },
+    {
+      "name": "output.saveText",
+      "capability": "output.saveText",
+      "schemaVersion": 1,
+      "description": "Save plain text as a new TXT file without overwriting existing files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "destination": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory",
+                  "current_directory"
+                ],
+                "default": "directory"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baseDirectory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflictPolicy": {
+            "type": "string",
+            "enum": [
+              "append",
+              "error"
+            ],
+            "default": "append"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "required": [
+              "path",
+              "fileName",
+              "format",
+              "byteLen",
+              "contentSha256",
+              "createdAtUnixMs"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "fileName": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string",
+                "const": "txt"
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "createdAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "artifact",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "output.saveText",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "output_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_output_format",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "clipboard_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "clipboard_write_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_ui_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "share_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "empty_clipboard_text",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "empty_output_text",
+          "kind": "invalid_input",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Core writes UTF-8 TXT files with conflict-safe names."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Core writes UTF-8 TXT files with conflict-safe names."
         }
       ]
     },
@@ -3378,6 +4095,13 @@
               "webp"
             ],
             "default": "png"
+          },
+          "windowHandle": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
           }
         },
         "required": [
@@ -3476,6 +4200,41 @@
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
           "retryable": false
+        },
+        {
+          "code": "clipboard_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "clipboard_write_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_ui_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "share_cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "share_permission_denied",
+          "kind": "unauthorized",
+          "retryable": false
+        },
+        {
+          "code": "empty_clipboard_text",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "empty_output_text",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -3486,13 +4245,13 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "Native share sheet integration is pending."
+          "support": "implemented",
+          "note": "Uses Windows DataTransferManager through IDataTransferManagerInterop. The capture editor passes its HWND; windowless CLI calls return unsupported_platform_backend."
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "NSSharingServicePicker integration is pending."
+          "support": "implemented_unverified",
+          "note": "Uses NSSharingServicePicker from the macOS capture helper; local macOS runtime verification is pending."
         }
       ]
     },

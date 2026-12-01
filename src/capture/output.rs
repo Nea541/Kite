@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::annotation::AnnotationDocument;
 use super::asset::{CaptureAsset, CaptureSource, normalized_path, unix_ms};
@@ -77,6 +78,31 @@ pub struct OutputArtifact {
     pub created_at_unix_ms: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputTextSaveInput {
+    pub text: String,
+    #[serde(default)]
+    pub destination: OutputDestination,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub base_directory: Option<String>,
+    #[serde(default)]
+    pub conflict_policy: OutputConflictPolicy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputTextArtifact {
+    pub path: String,
+    pub file_name: String,
+    pub format: String,
+    pub byte_len: u64,
+    pub content_sha256: String,
+    pub created_at_unix_ms: u64,
+}
+
 pub fn save_output(input: OutputSaveInput) -> CaptureResult<OutputArtifact> {
     if !input.format.is_annotation_output() {
         return Err(CaptureError::invalid(
@@ -105,6 +131,40 @@ pub fn save_output(input: OutputSaveInput) -> CaptureResult<OutputArtifact> {
         input.base_directory.as_deref(),
         input.conflict_policy,
     )
+}
+
+pub fn save_text_output(input: OutputTextSaveInput) -> CaptureResult<OutputTextArtifact> {
+    if input.text.is_empty() {
+        return Err(CaptureError::invalid(
+            "empty_output_text",
+            "output.saveText requires non-empty text",
+        ));
+    }
+    let target = resolve_text_output_target(
+        &input.destination,
+        input.file_name.as_deref(),
+        input.base_directory.as_deref(),
+    )?;
+    let bytes = input.text.as_bytes();
+    let path = write_new_file(&target, bytes, input.conflict_policy, "txt")?;
+    let file_name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            CaptureError::new(
+                CaptureErrorKind::Internal,
+                "invalid_output_path",
+                "resolved text output path has no file name",
+            )
+        })?;
+    Ok(OutputTextArtifact {
+        path: normalized_path(&path),
+        file_name,
+        format: "txt".to_string(),
+        byte_len: bytes.len() as u64,
+        content_sha256: format!("{:x}", Sha256::digest(bytes)),
+        created_at_unix_ms: unix_ms(),
+    })
 }
 
 pub fn annotation_apply_with_optional_output(
@@ -143,7 +203,12 @@ pub fn save_rendered_image(
         rendered.format,
         conflict_policy,
     )?;
-    let path = write_new_file(&target, &rendered.bytes, conflict_policy, rendered.format)?;
+    let path = write_new_file(
+        &target,
+        &rendered.bytes,
+        conflict_policy,
+        rendered.format.extension(),
+    )?;
     let file_name = path
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
@@ -246,16 +311,84 @@ fn resolve_output_target(
     }
 }
 
+fn resolve_text_output_target(
+    destination: &OutputDestination,
+    file_name: Option<&str>,
+    base_directory: Option<&str>,
+) -> CaptureResult<PathBuf> {
+    let default_name = format!("OCR_{}.txt", Local::now().format("%Y-%m-%d_%H-%M-%S"));
+    let requested_name = file_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(sanitize_file_name)
+        .unwrap_or(default_name);
+    let requested_name = ensure_extension(&requested_name, "txt");
+    match destination.kind {
+        OutputDestinationKind::File => {
+            let path = destination.path.as_deref().ok_or_else(|| {
+                CaptureError::invalid(
+                    "missing_output_path",
+                    "file destination requires destination.path",
+                )
+            })?;
+            let path = PathBuf::from(path);
+            if path.is_dir() {
+                Ok(path.join(requested_name))
+            } else {
+                Ok(PathBuf::from(ensure_extension(
+                    &path.to_string_lossy(),
+                    "txt",
+                )))
+            }
+        }
+        OutputDestinationKind::Directory => {
+            let directory = destination
+                .path
+                .as_deref()
+                .or(base_directory)
+                .map(PathBuf::from)
+                .unwrap_or_else(default_screenshot_directory);
+            Ok(directory.join(requested_name))
+        }
+        OutputDestinationKind::CurrentDirectory => {
+            let directory = base_directory
+                .filter(|value| !value.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .ok_or_else(|| {
+                    CaptureError::new(
+                        CaptureErrorKind::External,
+                        "current_directory_unavailable",
+                        "current directory is unavailable",
+                    )
+                })?;
+            Ok(directory.join(requested_name))
+        }
+        OutputDestinationKind::Clipboard => Err(CaptureError::unsupported(
+            "output.saveText",
+            "clipboard output",
+        )),
+        OutputDestinationKind::Share => Err(CaptureError::unsupported(
+            "output.saveText",
+            "system share output",
+        )),
+        OutputDestinationKind::Pin => Err(CaptureError::unsupported(
+            "output.saveText",
+            "pinned image output",
+        )),
+    }
+}
+
 fn write_new_file(
     target: &Path,
     bytes: &[u8],
     conflict_policy: OutputConflictPolicy,
-    format: CaptureImageFormat,
+    extension: &str,
 ) -> CaptureResult<PathBuf> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let candidate = unique_path(target, conflict_policy, format)?;
+    let candidate = unique_path(target, conflict_policy, extension)?;
     match fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -275,7 +408,7 @@ fn write_new_file(
                 )
                 .with_recovery("Choose another file name or use append conflict policy."))
             } else {
-                write_new_file(target, bytes, conflict_policy, format)
+                write_new_file(target, bytes, conflict_policy, extension)
             }
         }
         Err(error) => Err(CaptureError::from(error)),
@@ -285,7 +418,7 @@ fn write_new_file(
 fn unique_path(
     target: &Path,
     conflict_policy: OutputConflictPolicy,
-    format: CaptureImageFormat,
+    extension: &str,
 ) -> CaptureResult<PathBuf> {
     if !target.exists() {
         return Ok(target.to_path_buf());
@@ -304,7 +437,7 @@ fn unique_path(
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Screenshot".to_string());
     for index in 1..=10_000u32 {
-        let candidate = parent.join(format!("{stem}-{index}.{}", format.extension()));
+        let candidate = parent.join(format!("{stem}-{index}.{extension}"));
         if !candidate.exists() {
             return Ok(candidate);
         }
@@ -521,6 +654,33 @@ mod tests {
                 .format(),
             Some(image::ImageFormat::Png)
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn text_output_uses_txt_suffixes_and_never_overwrites() {
+        let root = temp_root("text");
+        let output_dir = root.join("out");
+        let input = OutputTextSaveInput {
+            text: "recognized text\n".to_string(),
+            destination: OutputDestination {
+                kind: OutputDestinationKind::Directory,
+                path: Some(output_dir.to_string_lossy().into_owned()),
+            },
+            file_name: Some("capture.txt".to_string()),
+            base_directory: None,
+            conflict_policy: OutputConflictPolicy::Append,
+        };
+        let first = save_text_output(input.clone()).expect("first text output");
+        let second = save_text_output(input).expect("second text output");
+        assert!(first.path.ends_with("capture.txt"));
+        assert!(second.path.ends_with("capture-1.txt"));
+        assert_eq!(
+            fs::read_to_string(&first.path).expect("first text"),
+            "recognized text\n"
+        );
+        assert_eq!(first.format, "txt");
+        assert_eq!(first.content_sha256.len(), 64);
         let _ = fs::remove_dir_all(root);
     }
 }

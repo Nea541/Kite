@@ -75,7 +75,7 @@ The build script creates `apps/macos/build/Kite.app`.
 - UniFFI-generated Swift bindings.
 - ScreenCaptureKit-backed display/window capture through the Core capability bridge.
 - System-level frozen-frame capture overlay with window highlighting, display switching, magnifier, coordinates, and eight-direction selection.
-- Dedicated Kite capture editor with Core-backed annotations, undo/redo, clipboard, save, and share routing.
+- Dedicated Kite capture editor with Core-backed annotations, OCR selection/copy/TXT export, clipboard, save, and `NSSharingServicePicker` routing.
 - Menu bar capture entry and a minimal Carbon global shortcut.
 
 ## Default file viewer
