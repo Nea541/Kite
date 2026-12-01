@@ -8,6 +8,7 @@ param(
     [string]$XMindVersion = "27.01.05089",
     [string]$XMindBuild = "2026111606400",
     [switch]$BuildCore,
+    [switch]$RunGpuNativeTests,
     [switch]$Force
 )
 
@@ -42,6 +43,14 @@ if ($BuildCore) {
 }
 if (-not (Test-Path "target\debug\kite-mindmap-acceptance.exe")) {
     throw "target\debug\kite-mindmap-acceptance.exe is missing; rerun with -BuildCore."
+}
+
+if ($RunGpuNativeTests) {
+    $env:CARGO_PROFILE_TEST_DEBUG = "0"
+    $env:CARGO_PROFILE_TEST_OPT_LEVEL = "0"
+    $env:RUST_MIN_STACK = "33554432"
+    cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+    if ($LASTEXITCODE -ne 0) { throw "Windows GPUI keyboard routing tests failed." }
 }
 
 $coreAcceptance = (Resolve-Path "target\debug\kite-mindmap-acceptance.exe").Path

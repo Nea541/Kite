@@ -39,6 +39,12 @@ on:
       - scripts/acceptance/**
       - scripts/performance/**
   workflow_dispatch:
+    inputs:
+      run_gpui_native_tests:
+        description: Run the slow Windows GPUI headless keyboard test binary
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,10 +117,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      # This test target compiles the entire GPUI application as a test binary and
+      # currently takes >40 minutes on windows-latest. Keep it available for manual
+      # and physical-Windows acceptance, but do not block every PR on that toolchain cost.
       - name: Run Mindmap native keyboard routing tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gpui_native_tests }}
         env:
-          # The GPUI test macro expands into a very large main test binary on
-          # Windows. Keep codegen/debuginfo small and give rustc a larger stack.
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_PROFILE_TEST_OPT_LEVEL: "0"
           RUST_MIN_STACK: "33554432"

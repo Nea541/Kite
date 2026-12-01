@@ -36,6 +36,18 @@ cargo build --locked --release --features windows-ui,mindmap-acceptance
 cargo build --locked --bin kite-mindmap-acceptance
 ```
 
+The full GPUI keyboard test binary is intentionally not a per-PR Windows CI gate:
+it compiles the entire application as a test binary and exceeds the hosted runner
+budget. Run it on physical Windows through the acceptance script with
+`-RunGpuNativeTests`, or explicitly with:
+
+```powershell
+$env:CARGO_PROFILE_TEST_DEBUG = "0"
+$env:CARGO_PROFILE_TEST_OPT_LEVEL = "0"
+$env:RUST_MIN_STACK = "33554432"
+cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+```
+
 ## 3. Capture Kite screenshots
 
 Generate both Kite-written `.xmind` artifacts before opening them in either
