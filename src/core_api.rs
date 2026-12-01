@@ -3283,9 +3283,25 @@ impl CoreApi {
         let prepared = crate::capture::ocr::prepare_ocr_image(Path::new(&asset_path), region)?;
 
         #[cfg(target_os = "windows")]
-        let raw = crate::capture::windows::recognize_ocr(&prepared.bytes, &languages)?;
+        {
+            let raw = crate::capture::windows::recognize_ocr(&prepared.bytes, &languages)?;
+            let result = crate::capture::ocr::normalize_ocr_result(
+                raw,
+                minimum_confidence,
+                prepared.offset_x,
+                prepared.offset_y,
+            )?;
+            return Ok(json!({
+                "text": result.text,
+                "lines": result.lines,
+                "regions": result.regions,
+                "confidence": result.confidence,
+                "language": result.language,
+                "localOnly": result.local_only,
+            }));
+        }
         #[cfg(target_os = "macos")]
-        let raw = {
+        {
             let temp_asset = persist_temp_image(
                 &prepared.bytes,
                 "png",
@@ -3297,41 +3313,50 @@ impl CoreApi {
                 1.0,
             )?;
             let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
-            crate::capture::macos::recognize_ocr(&temp_asset.temp_path, &languages)?
-        };
+            let raw = crate::capture::macos::recognize_ocr(&temp_asset.temp_path, &languages)?;
+            let result = crate::capture::ocr::normalize_ocr_result(
+                raw,
+                minimum_confidence,
+                prepared.offset_x,
+                prepared.offset_y,
+            )?;
+            return Ok(json!({
+                "text": result.text,
+                "lines": result.lines,
+                "regions": result.regions,
+                "confidence": result.confidence,
+                "language": result.language,
+                "localOnly": result.local_only,
+            }));
+        }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let raw = {
-            let _ = (&prepared, &languages);
-            return Err(unsupported_capture_capability("ocr.recognize"));
-        };
-
-        let result = crate::capture::ocr::normalize_ocr_result(
-            raw,
-            minimum_confidence,
-            prepared.offset_x,
-            prepared.offset_y,
-        )?;
-        Ok(json!({
-            "text": result.text,
-            "lines": result.lines,
-            "regions": result.regions,
-            "confidence": result.confidence,
-            "language": result.language,
-            "localOnly": result.local_only,
-        }))
+        {
+            let _ = (&prepared, &languages, minimum_confidence);
+            Err(unsupported_capture_capability("ocr.recognize"))
+        }
     }
 
     fn ocr_languages(&self, _arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         #[cfg(target_os = "windows")]
-        let languages = crate::capture::windows::ocr_languages()?;
+        {
+            let languages = crate::capture::windows::ocr_languages()?;
+            return Ok(json!({
+                "languages": languages,
+                "localOnly": true,
+            }));
+        }
         #[cfg(target_os = "macos")]
-        let languages = crate::capture::macos::ocr_languages()?;
+        {
+            let languages = crate::capture::macos::ocr_languages()?;
+            return Ok(json!({
+                "languages": languages,
+                "localOnly": true,
+            }));
+        }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        return Err(unsupported_capture_capability("ocr.languages"));
-        Ok(json!({
-            "languages": languages,
-            "localOnly": true,
-        }))
+        {
+            Err(unsupported_capture_capability("ocr.languages"))
+        }
     }
 
     fn capture_long(
