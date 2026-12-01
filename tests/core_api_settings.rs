@@ -155,8 +155,8 @@ fn settings_update_noop_revision_confirmation_and_read_only_contracts_hold() {
             context("update-1"),
         )
         .expect("same idempotency key replays");
-    assert_eq!(replay.changed, false);
-    assert_eq!(replay.idempotent_replay, true);
+    assert!(!replay.changed);
+    assert!(replay.idempotent_replay);
     assert_eq!(replay.data, updated);
     let reused_key = api
         .invoke(

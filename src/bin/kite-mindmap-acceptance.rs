@@ -73,13 +73,13 @@ fn run() -> Result<(), String> {
         }
     }
 
-    if let Some(expected) = options.expected_topics {
-        if tree.topics.len() != expected {
-            return Err(format!(
-                "expected {expected} topics, parsed {}",
-                tree.topics.len()
-            ));
-        }
+    if let Some(expected) = options.expected_topics
+        && tree.topics.len() != expected
+    {
+        return Err(format!(
+            "expected {expected} topics, parsed {}",
+            tree.topics.len()
+        ));
     }
 
     let empty_collapsed = BTreeSet::new();
