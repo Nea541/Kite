@@ -38,7 +38,7 @@ fn normalize_path(path: &Path) -> io::Result<PathBuf> {
         .any(|component| component == Component::ParentDir)
         || path
             .to_string_lossy()
-            .split(|character| character == '/' || character == '\\')
+            .split(['/', '\\'])
             .any(|segment| segment == "..")
     {
         return Err(io::Error::new(
