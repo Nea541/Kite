@@ -124,10 +124,12 @@ final class KiteCaptureOverlaySession: ObservableObject {
     }
 
     func endGesture() {
-        if let selection, selection.width < 3 || selection.height < 3 {
-            self.selection = nil
-        } else {
-            self.selection = clamp(selection.standardized)
+        if let selection {
+            if selection.width < 3 || selection.height < 3 {
+                self.selection = nil
+            } else {
+                self.selection = clamp(selection.standardized)
+            }
         }
         gestureStart = nil
         gestureSelection = nil
