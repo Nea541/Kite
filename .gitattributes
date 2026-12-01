@@ -2,3 +2,4 @@
 .github/workflows/*.yml text eol=lf
 src/app.rs whitespace=cr-at-eol
 tests/fixtures/mindmap/** -text
+tests/fixtures/core_capability_contract.snapshot.json text eol=lf

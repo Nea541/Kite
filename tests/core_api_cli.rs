@@ -121,3 +121,134 @@ fn cli_reports_unsupported_transport_for_connection_test_only_profile() {
             .is_some_and(|value| value.contains("ACP / JSON-RPC stdio"))
     );
 }
+
+fn kite_cli_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kite-cli"));
+    for variable in [
+        "KITE_ACTOR",
+        "KITE_TRACE_ID",
+        "KITE_READ_ONLY",
+        "KITE_CONFIRM",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+fn cli_success(args: &[&str]) -> String {
+    let output = kite_cli_command()
+        .args(args)
+        .output()
+        .expect("run kite-cli");
+    assert!(
+        output.status.success(),
+        "kite-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty(), "success must not write stderr");
+    assert!(
+        output.stdout.ends_with(b"\n"),
+        "stdout must end with newline"
+    );
+    String::from_utf8(output.stdout).expect("stdout must be UTF-8")
+}
+
+fn cli_error(args: &[&str], exit_code: i32, kind: &str, code: &str) -> Value {
+    let output = kite_cli_command()
+        .args(args)
+        .output()
+        .expect("run kite-cli");
+    assert_eq!(output.status.code(), Some(exit_code));
+    assert!(output.stdout.is_empty(), "errors must not write stdout");
+
+    let stderr = String::from_utf8(output.stderr).expect("stderr must be UTF-8");
+    let error = serde_json::from_str::<Value>(&stderr).expect("stderr must be one JSON value");
+    assert_eq!(error["kind"], kind);
+    assert_eq!(error["code"], code);
+    assert_eq!(
+        stderr,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&error).expect("serialize parsed error")
+        ),
+        "stderr formatting must stay stable"
+    );
+    error
+}
+
+#[test]
+fn cli_list_tools_compact_is_an_exact_registry_snapshot() {
+    let stdout = cli_success(&["list-tools", "--compact"]);
+    let expected = format!(
+        "{}\n",
+        serde_json::to_string(&kite_core::core_api::tool_specs()).expect("serialize tool specs")
+    );
+    assert_eq!(stdout, expected);
+}
+
+#[test]
+fn cli_friendly_command_is_only_arguments_sugar_for_call() {
+    let friendly = cli_success(&[
+        "--trace-id",
+        "contract-trace",
+        "files",
+        "stat",
+        "Cargo.toml",
+    ]);
+    let baseline = cli_success(&[
+        "--trace-id",
+        "contract-trace",
+        "call",
+        "files_stat",
+        "--args",
+        r#"{"path":"Cargo.toml"}"#,
+    ]);
+    assert_eq!(friendly, baseline);
+}
+
+#[test]
+fn cli_contract_error_streams_and_exit_codes_are_stable() {
+    let invalid = cli_error(
+        &["call", "files_stat", "--args", r#"{"path":42}"#],
+        2,
+        "invalid_input",
+        "invalid_arguments",
+    );
+    assert!(
+        invalid["message"]
+            .as_str()
+            .is_some_and(|value| value.contains("path"))
+    );
+
+    cli_error(&["call", "not_a_tool"], 4, "not_found", "unknown_tool");
+    cli_error(
+        &["--read-only", "call", "agent_session_start", "--args", "{}"],
+        3,
+        "forbidden",
+        "read_only_mode",
+    );
+    cli_error(
+        &[
+            "call",
+            "agent_session_close",
+            "--args",
+            r#"{"session_id":"missing"}"#,
+        ],
+        3,
+        "forbidden",
+        "confirmation_required",
+    );
+    cli_error(
+        &[
+            "--deadline-ms",
+            "0",
+            "call",
+            "files_stat",
+            "--args",
+            r#"{"path":"Cargo.toml"}"#,
+        ],
+        7,
+        "timeout",
+        "timeout",
+    );
+}

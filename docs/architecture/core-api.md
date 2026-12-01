@@ -335,3 +335,31 @@ cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 cargo fmt --all -- --check
 ```
+
+## 能力目录与契约快照
+
+`tool_specs()` 是 CLI、MCP 与 UI 共用的唯一能力目录。跨平台契约测试位于：
+
+- `tests/core_api_contract.rs`：固化工具顺序、输入 Schema、readOnly/destructive 注解、错误退出码、deadline、取消和 recovery point 元数据。
+- `tests/core_api_cli.rs`：验证 `list-tools`、通用 `call`、友好命令参数糖、stdout/stderr 和退出码。
+- `tests/core_api_mcp.rs`：验证 MCP `tools/list` 与注册表一致，以及工具错误、只读和 deadline 的协议内错误映射。
+- `tests/fixtures/core_capability_contract.snapshot.json`：确定性快照。
+
+CI 在 Linux、Windows 和 macOS 上运行同一组契约测试。有意变更注册表后，使用以下命令重新生成快照并提交：
+
+PowerShell：
+
+```powershell
+$env:KITE_UPDATE_CAPABILITY_SNAPSHOT = "1"
+cargo test --locked --test core_api_contract capability_contract_snapshot_is_current -- --exact
+Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
+```
+
+POSIX shell：
+
+```bash
+KITE_UPDATE_CAPABILITY_SNAPSHOT=1 \
+  cargo test --locked --test core_api_contract capability_contract_snapshot_is_current -- --exact
+```
+
+正常 CI 运行不得设置该环境变量；否则测试会更新快照而不是检查漂移。
