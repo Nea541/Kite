@@ -1,5 +1,7 @@
 # Kite 预览与文档编辑能力契约
 
+> **当前实现状态（2026-12-01）**：本文描述的是 #276/#304 规划的进程内文档会话契约，不是当前已合入的 #271 Capture/Preview 切片。当前唯一注册表实际提供 `preview.inspect`、`document.read`、`document.save`，没有 `preview_inspect`、`document_open/status/recover/close` 这些公共 capability id。不要把本文的未来设计当作已实现能力或已通过的验收结果。当前状态见 [Capture / Preview Core Contract](capture-core.md) 与 [Capture / Preview 双平台验收](capture-acceptance.md)。
+
 - 状态：P3.2 契约已定义；Core API、CLI、MCP 与 Windows/macOS UI 实现待后续 PR
 - 父任务：[Issue #276](https://github.com/wyz541/Kite/issues/276)
 - 能力任务：[Issue #304](https://github.com/wyz541/Kite/issues/304)

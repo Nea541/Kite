@@ -199,10 +199,11 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 设置与偏好 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |
 | 压缩/解压 | `archive_*` Core API、CLI、MCP 与 operation status/cancel 已实现；Windows/macOS UI 尚未迁移，见 [归档能力契约](archive-capability.md) | 按同一 capability id 迁移双平台右键菜单、进度窗口与取消按钮 |
-| 预览/编辑器 | 领域能力存在，调用路径分散 | 统一预览和文档能力 |
+| 截图/标注/OCR/长任务 | `capture.*`、`annotation.*`、`ocr.*`、`recording.gif`、`output.*` 已进入 Core API、CLI 和 MCP；Windows headless 已实测，双端桌面与 macOS runtime 待验收；见 [Capture / Preview 验收](capture-acceptance.md) | 完成 Windows 桌面矩阵与 macOS Xcode/TCC/runtime 验收后再关闭 #272 |
+| 预览/编辑器 | `preview.inspect`、`document.read`、`document.save` 已进入同一注册表；Windows/macOS 独立宿主源码已接入，桌面交互待验收；见 [Capture / Preview Core Contract](capture-core.md) | 保留单一 Core 契约，补齐双端窗口生命周期、冲突和恢复实机验收 |
 | 更新器 | 已有领域实现和平台助手 | 分阶段能力化检查、下载、校验和安装 |
 | 右键菜单 | 已有共享命令模型，未全部接 Core API | 菜单只组装能力，不执行私有业务逻辑 |
-| UI 边界门禁 | P4 首片已建立 693 项精确基线；Windows 与 macOS 新直接依赖会被拒绝 | #275/#276 分域清理，基线只减不增 |
+| UI 边界门禁 | 当前建立 726 项精确基线；Windows 与 macOS 新直接依赖会被拒绝 | #275/#276 分域清理，基线只减不增 |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | 按 UI-only 例外验收 |
 
 状态以代码和验收证据为准。

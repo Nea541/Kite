@@ -2,6 +2,8 @@
 
 This slice implements the macOS half of issues #266 and #267 without moving capture business rules into SwiftUI.
 
+The current acceptance status is recorded in [Capture / Preview 双平台验收](capture-acceptance.md). Source presence and Swift syntax parsing do not constitute a macOS runtime pass.
+
 ## Architecture
 
 ```text
@@ -81,7 +83,7 @@ The helper calls `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAcc
 - Dedicated capture editor window.
 - Core-backed rectangle, ellipse, arrow, line, pen, highlight, text, number, mosaic, blur, crop, undo, and redo.
 - Clipboard and save actions call `output.copy` and `output.save`.
-- The share action calls `output.share`; the Core share backend remains unsupported until its native picker adapter is implemented.
+- The share action calls `output.share`; the helper contains the `NSSharingServicePicker` adapter, but picker behavior is unverified until macOS runtime acceptance.
 - Minimal `MenuBarExtra` and Carbon global shortcut `Control-Command-Shift-4`.
 
 ## Verification status
