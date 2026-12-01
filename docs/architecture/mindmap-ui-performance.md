@@ -103,7 +103,10 @@ all validation errors. Both a passing 500 tier and a passing 2,000 tier are
 required for full acceptance. `--allow-partial` on Windows or
 `KITE_MINDMAP_PERF_ALLOW_PARTIAL=1` on macOS lets a local run exit zero only with
 an explicit `status: partial` report and `full_acceptance: false`; CI and release
-evidence must use the default full mode.
+evidence must use the default full mode. GitHub-hosted Windows CI runs with
+`--diagnostic`: it records native samples and budget gaps but cannot pass the
+release gate, even when all budgets happen to pass. Physical Windows must run the
+default strict mode.
 
 The model benchmark verifies culling and search contracts on every PR. Physical
 Windows and macOS UI evidence must come from the platform-specific driver on the

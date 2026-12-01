@@ -48,6 +48,17 @@ $env:RUST_MIN_STACK = "33554432"
 cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
 ```
 
+Run the strict native performance gate on the same physical machine after building
+the release binary:
+
+```powershell
+python scripts/performance/mindmap_ui_windows.py `
+  --repo-root "$PWD" `
+  --kite-exe target\release\kite-explorer.exe `
+  --output-dir target\mindmap-performance\windows-release `
+  --frames 120
+```
+
 ## 3. Capture Kite screenshots
 
 Generate both Kite-written `.xmind` artifacts before opening them in either

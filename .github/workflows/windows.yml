@@ -161,14 +161,15 @@ jobs:
       - name: Build release acceptance binary
         run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
-      - name: Measure Mindmap GPUI performance
+      - name: Collect Mindmap GPUI performance diagnostics
         shell: pwsh
         run: |
           python scripts/performance/mindmap_ui_windows.py `
             --repo-root "$PWD" `
             --kite-exe target/release/kite-explorer.exe `
             --output-dir target/mindmap-performance/windows `
-            --frames 120
+            --frames 120 `
+            --diagnostic
 
       - name: Upload Mindmap screenshots
         if: always()
@@ -189,7 +190,7 @@ jobs:
           retention-days: 14
 
       - name: Build release binary
-        run: cargo build --locked --release --features windows-ui
+        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
       - name: Run Chrome and Edge drag upload E2E
         shell: pwsh

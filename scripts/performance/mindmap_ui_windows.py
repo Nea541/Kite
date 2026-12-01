@@ -97,22 +97,32 @@ def drive_pan_and_zoom(hwnd: int, frames: int) -> None:
     win32api.SetCursorPos((center_x, center_y))
     _ctrl_scroll(max(MIN_ZOOM_SAMPLES + 40, frames // 2), -120)
 
-    # Start in the lower blank canvas area. Starting over a topic is consumed by
-    # the topic's own click handler and does not enter canvas-pan mode.
-    pan_x, pan_y = canvas_point(hwnd, x_ratio=0.32, y_ratio=0.78)
-    pan_steps = max(MIN_PAN_SAMPLES + 20, frames // 2)
-    for drag_index in range(3):
+    # Start in blank canvas space. Starting over a topic is consumed by the
+    # topic's own click handler and does not enter canvas-pan mode. Alternate
+    # horizontal and vertical passes so the viewport reaches both wide and tall
+    # regions of the synthetic layout; each pass is independently measurable.
+    pan_steps = max(MIN_PAN_SAMPLES + 4, frames // 8)
+    directions = ((1, 0), (0, 1), (-1, 0), (0, -1))
+    for drag_index in range(12):
+        direction_x, direction_y = directions[drag_index % len(directions)]
+        start_x_ratio = 0.24 if direction_x > 0 else 0.76 if direction_x < 0 else 0.52
+        start_y_ratio = 0.22 if direction_y > 0 else 0.78 if direction_y < 0 else 0.56
+        pan_x, pan_y = canvas_point(hwnd, x_ratio=start_x_ratio, y_ratio=start_y_ratio)
         win32api.SetCursorPos((pan_x, pan_y))
         time.sleep(0.05)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         time.sleep(0.08)
-        for index in range(pan_steps):
+        for _ in range(pan_steps):
             # Relative MOVE events are delivered as native mouse-move input on
             # GPUI/Windows; SetCursorPos movement alone does not produce them.
-            delta_x = 18 if drag_index % 2 == 0 else -18
-            delta_y = 2 if (index // 8) % 2 == 0 else -2
-            win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, delta_x, delta_y, 0, 0)
-            time.sleep(0.012)
+            win32api.mouse_event(
+                win32con.MOUSEEVENTF_MOVE,
+                direction_x * 22,
+                direction_y * 22,
+                0,
+                0,
+            )
+            time.sleep(0.015)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         time.sleep(0.18)
 
@@ -241,6 +251,11 @@ def main() -> int:
         action="store_true",
         help="Development-only: write evidence without requiring both 500/2,000 tiers",
     )
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help="Write non-gating hosted-CI diagnostics; never claims full acceptance",
+    )
     args = parser.parse_args()
 
     repo_root = args.repo_root.resolve()
@@ -288,12 +303,15 @@ def main() -> int:
         for error in case.get("errors", [])
     ]
     report_errors = coverage_errors + case_errors
-    report_status = "failed" if report_errors else ("passed" if full_coverage else "partial")
+    if args.diagnostic:
+        report_status = "diagnostic"
+    else:
+        report_status = "failed" if report_errors else ("passed" if full_coverage else "partial")
     report = {
         "schema_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": report_status,
-        "full_acceptance": full_coverage and not report_errors,
+        "full_acceptance": False if args.diagnostic else full_coverage and not report_errors,
         "errors": report_errors,
         "platform": {
             "system": platform.system(),
@@ -325,6 +343,10 @@ def main() -> int:
     report_path = output_dir / "mindmap-ui-windows.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(report_path)
+    if args.diagnostic:
+        for error in report_errors:
+            print(f"diagnostic budget gap: {error}", file=sys.stderr)
+        return 0
     if report_errors:
         for error in report_errors:
             print(f"performance gate failed: {error}", file=sys.stderr)
