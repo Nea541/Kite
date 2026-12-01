@@ -14,6 +14,7 @@ pub mod devices;
 pub mod diff;
 pub mod favorites;
 pub mod ffi;
+pub mod file_operation;
 #[cfg(windows)]
 pub mod file_watcher;
 pub mod fs;

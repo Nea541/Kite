@@ -1442,57 +1442,35 @@ pub fn transfer_entry(
     destination_dir: &Path,
     move_source: bool,
 ) -> Result<PathBuf, String> {
-    if !destination_dir.is_dir() {
-        return Err("目标文件夹不存在".to_string());
-    }
-    let source_parent = source.parent();
-    if move_source && source_parent.is_some_and(|parent| parent == destination_dir) {
-        return Ok(source.to_path_buf());
-    }
-    let name = source
-        .file_name()
-        .ok_or_else(|| "不能复制或移动根目录".to_string())?;
-    let destination = unique_destination(destination_dir, name);
-    if source.is_dir() && destination.starts_with(source) {
-        return Err("不能把文件夹复制或移动到自身内部".to_string());
-    }
-
-    if move_source {
-        match fs::rename(source, &destination) {
-            Ok(()) => return Ok(destination),
-            Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
-                copy_entry(source, &destination)?;
-                fs::remove_dir_all(source)
-                    .or_else(|remove_error| {
-                        if source.is_dir() {
-                            Err(remove_error)
-                        } else {
-                            fs::remove_file(source)
-                        }
-                    })
-                    .map_err(|remove_error| {
-                        format!("复制完成，但移除源项目失败：{remove_error}")
-                    })?;
-            }
-            Err(error) => return Err(format!("移动失败：{error}")),
-        }
+    let sources = [source.to_path_buf()];
+    let outcome = if move_source {
+        crate::file_operation::move_entries_with_progress(
+            &sources,
+            destination_dir,
+            crate::file_operation::FileOperationCancellation::default(),
+            |_| {},
+        )
     } else {
-        if let Err(error) = copy_entry(source, &destination) {
-            cleanup_partial_destination(&destination);
-            return Err(error);
+        crate::file_operation::copy_entries_with_progress(
+            &sources,
+            destination_dir,
+            crate::file_operation::FileOperationCancellation::default(),
+            |_| {},
+        )
+    };
+    let Some(item) = outcome.items.into_iter().next() else {
+        return Err("操作未产生结果".to_string());
+    };
+    match item.status {
+        crate::file_operation::FileOperationItemStatus::Completed => item
+            .destination
+            .ok_or_else(|| "操作完成但缺少目标路径".to_string()),
+        crate::file_operation::FileOperationItemStatus::Failed => {
+            Err(item.error.unwrap_or_else(|| "文件操作失败".to_string()))
         }
-    }
-    Ok(destination)
-}
-
-fn cleanup_partial_destination(path: &Path) {
-    if path.is_dir() {
-        let _ = fs::remove_dir_all(path);
-    } else if path.exists() {
-        let _ = fs::remove_file(path);
+        crate::file_operation::FileOperationItemStatus::Cancelled => Err("操作已取消".to_string()),
     }
 }
-
 pub fn unique_destination(directory: &Path, name: &std::ffi::OsStr) -> PathBuf {
     let original = directory.join(name);
     if !original.exists() {
@@ -1524,26 +1502,6 @@ pub fn unique_destination(directory: &Path, name: &std::ffi::OsStr) -> PathBuf {
     directory.join(format!("{stem} - 副本"))
 }
 
-fn copy_entry(source: &Path, destination: &Path) -> Result<(), String> {
-    let metadata =
-        fs::symlink_metadata(source).map_err(|error| format!("无法读取源项目：{error}"))?;
-    if metadata.file_type().is_symlink() {
-        return Err("暂不支持复制或移动符号链接".to_string());
-    }
-    if metadata.is_dir() {
-        fs::create_dir(destination).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
-        let entries = fs::read_dir(source).map_err(|error| format!("无法读取源文件夹：{error}"))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("读取源文件夹失败：{error}"))?;
-            copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else {
-        fs::copy(source, destination)
-            .map(|_| ())
-            .map_err(|error| format!("复制文件失败：{error}"))
-    }
-}
 #[cfg(test)]
 mod transfer_tests {
     use super::*;
