@@ -725,7 +725,7 @@ fn format_operation_error(error: &Value) -> String {
         format!("{code}: {message}")
     };
     if let Some(recovery) = recovery {
-        text.push_str("\n");
+        text.push('\n');
         text.push_str(recovery);
     }
     text
