@@ -16,11 +16,11 @@
 | Recovery and window restoration | Partial | Every edit is atomically auto-saved, and open document paths plus window frame are restored. Hard-kill recovery remains part of the Core/P0 gate. |
 | Keyboard add/rename/delete/collapse/navigate | Implemented | Existing shortcut action table remains active, including native multi-line commit/cancel behavior. |
 | Selection and search | Implemented | Canvas hit testing and outline search/selection are synchronized. |
-| Drag to reparent | Blocked | Requires the Core contract below; do not implement a UI-only JSON tree mutation that can break relationship IDs. |
-| Multi-sheet switching | Partial | Sheets can be discovered, switched, rendered, and formatted. Structural topic edits on sheet 2+ are disabled because the Core edit DTO still targets sheet 0. |
+| Drag to reparent | Implemented | Outline rows are draggable/droppable; the UI calls the stable-ID Core `ReparentTopic` command, which rejects cycles and validates the complete document before saving. |
+| Multi-sheet switching | Implemented | Sheets can be discovered, switched, rendered, edited structurally and formatted through the sheet-aware Core edit contract. |
 | Multi-line text | Implemented | `NSTextView` overlay supports Shift+Return line breaks and persists multi-line titles through the Rust edit command. |
 | Native IME / marked text | Implemented in smoke coverage | A native AppKit `NSTextView` owns focus, selection, undo, marked text, and commit/cancel; SwiftUI only positions the overlay. `MindmapEditorLifecycleSmoke` exercises marked-text commit/cancel; no screenshot claims a completed real IME composition. |
-| Basic rich text | Partial | Topic-level font family, size, weight, italic, underline, strike, color, alignment, line height, and letter spacing are editable. Per-run rich-text editing remains blocked on a Core rich-text command. |
+| Basic rich text | Partial | Topic-level font family, size, weight, italic, underline, strike, color, alignment, line height, and letter spacing are editable. Per-run rich-text editing remains the principal text follow-up. |
 
 ## Slice 3 status
 
@@ -28,8 +28,8 @@
 |---|---|---|
 | Structures, connectors, topic styles | Implemented outside this slice | Covered by #203 and the existing Rust/Swift format UI. |
 | Markers, TODO, dates, fonts | Implemented outside this slice | Covered by #203 and existing Rust/Swift format UI. |
-| Images, attachments, notes, hyperlinks | Read / preserve | Topic badges and inspector details show preserved XMind content. Editing these fields needs dedicated Core commands. |
-| Relationships, boundaries, summaries | Read / preserve | Sheet counts are visible and unknown data remains round-tripped by Core. Canvas rendering/editing is not claimed. |
+| Images, attachments, notes, hyperlinks | Implemented | The Inspector edits note text, hyperlink URLs, image references, and attachment topics through lossless Core object commands. Binary resource import/copying remains a follow-up. |
+| Relationships, boundaries, summaries | Implemented edit / partial render | The Inspector can add relationships, boundaries, and summaries through lossless Core commands; counts and content badges update. Dedicated canvas overlays are still follow-up rendering work. |
 | PNG export | Implemented | Full visible tree, connectors, multiline titles, markers, TODO state, and content badges are rendered to PNG. |
 | SVG export | Implemented | Full tree and connectors are rendered as XML SVG with escaped text and multiline text elements. |
 | Print | Implemented | The exported full tree is placed in an AppKit print operation with fit pagination. |
@@ -37,23 +37,13 @@
 | Functional compatibility matrix | Partial | This document records implemented/read-only/blocked boundaries; XMind-by-XMind visual parity remains tracked by #186. |
 | XMind 27.01 bidirectional open | Partial external evidence | Fixture round-trip and prior physical readback exist; this PR adds programmatic physical-Mac screenshot states but does not close the Core/P0 or full parity gate. |
 
-## Required Core contracts for remaining macOS gaps
+## Remaining editor work
 
-These are the exact contracts the Core owner should expose before the UI-side gaps can close:
-
-1. Sheet-aware structural edits:
-   `edit_mindmap_document(path, expected_source_sha256, sheet_index: u32, edit: MindmapEditDto)`.
-   The command must mutate the selected sheet, not implicitly `sheets[0]`.
-2. Stable reparent:
-   `MindmapEditDto::Reparent { topic_id, new_parent_id, index }`.
-   It must preserve topic and descendant IDs, reject cycles, and keep relationship/boundary endpoints valid.
-3. Rich content edit DTOs:
-   `SetTopicNote`, `SetTopicHyperlink`, `AddTopicImage`, `AddTopicAttachment`, `AddRelationship`, `SetBoundary`, `SetSummary`.
-   Each command must be lossless for unknown fields and return a new source hash/document snapshot.
-4. Per-run rich text:
-   A typed rich-text run model plus a `SetTopicRichText` edit that preserves unsupported runs verbatim.
-5. Crash recovery proof:
-   Hard-kill/restart fixture automation at the package layer. The macOS shell already restores open paths and relies on atomic Core saves.
+1. Per-run rich text: a typed rich-text run model plus a `SetTopicRichText` edit that preserves unsupported runs verbatim.
+2. Binary resource management: copy/open image and attachment bytes into `resources/` and verify XMind resource hashes.
+3. Canvas overlays for relationships, boundaries, and summaries; editing and preservation are already wired.
+4. Hard-kill/restart UI proof on top of the Core recovery journal.
+5. Full XMind 27.01 bidirectional visual matrix and Windows real-machine parity.
 
 ## Programmatic physical-Mac captures
 
