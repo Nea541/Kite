@@ -1,0 +1,416 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::document::{
+    DocumentDescriptor, EditorRegistry, EditorResolution, PROVIDER_EXTERNAL, paths_equal,
+};
+
+pub const WORKBENCH_TAB_FILES: &str = "files";
+pub const WORKBENCH_TAB_GIT: &str = "git";
+pub const WORKBENCH_TAB_DOCUMENTS: &str = "documents";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkbenchTabKind {
+    Files,
+    Git,
+    Documents,
+}
+
+impl WorkbenchTabKind {
+    pub fn stable_id(self) -> &'static str {
+        match self {
+            Self::Files => WORKBENCH_TAB_FILES,
+            Self::Git => WORKBENCH_TAB_GIT,
+            Self::Documents => WORKBENCH_TAB_DOCUMENTS,
+        }
+    }
+
+    pub fn default_title(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Git => "Git",
+            Self::Documents => "Documents",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct DocumentTab {
+    pub document_id: String,
+    pub path: String,
+    pub provider_id: String,
+    #[serde(default)]
+    pub view_state: Option<String>,
+}
+
+impl DocumentTab {
+    pub fn from_path(path: &Path, registry: &EditorRegistry) -> Result<Self, String> {
+        let resolution = registry.probe_path(path)?;
+        Ok(Self::from_resolution(None, &resolution))
+    }
+
+    pub fn from_resolution(document_id: Option<&str>, resolution: &EditorResolution) -> Self {
+        let descriptor = &resolution.descriptor;
+        Self {
+            document_id: document_id
+                .filter(|value| !value.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| descriptor.document_id.clone()),
+            path: descriptor
+                .path
+                .clone()
+                .unwrap_or_else(|| descriptor.display_name.clone()),
+            provider_id: resolution.provider_id.as_str().to_string(),
+            view_state: None,
+        }
+    }
+
+    pub fn descriptor(&self, registry: &EditorRegistry) -> Option<DocumentDescriptor> {
+        let resolution = registry.probe_path(Path::new(&self.path)).ok()?;
+        Some(DocumentDescriptor {
+            document_id: self.document_id.clone(),
+            path: resolution.descriptor.path,
+            display_name: resolution.descriptor.display_name,
+            kind: resolution.descriptor.kind,
+        })
+    }
+
+    pub fn normalized(&self, registry: &EditorRegistry) -> Option<Self> {
+        let path = self.path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let path = Path::new(path);
+        let resolution = registry.probe_path(path).ok()?;
+        let provider_id = if registry.has_provider(&self.provider_id) {
+            self.provider_id.clone()
+        } else {
+            resolution.provider_id.as_str().to_string()
+        };
+        let resolved = Self::from_resolution(Some(&self.document_id), &resolution);
+        Some(Self {
+            provider_id,
+            view_state: self.view_state.clone(),
+            ..resolved
+        })
+    }
+
+    pub fn same_path(&self, other: &Self) -> bool {
+        paths_equal(Path::new(&self.path), Path::new(&other.path))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkbenchTab {
+    pub id: String,
+    pub kind: WorkbenchTabKind,
+    pub title: String,
+    pub closable: bool,
+    #[serde(default)]
+    pub documents: Vec<DocumentTab>,
+    #[serde(default)]
+    pub active_document_tab: Option<String>,
+}
+
+impl WorkbenchTab {
+    pub fn new(kind: WorkbenchTabKind) -> Self {
+        Self {
+            id: kind.stable_id().to_string(),
+            kind,
+            title: kind.default_title().to_string(),
+            closable: false,
+            documents: Vec::new(),
+            active_document_tab: None,
+        }
+    }
+
+    pub fn normalized(&self, registry: &EditorRegistry) -> Self {
+        let id = self.kind.stable_id().to_string();
+        let title = if self.title.trim().is_empty() {
+            self.kind.default_title().to_string()
+        } else {
+            self.title.trim().to_string()
+        };
+        let mut documents = Vec::new();
+        if self.kind == WorkbenchTabKind::Documents {
+            for document in &self.documents {
+                let Some(document) = document.normalized(registry) else {
+                    continue;
+                };
+                if documents.iter().any(|existing: &DocumentTab| {
+                    existing.document_id == document.document_id || existing.same_path(&document)
+                }) {
+                    continue;
+                }
+                documents.push(document);
+            }
+        }
+        let active_document_tab = self
+            .active_document_tab
+            .as_ref()
+            .filter(|id| {
+                documents
+                    .iter()
+                    .any(|document| document.document_id == **id)
+            })
+            .cloned()
+            .or_else(|| {
+                documents
+                    .first()
+                    .map(|document| document.document_id.clone())
+            });
+        Self {
+            id,
+            kind: self.kind,
+            title,
+            closable: false,
+            documents,
+            active_document_tab,
+        }
+    }
+
+    pub fn open_document(&mut self, document: DocumentTab) -> usize {
+        if let Some(index) = self.documents.iter().position(|existing| {
+            existing.document_id == document.document_id || existing.same_path(&document)
+        }) {
+            self.active_document_tab = Some(self.documents[index].document_id.clone());
+            return index;
+        }
+        self.documents.push(document);
+        let index = self.documents.len() - 1;
+        self.active_document_tab = Some(self.documents[index].document_id.clone());
+        index
+    }
+
+    pub fn open_document_path(
+        &mut self,
+        path: &Path,
+        registry: &EditorRegistry,
+    ) -> Result<usize, String> {
+        if self.kind != WorkbenchTabKind::Documents {
+            return Err("only the Documents workbench can open document tabs".to_string());
+        }
+        let document = DocumentTab::from_path(path, registry)?;
+        Ok(self.open_document(document))
+    }
+
+    pub fn close_document(&mut self, document_id: &str) -> Option<DocumentTab> {
+        let index = self
+            .documents
+            .iter()
+            .position(|document| document.document_id == document_id)?;
+        let removed = self.documents.remove(index);
+        if self.active_document_tab.as_deref() == Some(document_id) {
+            self.active_document_tab = self
+                .documents
+                .get(index)
+                .or_else(|| {
+                    index
+                        .checked_sub(1)
+                        .and_then(|index| self.documents.get(index))
+                })
+                .map(|document| document.document_id.clone());
+        }
+        Some(removed)
+    }
+
+    pub fn close_document_at(&mut self, index: usize) -> Option<DocumentTab> {
+        let document_id = self.documents.get(index)?.document_id.clone();
+        self.close_document(&document_id)
+    }
+
+    pub fn activate_document(&mut self, document_id: &str) -> bool {
+        if !self
+            .documents
+            .iter()
+            .any(|document| document.document_id == document_id)
+        {
+            return false;
+        }
+        self.active_document_tab = Some(document_id.to_string());
+        true
+    }
+
+    pub fn activate_document_at(&mut self, index: usize) -> bool {
+        let Some(document_id) = self
+            .documents
+            .get(index)
+            .map(|document| document.document_id.clone())
+        else {
+            return false;
+        };
+        self.activate_document(&document_id)
+    }
+
+    pub fn active_document(&self) -> Option<&DocumentTab> {
+        let active = self.active_document_tab.as_deref()?;
+        self.documents
+            .iter()
+            .find(|document| document.document_id == active)
+    }
+}
+
+pub fn builtin_workbench_tabs() -> Vec<WorkbenchTab> {
+    vec![
+        WorkbenchTab::new(WorkbenchTabKind::Files),
+        WorkbenchTab::new(WorkbenchTabKind::Git),
+        WorkbenchTab::new(WorkbenchTabKind::Documents),
+    ]
+}
+
+pub fn normalize_workbench_tabs(
+    tabs: &[WorkbenchTab],
+    registry: &EditorRegistry,
+) -> Vec<WorkbenchTab> {
+    let mut normalized = Vec::new();
+    for tab in tabs {
+        let tab = tab.normalized(registry);
+        if normalized
+            .iter()
+            .any(|existing: &WorkbenchTab| existing.id == tab.id || existing.kind == tab.kind)
+        {
+            continue;
+        }
+        normalized.push(tab);
+    }
+    normalized
+}
+
+pub fn ensure_builtin_workbench_tabs(
+    tabs: &[WorkbenchTab],
+    registry: &EditorRegistry,
+) -> Vec<WorkbenchTab> {
+    let mut normalized = normalize_workbench_tabs(tabs, registry);
+    for builtin in builtin_workbench_tabs() {
+        if !normalized.iter().any(|tab| tab.kind == builtin.kind) {
+            normalized.push(builtin);
+        }
+    }
+    normalized
+}
+
+pub fn active_workbench_tab<'a>(
+    tabs: &'a [WorkbenchTab],
+    active_id: Option<&str>,
+) -> Option<&'a WorkbenchTab> {
+    let active_id = active_id?;
+    tabs.iter().find(|tab| tab.id == active_id)
+}
+
+pub fn fallback_external_document(path: &Path) -> Option<DocumentTab> {
+    let registry = EditorRegistry::builtin();
+    let resolution = registry.probe_path(path).ok()?;
+    (resolution.provider_id.as_str() == PROVIDER_EXTERNAL)
+        .then(|| DocumentTab::from_resolution(None, &resolution))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{PROVIDER_EXTERNAL, PROVIDER_MARKDOWN};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("kite-workbench-{}-{unique}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create temp dir");
+        let path = directory.join(name);
+        fs::write(&path, text).expect("write temp file");
+        path
+    }
+
+    #[test]
+    fn builtins_have_stable_ids_and_document_tab_is_stable() {
+        let tabs = builtin_workbench_tabs();
+        assert_eq!(tabs[0].id, WORKBENCH_TAB_FILES);
+        assert_eq!(tabs[1].id, WORKBENCH_TAB_GIT);
+        assert_eq!(tabs[2].id, WORKBENCH_TAB_DOCUMENTS);
+        assert!(tabs.iter().all(|tab| !tab.closable));
+    }
+
+    #[test]
+    fn opening_the_same_document_deduplicates_and_activates_it() {
+        let path = temp_file("README.md", "# Read me");
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        let first = tab
+            .open_document_path(&path, &registry)
+            .expect("open first");
+        let first_id = tab.documents[first].document_id.clone();
+        assert_eq!(
+            tab.open_document_path(&path, &registry)
+                .expect("open second"),
+            first
+        );
+        assert_eq!(tab.documents.len(), 1);
+        assert_eq!(tab.active_document_tab.as_deref(), Some(first_id.as_str()));
+        assert_eq!(tab.documents[0].provider_id, PROVIDER_MARKDOWN);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn close_and_activate_helpers_keep_a_valid_active_document() {
+        let one = temp_file("one.md", "one");
+        let two = temp_file("two.md", "two");
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        tab.open_document_path(&one, &registry).expect("open one");
+        tab.open_document_path(&two, &registry).expect("open two");
+        let one_id = tab.documents[0].document_id.clone();
+        let two_id = tab.documents[1].document_id.clone();
+        assert!(tab.activate_document(&one_id));
+        assert_eq!(tab.active_document().expect("active").document_id, one_id);
+        assert_eq!(
+            tab.close_document(&one_id).expect("close").document_id,
+            one_id
+        );
+        assert_eq!(tab.active_document_tab.as_deref(), Some(two_id.as_str()));
+        let _ = fs::remove_dir_all(one.parent().expect("parent"));
+    }
+
+    #[test]
+    fn normalization_drops_empty_and_duplicate_documents() {
+        let path = temp_file("same.md", "same");
+        let registry = EditorRegistry::builtin();
+        let valid = DocumentTab::from_path(&path, &registry).expect("document tab");
+        let mut invalid = valid.clone();
+        invalid.document_id = "invalid".to_string();
+        invalid.path = "  ".to_string();
+        let mut duplicate = valid.clone();
+        duplicate.document_id = "duplicate-id".to_string();
+        let tab = WorkbenchTab {
+            id: "not-stable".to_string(),
+            kind: WorkbenchTabKind::Documents,
+            title: String::new(),
+            closable: true,
+            documents: vec![valid, invalid, duplicate],
+            active_document_tab: Some("invalid".to_string()),
+        }
+        .normalized(&registry);
+        assert_eq!(tab.id, WORKBENCH_TAB_DOCUMENTS);
+        assert_eq!(tab.title, "Documents");
+        assert!(!tab.closable);
+        assert_eq!(tab.documents.len(), 1);
+        assert_eq!(
+            tab.active_document_tab.as_deref(),
+            Some(tab.documents[0].document_id.as_str())
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn unknown_formats_are_external_document_tabs() {
+        let path = temp_file("archive.zzz", "unknown");
+        let registry = EditorRegistry::builtin();
+        let tab = DocumentTab::from_path(&path, &registry).expect("external fallback tab");
+        assert_eq!(tab.provider_id, PROVIDER_EXTERNAL);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+}

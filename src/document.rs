@@ -1,0 +1,676 @@
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const MAX_PROBE_BYTES: usize = 4 * 1024;
+
+pub const PROVIDER_MARKDOWN: &str = "markdown";
+pub const PROVIDER_XMIND: &str = "xmind";
+pub const PROVIDER_DOCX: &str = "docx";
+pub const PROVIDER_XLSX: &str = "xlsx";
+pub const PROVIDER_IMAGE: &str = "image";
+pub const PROVIDER_TEXT: &str = "text";
+pub const PROVIDER_EXTERNAL: &str = "external";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentKind {
+    Markdown,
+    Mindmap,
+    Docx,
+    Xlsx,
+    Image,
+    Text,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
+pub struct EditorProviderId {
+    pub value: String,
+}
+
+impl EditorProviderId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+}
+
+impl From<&str> for EditorProviderId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for EditorProviderId {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentCapability {
+    Preview,
+    BasicEdit,
+    LosslessEdit,
+    ExternalOpen,
+}
+
+impl DocumentCapability {
+    fn rank(self) -> u8 {
+        match self {
+            Self::LosslessEdit => 4,
+            Self::BasicEdit => 3,
+            Self::Preview => 2,
+            Self::ExternalOpen => 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EditorCapabilities {
+    pub level: DocumentCapability,
+    pub can_edit: bool,
+    pub can_save_as: bool,
+    pub can_export: bool,
+    pub reload_on_external_change: bool,
+    pub max_inline_bytes: Option<u64>,
+}
+
+impl EditorCapabilities {
+    pub fn external_open() -> Self {
+        Self {
+            level: DocumentCapability::ExternalOpen,
+            can_edit: false,
+            can_save_as: false,
+            can_export: false,
+            reload_on_external_change: false,
+            max_inline_bytes: None,
+        }
+    }
+
+    pub fn preview(max_inline_bytes: Option<u64>) -> Self {
+        Self {
+            level: DocumentCapability::Preview,
+            can_edit: false,
+            can_save_as: false,
+            can_export: false,
+            reload_on_external_change: true,
+            max_inline_bytes,
+        }
+    }
+
+    pub fn basic_edit(max_inline_bytes: Option<u64>) -> Self {
+        Self {
+            level: DocumentCapability::BasicEdit,
+            can_edit: true,
+            can_save_as: true,
+            can_export: true,
+            reload_on_external_change: true,
+            max_inline_bytes,
+        }
+    }
+
+    pub fn lossless_edit(max_inline_bytes: Option<u64>) -> Self {
+        Self {
+            level: DocumentCapability::LosslessEdit,
+            can_edit: true,
+            can_save_as: true,
+            can_export: true,
+            reload_on_external_change: false,
+            max_inline_bytes,
+        }
+    }
+
+    pub fn capability(&self) -> DocumentCapability {
+        self.level
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        !self.can_edit
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct DocumentDescriptor {
+    pub document_id: String,
+    pub path: Option<String>,
+    pub display_name: String,
+    pub kind: DocumentKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorMatchReason {
+    Extension,
+    Mime,
+    Probe,
+    Fallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct EditorResolution {
+    pub descriptor: DocumentDescriptor,
+    pub provider_id: EditorProviderId,
+    pub capabilities: EditorCapabilities,
+    pub matched: EditorMatchReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorProviderDescriptor {
+    pub id: EditorProviderId,
+    pub display_name: String,
+    pub extensions: Vec<String>,
+    pub mime_types: Vec<String>,
+    pub capabilities: EditorCapabilities,
+    pub priority: i32,
+    pub document_kind: DocumentKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct EditorRegistry {
+    providers: Vec<EditorProviderDescriptor>,
+}
+
+impl Default for EditorRegistry {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl EditorRegistry {
+    pub fn builtin() -> Self {
+        let providers = vec![
+            provider(
+                PROVIDER_MARKDOWN,
+                "Markdown",
+                &[".md", ".markdown", ".mdx", ".mk"],
+                &["text/markdown", "text/x-markdown"],
+                EditorCapabilities::basic_edit(Some(crate::text_editor::MAX_TEXT_FILE_BYTES)),
+                DocumentKind::Markdown,
+                100,
+            ),
+            provider(
+                PROVIDER_XMIND,
+                "Mindmap",
+                &[".xmind", ".mm", ".freemind", ".opml", ".opmlm"],
+                &[
+                    "application/x-xmind",
+                    "application/vnd.xmind.workbook",
+                    "text/x-opml",
+                ],
+                EditorCapabilities::lossless_edit(Some(64 * 1024 * 1024)),
+                DocumentKind::Mindmap,
+                90,
+            ),
+            provider(
+                PROVIDER_DOCX,
+                "Word document",
+                &[".docx"],
+                &["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+                EditorCapabilities::external_open(),
+                DocumentKind::Docx,
+                80,
+            ),
+            provider(
+                PROVIDER_XLSX,
+                "Excel workbook",
+                &[".xlsx"],
+                &["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+                EditorCapabilities::external_open(),
+                DocumentKind::Xlsx,
+                80,
+            ),
+            provider(
+                PROVIDER_IMAGE,
+                "Image",
+                &[
+                    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff",
+                    ".avif",
+                ],
+                &[
+                    "image/png",
+                    "image/jpeg",
+                    "image/gif",
+                    "image/bmp",
+                    "image/webp",
+                    "image/x-icon",
+                ],
+                EditorCapabilities::preview(Some(256 * 1024 * 1024)),
+                DocumentKind::Image,
+                70,
+            ),
+            provider(
+                PROVIDER_TEXT,
+                "Text",
+                &[
+                    ".txt",
+                    ".log",
+                    ".rs",
+                    ".js",
+                    ".mjs",
+                    ".cjs",
+                    ".jsx",
+                    ".ts",
+                    ".tsx",
+                    ".py",
+                    ".pyw",
+                    ".json",
+                    ".jsonc",
+                    ".toml",
+                    ".yaml",
+                    ".yml",
+                    ".html",
+                    ".htm",
+                    ".css",
+                    ".scss",
+                    ".less",
+                    ".c",
+                    ".h",
+                    ".cc",
+                    ".cpp",
+                    ".cxx",
+                    ".hpp",
+                    ".hxx",
+                    ".cs",
+                    ".java",
+                    ".go",
+                    ".kt",
+                    ".kts",
+                    ".sh",
+                    ".bash",
+                    ".zsh",
+                    ".sql",
+                    ".swift",
+                    ".lua",
+                    ".rb",
+                    ".php",
+                    ".proto",
+                    ".cmake",
+                    ".diff",
+                    ".patch",
+                    ".ini",
+                    ".conf",
+                    ".cfg",
+                    ".properties",
+                    ".env",
+                    ".csv",
+                    ".tsv",
+                    ".svg",
+                    ".xml",
+                    ".bat",
+                    ".cmd",
+                    ".ps1",
+                    ".psm1",
+                    ".psd1",
+                ],
+                &["text/plain"],
+                EditorCapabilities::basic_edit(Some(crate::text_editor::MAX_TEXT_FILE_BYTES)),
+                DocumentKind::Text,
+                60,
+            ),
+            provider(
+                PROVIDER_EXTERNAL,
+                "System default application",
+                &[],
+                &[],
+                EditorCapabilities::external_open(),
+                DocumentKind::Unknown,
+                0,
+            ),
+        ];
+        Self { providers }
+    }
+
+    pub fn providers(&self) -> &[EditorProviderDescriptor] {
+        &self.providers
+    }
+
+    pub fn provider(&self, provider_id: &str) -> Option<&EditorProviderDescriptor> {
+        self.providers
+            .iter()
+            .find(|provider| provider.id.as_str() == provider_id)
+    }
+
+    pub fn has_provider(&self, provider_id: &str) -> bool {
+        self.provider(provider_id).is_some()
+    }
+
+    pub fn probe_path(&self, path: &Path) -> Result<EditorResolution, String> {
+        validate_document_path(path)?;
+        let probe = read_probe_bytes(path).unwrap_or_default();
+        self.resolve(path, None, Some(&probe))
+    }
+
+    pub fn resolve(
+        &self,
+        path: &Path,
+        mime_hint: Option<&str>,
+        probe: Option<&[u8]>,
+    ) -> Result<EditorResolution, String> {
+        validate_document_path(path)?;
+
+        let descriptor = DocumentDescriptor::from_path(path, DocumentKind::Unknown)?;
+        if let Some((provider, _)) =
+            self.extension_candidates(path)
+                .into_iter()
+                .max_by_key(|(provider, extension_len)| {
+                    (
+                        *extension_len,
+                        provider.priority,
+                        provider.capabilities.level.rank(),
+                    )
+                })
+        {
+            return Ok(resolution(
+                descriptor,
+                provider,
+                EditorMatchReason::Extension,
+            ));
+        }
+
+        if let Some(mime_hint) = mime_hint {
+            let mime = mime_hint
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if !mime.is_empty() {
+                if let Some(provider) = self
+                    .mime_candidates(&mime)
+                    .into_iter()
+                    .max_by_key(|provider| (provider.priority, provider.capabilities.level.rank()))
+                {
+                    return Ok(resolution(descriptor, provider, EditorMatchReason::Mime));
+                }
+            }
+        }
+
+        if crate::text_editor::is_text_path(path)
+            && let Some(provider) = self.provider(PROVIDER_TEXT)
+        {
+            return Ok(resolution(descriptor, provider, EditorMatchReason::Probe));
+        }
+
+        if let Some(provider) = probe
+            .and_then(probe_image_kind)
+            .and_then(|_| self.provider(PROVIDER_IMAGE))
+        {
+            return Ok(resolution(descriptor, provider, EditorMatchReason::Probe));
+        }
+
+        let provider = self
+            .provider(PROVIDER_EXTERNAL)
+            .expect("built-in external provider");
+        Ok(resolution(
+            descriptor,
+            provider,
+            EditorMatchReason::Fallback,
+        ))
+    }
+
+    fn extension_candidates<'a>(
+        &'a self,
+        path: &Path,
+    ) -> Vec<(&'a EditorProviderDescriptor, usize)> {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        self.providers
+            .iter()
+            .filter(|provider| provider.id.as_str() != PROVIDER_EXTERNAL)
+            .flat_map(|provider| {
+                provider
+                    .extensions
+                    .iter()
+                    .filter(|extension| name.ends_with(extension.as_str()))
+                    .map(|extension| (provider, extension.len()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn mime_candidates(&self, mime: &str) -> Vec<&EditorProviderDescriptor> {
+        self.providers
+            .iter()
+            .filter(|provider| provider.id.as_str() != PROVIDER_EXTERNAL)
+            .filter(|provider| {
+                provider
+                    .mime_types
+                    .iter()
+                    .any(|candidate| candidate == mime)
+                    || (provider.id.as_str() == PROVIDER_IMAGE && mime.starts_with("image/"))
+            })
+            .collect()
+    }
+}
+
+impl DocumentDescriptor {
+    pub fn from_path(path: &Path, kind: DocumentKind) -> Result<Self, String> {
+        let path = canonical_document_path(path)?;
+        let display_name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        Ok(Self {
+            document_id: stable_document_id(&path),
+            path: Some(path.to_string_lossy().into_owned()),
+            display_name,
+            kind,
+        })
+    }
+}
+
+pub fn builtin_registry() -> EditorRegistry {
+    EditorRegistry::builtin()
+}
+
+pub fn probe_document(path: &Path) -> Result<EditorResolution, String> {
+    builtin_registry().probe_path(path)
+}
+
+pub fn canonical_document_path(path: &Path) -> Result<PathBuf, String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("document path is empty".to_string());
+    }
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if canonical.as_os_str().is_empty() {
+        return Err("document path is empty".to_string());
+    }
+    Ok(canonical)
+}
+
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left = canonical_document_path(left).unwrap_or_else(|_| left.to_path_buf());
+    let right = canonical_document_path(right).unwrap_or_else(|_| right.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn validate_document_path(path: &Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("document path is empty".to_string());
+    }
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("cannot read document path: {error}"))?;
+    if !metadata.is_file() {
+        return Err("document path is not a file".to_string());
+    }
+    Ok(())
+}
+
+fn read_probe_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|error| format!("cannot probe document: {error}"))?;
+    let mut bytes = Vec::with_capacity(MAX_PROBE_BYTES);
+    file.take(MAX_PROBE_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot probe document: {error}"))?;
+    Ok(bytes)
+}
+
+fn probe_image_kind(bytes: &[u8]) -> Option<DocumentKind> {
+    let is_image = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]);
+    is_image.then_some(DocumentKind::Image)
+}
+
+fn resolution(
+    descriptor: DocumentDescriptor,
+    provider: &EditorProviderDescriptor,
+    matched: EditorMatchReason,
+) -> EditorResolution {
+    EditorResolution {
+        descriptor: DocumentDescriptor {
+            kind: provider.document_kind,
+            ..descriptor
+        },
+        provider_id: provider.id.clone(),
+        capabilities: provider.capabilities.clone(),
+        matched,
+    }
+}
+
+fn stable_document_id(path: &Path) -> String {
+    let mut path_text = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        path_text.make_ascii_lowercase();
+    }
+    let digest = Sha256::digest(path_text.as_bytes());
+    format!("document-{:x}", digest)[..25].to_string()
+}
+
+fn provider(
+    id: &str,
+    display_name: &str,
+    extensions: &[&str],
+    mime_types: &[&str],
+    capabilities: EditorCapabilities,
+    document_kind: DocumentKind,
+    priority: i32,
+) -> EditorProviderDescriptor {
+    EditorProviderDescriptor {
+        id: EditorProviderId::new(id),
+        display_name: display_name.to_string(),
+        extensions: extensions
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
+        mime_types: mime_types
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
+        capabilities,
+        priority,
+        document_kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("kite-document-{}-{unique}", std::process::id()));
+        fs::create_dir_all(&directory).expect("create temp dir");
+        let path = directory.join(name);
+        fs::write(&path, bytes).expect("write temp file");
+        path
+    }
+
+    #[test]
+    fn builtins_resolve_stable_provider_ids_and_capabilities() {
+        let registry = builtin_registry();
+        let cases = [
+            ("notes.md", PROVIDER_MARKDOWN, DocumentKind::Markdown),
+            ("map.xmind", PROVIDER_XMIND, DocumentKind::Mindmap),
+            ("brief.docx", PROVIDER_DOCX, DocumentKind::Docx),
+            ("sheet.xlsx", PROVIDER_XLSX, DocumentKind::Xlsx),
+            ("photo.png", PROVIDER_IMAGE, DocumentKind::Image),
+            ("main.rs", PROVIDER_TEXT, DocumentKind::Text),
+        ];
+        for (name, provider_id, kind) in cases {
+            let path = temp_file(name, b"content");
+            let resolution = registry.probe_path(&path).expect("resolve document");
+            assert_eq!(resolution.provider_id.as_str(), provider_id);
+            assert_eq!(resolution.descriptor.kind, kind);
+            let _ = fs::remove_dir_all(path.parent().expect("parent"));
+        }
+
+        let docx_path = temp_file("brief.docx", b"content");
+        let docx = registry
+            .resolve(&docx_path, None, Some(b"content"))
+            .expect("resolve docx");
+        assert_eq!(docx.capabilities.level, DocumentCapability::ExternalOpen);
+        assert!(!docx.capabilities.can_edit);
+        let _ = fs::remove_dir_all(docx_path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn unknown_format_falls_back_to_external_instead_of_erroring() {
+        let path = temp_file("payload.zzz", b"not a recognized format");
+        let resolution = probe_document(&path).expect("probe should succeed");
+        assert_eq!(resolution.provider_id.as_str(), PROVIDER_EXTERNAL);
+        assert_eq!(resolution.matched, EditorMatchReason::Fallback);
+        assert_eq!(
+            resolution.capabilities.level,
+            DocumentCapability::ExternalOpen
+        );
+        assert_eq!(resolution.descriptor.kind, DocumentKind::Unknown);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn empty_and_non_file_paths_are_rejected() {
+        assert!(probe_document(Path::new("")).is_err());
+        assert!(probe_document(Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn mime_hint_can_resolve_an_extensionless_file() {
+        let path = temp_file("README", b"# hello");
+        let resolution = builtin_registry()
+            .resolve(&path, Some("text/markdown; charset=utf-8"), None)
+            .expect("resolve by mime");
+        assert_eq!(resolution.provider_id.as_str(), PROVIDER_MARKDOWN);
+        assert_eq!(resolution.matched, EditorMatchReason::Mime);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn content_probe_detects_an_unknown_image_extension() {
+        let path = temp_file("unknown.bin", b"\x89PNG\r\n\x1a\nrest");
+        let resolution = probe_document(&path).expect("probe image");
+        assert_eq!(resolution.provider_id.as_str(), PROVIDER_IMAGE);
+        assert_eq!(resolution.matched, EditorMatchReason::Probe);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+}
