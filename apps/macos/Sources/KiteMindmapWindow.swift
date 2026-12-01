@@ -252,6 +252,7 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     var connectorLineWidth: CGFloat { Self.measurement(graphDraft.connectorWidth) ?? 1.25 }
+    var relationshipStrokeWidth: CGFloat { 1.5 }
 
     var canUndo: Bool { !undoStack.isEmpty }
     var hasUnsavedChanges: Bool { inlineEditSession.isEditing }
@@ -331,10 +332,67 @@ final class MindmapEditorModel: ObservableObject {
         return union.intersects(CGRect(origin: .zero, size: canvasSize).insetBy(dx: -80, dy: -80))
     }
 
+    func rectIntersectsViewport(
+        _ rect: CGRect,
+        canvasSize: CGSize,
+        worldOverscan: CGFloat = 0
+    ) -> Bool {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return false }
+        let scale = max(0.01, zoom)
+        let screen = screenRect(rect, canvasSize: canvasSize, scale: scale)
+        let overscan = max(0, worldOverscan * scale)
+        return screen.insetBy(dx: -overscan, dy: -overscan)
+            .intersects(CGRect(origin: .zero, size: canvasSize))
+    }
+
+    func relationshipCurveIntersectsViewport(
+        _ start: MindmapNodeLayout,
+        _ end: MindmapNodeLayout,
+        canvasSize: CGSize
+    ) -> Bool {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return false }
+        let scale = max(0.01, zoom)
+        let curve = relationshipCurveGeometry(start: start, end: end)
+        let screenStart = screenPoint(curve.start, canvasSize: canvasSize, scale: scale)
+        let screenControl = screenPoint(curve.control, canvasSize: canvasSize, scale: scale)
+        let screenEnd = screenPoint(curve.end, canvasSize: canvasSize, scale: scale)
+        let strokeOverscan = max(2, relationshipStrokeWidth * scale * 3)
+        return MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: screenStart,
+            control: screenControl,
+            end: screenEnd,
+            viewport: CGRect(origin: .zero, size: canvasSize),
+            strokeOverscan: strokeOverscan
+        )
+    }
+
+    func relationshipCurveGeometry(
+        start: MindmapNodeLayout,
+        end: MindmapNodeLayout
+    ) -> (start: CGPoint, control: CGPoint, end: CGPoint) {
+        let startPoint = CGPoint(x: start.rect.midX, y: start.rect.midY)
+        let endPoint = CGPoint(x: end.rect.midX, y: end.rect.midY)
+        let control = CGPoint(
+            x: (startPoint.x + endPoint.x) / 2,
+            y: min(startPoint.y, endPoint.y) - 58
+        )
+        return (startPoint, control, endPoint)
+    }
+
+    private func screenPoint(_ point: CGPoint, canvasSize: CGSize, scale: CGFloat) -> CGPoint {
+        MindmapViewportCulling.screenPoint(
+            point,
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: scale
+        )
+    }
+
     private func screenRect(_ rect: CGRect, canvasSize: CGSize, scale: CGFloat) -> CGRect {
-        CGRect(
-            x: canvasSize.width / 2 + pan.width + rect.minX * scale,
-            y: canvasSize.height / 2 + pan.height + rect.minY * scale,
+        let origin = screenPoint(rect.origin, canvasSize: canvasSize, scale: scale)
+        return CGRect(
+            x: origin.x,
+            y: origin.y,
             width: rect.width * scale,
             height: rect.height * scale
         )
@@ -2385,15 +2443,20 @@ struct KiteMindmapEditorView: View {
                 renderedEdges += 1
             }
             for relationship in model.relationships {
-                guard visibleIDs.contains(relationship.end1ID)
-                        || visibleIDs.contains(relationship.end2ID),
-                      let start = model.layout.nodes[relationship.end1ID],
-                      let end = model.layout.nodes[relationship.end2ID] else { continue }
+                guard let start = model.layout.nodes[relationship.end1ID],
+                      let end = model.layout.nodes[relationship.end2ID],
+                      model.relationshipCurveIntersectsViewport(start, end, canvasSize: canvasSize) else {
+                    continue
+                }
                 drawRelationship(context: &scene, start: start, end: end)
             }
             for boundary in model.boundaries {
-                guard visibleIDs.contains(boundary.ownerID),
-                      let node = model.layout.nodes[boundary.ownerID] else { continue }
+                guard let node = model.layout.nodes[boundary.ownerID],
+                      model.rectIntersectsViewport(
+                          node.rect.insetBy(dx: -12, dy: -10),
+                          canvasSize: canvasSize,
+                          worldOverscan: 2
+                      ) else { continue }
                 drawBoundary(context: &scene, node: node)
             }
             for id in model.layout.order where visibleIDs.contains(id) {
@@ -2402,8 +2465,17 @@ struct KiteMindmapEditorView: View {
                 drawNode(context: &scene, topic: topic, layout: node)
             }
             for summary in model.summaries {
-                guard visibleIDs.contains(summary.ownerID),
-                      let node = model.layout.nodes[summary.ownerID] else { continue }
+                guard let node = model.layout.nodes[summary.ownerID],
+                      model.rectIntersectsViewport(
+                          CGRect(
+                              x: node.rect.minX - 16,
+                              y: node.rect.maxY + 4,
+                              width: 32,
+                              height: 18
+                          ),
+                          canvasSize: canvasSize,
+                          worldOverscan: 2
+                      ) else { continue }
                 drawSummary(context: &scene, node: node)
             }
             model.logCanvasFrame(
@@ -2553,20 +2625,14 @@ struct KiteMindmapEditorView: View {
         start: MindmapNodeLayout,
         end: MindmapNodeLayout
     ) {
+        let curve = model.relationshipCurveGeometry(start: start, end: end)
         var path = Path()
-        path.move(to: CGPoint(x: start.rect.midX, y: start.rect.midY))
-        let control = CGPoint(
-            x: (start.rect.midX + end.rect.midX) / 2,
-            y: min(start.rect.midY, end.rect.midY) - 58
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: end.rect.midX, y: end.rect.midY),
-            control: control
-        )
+        path.move(to: curve.start)
+        path.addQuadCurve(to: curve.end, control: curve.control)
         context.stroke(
             path,
             with: .color(Color(red: 0.22, green: 0.48, blue: 0.78).opacity(0.8)),
-            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+            style: StrokeStyle(lineWidth: model.relationshipStrokeWidth, dash: [6, 4])
         )
     }
 

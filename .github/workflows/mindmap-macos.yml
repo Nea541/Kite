@@ -22,8 +22,11 @@ on:
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
+      - apps/macos/Sources/MindmapCoreSceneLayout.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
+      - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -54,8 +57,11 @@ on:
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
+      - apps/macos/Sources/MindmapCoreSceneLayout.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
+      - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -109,6 +115,9 @@ jobs:
 
       - name: Run macOS UI tree canonical parity smoke
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+
+      - name: Run macOS viewport culling smoke
+        run: bash apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
 
       - name: Audit committed Mindmap release evidence
         run: |
