@@ -419,7 +419,7 @@ struct KiteMacApp: App {
                     }
                 }
             }
-            CommandMenu("页签") {
+            CommandMenu("文件与页签") {
                 Button("Files") {
                     _ = KiteWorkbenchCommandRouter.shared.switchMode(.files)
                 }
@@ -466,8 +466,9 @@ struct KiteMacApp: App {
                     }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
-            }
-            CommandMenu("文件与选择") {
+
+                Divider()
+
                 Button("新建文件夹…") {
                     model.createFolder(in: model.currentPath)
                 }
