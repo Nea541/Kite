@@ -17,14 +17,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::mindmap::new_topic_id;
 use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
-    self, MindmapConnectorKindDto, MindmapConversionOptionsDto, MindmapCoreDocumentDto,
-    MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto,
-    MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
-    MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
-    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkerDto, MindmapTopicMarkersDto,
-    MindmapTopicStyleDto,
+    self, MindmapBoundaryEditDto, MindmapConnectorKindDto, MindmapConversionOptionsDto,
+    MindmapCoreDocumentDto, MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto,
+    MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto,
+    MindmapDocumentStyleDto, MindmapDocumentStylePatchDto, MindmapEditDto, MindmapFieldValueDto,
+    MindmapGraphStructureDto, MindmapObjectFieldPatchDto, MindmapRecoveryDto,
+    MindmapRelationshipEditDto, MindmapSheetEditDto, MindmapSummaryEditDto, MindmapTodoDto,
+    MindmapTodoStatusDto, MindmapTopicMarkerDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
 use kite_core::mindmap_ui_perf::{MindmapFrameInteraction, MindmapRenderCounts, MindmapUiMetrics};
 use serde_json::Value;
@@ -33,10 +35,12 @@ use sha2::{Digest, Sha256};
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_ui_model::{
-    MINDMAP_CANVAS_OVERSCAN, MindmapLayout, MindmapNavigationDirection, MindmapNodeLayout,
-    MindmapOutlineRow, MindmapTopic, MindmapTree, MindmapViewport, letter_spacing_preview,
-    measurement_number, missing_font_family, resolve_render_font, system_date_pattern,
-    system_font_families, topic_json,
+    MINDMAP_CANVAS_OVERSCAN, MindmapBoundaryVisual, MindmapLayout, MindmapNavigationDirection,
+    MindmapNodeLayout, MindmapOutlineRow, MindmapOverlayRect, MindmapRange,
+    MindmapRelationshipVisual, MindmapSelection, MindmapSummaryVisual, MindmapTopic, MindmapTree,
+    MindmapViewport, letter_spacing_preview, measurement_number, missing_font_family,
+    overlay_rect_for_topic_ids, resolve_render_font, system_date_pattern, system_font_families,
+    topic_json,
 };
 
 #[derive(Clone, Debug)]
@@ -115,6 +119,49 @@ struct EdgePaintStyle {
     pattern: String,
 }
 
+#[derive(Clone, Debug)]
+struct RelationshipOverlayRender {
+    id: String,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    label_x: f32,
+    label_y: f32,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct BoundaryOverlayRender {
+    id: String,
+    rect: MindmapOverlayRect,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SummaryOverlayRender {
+    id: String,
+    rect: MindmapOverlayRect,
+    badge_x: f32,
+    badge_y: f32,
+    badge_width: f32,
+    badge_height: f32,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AdvancedOverlayRender {
+    relationships: Vec<RelationshipOverlayRender>,
+    boundaries: Vec<BoundaryOverlayRender>,
+    summaries: Vec<SummaryOverlayRender>,
+}
+
 pub struct MindmapWindow {
     path: PathBuf,
     document: MindmapDocumentDto,
@@ -122,12 +169,19 @@ pub struct MindmapWindow {
     sheet_index: usize,
     tree: MindmapTree,
     layout: MindmapLayout,
-    selected_id: Option<String>,
+    selection: MindmapSelection,
     collapsed: BTreeSet<String>,
     search_input: Entity<InputState>,
     inline_input: Entity<InputState>,
     date_input: Entity<InputState>,
     time_input: Entity<InputState>,
+    relationship_end1_input: Entity<InputState>,
+    relationship_end2_input: Entity<InputState>,
+    boundary_owner_input: Entity<InputState>,
+    boundary_range_input: Entity<InputState>,
+    summary_owner_input: Entity<InputState>,
+    summary_range_input: Entity<InputState>,
+    summary_title_input: Entity<InputState>,
     editing_id: Option<String>,
     graph: GraphDraft,
     style_draft: MindmapTopicStyleDto,
@@ -151,6 +205,9 @@ pub struct MindmapWindow {
     zen_mode: bool,
     copied_topic_json: Option<String>,
     copied_style: Option<MindmapTopicStyleDto>,
+    active_relationship_id: Option<String>,
+    active_boundary_id: Option<String>,
+    active_summary_id: Option<String>,
     system_fonts: Vec<String>,
     undo_stack: Vec<MindmapSnapshot>,
     redo_stack: Vec<MindmapSnapshot>,
@@ -228,6 +285,41 @@ impl MindmapWindow {
             input.set_value(now.format("%H:%M:%S").to_string(), window, cx);
             input
         });
+        let relationship_end1_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("关系起点 topic id")
+                .clean_on_escape()
+        });
+        let relationship_end2_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("关系终点 topic id")
+                .clean_on_escape()
+        });
+        let boundary_owner_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("外框所属父主题 id")
+                .clean_on_escape()
+        });
+        let boundary_range_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("(start,end)")
+                .clean_on_escape()
+        });
+        let summary_owner_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("概要所属父主题 id")
+                .clean_on_escape()
+        });
+        let summary_range_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("(start,end)")
+                .clean_on_escape()
+        });
+        let summary_title_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("概要标题")
+                .clean_on_escape()
+        });
         let search_subscription = cx.subscribe_in(
             &search_input,
             window,
@@ -271,12 +363,19 @@ impl MindmapWindow {
             sheet_index: 0,
             tree: MindmapTree::default(),
             layout: MindmapLayout::default(),
-            selected_id: None,
+            selection: MindmapSelection::default(),
             collapsed: BTreeSet::new(),
             search_input,
             inline_input,
             date_input,
             time_input,
+            relationship_end1_input,
+            relationship_end2_input,
+            boundary_owner_input,
+            boundary_range_input,
+            summary_owner_input,
+            summary_range_input,
+            summary_title_input,
             editing_id: None,
             graph: GraphDraft::default(),
             style_draft: MindmapTopicStyleDto::default(),
@@ -307,6 +406,9 @@ impl MindmapWindow {
             zen_mode: false,
             copied_topic_json: None,
             copied_style: None,
+            active_relationship_id: None,
+            active_boundary_id: None,
+            active_summary_id: None,
             system_fonts: system_font_families(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -321,6 +423,7 @@ impl MindmapWindow {
             _inline_subscription: inline_subscription,
         };
         this.reload(cx);
+        this.sync_advanced_inputs(window, cx);
         cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
             if !embedded {
@@ -383,11 +486,17 @@ impl MindmapWindow {
         let tree = MindmapTree::from_content_json_sheet(&document.content_json, self.sheet_index)?;
         if reset_selection
             || self
-                .selected_id
-                .as_ref()
+                .selection
+                .primary()
                 .is_none_or(|id| !tree.topics.contains_key(id))
         {
-            self.selected_id = tree.root_id.clone();
+            if let Some(root_id) = tree.root_id.clone() {
+                self.selection.replace(&tree, root_id);
+            } else {
+                self.selection.clear();
+            }
+        } else {
+            self.selection.retain_valid(&tree);
         }
         self.document = document;
         self.tree = tree;
@@ -441,12 +550,34 @@ impl MindmapWindow {
     }
 
     fn selected_topic(&self) -> Option<&MindmapTopic> {
-        self.tree.selected(self.selected_id.as_deref())
+        self.tree.selected(self.selection.primary())
     }
 
-    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.selected_id = id;
+    fn primary_id(&self) -> Option<String> {
+        self.selection.primary().map(ToOwned::to_owned)
+    }
+
+    fn reconcile_selection(&mut self, new_id: Option<String>) {
+        if let Some(new_id) = new_id {
+            self.selection.replace(&self.tree, new_id);
+        } else {
+            self.selection.retain_valid(&self.tree);
+        }
+        if self.selection.is_empty()
+            && let Some(root_id) = self.tree.root_id.clone()
+        {
+            self.selection.replace(&self.tree, root_id);
+        }
+    }
+
+    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = id {
+            self.selection.replace(&self.tree, id);
+        } else {
+            self.selection.clear();
+        }
         self.editing_id = None;
+        self.sync_advanced_inputs(window, cx);
         self.load_inspector(cx);
         cx.notify();
     }
@@ -457,7 +588,7 @@ impl MindmapWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select(id, cx);
+        self.select(id, window, cx);
         self.focus_canvas(window, cx);
     }
 
@@ -467,17 +598,74 @@ impl MindmapWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(topic_id) = self.selected_id.as_deref() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let Some(target_id) = self
             .tree
-            .navigation_target(topic_id, direction, &self.collapsed)
+            .navigation_target(&topic_id, direction, &self.collapsed)
         else {
             self.focus_canvas(window, cx);
             return;
         };
         self.select_with_focus(Some(target_id), window, cx);
+    }
+
+    fn select_with_modifiers(
+        &mut self,
+        id: String,
+        shift: bool,
+        toggle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.tree.clone();
+        if shift {
+            self.selection.extend_sibling(&tree, &id);
+        } else if toggle {
+            self.selection.toggle_sibling(&tree, &id);
+        } else {
+            self.selection.replace(&tree, id);
+        }
+        self.editing_id = None;
+        self.sync_advanced_inputs(window, cx);
+        self.load_inspector(cx);
+        self.focus_canvas(window, cx);
+        cx.notify();
+    }
+
+    fn sync_advanced_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered = self.selection.ordered_ids(&self.tree);
+        let primary = self.selection.primary().map(ToOwned::to_owned);
+        let second = ordered
+            .iter()
+            .find(|id| Some(id.as_str()) != primary.as_deref())
+            .cloned()
+            .unwrap_or_default();
+        let range_target = self.selection.range_target(&self.tree);
+        let owner = range_target
+            .as_ref()
+            .map(|target| target.owner_id.clone())
+            .unwrap_or_default();
+        let range = range_target
+            .as_ref()
+            .map(|target| target.range_string())
+            .unwrap_or_default();
+        self.relationship_end1_input.update(cx, |input, cx| {
+            input.set_value(primary.clone().unwrap_or_default(), window, cx)
+        });
+        self.relationship_end2_input
+            .update(cx, |input, cx| input.set_value(second.clone(), window, cx));
+        self.boundary_owner_input
+            .update(cx, |input, cx| input.set_value(owner.clone(), window, cx));
+        self.boundary_range_input
+            .update(cx, |input, cx| input.set_value(range.clone(), window, cx));
+        self.summary_owner_input
+            .update(cx, |input, cx| input.set_value(owner, window, cx));
+        self.summary_range_input
+            .update(cx, |input, cx| input.set_value(range, window, cx));
+        self.summary_title_input
+            .update(cx, |input, cx| input.set_value("概要", window, cx));
     }
 
     fn rebuild_layout(&mut self) {
@@ -500,11 +688,16 @@ impl MindmapWindow {
                 self.tree
                     .layout(&self.collapsed, self.graph.structure, self.zoom)
             });
-        if let Some(selected) = self.selected_id.as_deref()
-            && self.layout.node(selected).is_none()
+        if let Some(selected) = self.selection.primary().map(ToOwned::to_owned)
+            && self.layout.node(&selected).is_none()
         {
-            self.selected_id = self.tree.root_id.clone();
+            if let Some(root_id) = self.tree.root_id.clone() {
+                self.selection.replace(&self.tree, root_id);
+            } else {
+                self.selection.clear();
+            }
         }
+        self.selection.retain_valid(&self.tree);
     }
 
     fn record_success(
@@ -528,15 +721,7 @@ impl MindmapWindow {
                     .into_iter()
                     .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
-                if let Some(new_id) = new_id {
-                    self.selected_id = Some(new_id);
-                } else if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !self.tree.topics.contains_key(id))
-                {
-                    self.selected_id = self.tree.root_id.clone();
-                }
+                self.reconcile_selection(new_id);
                 self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_detached();
@@ -602,6 +787,426 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    fn run_sheet_edit(
+        &mut self,
+        edit: MindmapSheetEditDto,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.document.clone();
+        let next_content = match mindmap_ffi::apply_mindmap_sheet_edit_content(
+            previous.content_json.clone(),
+            self.sheet_index as u32,
+            edit,
+        ) {
+            Ok(content) => content,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
+            self.path.display().to_string(),
+            previous.source_sha256.clone(),
+            next_content.clone(),
+            self.recovery_path.display().to_string(),
+        ) {
+            self.fail(format!("写入恢复日志失败：{error}"));
+            cx.notify();
+            return false;
+        }
+        if self.apply_local_content(previous, next_content, label, cx) {
+            self.pending_recovery = None;
+            self.focus_canvas(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn add_relationship_from_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let end1 = self
+            .relationship_end1_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let end2 = self
+            .relationship_end2_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        if end1.is_empty() || end2.is_empty() || end1 == end2 {
+            self.status = "关系线需要两个不同的主题 id".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let relationship_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Add {
+                    relationship_id,
+                    end1_topic_id: end1,
+                    end2_topic_id: end2,
+                    fields: Vec::new(),
+                },
+            },
+            "已添加关系线",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_relationship_id = self
+                .tree
+                .advanced
+                .relationships
+                .last()
+                .map(|relationship| relationship.id.clone());
+        }
+        succeeded
+    }
+
+    fn add_relationship_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.len() != 2 {
+            self.status = "选择两个主题后按 Ctrl+L 创建关系线".into();
+            self.error = None;
+            self.sync_advanced_inputs(window, cx);
+            cx.notify();
+            return;
+        }
+        self.add_relationship_from_inputs(window, cx);
+    }
+
+    fn add_boundary_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let owner_id = self.boundary_owner_input.read(cx).value().trim().to_owned();
+        let range = self.boundary_range_input.read(cx).value().trim().to_owned();
+        if owner_id.is_empty() || MindmapRange::parse(&range).is_none() {
+            self.status = "外框需要有效的所属主题和 (start,end) 范围".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let boundary_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Add {
+                    owner_topic_id: owner_id,
+                    boundary_id,
+                    range,
+                    fields: Vec::new(),
+                },
+            },
+            "已添加外框",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_boundary_id = self
+                .tree
+                .advanced
+                .boundaries
+                .last()
+                .map(|boundary| boundary.id.clone());
+        }
+        succeeded
+    }
+
+    fn add_summary_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let owner_id = self.summary_owner_input.read(cx).value().trim().to_owned();
+        let range = self.summary_range_input.read(cx).value().trim().to_owned();
+        let title = self.summary_title_input.read(cx).value().trim().to_owned();
+        if owner_id.is_empty() || MindmapRange::parse(&range).is_none() || title.is_empty() {
+            self.status = "概要需要所属主题、有效范围和标题".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let summary_id = new_topic_id();
+        let topic_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Add {
+                    owner_topic_id: owner_id,
+                    summary_id,
+                    topic_id,
+                    range,
+                    title,
+                    summary_fields: Vec::new(),
+                    topic_fields: Vec::new(),
+                },
+            },
+            "已添加概要",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_summary_id = self
+                .tree
+                .advanced
+                .summaries
+                .last()
+                .map(|summary| summary.id.clone());
+        }
+        succeeded
+    }
+
+    fn activate_relationship(
+        &mut self,
+        relationship: MindmapRelationshipVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_relationship_id = Some(relationship.id.clone());
+        self.relationship_end1_input.update(cx, |input, cx| {
+            input.set_value(relationship.end1_id.clone(), window, cx)
+        });
+        self.relationship_end2_input.update(cx, |input, cx| {
+            input.set_value(relationship.end2_id.clone(), window, cx)
+        });
+        self.status = format!("正在编辑关系线 {}", relationship.id).into();
+        cx.notify();
+    }
+
+    fn activate_relationship_by_id(
+        &mut self,
+        relationship_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(relationship) = self
+            .tree
+            .advanced
+            .relationships
+            .iter()
+            .find(|relationship| relationship.id == relationship_id)
+            .cloned()
+        {
+            self.activate_relationship(relationship, window, cx);
+        }
+    }
+
+    fn update_relationship(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(relationship_id) = self.active_relationship_id.clone() else {
+            self.status = "先从列表选择一条关系线".into();
+            cx.notify();
+            return false;
+        };
+        let end1 = self
+            .relationship_end1_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let end2 = self
+            .relationship_end2_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        if end1.is_empty() || end2.is_empty() || end1 == end2 {
+            self.status = "关系线需要两个不同的主题 id".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Update {
+                    relationship_id,
+                    fields: vec![
+                        json_string_patch(&["end1Id"], &end1),
+                        json_string_patch(&["end2Id"], &end2),
+                    ],
+                },
+            },
+            "已更新关系线端点",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_relationship(
+        &mut self,
+        relationship_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Delete { relationship_id },
+            },
+            "已删除关系线",
+            window,
+            cx,
+        ) {
+            self.active_relationship_id = None;
+        }
+    }
+
+    fn activate_boundary(
+        &mut self,
+        boundary: MindmapBoundaryVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_boundary_id = Some(boundary.id.clone());
+        self.boundary_owner_input.update(cx, |input, cx| {
+            input.set_value(boundary.owner_id.clone(), window, cx)
+        });
+        self.boundary_range_input.update(cx, |input, cx| {
+            input.set_value(boundary.range.clone(), window, cx)
+        });
+        self.status = format!("正在编辑外框 {}", boundary.id).into();
+        cx.notify();
+    }
+
+    fn activate_boundary_by_id(
+        &mut self,
+        boundary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(boundary) = self
+            .tree
+            .advanced
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.id == boundary_id)
+            .cloned()
+        {
+            self.activate_boundary(boundary, window, cx);
+        }
+    }
+
+    fn update_boundary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(boundary_id) = self.active_boundary_id.clone() else {
+            self.status = "先从列表选择一个外框".into();
+            cx.notify();
+            return false;
+        };
+        let range = self.boundary_range_input.read(cx).value().trim().to_owned();
+        if MindmapRange::parse(&range).is_none() {
+            self.status = "外框范围必须形如 (start,end)".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Update {
+                    boundary_id,
+                    fields: vec![json_value_patch(&["range"], serde_json::json!(range))],
+                },
+            },
+            "已更新外框范围",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_boundary(
+        &mut self,
+        boundary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Delete { boundary_id },
+            },
+            "已删除外框",
+            window,
+            cx,
+        ) {
+            self.active_boundary_id = None;
+        }
+    }
+
+    fn activate_summary(
+        &mut self,
+        summary: MindmapSummaryVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_summary_id = Some(summary.id.clone());
+        self.summary_owner_input.update(cx, |input, cx| {
+            input.set_value(summary.owner_id.clone(), window, cx)
+        });
+        self.summary_range_input.update(cx, |input, cx| {
+            input.set_value(summary.range.clone(), window, cx)
+        });
+        self.summary_title_input.update(cx, |input, cx| {
+            input.set_value(summary.title.clone(), window, cx)
+        });
+        self.status = format!("正在编辑概要 {}", summary.id).into();
+        cx.notify();
+    }
+
+    fn activate_summary_by_id(
+        &mut self,
+        summary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(summary) = self
+            .tree
+            .advanced
+            .summaries
+            .iter()
+            .find(|summary| summary.id == summary_id)
+            .cloned()
+        {
+            self.activate_summary(summary, window, cx);
+        }
+    }
+
+    fn update_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(summary_id) = self.active_summary_id.clone() else {
+            self.status = "先从列表选择一个概要".into();
+            cx.notify();
+            return false;
+        };
+        let range = self.summary_range_input.read(cx).value().trim().to_owned();
+        let title = self.summary_title_input.read(cx).value().trim().to_owned();
+        if MindmapRange::parse(&range).is_none() || title.is_empty() {
+            self.status = "概要需要有效范围和标题".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Update {
+                    summary_id,
+                    summary_fields: vec![json_value_patch(&["range"], serde_json::json!(range))],
+                    topic_title: Some(title),
+                    topic_fields: Vec::new(),
+                },
+            },
+            "已更新概要范围与标题",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_summary(&mut self, summary_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Delete { summary_id },
+            },
+            "已删除概要主题与引用",
+            window,
+            cx,
+        ) {
+            self.active_summary_id = None;
+        }
+    }
+
     fn apply_local_content(
         &mut self,
         previous: MindmapDocumentDto,
@@ -626,15 +1231,7 @@ impl MindmapWindow {
                     .into_iter()
                     .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
-                if let Some(new_id) = new_id {
-                    self.selected_id = Some(new_id);
-                } else if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !self.tree.topics.contains_key(id))
-                {
-                    self.selected_id = self.tree.root_id.clone();
-                }
+                self.reconcile_selection(new_id);
                 self.dirty = true;
                 self.refresh_outline(cx);
                 self.rebuild_layout();
@@ -727,8 +1324,8 @@ impl MindmapWindow {
         window.focus(&self.focus_handle, cx);
     }
 
-    fn select_root(&mut self, cx: &mut Context<Self>) {
-        self.select(self.tree.root_id.clone(), cx);
+    fn select_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.tree.root_id.clone(), window, cx);
         self.pan = point(px(0.), px(0.));
         cx.notify();
     }
@@ -767,7 +1364,7 @@ impl MindmapWindow {
     }
 
     fn toggle_branch(&mut self, expand_all: bool, cx: &mut Context<Self>) {
-        let Some(selected) = self.selected_id.clone() else {
+        let Some(selected) = self.primary_id() else {
             return;
         };
         if expand_all {
@@ -791,7 +1388,8 @@ impl MindmapWindow {
             return;
         };
         let title = topic.title.clone();
-        self.selected_id = Some(id.clone());
+        self.selection.replace(&self.tree, &id);
+        self.sync_advanced_inputs(window, cx);
         self.editing_id = Some(id);
         self.inline_input.update(cx, |input, cx| {
             input.set_value(title, window, cx);
@@ -823,11 +1421,7 @@ impl MindmapWindow {
     }
 
     fn add_child(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent_id) = self
-            .selected_id
-            .clone()
-            .or_else(|| self.tree.root_id.clone())
-        else {
+        let Some(parent_id) = self.primary_id().or_else(|| self.tree.root_id.clone()) else {
             return;
         };
         self.run_edit(
@@ -841,7 +1435,7 @@ impl MindmapWindow {
     }
 
     fn add_sibling(&mut self, before: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let edit = if before {
@@ -859,7 +1453,7 @@ impl MindmapWindow {
     }
 
     fn new_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         self.run_edit(
@@ -873,7 +1467,7 @@ impl MindmapWindow {
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         if self.tree.root_id.as_deref() == Some(topic_id.as_str()) {
@@ -885,7 +1479,7 @@ impl MindmapWindow {
     }
 
     fn move_selected(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         self.run_edit(
@@ -900,7 +1494,7 @@ impl MindmapWindow {
     }
 
     fn copy_selected(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let Some(json) = topic_json(&self.document.content_json, &topic_id) else {
@@ -919,11 +1513,7 @@ impl MindmapWindow {
     }
 
     fn paste_selected(&mut self, plain_text: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent_id) = self
-            .selected_id
-            .clone()
-            .or_else(|| self.tree.root_id.clone())
-        else {
+        let Some(parent_id) = self.primary_id().or_else(|| self.tree.root_id.clone()) else {
             return;
         };
         let clipboard = cx
@@ -963,7 +1553,7 @@ impl MindmapWindow {
     }
 
     fn copy_style(&mut self, cx: &mut Context<Self>) {
-        if self.selected_id.is_some() {
+        if self.selection.primary().is_some() {
             self.copied_style = Some(self.style_draft.clone());
             self.status = "已复制主题样式".into();
         } else {
@@ -982,7 +1572,7 @@ impl MindmapWindow {
     }
 
     fn update_style(&mut self, style: MindmapTopicStyleDto, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             self.status = "请先选择主题".into();
             cx.notify();
             return;
@@ -1038,7 +1628,7 @@ impl MindmapWindow {
     }
 
     fn set_priority(&mut self, level: u8, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let path = self.path.display().to_string();
@@ -1052,7 +1642,7 @@ impl MindmapWindow {
     }
 
     fn set_progress(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1073,7 +1663,7 @@ impl MindmapWindow {
     }
 
     fn add_marker(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1088,7 +1678,7 @@ impl MindmapWindow {
     }
 
     fn remove_marker(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1103,7 +1693,7 @@ impl MindmapWindow {
     }
 
     fn toggle_todo(&mut self, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let path = self.path.display().to_string();
@@ -1135,7 +1725,7 @@ impl MindmapWindow {
         if !self.flush_dirty(cx) {
             return;
         }
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let date = self.date_input.read(cx).value().trim().to_string();
@@ -1242,14 +1832,8 @@ impl MindmapWindow {
         self.pending_recovery = None;
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
-                if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !tree.topics.contains_key(id))
-                {
-                    self.selected_id = tree.root_id.clone();
-                }
                 self.tree = tree;
+                self.reconcile_selection(None);
                 self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
@@ -1378,8 +1962,8 @@ impl MindmapWindow {
         self.pending_recovery = None;
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
-                self.selected_id = tree.root_id.clone();
                 self.tree = tree;
+                self.reconcile_selection(None);
                 self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
@@ -1903,7 +2487,8 @@ impl MindmapWindow {
                 range
                     .filter_map(|index| {
                         let row = this.outline_rows.get(index)?;
-                        let is_selected = this.selected_id.as_deref() == Some(row.id.as_str());
+                        let selected = this.primary_id();
+                        let is_selected = selected.as_deref() == Some(row.id.as_str());
                         let is_collapsed = this.collapsed.contains(&row.id);
                         let id = row.id.clone();
                         Some(
@@ -2070,6 +2655,8 @@ impl MindmapWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(todo_status_label(&self.todo)),
             )
+            .child(section_title("高级对象"))
+            .child(advanced_object_controls(self, cx))
             .child(section_title("图结构与连线"))
             .child(structure_controls(self, cx))
             .child(connector_controls(self, cx))
@@ -2145,6 +2732,7 @@ impl MindmapWindow {
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let interaction = self.pending_interaction.take();
         let viewport = window.viewport_size();
+        let zoom = self.zoom;
         self.canvas_size = (
             (viewport.width.as_f32() - 286.0 - if self.show_inspector { 310.0 } else { 0.0 })
                 .max(320.0),
@@ -2172,6 +2760,7 @@ impl MindmapWindow {
             pattern: self.graph.pattern.clone(),
         };
         let edges = self.render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
+        let advanced = self.render_advanced_overlays(origin_x, origin_y);
 
         let mut rendered_nodes = 0usize;
         let mut nodes = Vec::new();
@@ -2219,6 +2808,127 @@ impl MindmapWindow {
             });
         }
 
+        let boundary_elements = advanced
+            .boundaries
+            .iter()
+            .map(|boundary| {
+                let id = boundary.id.clone();
+                let color: Hsla = if boundary.active {
+                    cx.theme().primary
+                } else if boundary.complete {
+                    rgb(0x8B6E4B).into()
+                } else {
+                    rgb(0xC2772C).into()
+                };
+                div()
+                    .id(SharedString::from(format!("mindmap-boundary-{id}")))
+                    .absolute()
+                    .left(px(boundary.rect.x))
+                    .top(px(boundary.rect.y))
+                    .w(px(boundary.rect.width))
+                    .h(px(boundary.rect.height))
+                    .rounded(px(12.0 * zoom))
+                    .border(px(if boundary.active { 2.0 } else { 1.4 } * zoom))
+                    .border_dashed()
+                    .border_color(color.opacity(if boundary.complete { 0.45 } else { 0.82 }))
+                    .bg(color.opacity(0.045))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_boundary_by_id(id.clone(), window, cx)
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.0 * zoom))
+                            .top(px(-9.0 * zoom))
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(rgb(0x171A1D))
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(color)
+                            .child(boundary.label.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let relationship_badges = advanced
+            .relationships
+            .iter()
+            .map(|relationship| {
+                let id = relationship.id.clone();
+                div()
+                    .id(SharedString::from(format!("mindmap-relationship-{id}")))
+                    .absolute()
+                    .left(px(relationship.label_x - 42.0 * zoom))
+                    .top(px(relationship.label_y))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if relationship.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x4A84CA)
+                            .opacity(if relationship.complete { 0.35 } else { 0.72 })
+                            .into()
+                    })
+                    .bg(rgb(0x161A1F).opacity(0.94))
+                    .text_xs()
+                    .font_family("monospace")
+                    .text_color(if relationship.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x8CB6EA).into()
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_relationship_by_id(id.clone(), window, cx)
+                    }))
+                    .child(relationship.label.clone())
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let summary_badges = advanced
+            .summaries
+            .iter()
+            .map(|summary| {
+                let id = summary.id.clone();
+                div()
+                    .id(SharedString::from(format!("mindmap-summary-{id}")))
+                    .absolute()
+                    .left(px(summary.badge_x))
+                    .top(px(summary.badge_y))
+                    .w(px(summary.badge_width))
+                    .h(px(summary.badge_height))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if summary.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x8B67C7)
+                            .opacity(if summary.complete { 0.35 } else { 0.78 })
+                            .into()
+                    })
+                    .bg(rgb(0x2B2038).opacity(0.96))
+                    .text_xs()
+                    .text_color(if summary.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0xC5A9EC).into()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(summary.complete, |this| this.opacity(0.58))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_summary_by_id(id.clone(), window, cx)
+                    }))
+                    .child(summary.label.clone())
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         let has_visible = self.layout.nodes.len();
         let empty = has_visible == 0;
         let paint_style = edge_style.clone();
@@ -2275,6 +2985,7 @@ impl MindmapWindow {
                 }
                 cx.stop_propagation();
             }))
+            .children(boundary_elements)
             .child(
                 canvas(
                     move |_, _, _| (),
@@ -2361,12 +3072,75 @@ impl MindmapWindow {
                                 window.paint_path(path, edge.color);
                             }
                         }
+                        for relationship in &advanced.relationships {
+                            let start = point(
+                                px(bounds.origin.x.as_f32() + relationship.start_x),
+                                px(bounds.origin.y.as_f32() + relationship.start_y),
+                            );
+                            let end = point(
+                                px(bounds.origin.x.as_f32() + relationship.end_x),
+                                px(bounds.origin.y.as_f32() + relationship.end_y),
+                            );
+                            let control = point(
+                                px(bounds.origin.x.as_f32() + relationship.label_x),
+                                px(bounds.origin.y.as_f32() + relationship.label_y + 14.0),
+                            );
+                            let mut builder = PathBuilder::stroke(px(if relationship.active {
+                                2.2
+                            } else {
+                                1.5
+                            }))
+                            .dash_array(&[px(7.), px(4.)]);
+                            builder.move_to(start);
+                            builder.curve_to(end, control);
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(
+                                    path,
+                                    rgb(0x65A2E8).opacity(if relationship.complete {
+                                        0.3
+                                    } else {
+                                        if relationship.active { 0.96 } else { 0.72 }
+                                    }),
+                                );
+                            }
+                        }
+                        for summary in &advanced.summaries {
+                            let start = point(
+                                px(bounds.origin.x.as_f32() + summary.rect.center_x()),
+                                px(bounds.origin.y.as_f32() + summary.rect.bottom()),
+                            );
+                            let end = point(
+                                px(bounds.origin.x.as_f32()
+                                    + summary.badge_x
+                                    + summary.badge_width / 2.0),
+                                px(bounds.origin.y.as_f32() + summary.badge_y),
+                            );
+                            let mut builder =
+                                PathBuilder::stroke(px(
+                                    if summary.active { 2.0 } else { 1.3 } * zoom
+                                ));
+                            builder.move_to(start);
+                            builder.line_to(point(end.x, start.y));
+                            builder.line_to(end);
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(
+                                    path,
+                                    rgb(0x9C78D4).opacity(if summary.complete {
+                                        0.3
+                                    } else {
+                                        if summary.active { 0.95 } else { 0.72 }
+                                    }),
+                                );
+                            }
+                        }
                     },
                 )
                 .absolute()
                 .size_full(),
             )
             .children(nodes)
+            .children(relationship_badges)
+            .children(summary_badges)
             .when(empty, |this| {
                 this.child(
                     v_flex()
@@ -2403,7 +3177,7 @@ impl MindmapWindow {
                             .text_center()
                             .text_xs()
                             .font_family("monospace")
-                            .child(format!("{:.0}%", self.zoom * 100.0)),
+                            .child(format!("{:.0}%", zoom * 100.0)),
                     )
                     .child(
                         Button::new("zoom-in")
@@ -2419,9 +3193,9 @@ impl MindmapWindow {
                             .ghost()
                             .compact()
                             .label("中心")
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.select_root(cx)),
-                            ),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.select_root(window, cx)
+                            })),
                     ),
             )
             .into_any_element()
@@ -2440,21 +3214,26 @@ impl MindmapWindow {
         let y = node.center_y + origin_y;
         let width = node.width;
         let height = node.height;
-        let selected = self.selected_id.as_deref() == Some(id.as_str());
+        let selected = self.selection.contains(&id);
+        let primary_selected = self.selection.primary() == Some(id.as_str());
         let editing = self.editing_id.as_deref() == Some(id.as_str());
         let style = &topic.style;
         let fill = style_color(
             style.fill_color.as_deref(),
-            if selected {
+            if primary_selected {
                 rgb(0x2C3138).into()
+            } else if selected {
+                rgb(0x252C34).into()
             } else {
                 rgb(0x202328).into()
             },
         );
         let border = style_color(
             style.border_color.as_deref(),
-            if selected {
+            if primary_selected {
                 cx.theme().primary
+            } else if selected {
+                rgb(0x5A9FE8).into()
             } else {
                 rgb(0x4B535D).into()
             },
@@ -2498,7 +3277,7 @@ impl MindmapWindow {
             .when(topic.is_complete, |this| this.child("✓"))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.selected_id = Some(checkbox_id.clone());
+                this.selection.replace(&this.tree, checkbox_id.clone());
                 this.toggle_todo(cx);
             }));
         let body = if editing {
@@ -2590,7 +3369,13 @@ impl MindmapWindow {
             })
             .when(border_width > 0.0 && border_pattern != "none", |this| {
                 this.border(px(border_width))
-                    .border_color(if selected { cx.theme().primary } else { border })
+                    .border_color(if primary_selected {
+                        cx.theme().primary
+                    } else if selected {
+                        rgb(0x5A9FE8).into()
+                    } else {
+                        border
+                    })
                     .when(
                         matches!(border_pattern, "dash" | "dot" | "dash-dot"),
                         |this| this.border_dashed(),
@@ -2598,11 +3383,34 @@ impl MindmapWindow {
             })
             .shadow_sm()
             .cursor_pointer()
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right(px(4.0))
+                        .top(px(3.0))
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(if primary_selected {
+                            cx.theme().primary
+                        } else {
+                            rgb(0x74B3F2).into()
+                        })
+                        .child(if primary_selected { "●" } else { "○" }),
+                )
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     this.begin_inline_edit(id.clone(), window, cx);
                 } else {
-                    this.select_with_focus(Some(id.clone()), window, cx);
+                    let modifiers = event.modifiers();
+                    this.select_with_modifiers(
+                        id.clone(),
+                        modifiers.shift,
+                        modifiers.secondary(),
+                        window,
+                        cx,
+                    );
                 }
             }))
             .child(body)
@@ -2699,6 +3507,117 @@ impl MindmapWindow {
         rendered
     }
 
+    fn render_advanced_overlays(&self, origin_x: f32, origin_y: f32) -> AdvancedOverlayRender {
+        let mut overlays = AdvancedOverlayRender::default();
+        for boundary in &self.tree.advanced.boundaries {
+            let Some(range) = MindmapRange::parse(&boundary.range) else {
+                continue;
+            };
+            let topic_ids = self.tree.range_topic_ids(&boundary.owner_id, range);
+            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+                continue;
+            };
+            let rect = rect.outset(10.0 * self.zoom);
+            let complete = !topic_ids.is_empty()
+                && topic_ids.iter().all(|id| {
+                    self.tree
+                        .topics
+                        .get(id)
+                        .is_some_and(|topic| topic.is_complete)
+                });
+            overlays.boundaries.push(BoundaryOverlayRender {
+                id: boundary.id.clone(),
+                rect: MindmapOverlayRect {
+                    x: rect.x + origin_x,
+                    y: rect.y + origin_y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+                label: boundary
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "BOUNDARY".to_owned()),
+                active: self.active_boundary_id.as_deref() == Some(boundary.id.as_str()),
+                complete,
+            });
+        }
+        for relationship in &self.tree.advanced.relationships {
+            let (Some(start), Some(end)) = (
+                self.layout.node(&relationship.end1_id),
+                self.layout.node(&relationship.end2_id),
+            ) else {
+                continue;
+            };
+            let start_x = start.center_x + origin_x;
+            let start_y = start.center_y + origin_y;
+            let end_x = end.center_x + origin_x;
+            let end_y = end.center_y + origin_y;
+            let complete = self
+                .tree
+                .topics
+                .get(&relationship.end1_id)
+                .is_some_and(|topic| topic.is_complete)
+                || self
+                    .tree
+                    .topics
+                    .get(&relationship.end2_id)
+                    .is_some_and(|topic| topic.is_complete);
+            overlays.relationships.push(RelationshipOverlayRender {
+                id: relationship.id.clone(),
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                label_x: (start_x + end_x) / 2.0,
+                label_y: start_y.min(end_y) - 42.0 * self.zoom,
+                label: relationship
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "RELATION".to_owned()),
+                active: self.active_relationship_id.as_deref() == Some(relationship.id.as_str()),
+                complete,
+            });
+        }
+        for summary in &self.tree.advanced.summaries {
+            let Some(range) = MindmapRange::parse(&summary.range) else {
+                continue;
+            };
+            let topic_ids = self.tree.range_topic_ids(&summary.owner_id, range);
+            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+                continue;
+            };
+            let rect = MindmapOverlayRect {
+                x: rect.x + origin_x,
+                y: rect.y + origin_y,
+                width: rect.width,
+                height: rect.height,
+            };
+            let complete = !topic_ids.is_empty()
+                && topic_ids.iter().all(|id| {
+                    self.tree
+                        .topics
+                        .get(id)
+                        .is_some_and(|topic| topic.is_complete)
+                });
+            let badge_width = ((summary.title.chars().count() as f32 * 7.5) + 34.0)
+                .clamp(54.0, 220.0)
+                * self.zoom;
+            let badge_height = 24.0 * self.zoom;
+            overlays.summaries.push(SummaryOverlayRender {
+                id: summary.id.clone(),
+                rect,
+                badge_x: rect.right() - badge_width,
+                badge_y: rect.bottom() + 8.0 * self.zoom,
+                badge_width,
+                badge_height,
+                label: format!("Σ {}", summary.title),
+                active: self.active_summary_id.as_deref() == Some(summary.id.as_str()),
+                complete,
+            });
+        }
+        overlays
+    }
+
     fn render_status(&self, cx: &App) -> AnyElement {
         h_flex()
             .h(px(28.))
@@ -2724,7 +3643,13 @@ impl MindmapWindow {
             )
             .child(self.metrics.borrow().status_text())
             .child(format!(
-                "撤销 {} / 重做 {}",
+                "{} 主题 · {} 可见 · {} 已选 · 关系 {} / 外框 {} / 概要 {} · 撤销 {} / 重做 {}",
+                self.tree.topics.len(),
+                self.layout.nodes.len(),
+                self.selection.len(),
+                self.tree.advanced.relationships.len(),
+                self.tree.advanced.boundaries.len(),
+                self.tree.advanced.summaries.len(),
                 self.undo_stack.len(),
                 self.redo_stack.len()
             ))
@@ -2790,7 +3715,7 @@ impl Render for MindmapWindow {
                 }),
             )
             .on_action(cx.listener(|this, _: &MindmapEditTopic, window, cx| {
-                if let Some(id) = this.selected_id.clone() {
+                if let Some(id) = this.primary_id() {
                     this.begin_inline_edit(id, window, cx)
                 }
             }))
@@ -2824,7 +3749,9 @@ impl Render for MindmapWindow {
             .on_action(cx.listener(|this, _: &MindmapZoomOut, _, cx| this.zoom_by(0.9, cx)))
             .on_action(cx.listener(|this, _: &MindmapResetZoom, _, cx| this.reset_zoom(cx)))
             .on_action(cx.listener(|this, _: &MindmapFitCanvas, _, cx| this.fit_canvas(cx)))
-            .on_action(cx.listener(|this, _: &MindmapCenterRoot, _, cx| this.select_root(cx)))
+            .on_action(
+                cx.listener(|this, _: &MindmapCenterRoot, window, cx| this.select_root(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &MindmapToggleBranch, _, cx| this.toggle_branch(false, cx)),
             )
@@ -2855,17 +3782,15 @@ impl Render for MindmapWindow {
             .on_action(cx.listener(|this, _: &MindmapSave, _, cx| this.save_now(cx)))
             .on_action(cx.listener(|this, _: &MindmapUndo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &MindmapRedo, _, cx| this.redo(cx)))
-            .on_action(
-                cx.listener(|this, _: &MindmapAddRelation, _, cx| {
-                    this.not_implemented("关系线", cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &MindmapAddBoundary, _, cx| this.not_implemented("外框", cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &MindmapAddSummary, _, cx| this.not_implemented("概要", cx)),
-            )
+            .on_action(cx.listener(|this, _: &MindmapAddRelation, window, cx| {
+                this.add_relationship_from_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MindmapAddBoundary, window, cx| {
+                this.add_boundary_from_inputs(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MindmapAddSummary, window, cx| {
+                this.add_summary_from_inputs(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &MindmapInsertNote, _, cx| {
                 this.not_implemented("备注编辑", cx)
             }))
@@ -3238,6 +4163,308 @@ fn progress_controls(view: &mut MindmapWindow, cx: &mut Context<MindmapWindow>) 
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.set_progress(&marker, cx)),
                 )
         }))
+        .into_any_element()
+}
+
+fn advanced_object_controls(
+    view: &mut MindmapWindow,
+    cx: &mut Context<MindmapWindow>,
+) -> AnyElement {
+    let relationships = view.tree.advanced.relationships.clone();
+    let boundaries = view.tree.advanced.boundaries.clone();
+    let summaries = view.tree.advanced.summaries.clone();
+    let topic_title = |id: &str| {
+        view.tree
+            .topics
+            .get(id)
+            .map(|topic| topic.title.clone())
+            .unwrap_or_else(|| id.to_owned())
+    };
+    let relationship_rows = relationships
+        .iter()
+        .map(|relationship| {
+            let relationship = relationship.clone();
+            let edit_relationship = relationship.clone();
+            let selected = view.active_relationship_id.as_deref() == Some(relationship.id.as_str());
+            let label = format!(
+                "{} → {}{}",
+                topic_title(&relationship.end1_id),
+                topic_title(&relationship.end2_id),
+                relationship
+                    .title
+                    .as_deref()
+                    .map(|title| format!(" · {title}"))
+                    .unwrap_or_default()
+            );
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "relationship-edit-{}",
+                        relationship.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .selected(selected)
+                    .label("编辑")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.activate_relationship(edit_relationship.clone(), window, cx)
+                        },
+                    )),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let relationship_id = relationship.id.clone();
+                    Button::new(SharedString::from(format!(
+                        "relationship-delete-{}",
+                        relationship.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("删除")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.delete_relationship(relationship_id.clone(), window, cx)
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    let boundary_rows = boundaries
+        .iter()
+        .map(|boundary| {
+            let boundary = boundary.clone();
+            let edit_boundary = boundary.clone();
+            let selected = view.active_boundary_id.as_deref() == Some(boundary.id.as_str());
+            let label = format!("{} · {}", topic_title(&boundary.owner_id), boundary.range);
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().warning.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!("boundary-edit-{}", boundary.id)))
+                        .ghost()
+                        .compact()
+                        .selected(selected)
+                        .label("编辑")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.activate_boundary(edit_boundary.clone(), window, cx)
+                        })),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let boundary_id = boundary.id.clone();
+                    Button::new(SharedString::from(format!(
+                        "boundary-delete-{}",
+                        boundary.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("删除")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.delete_boundary(boundary_id.clone(), window, cx)
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    let summary_rows = summaries
+        .iter()
+        .map(|summary| {
+            let summary = summary.clone();
+            let edit_summary = summary.clone();
+            let selected = view.active_summary_id.as_deref() == Some(summary.id.as_str());
+            let label = format!(
+                "{} · {} · {}",
+                summary.title,
+                topic_title(&summary.owner_id),
+                summary.range
+            );
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!("summary-edit-{}", summary.id)))
+                        .ghost()
+                        .compact()
+                        .selected(selected)
+                        .label("编辑")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.activate_summary(edit_summary.clone(), window, cx)
+                        })),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let summary_id = summary.id.clone();
+                    Button::new(SharedString::from(format!("summary-delete-{}", summary.id)))
+                        .ghost()
+                        .compact()
+                        .label("删除")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.delete_summary(summary_id.clone(), window, cx)
+                        }))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Ctrl/Cmd 点击切换同级多选，Shift 点击连选；主选主题用于编辑与导航。"),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&view.relationship_end1_input)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&view.relationship_end2_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("relationship-add")
+                                .small()
+                                .outline()
+                                .label("添加关系")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_relationship_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("relationship-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_relationship_id.is_none())
+                                .label("更新端点")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_relationship(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{} 条", relationships.len())),
+                        ),
+                )
+                .children(relationship_rows),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.boundary_owner_input)))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .child(Input::new(&view.boundary_range_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("boundary-add")
+                                .small()
+                                .outline()
+                                .label("添加外框")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_boundary_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("boundary-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_boundary_id.is_none())
+                                .label("更新范围")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_boundary(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{} 个", boundaries.len())),
+                        ),
+                )
+                .children(boundary_rows),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.summary_owner_input)))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .child(Input::new(&view.summary_range_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.summary_title_input)))
+                        .child(
+                            Button::new("summary-add")
+                                .small()
+                                .outline()
+                                .label("添加概要")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_summary_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("summary-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_summary_id.is_none())
+                                .label("更新")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_summary(window, cx);
+                                })),
+                        ),
+                )
+                .children(summary_rows),
+        )
         .into_any_element()
 }
 
@@ -3996,6 +5223,19 @@ fn next_border_pattern(current: Option<&str>) -> String {
     .to_string()
 }
 
+fn json_value_patch(path: &[&str], value: Value) -> MindmapObjectFieldPatchDto {
+    MindmapObjectFieldPatchDto {
+        path: path.iter().map(|segment| (*segment).to_owned()).collect(),
+        value: MindmapFieldValueDto::Set {
+            value_json: value.to_string(),
+        },
+    }
+}
+
+fn json_string_patch(path: &[&str], value: &str) -> MindmapObjectFieldPatchDto {
+    json_value_patch(path, Value::String(value.to_owned()))
+}
+
 fn border_pattern_label(pattern: Option<&str>) -> &'static str {
     match pattern.unwrap_or("solid") {
         "dash" => "虚线",
@@ -4144,7 +5384,9 @@ mod keyboard_tests {
     }
 
     fn selected_id(cx: &VisualTestContext, view: &Entity<MindmapWindow>) -> Option<String> {
-        view.read_with(cx, |view, _| view.selected_id.clone())
+        view.read_with(cx, |view, _| {
+            view.selection.primary().map(ToOwned::to_owned)
+        })
     }
 
     fn focus_is(cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {

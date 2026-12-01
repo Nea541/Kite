@@ -834,6 +834,37 @@ pub fn apply_mindmap_edit_content(
     })
 }
 
+/// Apply one sheet-scoped command to in-memory content without touching the
+/// source package. Windows uses this to stage edits in its recovery journal and
+/// keeps every command on the same Core validation path as direct file edits.
+#[uniffi::export]
+pub fn apply_mindmap_sheet_edit_content(
+    content_json: String,
+    sheet_index: u32,
+    edit: MindmapSheetEditDto,
+) -> Result<String, KiteError> {
+    let sheet_index = usize::try_from(sheet_index).map_err(|_| KiteError::OperationFailed {
+        message: "sheet_index 超出平台范围".to_string(),
+    })?;
+    let command = sheet_edit_command(sheet_index, edit)?;
+    let mut content: Value =
+        serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容不是有效 JSON：{error}"),
+        })?;
+    crate::mindmap::session::apply_command_to_content(&mut content, &command)
+        .map_err(|message| KiteError::OperationFailed { message })?;
+    crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
+        KiteError::OperationFailed {
+            message: error.to_string(),
+        }
+    })?;
+    crate::mindmap::editing::validate_global_topic_ids(&content)
+        .map_err(|message| KiteError::OperationFailed { message })?;
+    serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
+        message: format!("Mindmap 内容序列化失败：{error}"),
+    })
+}
+
 #[uniffi::export]
 pub fn edit_mindmap_document_sheet(
     path: String,
