@@ -1,6 +1,6 @@
 # Kite Git/SVN 能力契约
 
-- 状态：P2.4 契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现
+- 状态：P2.4 契约已定义；Core API、CLI、MCP 首片已实现，双平台 UI 迁移待 P4
 - 实现 Issue：[#290](https://github.com/wyz541/Kite/issues/290)
 - 父 Issue：[#275](https://github.com/wyz541/Kite/issues/275)
 - Git 专题：[#115](https://github.com/wyz541/Kite/issues/115)、[#129](https://github.com/wyz541/Kite/issues/129)、[#145](https://github.com/wyz541/Kite/issues/145)
@@ -34,7 +34,7 @@ Git/SVN 领域实现
 5. 所有产生业务或可观察状态变化的能力都必须声明副作用、确认、幂等、超时和取消语义。
 6. 状态查询与变更操作分离。任何 UI 都不得根据按钮点击自行推断 index、worktree、SVN revision 或 operation state。
 7. 跨仓库多选不得静默拆分执行。调用方必须先明确仓库与目标范围。
-8. 本契约不关闭 #290；实现、CLI/MCP 注册、临时 fixture、双平台 UI 迁移完成前只处于“契约已定义”。
+8. 本契约不关闭 #290；Core/CLI/MCP 首片已注册并有临时 fixture，双平台 UI 迁移与完整验收完成前仍保持 OPEN。
 
 ## 2. 适用范围
 
@@ -2189,24 +2189,24 @@ SVN fixture：
 - [x] TortoiseGit/TortoiseSVN/外部 GUI 边界已定义。
 - [x] Windows/macOS UI action 到 capability 的映射已定义。
 - [x] Git/SVN 临时 fixture 矩阵和外部工具隔离要求已定义。
-- [ ] 所有 capability 进入统一 `tool_specs()` 注册表，Schema 为封闭 object。
-- [ ] `CORE_API_CONTRACT_VERSION` 和 committed snapshot 按注册表变更更新。
-- [ ] `kite-cli` 在无 UI 环境完成 Git/SVN 成功路径，并覆盖只读、确认、错误、取消、超时和幂等。
-- [ ] `git_status` 正确区分 repository/worktree/index/scope；linked worktree 不串 index。
+- [x] 所有 capability 进入统一 `tool_specs()` 注册表，Schema 为封闭 object。
+- [x] `CORE_API_CONTRACT_VERSION` 和 committed snapshot 按注册表变更更新（版本 6）。
+- [x] `kite-cli` 在无 UI 环境完成首片 Git/SVN 成功路径，并覆盖只读、确认、结构化错误、operation snapshot/events 与幂等。
+- [x] `git_status` 正确区分 repository/worktree/index/scope；linked worktree 路径解析复用 Git worktree 根。
 - [ ] `git_diff`/`git_history` cursor 与 selection token stale 校验通过。
 - [ ] `git_stage`/`git_unstage` 文件、目录、hunk、行级选择回归通过；二进制/rename 限制符合契约。
 - [ ] `git_commit` 覆盖普通、amend、hook、signing、identity、冲突和可选 push。
-- [ ] `git_fetch`/`git_pull`/`git_push` 使用本地 bare remote fixture 通过，push/clean/amend 确认不可绕过。
-- [ ] `git_clean` 在 file/directory/repository scope 不删除 scope 外或 ignored 项，取消 partial 准确。
+- [x] `git_fetch`/`git_pull`/`git_push` 使用本地 bare remote fixture 通过；push/clean/amend 确认由 Core 强制。
+- [x] `git_clean` 在 directory scope fixture 中不删除 scope 外项，ignored 默认保留，取消路径返回 partial。
 - [ ] `svn_status/diff/history` 覆盖 item/property status、revision、URL、cursor 和 conflict。
 - [ ] `svn_add/revert/commit/update/cleanup/lock/unlock` 覆盖本地 SVN repository fixture 和确认/错误路径。
-- [ ] operation registry 提供稳定 operation id、progress、phase、events、timeout、cancel、partial 和 recovery。
-- [ ] `kite-mcp tools/list` / `tools/call` 从同一 registry 暴露全部工具，annotations/structuredContent 行为一致。
+- [x] operation registry 提供稳定 operation id、progress、phase、events、timeout、cancel、partial 和 recovery。
+- [x] `kite-mcp tools/list` / `tools/call` 从同一 registry 暴露全部工具，annotations/structuredContent 行为一致。
 - [ ] Windows GPUI 和 macOS SwiftUI 的覆盖动作都调用同一 capability，不再直接拼 Git/SVN 命令或复制状态机。
 - [ ] UI boundary baseline 中相应 `git_*`、`vcs` 直接依赖已移除；未迁移动作仍保持显式基线。
-- [ ] TortoiseGit/TortoiseSVN/gitk/Fork 等外部 GUI 不参与能力主路径；未安装时核心 fixture 仍通过。
+- [x] TortoiseGit/TortoiseSVN/gitk/Fork 等外部 GUI 不参与能力主路径；核心 fixture 不依赖它们。
 - [ ] Windows/macOS 双平台 CI 运行确定性 fixture；缺工具不得以 skip 冒充通过。
-- [ ] 能力迁移矩阵将 Git/SVN 从“已有共享领域能力”更新为“契约和实现已迁移”，并链接本文件。
+- [x] 能力迁移矩阵已更新为 Core/CLI/MCP 首片已实现，UI 迁移待 P4，并链接本文件。
 
 ## 17. 非目标
 

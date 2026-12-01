@@ -195,7 +195,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
 | 文件复制/移动/删除/重命名 | Core API、CLI、MCP 已形成垂直切片（#279）；UI 迁移待 P4 | 按 [文件操作能力契约](file-operations-capability.md) 收缩 UI 直接 `fs`/FFI/Shell 文件操作路径 |
 | 搜索 | Core API、CLI、MCP 已形成垂直切片（#280）；UI 迁移待 P4；见 [搜索能力契约](search-capability.md) | 双平台 UI 改用 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
-| Git/SVN | P2.4 契约已定义（#290），Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [Git/SVN 能力契约](git-svn-capability.md) | 按契约实现 `git_*` / `svn_*`，并移除 UI 直接命令/状态机 |
+| Git/SVN | Core API、CLI、MCP 首片已实现（#290），包含 20 个 Git/SVN 能力、operation status/cancel、临时 Git/SVN fixture；双平台 UI 迁移待 P4；见 [Git/SVN 能力契约](git-svn-capability.md) | 双平台 UI 改用 `git_*` / `svn_*`，并移除直接命令/状态机 |
 | 设置与偏好 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |
 | 压缩/解压 | `archive_*` Core API、CLI、MCP 与 operation status/cancel 已实现；Windows/macOS UI 尚未迁移，见 [归档能力契约](archive-capability.md) | 按同一 capability id 迁移双平台右键菜单、进度窗口与取消按钮 |
