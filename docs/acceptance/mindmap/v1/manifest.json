@@ -126,5 +126,8 @@
       "sha256": "d27a75ad45d5d1bc17993bbf95404f4ba97733da5820d9fbbd0b48a8fa86ff5f",
       "path": "docs/acceptance/mindmap/v1/xmind27-readback.png"
     }
-  ]
+  ],
+  "evidence_class": "hosted-windows",
+  "release_gate_eligible": false,
+  "release_gate_note": "Legacy Windows capture lacks physical-machine provenance and is conservatively treated as non-gate evidence. Hosted windows-latest evidence can never satisfy #299."
 }

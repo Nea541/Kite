@@ -465,6 +465,27 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=repo_default / "target" / "mindmap-acceptance")
     parser.add_argument("--skip-kite", action="store_true")
     parser.add_argument("--skip-xmind", action="store_true")
+    parser.add_argument(
+        "--capability-fixture",
+        type=Path,
+        default=repo_default / "tests" / "fixtures" / "mindmap" / "kite-rust-gpui-capability.xmind",
+    )
+    parser.add_argument(
+        "--advanced-fixture",
+        type=Path,
+        default=repo_default
+        / "tests"
+        / "fixtures"
+        / "mindmap"
+        / "acceptance"
+        / "kite-mindmap-advanced-objects.xmind",
+    )
+    parser.add_argument(
+        "--evidence-class",
+        choices=["hosted-windows", "physical-windows"],
+        default="hosted-windows",
+        help="Declared evidence context; the release-gate script independently verifies physical provenance.",
+    )
     parser.add_argument("--xmind-close-existing", action="store_true")
     parser.add_argument("--xmind-timeout", type=float, default=45.0)
     parser.add_argument("--xmind-version", default="")
@@ -487,15 +508,16 @@ def main() -> int:
     markdown = repo_root / "tests/fixtures/mindmap/import/markdown-normal.md"
     low_confidence_text = repo_root / "tests/fixtures/mindmap/acceptance/low-confidence.txt"
     sample = repo_root / "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind"
-    if not markdown.is_file():
-        raise FileNotFoundError(markdown)
-    if not low_confidence_text.is_file():
-        raise FileNotFoundError(low_confidence_text)
-    if not sample.is_file():
-        raise FileNotFoundError(sample)
+    capability = args.capability_fixture.resolve()
+    advanced = args.advanced_fixture.resolve()
+    for path in (markdown, low_confidence_text, sample, capability, advanced):
+        if not path.is_file():
+            raise FileNotFoundError(path)
 
     manifest: dict[str, object] = {
         "schema_version": 1,
+        "evidence_class": args.evidence_class,
+        "release_gate_eligible": False,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "platform": {
             "system": platform.system(),
@@ -517,7 +539,7 @@ def main() -> int:
                 "path": portable_path(path, repo_root),
                 "sha256": sha256_file(path),
             }
-            for path in (markdown, low_confidence_text, sample)
+            for path in (markdown, low_confidence_text, sample, capability, advanced)
         ],
         "captures": [],
     }
@@ -551,6 +573,22 @@ def main() -> int:
             output_dir / "windows-mindmap-editor.png",
         )
         manifest["captures"].append(editor)  # type: ignore[union-attr]
+        capability_editor = capture_kite_window(
+            kite_exe,
+            "editor",
+            capability,
+            output_dir,
+            output_dir / "windows-capability-editor.png",
+        )
+        manifest["captures"].append(capability_editor)  # type: ignore[union-attr]
+        advanced_editor = capture_kite_window(
+            kite_exe,
+            "editor",
+            advanced,
+            output_dir,
+            output_dir / "windows-advanced-objects-editor.png",
+        )
+        manifest["captures"].append(advanced_editor)  # type: ignore[union-attr]
 
     if args.xmind_image is not None:
         if not args.xmind_image.is_file():

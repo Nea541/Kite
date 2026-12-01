@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "mindmap-core-executable-evidence",
+  "status": "passed",
+  "environment": {
+    "os": "macOS",
+    "os_version": "27.0.1",
+    "os_build": "26A434",
+    "model": "MacBookPro18,2",
+    "cpu": "Apple M1 Max",
+    "logical_cores": 10,
+    "memory_bytes": 68719476736,
+    "hosted_runner": false,
+    "virtual_machine": false,
+    "hypervisor_marker": "0"
+  },
+  "capability": {
+    "fixture": "kite-rust-gpui-capability.xmind",
+    "fixture_sha256": "46030710c6396bd99a322c67c1f048d1820dde2abdf751bfc9c4678ed1a93a8e",
+    "topics": 3019,
+    "search_result_count": 12,
+    "full_outline_rows": 3019,
+    "collapsed_outline_rows": 1,
+    "canonical_sha256": "d2baebc24381bdb689ac3ca4f344ccf7994484b10a2ba2b74b419ab5b7eb0cad",
+    "edit_save_reopen": true,
+    "round_trip": "passed",
+    "elapsed_ms": 3875
+  },
+  "advanced_objects": {
+    "fixture": "acceptance/kite-mindmap-advanced-objects.xmind",
+    "fixture_sha256": "5f1a25515ef121f3ea190e70b61b4ba2cb6d94b3b796af3941a98b303dfe8d54",
+    "topics": 42,
+    "counts": {
+      "notes": 3,
+      "hyperlinks": 3,
+      "images": 3,
+      "attachments": 4,
+      "relationships": 1,
+      "boundaries": 1,
+      "summaries": 2
+    },
+    "canonical_sha256": "e2d390ec761827abdc4d28173992bd6aa62a29c4f4896a33c0f3d2c41b131cbe",
+    "round_trip": "passed",
+    "elapsed_ms": 85
+  },
+  "xmind": {
+    "version": "27.01.05089",
+    "build": "2026111606400",
+    "dmg_sha256": "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382",
+    "app_sha256": "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369",
+    "captures": [
+      {
+        "path": "docs/acceptance/mindmap/physical-mac/release-gate/xmind27-capability-readback.png",
+        "sha256": "c8d398dd6b36c27ce006b175346eabc7e66d2cd2cc42f677d5c7262f85e04fd6",
+        "width": 2960,
+        "height": 1792
+      },
+      {
+        "path": "docs/acceptance/mindmap/physical-mac/release-gate/xmind27-advanced-objects-readback.png",
+        "sha256": "d062cc7e7258f9b6153dc701de0158d199093d349904806e65cbbe458221dc7d",
+        "width": 2960,
+        "height": 1792
+      }
+    ]
+  },
+  "not_yet_proven": [
+    "macOS SwiftUI editor-full and editor-advanced release scenarios were not executed in this collection window.",
+    "Physical Windows release evidence is absent.",
+    "Cross-platform canonical equality cannot be asserted until the physical Windows manifest is produced.",
+    "XMind visual acceptance of every marker/TODO/date/font/connector field remains a human review gate."
+  ],
+  "release_gate_eligible": false
+}

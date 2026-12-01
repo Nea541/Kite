@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "path": "kite-mindmap-advanced-objects.xmind",
+  "sha256": "5f1a25515ef121f3ea190e70b61b4ba2cb6d94b3b796af3941a98b303dfe8d54",
+  "source": "tests/fixtures/mindmap/xmind-advanced-objects.xmind",
+  "source_license": "MIT; see LICENSE-xmindparser.txt",
+  "purpose": "mindmap-release-gate-advanced-objects",
+  "sheets": 1,
+  "topics": 42,
+  "entries": 11,
+  "required_objects": {
+    "notes": 3,
+    "hyperlinks": 2,
+    "images": 3,
+    "attachments": 1,
+    "relationships": 1,
+    "boundaries": 1,
+    "summaries": 1
+  },
+  "all_json_topic_objects": 46
+}

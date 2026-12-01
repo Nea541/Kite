@@ -99,13 +99,16 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --lib mindmap -- --test-threads=1
-          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_ui_performance             mindmap_windows_model             mindmap_xmind
+          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_release_acceptance             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_ui_performance             mindmap_windows_model             mindmap_xmind
           do
             cargo test --locked --test "$test" -- --test-threads=1
           done
 
       - name: Run macOS UI tree canonical parity smoke
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+
+      - name: Audit committed Mindmap release evidence
+        run: python3 scripts/acceptance/mindmap_release_gate.py audit
 
       - name: Build macOS app for screenshot acceptance
         env:

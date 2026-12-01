@@ -3355,6 +3355,32 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    static func runReleaseAcceptanceScenario(mode: String) {
+        guard let controller = frontmostController() else {
+            KiteAcceptanceCapture.fail("release acceptance has no frontmost Mindmap window")
+        }
+        do {
+            let report: [String: Any]
+            switch mode {
+            case "editor-full":
+                let expectedTopics = ProcessInfo.processInfo.environment[
+                    "KITE_MINDMAP_ACCEPTANCE_EXPECTED_TOPICS"
+                ].flatMap(Int.init)
+                report = try MindmapReleaseAcceptance.fullCapability(
+                    model: controller.model,
+                    expectedTopics: expectedTopics
+                )
+            case "editor-advanced":
+                report = try MindmapReleaseAcceptance.advancedObjects(model: controller.model)
+            default:
+                KiteAcceptanceCapture.fail("unknown release acceptance mode: \(mode)")
+            }
+            KiteAcceptanceCapture.writeReport(report)
+        } catch {
+            KiteAcceptanceCapture.fail(error.localizedDescription)
+        }
+    }
+
     static func scheduleAcceptanceCaptureForFrontmost() {
         frontmostController()?.scheduleAcceptanceCapture()
     }
@@ -3612,7 +3638,8 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
 
     private func scheduleAcceptanceCapture() {
         guard let mode = KiteAcceptanceCapture.mode,
-              mode == "editor" || mode == "editor-tabs" || mode == "editor-sheet" || mode == "editor-edit",
+              ["editor", "editor-tabs", "editor-sheet", "editor-edit", "editor-full", "editor-advanced"]
+                .contains(mode),
               let window else { return }
         let captureWindow = window.tabbedWindows?.first(where: { $0.isVisible })
             ?? window.tabbedWindows?.first

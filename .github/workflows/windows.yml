@@ -96,6 +96,7 @@ jobs:
             'mindmap_import_docx_txt',
             'mindmap_import_service_ffi',
             'mindmap_markers_todo',
+            'mindmap_release_acceptance',
             'mindmap_scene_geometry',
             'mindmap_topic_style_date',
             'mindmap_ui_performance',
@@ -109,6 +110,9 @@ jobs:
 
       - name: Run Mindmap native keyboard routing tests
         run: cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+
+      - name: Audit committed Mindmap release evidence
+        run: python scripts/acceptance/mindmap_release_gate.py audit
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings

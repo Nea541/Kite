@@ -21,6 +21,10 @@ path = "src/main.rs"
 required-features = ["windows-ui"]
 
 [[bin]]
+name = "kite-mindmap-acceptance"
+path = "src/bin/kite-mindmap-acceptance.rs"
+
+[[bin]]
 name = "kite-agent-perf"
 path = "src/bin/kite-agent-perf.rs"
 

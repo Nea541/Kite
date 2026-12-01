@@ -27,5 +27,8 @@
       "height": 712,
       "sha256": "1afcc5445d2f83cc9ed51bd0f55d60e25b794fbf2111e2344778023a7204a966"
     }
-  ]
+  ],
+  "evidence_class": "hosted-macos",
+  "release_gate_eligible": false,
+  "release_gate_note": "GitHub-hosted macOS CI rendering evidence only; never counts as physical hardware evidence."
 }
