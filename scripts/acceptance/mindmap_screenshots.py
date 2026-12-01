@@ -355,6 +355,7 @@ def capture_kite_window(
     input_path: Path,
     working_directory: Path,
     output_path: Path,
+    artifact_role: str | None = None,
 ) -> dict:
     process = launch_kite(kite_exe, mode, input_path, working_directory)
     try:
@@ -374,7 +375,11 @@ def capture_kite_window(
             timeout_seconds=20.0,
         )
         return {
+            "id": output_path.stem,
             "mode": mode,
+            "role": "kite-ui",
+            "platform": "Windows",
+            "artifact_role": artifact_role,
             "validation": validation,
             "input": str(input_path),
             "window_title": window.title,
@@ -403,6 +408,7 @@ def capture_xmind(
     output_path: Path,
     timeout_seconds: float,
     display_input: Path | None = None,
+    artifact_role: str | None = None,
 ) -> dict:
     existing_hwnds = {window.hwnd for window in enumerate_windows()}
     process = subprocess.Popen(
@@ -420,6 +426,14 @@ def capture_xmind(
             timeout_seconds,
         )
         return {
+            "id": output_path.stem,
+            "role": "xmind-readback",
+            "platform": "Windows",
+            "artifact_role": artifact_role,
+            "source_artifact_sha256": sha256_file(
+                display_input or package_path
+            ),
+            "xmind_executable_sha256": sha256_file(xmind_exe),
             "validation": validation,
             "input": str(display_input or package_path),
             "window_title": window.title,
@@ -489,6 +503,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--xmind-close-existing", action="store_true")
     parser.add_argument("--xmind-timeout", type=float, default=45.0)
     parser.add_argument("--xmind-version", default="")
+    parser.add_argument(
+        "--xmind-capability-input",
+        type=Path,
+        help="Kite-written capability output to capture in XMind.",
+    )
+    parser.add_argument(
+        "--xmind-advanced-input",
+        type=Path,
+        help="Kite-written advanced-object output to capture in XMind.",
+    )
     parser.add_argument(
         "--xmind-image",
         type=Path,
@@ -579,6 +603,7 @@ def main() -> int:
             capability,
             output_dir,
             output_dir / "windows-capability-editor.png",
+            "kite-capability-output",
         )
         manifest["captures"].append(capability_editor)  # type: ignore[union-attr]
         advanced_editor = capture_kite_window(
@@ -587,10 +612,51 @@ def main() -> int:
             advanced,
             output_dir,
             output_dir / "windows-advanced-objects-editor.png",
+            "kite-advanced-objects-output",
         )
         manifest["captures"].append(advanced_editor)  # type: ignore[union-attr]
 
-    if args.xmind_image is not None:
+    release_xmind_inputs = [
+        ("kite-capability-output", args.xmind_capability_input, "windows-xmind-capability.png"),
+        (
+            "kite-advanced-objects-output",
+            args.xmind_advanced_input,
+            "windows-xmind-advanced-objects.png",
+        ),
+    ]
+    supplied_release_xmind_inputs = [
+        (role, path, filename)
+        for role, path, filename in release_xmind_inputs
+        if path is not None
+    ]
+    if supplied_release_xmind_inputs:
+        if args.skip_xmind:
+            raise RuntimeError(
+                "release XMind inputs require XMind capture; remove --skip-xmind"
+            )
+        if not args.xmind_exe.is_file():
+            raise FileNotFoundError(args.xmind_exe)
+        if args.xmind_close_existing:
+            close_acceptance_xmind_windows(args.xmind_exe)
+        for role, package_path, filename in supplied_release_xmind_inputs:
+            package_path = package_path.resolve()
+            if not package_path.is_file():
+                raise FileNotFoundError(package_path)
+            xmind_input = output_dir / f"xmind-readback-{uuid.uuid4().hex}.xmind"
+            shutil.copy2(package_path, xmind_input)
+            try:
+                xmind = capture_xmind(
+                    args.xmind_exe,
+                    xmind_input,
+                    output_dir / filename,
+                    args.xmind_timeout,
+                    display_input=package_path,
+                    artifact_role=role,
+                )
+                manifest["captures"].append(xmind)  # type: ignore[union-attr]
+            finally:
+                xmind_input.unlink(missing_ok=True)
+    elif args.xmind_image is not None:
         if not args.xmind_image.is_file():
             raise FileNotFoundError(args.xmind_image)
         output_path = output_dir / "xmind27-readback.png"
@@ -599,7 +665,11 @@ def main() -> int:
         validation = validate_capture(output_path, "xmind")
         manifest["captures"].append(  # type: ignore[union-attr]
             {
+                "id": output_path.stem,
                 "mode": "xmind",
+                "role": "xmind-readback",
+                "platform": "Windows",
+                "artifact_role": None,
                 "capture_backend": "PrintWindow",
                 "capture_source": "prebuilt",
                 "validation": validation,

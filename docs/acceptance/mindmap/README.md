@@ -45,8 +45,11 @@ python3 scripts/acceptance/mindmap_release_gate.py audit
 ```
 
 This verifies committed fixture hashes, capture hashes, evidence classes, and
-the canonical baseline presence. It fails if a hosted Windows manifest claims
-release-gate eligibility.
+the canonical baseline presence. It scans both legacy `manifest.json` files and
+generated `release-manifest.json` files. Schema-3 release manifests are checked
+against `release-manifest.schema.json`, including artifact and capture hashes,
+capture roles, native UI evidence, XMind readback bindings and contradiction
+state. It fails if a hosted Windows manifest claims release-gate eligibility.
 
 ### Canonical baseline
 
@@ -65,7 +68,8 @@ python3 scripts/acceptance/mindmap_release_gate.py macos \
   --build \
   --build-core \
   --xmind-dmg "$HOME/Library/Caches/Homebrew/Cask/xmind--27.01.05089-202611160640.dmg" \
-  --xmind-screenshot /absolute/path/to/xmind27-capability-readback.png
+  --xmind-screenshot "kite-capability-output=/absolute/path/to/xmind27-capability-readback.png" \
+  --xmind-screenshot "kite-advanced-objects-output=/absolute/path/to/xmind27-advanced-objects-readback.png"
 ```
 
 The collector refuses to run on a VM/hosted runner. It launches the real
@@ -93,23 +97,25 @@ The native Windows command is:
 ```powershell
 .\scripts\acceptance\mindmap_windows_physical.ps1 `
   -KiteExe .\target\release\kite-explorer.exe `
+  -NativeUIEvidence C:\evidence\native-ui-windows.json `
   -BuildCore `
-  -XMindScreenshots @(
-    "C:\evidence\xmind27-capability.png",
-    "C:\evidence\xmind27-advanced-objects.png"
-  )
+  -XMindExe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe"
 ```
 
 The PowerShell wrapper:
 
 1. Refuses `GITHUB_ACTIONS=true`/`CI=true`.
 2. Requests explicit physical-machine attestation.
-3. Captures Kite with `PrintWindow`, including the capability and advanced
-   fixtures.
-4. Runs the same Rust Core lifecycle exercise used on macOS.
-5. Records OS build, model, CPU, memory, BIOS-serial hash, exe hash, fixture
-   hashes and screenshot hashes.
-6. Marks the manifest `physical-windows` only after physical provenance checks.
+3. Runs Rust Core to produce two Kite-written `.xmind` outputs.
+4. Opens those Kite-written outputs, not repository fixtures, for Kite and
+   XMind screenshots.
+5. Keeps Rust Core evidence separate from native GPUI evidence. Core output can
+   never stand in for a native keyboard, canvas or Inspector interaction.
+6. Requires screenshot IDs, output-artifact hashes and the exact Kite executable
+   hash in `native-ui-evidence.json`.
+7. Records Windows XMind executable hash/version/build and binds each XMind
+   screenshot to the corresponding Kite-written output hash.
+8. Marks the manifest `physical-windows` only after physical provenance checks.
 
 For a manual workflow, run:
 
@@ -121,15 +127,27 @@ python scripts/acceptance/mindmap_screenshots.py `
   --repo-root "$PWD" `
   --kite-exe target\debug\kite-explorer.exe `
   --output-dir target\mindmap-acceptance\windows-release\screenshots `
+  --capability-fixture target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
+  --advanced-fixture target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
+  --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-version 27.01.05089 `
+  --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
+  --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --evidence-class physical-windows `
-  --skip-xmind
+  --xmind-close-existing
 
 python scripts/acceptance/mindmap_release_gate.py windows `
   --kite-exe target\release\kite-explorer.exe `
   --output target\mindmap-acceptance\windows-release `
+  --reuse-core `
   --screenshots-dir target\mindmap-acceptance\windows-release\screenshots `
-  --xmind-screenshot C:\evidence\xmind27-capability.png `
-  --xmind-screenshot C:\evidence\xmind27-advanced-objects.png `
+  --screenshots-manifest target\mindmap-acceptance\windows-release\screenshots\manifest.json `
+  --native-ui-evidence C:\evidence\native-ui-windows.json `
+  --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-version 27.01.05089 `
+  --xmind-build 2026111606400 `
+  --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
+  --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
 ```
 
@@ -144,9 +162,12 @@ python3 scripts/acceptance/mindmap_release_gate.py validate \
   --windows-manifest docs/acceptance/mindmap/windows-physical/release-manifest.json
 ```
 
-`validate` requires both manifests to be physical, release-gate eligible,
-hash-valid, round-trip clean, advanced-object complete, XMind 27.01 verified,
-and canonically equal to each other and to the committed baseline. Hosted
+`validate` first applies the committed schema to both manifests. It then requires
+both to be physical and release-gate eligible, with verified artifacts and
+captures, native SwiftUI/GPUI evidence, round-trip-clean Core output, complete
+advanced objects, platform-specific XMind executable evidence, and XMind
+readback screenshots tied to both Kite-written outputs. Finally it requires the
+two canonical hashes to equal each other and the committed baseline. Hosted
 Windows evidence is rejected even if CI is green.
 
 ## Current evidence status

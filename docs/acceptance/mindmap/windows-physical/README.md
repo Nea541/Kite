@@ -38,14 +38,37 @@ cargo build --locked --bin kite-mindmap-acceptance
 
 ## 3. Capture Kite screenshots
 
+Generate both Kite-written `.xmind` artifacts before opening them in either
+editor. The physical wrapper does this automatically; for a manual run:
+
+```powershell
+target\debug\kite-mindmap-acceptance.exe `
+  tests\fixtures\mindmap\kite-rust-gpui-capability.xmind `
+  target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
+  --output target\mindmap-acceptance\windows-release\core\capability.core.json `
+  --expected-topics 3019
+
+target\debug\kite-mindmap-acceptance.exe `
+  tests\fixtures\mindmap\acceptance\kite-mindmap-advanced-objects.xmind `
+  target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
+  --output target\mindmap-acceptance\windows-release\core\advanced.core.json `
+  --advanced-required
+```
+
 ```powershell
 python -m pip install pillow psutil pywin32
 python scripts/acceptance/mindmap_screenshots.py `
   --repo-root "$PWD" `
   --kite-exe target\release\kite-explorer.exe `
   --output-dir target\mindmap-acceptance\windows-release\screenshots `
+  --capability-fixture target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
+  --advanced-fixture target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
+  --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-version 27.01.05089 `
+  --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
+  --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --evidence-class physical-windows `
-  --skip-xmind
+  --xmind-close-existing
 ```
 
 Required screenshots:
@@ -56,12 +79,19 @@ Required screenshots:
 
 Do not crop or retouch screenshots. Record native dimensions and SHA-256.
 
-## 4. Capture XMind 27.01 readback
+## 4. Verify XMind 27.01 readback
 
-Open copies of both generated fixtures in XMind 27.01:
+The screenshot command above opens the two **Kite-written outputs** in XMind
+27.01 and records `windows-xmind-capability.png` and
+`windows-xmind-advanced-objects.png` in the screenshot manifest. Verify those
+captures show:
 
-1. `tests/fixtures/mindmap/kite-rust-gpui-capability.xmind`
-2. `tests/fixtures/mindmap/acceptance/kite-mindmap-advanced-objects.xmind`
+1. `target/mindmap-acceptance/windows-release/kite-capability-output.xmind`
+2. `target/mindmap-acceptance/windows-release/kite-advanced-objects-output.xmind`
+
+Do not use the repository fixtures for this step. Opening a fixture only proves
+that XMind can read repository input; it does not prove that Kite's writer
+produced a file that XMind can read.
 
 For each screenshot:
 
@@ -71,6 +101,9 @@ For each screenshot:
 - Save as PNG without image editing.
 - Record SHA-256 with `Get-FileHash -Algorithm SHA256`.
 
+If first-run UI blocks automation, capture the same two files manually and pass
+them with `--xmind-readback ROLE=PATH` to the collector in step 6 instead.
+
 Suggested filenames:
 
 ```text
@@ -78,15 +111,38 @@ C:\evidence\xmind27-capability.png
 C:\evidence\xmind27-advanced-objects.png
 ```
 
-## 5. Produce the physical manifest
+## 5. Produce native UI interaction evidence
+
+The Windows collector deliberately does not treat Rust Core output as native UI
+evidence. Supply a JSON file conforming to
+[`native-ui-evidence.schema.json`](../native-ui-evidence.schema.json) and
+containing one passed observation for open, search, collapse, zoom, pan, edit,
+save, reopen and advanced objects. Every observation must reference the
+physical Windows Kite screenshot IDs from the screenshot manifest, use
+`observed_via: gpui-interaction`, and use this exact attestation:
+
+```text
+I confirm these observations came from the native Kite UI, not Rust Core output.
+```
+
+The evidence file must contain the SHA-256 of the exact `kite-explorer.exe`
+under test. Evidence copied or relabelled from a Rust Core report is rejected.
+
+## 6. Produce the physical manifest
 
 ```powershell
 python scripts/acceptance/mindmap_release_gate.py windows `
   --kite-exe target\release\kite-explorer.exe `
   --output target\mindmap-acceptance\windows-release `
+  --reuse-core `
   --screenshots-dir target\mindmap-acceptance\windows-release\screenshots `
-  --xmind-screenshot C:\evidence\xmind27-capability.png `
-  --xmind-screenshot C:\evidence\xmind27-advanced-objects.png `
+  --screenshots-manifest target\mindmap-acceptance\windows-release\screenshots\manifest.json `
+  --native-ui-evidence C:\evidence\native-ui-windows.json `
+  --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-version 27.01.05089 `
+  --xmind-build 2026111606400 `
+  --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
+  --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
 ```
 
@@ -94,7 +150,7 @@ The command refuses hosted/VM environments and prints the manifest path. A
 non-zero exit with `release_gate_eligible: false` means the gate is still open;
 never edit the manifest by hand to make it pass.
 
-## 6. Commit evidence
+## 7. Commit evidence
 
 Copy the generated manifest and screenshots into:
 
@@ -117,7 +173,7 @@ python3 scripts/acceptance/mindmap_release_gate.py validate \
   --windows-manifest docs/acceptance/mindmap/windows-physical/release-manifest.json
 ```
 
-## 7. Manual visual checklist
+## 8. Manual visual checklist
 
 The automated report covers model state and hashes. The operator must also
 visually confirm on the physical Windows screenshots:

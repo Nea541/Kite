@@ -12,7 +12,8 @@
     "environment",
     "artifacts",
     "fixtures",
-    "operations",
+    "core_evidence",
+    "native_ui_evidence",
     "round_trip",
     "canonical_parity",
     "captures",
@@ -22,7 +23,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 2
+      "const": 3
     },
     "evidence_class": {
       "enum": [
@@ -38,6 +39,28 @@
     "generated_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "branch",
+        "working_tree"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "working_tree": {
+          "type": "boolean"
+        }
+      }
     },
     "environment": {
       "type": "object",
@@ -116,7 +139,9 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "kite"
+        "kite",
+        "core_acceptance",
+        "outputs"
       ],
       "properties": {
         "kite": {
@@ -141,7 +166,8 @@
               "minLength": 1
             },
             "version": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             }
           }
         },
@@ -154,11 +180,53 @@
           ],
           "properties": {
             "path": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "sha256": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "path",
+              "sha256",
+              "fixture_role",
+              "source_fixture_sha256"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "kite-capability-output",
+                  "kite-advanced-objects-output"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "fixture_role": {
+                "enum": [
+                  "capability",
+                  "advanced-objects"
+                ]
+              },
+              "source_fixture_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
             }
           }
         }
@@ -184,7 +252,8 @@
             ]
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "sha256": {
             "type": "string",
@@ -197,93 +266,133 @@
         }
       }
     },
-    "operations": {
+    "core_evidence": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "open",
-        "search",
-        "collapse",
-        "zoom",
-        "pan",
-        "edit",
-        "save",
-        "reopen",
-        "advanced_objects"
+        "kind",
+        "evidence_class",
+        "status",
+        "operations",
+        "advanced_objects",
+        "canonical_capability_sha256",
+        "canonical_advanced_objects_sha256"
       ],
       "properties": {
-        "open": {
-          "$ref": "#/$defs/check"
+        "kind": {
+          "const": "rust-core"
         },
-        "search": {
-          "$ref": "#/$defs/check"
+        "evidence_class": {
+          "enum": [
+            "physical-macos",
+            "physical-windows",
+            "hosted-macos",
+            "hosted-windows"
+          ]
         },
-        "collapse": {
-          "$ref": "#/$defs/check"
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
         },
-        "zoom": {
-          "$ref": "#/$defs/check"
-        },
-        "pan": {
-          "$ref": "#/$defs/check"
-        },
-        "edit": {
-          "$ref": "#/$defs/check"
-        },
-        "save": {
-          "$ref": "#/$defs/check"
-        },
-        "reopen": {
-          "$ref": "#/$defs/check"
+        "operations": {
+          "$ref": "#/$defs/coreOperations"
         },
         "advanced_objects": {
+          "$ref": "#/$defs/coreAdvancedCheck"
+        },
+        "canonical_capability_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "canonical_advanced_objects_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "native_ui_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "evidence_class",
+        "evidence_source",
+        "status",
+        "captured_at",
+        "operator_attestation",
+        "kite_sha256",
+        "output_roles",
+        "operations"
+      ],
+      "properties": {
+        "kind": {
+          "const": "native-ui"
+        },
+        "evidence_class": {
+          "enum": [
+            "physical-macos",
+            "physical-windows",
+            "hosted-macos",
+            "hosted-windows"
+          ]
+        },
+        "evidence_source": {
+          "enum": [
+            "macos-swiftui",
+            "windows-gpui"
+          ]
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "captured_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operator_attestation": {
+          "type": "string"
+        },
+        "kite_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "output_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "operations": {
+          "$ref": "#/$defs/nativeOperations"
+        },
+        "recorded_evidence": {
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "status",
-            "notes",
-            "hyperlinks",
-            "images",
-            "attachments",
-            "relationships",
-            "boundaries",
-            "summaries"
+            "path",
+            "sha256"
           ],
           "properties": {
-            "status": {
-              "enum": [
-                "passed",
-                "failed",
-                "blocked"
-              ]
+            "path": {
+              "type": "string",
+              "minLength": 1
             },
-            "notes": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "hyperlinks": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "images": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "attachments": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "relationships": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "boundaries": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "summaries": {
-              "type": "integer",
-              "minimum": 1
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           }
         }
@@ -332,10 +441,16 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "rust_swift_equal": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "windows_macos_expected_equal": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
@@ -347,6 +462,9 @@
         "additionalProperties": false,
         "required": [
           "id",
+          "role",
+          "platform",
+          "artifact_role",
           "path",
           "sha256",
           "width",
@@ -357,6 +475,24 @@
           "id": {
             "type": "string",
             "minLength": 1
+          },
+          "role": {
+            "enum": [
+              "kite-ui",
+              "xmind-readback"
+            ]
+          },
+          "platform": {
+            "enum": [
+              "macOS",
+              "Windows"
+            ]
+          },
+          "artifact_role": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "path": {
             "type": "string",
@@ -377,47 +513,40 @@
           "capture_backend": {
             "type": "string",
             "minLength": 1
+          },
+          "source_artifact_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_executable_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_version": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
     },
     "xmind": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "version",
-        "build",
-        "dmg_sha256",
-        "app_sha256",
-        "quick_start_overlay_dismissed",
-        "readback_verified"
-      ],
-      "properties": {
-        "version": {
-          "const": "27.01.05089"
-        },
-        "build": {
-          "const": "2026111606400"
-        },
-        "dmg_sha256": {
-          "const": "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382"
-        },
-        "app_sha256": {
-          "const": "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369"
-        },
-        "quick_start_overlay_dismissed": {
-          "type": "boolean"
-        },
-        "readback_verified": {
-          "type": "boolean"
-        }
-      }
+      "$ref": "#/$defs/xmindEvidence"
     },
     "missing": {
       "type": "array",
       "items": {
-        "type": "string"
-      }
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
     },
     "performance": {
       "type": "object",
@@ -439,7 +568,7 @@
     }
   },
   "$defs": {
-    "check": {
+    "coreCheck": {
       "type": "object",
       "additionalProperties": true,
       "required": [
@@ -465,6 +594,414 @@
           ]
         }
       }
+    },
+    "nativeCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "capture_ids",
+        "observed_via",
+        "artifact_roles"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "capture_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "observed_via": {
+          "enum": [
+            "swiftui-interaction",
+            "gpui-interaction"
+          ]
+        },
+        "artifact_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "detail": {
+          "type": [
+            "string",
+            "object",
+            "array",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "coreAdvancedCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "notes",
+        "hyperlinks",
+        "images",
+        "attachments",
+        "relationships",
+        "boundaries",
+        "summaries"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "notes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hyperlinks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "images": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "attachments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "relationships": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "boundaries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summaries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "nativeAdvancedCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "capture_ids",
+        "observed_via",
+        "artifact_roles"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "capture_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "observed_via": {
+          "enum": [
+            "swiftui-interaction",
+            "gpui-interaction"
+          ]
+        },
+        "artifact_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "detail": {
+          "type": [
+            "string",
+            "object",
+            "array",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "coreOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "open",
+        "search",
+        "collapse",
+        "zoom",
+        "pan",
+        "edit",
+        "save",
+        "reopen",
+        "advanced_objects"
+      ],
+      "properties": {
+        "open": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "search": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "collapse": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "zoom": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "pan": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "edit": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "save": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "reopen": {
+          "$ref": "#/$defs/coreCheck"
+        },
+        "advanced_objects": {
+          "$ref": "#/$defs/coreAdvancedCheck"
+        }
+      }
+    },
+    "nativeOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "open",
+        "search",
+        "collapse",
+        "zoom",
+        "pan",
+        "edit",
+        "save",
+        "reopen",
+        "advanced_objects"
+      ],
+      "properties": {
+        "open": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "search": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "collapse": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "zoom": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "pan": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "edit": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "save": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "reopen": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "advanced_objects": {
+          "$ref": "#/$defs/nativeAdvancedCheck"
+        }
+      }
+    },
+    "readback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capture_id",
+        "artifact_role",
+        "source_artifact_sha256",
+        "status",
+        "verified"
+      ],
+      "properties": {
+        "capture_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_role": {
+          "enum": [
+            "kite-capability-output",
+            "kite-advanced-objects-output"
+          ]
+        },
+        "source_artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      }
+    },
+    "xmindEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "evidence_available",
+            "version",
+            "build",
+            "executable",
+            "quick_start_overlay_dismissed",
+            "readbacks"
+          ],
+          "properties": {
+            "platform": {
+              "const": "windows"
+            },
+            "evidence_available": {
+              "type": "boolean"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "executable": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              ]
+            },
+            "quick_start_overlay_dismissed": {
+              "type": "boolean"
+            },
+            "readbacks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/readback"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "evidence_available",
+            "version",
+            "build",
+            "dmg_sha256",
+            "app_sha256",
+            "quick_start_overlay_dismissed",
+            "readbacks"
+          ],
+          "properties": {
+            "platform": {
+              "const": "macOS"
+            },
+            "evidence_available": {
+              "type": "boolean"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dmg_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "app_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quick_start_overlay_dismissed": {
+              "type": "boolean"
+            },
+            "readbacks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/readback"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

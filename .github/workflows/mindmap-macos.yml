@@ -111,7 +111,9 @@ jobs:
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
 
       - name: Audit committed Mindmap release evidence
-        run: python3 scripts/acceptance/mindmap_release_gate.py audit
+        run: |
+          python3 -m unittest tests/test_mindmap_release_gate.py -v
+          python3 scripts/acceptance/mindmap_release_gate.py audit
 
       - name: Build macOS app for screenshot acceptance
         env:
