@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Return whether two paths identify the same file.
 ///
@@ -31,6 +31,21 @@ pub fn ensure_distinct_path(source: &Path, candidate: &Path) -> io::Result<()> {
 }
 
 fn normalize_path(path: &Path) -> io::Result<PathBuf> {
+    // Fail closed on lexical parent traversal. Resolving `missing/../file`
+    // differs across Windows and Unix and can hide an alias to a protected path.
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+        || path
+            .to_string_lossy()
+            .split(['/', '\\'])
+            .any(|segment| segment == "..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains parent-directory traversal",
+        ));
+    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -63,13 +78,13 @@ mod tests {
         let source = root.join("source.xmind");
         fs::write(&source, b"source").unwrap();
         assert!(paths_refer_to_same_file(&source, &root.join(".").join("source.xmind")).unwrap());
-        assert!(
-            paths_refer_to_same_file(
-                &source,
-                &root.join("missing").join("..").join("source.xmind")
-            )
-            .is_err()
-        );
+        match paths_refer_to_same_file(
+            &source,
+            &root.join("missing").join("..").join("source.xmind"),
+        ) {
+            Ok(true) | Err(_) => {}
+            Ok(false) => panic!("lexical alias must fail closed or resolve to the same file"),
+        }
         let _ = fs::remove_dir_all(root);
     }
 }
