@@ -219,6 +219,8 @@ enum MindmapTreeCanonicalizer {
         var topics: [String: MindmapTopic] = [:]
         var seenIDs = Set<String>()
         var rootID: String?
+        var boundaryCount = 0
+        var summaryCount = 0
 
         func walk(_ object: [String: Any], parentID: String?, depth: Int, path: String) throws {
             guard let id = object["id"] as? String, !id.isEmpty else {
@@ -240,6 +242,8 @@ enum MindmapTreeCanonicalizer {
             let task = parseTask(object, markers: markers)
             let isComplete = task?.effectiveStatus == "done"
                 || markers.contains { $0.id == "task-done" }
+            boundaryCount += collectionCount(object["boundaries"])
+            summaryCount += collectionCount(object["summaries"])
             let childObjects = ((object["children"] as? [String: Any])?["attached"] as? [Any]) ?? []
             var childObjectsByID: [(String, [String: Any])] = []
             for (index, value) in childObjects.enumerated() {
@@ -291,8 +295,8 @@ enum MindmapTreeCanonicalizer {
             sheetTitle: normalizedSheetTitle,
             sheetCount: sheets.count,
             relationshipCount: collectionCount(sheet["relationships"]),
-            boundaryCount: collectionCount(sheet["boundaries"]),
-            summaryCount: collectionCount(sheet["summaries"])
+            boundaryCount: boundaryCount + collectionCount(sheet["boundaries"]),
+            summaryCount: summaryCount + collectionCount(sheet["summaries"])
         )
     }
 }

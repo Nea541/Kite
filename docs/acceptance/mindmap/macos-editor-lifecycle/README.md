@@ -8,7 +8,7 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
 - Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB
 - OS: macOS 27.0.1 build `26A434`
 - Hypervisor marker: `kern.hv_vmm_present = 0` (physical Mac)
-- Source: working tree based on `3316152`
+- Source: working tree based on `8915306`
 
 ## Captures
 
@@ -23,6 +23,9 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
   overlay for multi-line title editing. Marked-text/IME commit/cancel behavior
   is covered by `MindmapEditorLifecycleSmoke`; the screenshot itself is not
   claimed as proof of a completed IME composition.
+- `macos-mindmap-content-editor.png`: advanced content inspector for note,
+  hyperlink, image reference, attachment, relationship, boundary, and summary
+  editing through the sheet-aware Core object commands.
 
 `manifest.json` records the host, physical-Mac marker, app hash, image hashes and
 pixel dimensions.
