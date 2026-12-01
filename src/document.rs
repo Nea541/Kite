@@ -358,7 +358,28 @@ impl EditorRegistry {
         probe: Option<&[u8]>,
     ) -> Result<EditorResolution, String> {
         validate_document_path(path)?;
+        self.resolve_unchecked(path, mime_hint, probe)
+    }
 
+    /// Resolves a path that may not exist yet, such as a Save As destination.
+    /// Content probing is intentionally unavailable here.
+    pub fn resolve_destination(
+        &self,
+        path: &Path,
+        mime_hint: Option<&str>,
+    ) -> Result<EditorResolution, String> {
+        if path.to_string_lossy().trim().is_empty() {
+            return Err("document path is empty".to_string());
+        }
+        self.resolve_unchecked(path, mime_hint, None)
+    }
+
+    fn resolve_unchecked(
+        &self,
+        path: &Path,
+        mime_hint: Option<&str>,
+        probe: Option<&[u8]>,
+    ) -> Result<EditorResolution, String> {
         let descriptor = DocumentDescriptor::from_path(path, DocumentKind::Unknown)?;
         if let Some((provider, _)) =
             self.extension_candidates(path)
@@ -385,14 +406,13 @@ impl EditorRegistry {
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            if !mime.is_empty() {
-                if let Some(provider) = self
+            if !mime.is_empty()
+                && let Some(provider) = self
                     .mime_candidates(&mime)
                     .into_iter()
                     .max_by_key(|provider| (provider.priority, provider.capabilities.level.rank()))
-                {
-                    return Ok(resolution(descriptor, provider, EditorMatchReason::Mime));
-                }
+            {
+                return Ok(resolution(descriptor, provider, EditorMatchReason::Mime));
             }
         }
 
@@ -632,6 +652,19 @@ mod tests {
         assert_eq!(docx.capabilities.level, DocumentCapability::ExternalOpen);
         assert!(!docx.capabilities.can_edit);
         let _ = fs::remove_dir_all(docx_path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn save_as_destination_resolves_without_requiring_existing_file() {
+        let registry = builtin_registry();
+        let destination = std::env::temp_dir().join(format!(
+            "kite-save-as-{}-new-document.md",
+            std::process::id()
+        ));
+        let resolution = registry
+            .resolve_destination(&destination, None)
+            .expect("resolve destination");
+        assert_eq!(resolution.provider_id.as_str(), PROVIDER_MARKDOWN);
     }
 
     #[test]

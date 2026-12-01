@@ -119,7 +119,7 @@ Windows 的键盘入口当前为 `Ctrl+Shift+1/2/3` 切换模式；macOS 菜单�
 | dirty 来源 | Markdown/文本由 `PreviewWindow` 缓冲区判断；XMind 写穿式编辑后保持 clean | 文本由 `TextEditorDocumentModel.isDirty`；XMind `hasUnsavedChanges` 主要表示内联编辑 | Windows PASS；macOS PENDING |
 | 保存 | 文本调用 `TextDocument::save`，使用 `expected_sha256`；失败保留缓冲区和 dirty | 文本调用 `saveTextDocument` 并传 `expectedSha256`；XMind 调用原子保存 | Windows PASS；macOS PENDING |
 | dirty 页签标记 | Documents 页签和窗口标题显示 `●` | Documents 页签显示脏点，文本编辑区显示“未保存” | Windows PASS；macOS PENDING |
-| 另存为 | 本轮 Windows Documents 未接入统一另存为命令 | 文本与 XMind 有 Save As 路径 | Windows 残留；macOS PENDING |
+| 另存为 | Documents 统一 `Ctrl+Shift+S`；保留当前 Provider/扩展名，拒绝覆盖已打开目标，文本与 XMind 均支持 | 文本与 XMind 有 Save As 路径 | Windows PASS；macOS PENDING |
 | 关闭单个 dirty 文档 | 弹窗提供继续编辑、放弃修改、保存并关闭；保存失败保持 dirty | Workbench 文档页签提供 Save / Don't Save / Cancel | Windows PASS；macOS PENDING |
 | 关闭窗口 | 先尝试关闭首个 dirty 文档；逐项处理后重新执行窗口关闭 | 尚未验证应用终止时是否覆盖全部 Workbench dirty 文档 | Windows PASS（流程存在）；macOS PENDING |
 | DOCX/XLSX 关闭 | 由外部应用负责 | 由外部应用负责 | PASS（路由边界） |
@@ -130,14 +130,14 @@ Windows 的键盘入口当前为 `Ctrl+Shift+1/2/3` 切换模式；macOS 菜单�
 
 | Provider | Windows | macOS | 验收结论 |
 |---|---|---|---|
-| Markdown / 文本 | 保存时哈希冲突检测；不承诺统一实时 watcher、自动重载或常驻横幅 | 保存时哈希冲突检测；未发现 Workbench 内统一实时重载路径 | Windows PASS（保存保护）；实时监听为残留 |
+| Markdown / 文本 | 保存时哈希冲突检测；冲突对话框支持重新加载、覆盖磁盘或保留当前修改；不承诺统一实时 watcher、自动重载或常驻横幅 | 保存时哈希冲突检测；未发现 Workbench 内统一实时重载路径 | Windows PASS（保存保护与冲突恢复）；实时监听为残留 |
 | XMind | 写穿式保存使用源 SHA-256；外部变化时拒绝覆盖 | 模型支持外部变化检测与“重新载入”横幅；但 Workbench 内嵌视图的定时检查仍需运行验证 | Windows PASS（保存保护）；macOS PENDING |
 | DOCX/XLSX | 不接管内容，不适用文档缓冲区外部修改检测 | 同左 | 路由层 PASS |
 | 删除/移动 | 现有文档视图加载失败时提示错误；统一 `Missing` 状态机尚未完整落地 | 恢复时跳过不存在文档；统一 `Missing` 状态机尚未完整落地 | 残留 |
 
 ## 测试命令
 
-以下命令用于复验当前分支；本轮文档改动只执行 `git diff --check`，未重新执行下列测试。
+以下命令用于复验当前分支。2026-12-01 Windows 验证结果：`cargo fmt --check` 通过；Windows UI 单测 100 passed / 0 failed / 4 ignored；Core 聚焦测试 `document` 9、`session` 12、`workbench` 5 全部通过。macOS 结果仍以 CI 与 `verify.sh` 为准。
 
 ### Core / Windows
 
@@ -187,7 +187,7 @@ git diff --check
 ## 已知残留
 
 1. macOS Workbench Shell、Documents、Git 模型共享、窗口关闭和实机可访问性仍待 macOS 工具链/CI 验收。
-2. Windows Markdown/文本当前是保存时冲突保护，不是统一的外部修改 watcher、自动重载或常驻横幅。
-3. Windows Documents 尚无统一“另存为”；关闭多份 dirty 文档时需要逐项处理后再关闭窗口。
+2. Windows Markdown/文本当前是保存时冲突保护与冲突恢复，不是统一的外部修改 watcher、自动重载或常驻横幅。
+3. 关闭多份 dirty 文档时需要逐项处理后再关闭窗口。
 4. macOS Workbench 内嵌 Git 与独立 Git 窗口的共享模型、以及旧 XMind 会话迁移尚未完成验证。
 5. 统一 `Missing`、只读叠加状态和保存失败可重试 UI 尚未覆盖所有 Provider；发布说明不得声称完整文档状态机已落地。

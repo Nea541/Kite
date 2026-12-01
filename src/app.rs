@@ -2042,6 +2042,9 @@ impl KiteApp {
             KeyBinding::new("secondary-k", MindmapInsertLink, Some("KiteMindmap")),
             KeyBinding::new("secondary-shift-m", OpenMindmap, Some("Kite")),
             KeyBinding::new("secondary-s", SaveEditor, Some("KiteEditor")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteEditor")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteMindmap")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteDocuments")),
             KeyBinding::new("f7", DiffNextChange, Some("KiteDiff")),
             KeyBinding::new("shift-f7", DiffPreviousChange, Some("KiteDiff")),
         ]);
@@ -2051,6 +2054,7 @@ impl KiteApp {
             Menu::new("文件").items([
                 MenuItem::action("新建页签", NewTab),
                 MenuItem::action("关闭页签", CloseTab),
+                MenuItem::action("另存为…", SaveEditorAs),
                 MenuItem::separator(),
                 MenuItem::action("打开 Mindmap…", OpenMindmap),
                 MenuItem::action("转换文档为 Mindmap…", ConvertDocumentToMindmap),
@@ -5025,6 +5029,7 @@ impl KiteApp {
         self.paste_clipboard_into(self.current_dir.clone(), window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_local_transfer(
         &mut self,
         kind: FileOperationKind,

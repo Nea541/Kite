@@ -395,7 +395,7 @@ struct KiteMacApp: App {
                     }
                 }
             }
-            CommandMenu("工作区") {
+            CommandMenu("页签") {
                 Button("Files") {
                     _ = KiteWorkbenchCommandRouter.shared.switchMode(.files)
                 }
@@ -410,8 +410,8 @@ struct KiteMacApp: App {
                     _ = KiteWorkbenchCommandRouter.shared.switchMode(.documents)
                 }
                 .keyboardShortcut("3", modifiers: [.command])
-            }
-            CommandMenu("页签") {
+
+                Divider()
                 Button("新建页签") {
                     model.newTab()
                 }

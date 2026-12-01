@@ -71,6 +71,7 @@ actions!(
         GitClientCancelTask,
         GitClientDismiss,
         SaveEditor,
+        SaveEditorAs,
         DiffNextChange,
         DiffPreviousChange,
         OpenMindmap,

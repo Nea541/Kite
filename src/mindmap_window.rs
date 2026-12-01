@@ -148,6 +148,11 @@ pub struct MindmapWindow {
     _inline_subscription: Subscription,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum MindmapDocumentEvent {
+    SavedAs(Result<PathBuf, String>),
+}
+
 pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), String> {
     let title = path
         .file_name()
@@ -1482,6 +1487,29 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    pub(crate) fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path == self.path {
+            self.save_now(cx);
+            cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            return;
+        }
+        match std::fs::copy(&self.path, &path) {
+            Ok(_) => {
+                self.path = path.clone();
+                self.document.path = path.display().to_string();
+                self.error = None;
+                self.status = format!("已另存为 {}", path.display()).into();
+                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            }
+            Err(error) => {
+                let error = format!("无法另存为 XMind：{error}");
+                self.fail(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn is_dirty(&self) -> bool {
         false
     }
@@ -1673,7 +1701,9 @@ impl MindmapWindow {
                 Button::new("mindmap-save-as")
                     .ghost()
                     .compact()
+                    .icon(IconName::Save)
                     .label("另存为")
+                    .tooltip("另存为 Ctrl+Shift+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.choose_save_as(window, cx)
                     })),
@@ -2504,6 +2534,8 @@ impl Focusable for MindmapWindow {
         self.focus_handle.clone()
     }
 }
+
+impl EventEmitter<MindmapDocumentEvent> for MindmapWindow {}
 
 impl Render for MindmapWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
