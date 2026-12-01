@@ -1,10 +1,10 @@
-# UI 能力边界审计（P4，Windows 归档已迁移）
+# UI 能力边界审计（P4，Windows 归档与文件操作已迁移）
 
-- 状态：Windows 归档进度窗口已迁移到 `archive_*`；其余能力迁移进行中
+- 状态：Windows 归档与普通本地文件操作已迁移；设备/Shell 命名空间和其余能力迁移进行中
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.1 Windows 归档进度窗口（删除 7 个直接依赖指纹）
+- 最近收缩：P4.2 Windows 文件操作（删除 15 个直接依赖指纹；累计 701 → 679）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -12,11 +12,12 @@
 
 ## 结论
 
-Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归档路径已经完成首个长任务能力迁移。
+Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归档和普通本地文件操作已经完成长任务能力迁移。
 
 - Windows 有 31 个被审计的 UI 入口文件。
-  其中 25 个仍直接依赖至少一个 Rust 领域模块。
+  其中 24 个仍直接依赖至少一个 Rust 领域模块。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
+  `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
 - macOS 有 53 个被审计的 Swift 文件。
   其中 16 个依赖当前 UniFFI 客户端面，合计 214 个文件/调用指纹。
@@ -24,11 +25,41 @@ Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归�
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`。
   `KiteArchiveProgressWindow.swift` 仍直接创建 `ArchiveProgressMonitor`。
   这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 694 个直接依赖指纹。
-  P4.1 已将 Windows 归档相关基线条目从 701 个收缩到 694 个，只删除、不新增。
+- 静态门禁当前冻结 679 个直接依赖指纹。
+  P4.1 将 Windows 归档相关基线条目从 701 个收缩到 694 个；P4.2 再将 Windows 文件操作相关条目收缩到 679 个，两次均只删除、不新增。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## P4.2 Windows 文件操作迁移
+
+普通本地文件系统路径的 Windows UI 现在统一进入 `files_*` Core API：
+
+- Copy To、粘贴复制、拖放复制：`files_copy`，使用 `conflict_policy=unique` 保留现有自动唯一命名语义。
+- 粘贴剪切、拖放移动：`files_move`，包括跨卷时复制、校验和删除源的 Core 状态机。
+- 本地删除/回收站：`files_delete`，使用 `mode=trash`；现有 Windows 确认对话框保留在 UI。
+- 重命名：`files_rename`，使用 `conflict_policy=error` 保留同名冲突失败语义。
+- 进度与取消：`src/file_operation_window.rs` 只发送 `files_operation_status` / `files_operation_cancel`，并渲染统一的 `FilesOperationSnapshot` 投影；不再导入 `file_operation`、`fs` 或持有第二套冲突、部分失败和取消状态机。
+- 剪贴板收敛：UI 使用 Core 返回的 `recovery.completed_sources` 决定剪切剪贴板剩余项，不在 UI 推断哪些移动已完成。
+- 错误展示：UI 使用 `summary.failed`、逐项 `error.code/message/recovery` 和最终 `state` 渲染部分失败、取消和失败，不重新计算聚合结果。
+
+Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Shell 目录选择器和输入校验不是新的文件操作状态机。
+
+残余边界：
+
+- Windows Shell 命名空间/便携设备路径不属于普通文件系统，仍由 `src/shell_fs.rs` 的平台 Shell 后端处理。Copy To、粘贴和删除在源或目标包含设备路径时保留 Shell 回退；混合设备与本地路径的批处理也归入该平台例外。
+- 设备路径的复制、移动、删除和重命名仍使用 Shell 对话框或平台调用，不提供 `files_*` operation snapshot 进度；这需要后续单独扩展设备能力，不能伪造成普通文件系统语义。
+- `src/app.rs` 仍直接依赖 `shell_fs` 进行设备能力探测，这是本切片明确保留的平台边界。
+- 当前没有自动化 GPUI 桌面点击测试覆盖确认按钮、真实目录选择器、窗口隐藏后继续轮询和原生回收站。
+- `files_*` operation registry 仍是进程级，窗口关闭不会跨进程恢复任务。
+- 进度窗口请求最多 200 个逐项错误用于展示；聚合 summary 和 `recovery.completed_sources` 不受该展示上限影响。
+
+验证覆盖：
+
+- `file_operation_window` 单元测试校验 `files_copy` / `files_move` / `files_delete` / `files_rename` 的 typed request 映射、部分失败快照、跳过项成功和完成百分比。
+- `cargo test --locked --features windows-ui --bin kite-explorer` 通过：109 passed，3 ignored。
+- `cargo test --locked --test core_api_files` 通过：12 passed。
+- UI 边界检查删除 15 个旧指纹，未新增基线条目。
 
 ## P4.1 Windows 归档迁移
 
@@ -108,8 +139,8 @@ Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归�
 | 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
 | --- | --- | --- | --- | --- | --- |
 | Agent session | `src/agent_panel.rs` | `agent` 类型、session restore/save | session 生命周期已走 `CoreClient`；恢复、持久化和展示类型仍直接导入 | 中 | #275 清理 session/profile 持久化；#277 保持门禁 |
-| 主壳与跨域编排 | `src/app.rs` | `fs`、`file_operation`、`vcs`、`git`、`session`、`preview`、`updater` 等 21 个领域 | 最重的绕过点；归档入口已改由进度窗口适配器发起 Core API | 高 | #275 / #276 分域拆除 |
-| 文件操作进度 | `src/file_operation_window.rs` | `file_operation`、`fs` | UI 直接消费操作实现和结果类型 | 高 | #275 |
+| 主壳与跨域编排 | `src/app.rs` | `fs`、`shell_fs`、`vcs`、`git`、`session`、`preview`、`updater` 等仍直接导入 | 最重的绕过点；归档和普通本地文件操作入口已改由进度窗口适配器发起 Core API，设备/Shell 命名空间保留回退 | 高 | #275 / #276 分域拆除 |
+| 文件操作进度 | `src/file_operation_window.rs`、`src/app.rs` | 窗口无直接领域指纹；`app.rs` 仅在设备/Shell 命名空间回退中直接调用 `shell_fs` | 普通本地 copy/move/delete/rename 已迁移到 `files_*`；设备路径保留平台例外 | 客户端边界 / 中 | #279 已完成本地切片；设备能力另立 |
 | 压缩/解压进度 | `src/archive_progress_window.rs` | 无直接领域导入 | 已迁移到 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`；窗口只渲染快照、显示阶段和请求取消 | 客户端边界 | #305 已完成；#277 维持门禁 |
 | 搜索 | `src/global_search_window.rs` | `global_name_search`、`indexed_search`、`content_search`、`search_filters`、`fs` | 双搜索实现直接进入 UI | 高 | #275 |
 | Git/SVN 窗口 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs` | `git`、`git_changes`、`git_ops`、`git_rebase`、`vcs`、`diff` | 多个窗口直接执行查询和变更 | 高 | #275 |
@@ -186,6 +217,7 @@ Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归�
 | --- | --- | --- |
 | Windows | `src/agent_panel.rs` | session 生命周期已经使用 `CoreClient`；任何新增直接领域调用都会失败 |
 | Windows | `src/archive_progress_window.rs` | 归档进度窗口已迁移到 `archive_*`，基线中不再保留该文件的直接领域指纹 |
+| Windows | `src/file_operation_window.rs` | 文件操作进度窗口已迁移到 `files_*`，基线中不再保留该文件的直接领域指纹 |
 | macOS | `apps/macos/Sources/KiteAgentPanel.swift` | 先冻结直接 `AgentRuntime` 和领域形状 FFI 调用扩充，真实迁移仍在 #276/#277 |
 
 “已保护”不等于“已合规”。
@@ -223,7 +255,8 @@ python3 .github/scripts/check-ui-boundary.py --write-baseline
 - 通过已导入类型实例调用的新方法可能不在首个指纹中；需要 code review 和后续 AST/编译期约束补强。
 - UniFFI `KiteCore` 方法名仍按领域命名；门禁能阻止无评审扩张，但不能替代把接口改成统一 Core API 请求/结果。
 - 纯系统 UI、AppKit 呈现和 GPUI 交互仍按 UI-only 规则人工审查。
-- Windows 归档窗口目前由 GPUI 单元测试覆盖请求映射和快照渲染状态；尚无自动化桌面点击测试验证窗口按钮、隐藏后继续轮询和真实 ZIP/TAR.GZ 选择器流程。
+- Windows 归档和文件操作窗口目前由 GPUI 单元测试覆盖请求映射和快照投影；尚无自动化桌面点击测试验证取消按钮、隐藏后继续轮询、真实目录选择器和原生回收站流程。
+- Windows 设备/Shell 命名空间文件操作仍是 `shell_fs` 平台边界，不在本轮普通文件系统 `files_*` 迁移范围内。
 - macOS 归档窗口和其余 UI 域仍保留直接领域路径；本审计不把 macOS 归档标记为已迁移，也不关闭 #277。
 
 ## 后续验收
