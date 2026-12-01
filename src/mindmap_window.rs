@@ -2074,7 +2074,7 @@ impl MindmapWindow {
 
     fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = ensure_xmind_extension(path);
-        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
+        if same_file_path(&self.path, &path).unwrap_or(true) {
             self.status = "另存为路径与原文件相同或无法证明不同，请选择新文件名".into();
             cx.notify();
             return;
@@ -2215,7 +2215,7 @@ impl MindmapWindow {
         cx: &mut Context<Self>,
     ) {
         let path = ensure_xmind_extension(path);
-        if paths_refer_to_same_file(&self.path, &path).unwrap_or(false) {
+        if same_file_path(&self.path, &path).unwrap_or(false) {
             self.save_now(cx);
             if self.error.is_none() && !self.dirty {
                 cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
@@ -5450,6 +5450,10 @@ fn write_save_as_bytes(path: &Path, bytes: &[u8], overwrite_confirmed: bool) -> 
             .write(write)
             .map_err(|error| format!("目标文件已存在或无法安全写入：{error}"))
     }
+}
+
+fn same_file_path(first: &Path, second: &Path) -> std::io::Result<bool> {
+    paths_refer_to_same_file(first, second)
 }
 
 pub(crate) fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
