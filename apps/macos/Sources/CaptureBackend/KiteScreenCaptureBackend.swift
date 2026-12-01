@@ -89,7 +89,7 @@ final class KiteScreenCaptureBackend {
         let filter = target.filter
         let configuration = SCStreamConfiguration()
         let targetScale = target.scaleFactor
-        let sourceRect = region.map(sanitizedRect) ?? CGRect(origin: .zero, size: target.frame.size)
+        let sourceRect = region.map { sanitizedRect(CGRect(x: $0.minX / max(1, target.scaleFactor), y: $0.minY / max(1, target.scaleFactor), width: $0.width / max(1, target.scaleFactor), height: $0.height / max(1, target.scaleFactor))) } ?? CGRect(origin: .zero, size: target.frame.size)
         guard sourceRect.width >= 0.5, sourceRect.height >= 0.5 else {
             throw KiteCaptureHelperFailure.invalidRequest("截图区域必须大于零。")
         }
@@ -143,7 +143,7 @@ final class KiteScreenCaptureBackend {
         try ensureScreenCapturePermission()
         let target = try await resolveTarget(sourceID: sourceID)
         let configuration = SCStreamConfiguration()
-        let sourceRect = region.map(sanitizedRect) ?? CGRect(origin: .zero, size: target.frame.size)
+        let sourceRect = region.map { sanitizedRect(CGRect(x: $0.minX / max(1, target.scaleFactor), y: $0.minY / max(1, target.scaleFactor), width: $0.width / max(1, target.scaleFactor), height: $0.height / max(1, target.scaleFactor))) } ?? CGRect(origin: .zero, size: target.frame.size)
         let width = sourceRect.width * target.scaleFactor
         let height = sourceRect.height * target.scaleFactor
         guard width.isFinite, height.isFinite, width >= 0.5, height >= 0.5 else {
