@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 8,
+  "schemaVersion": 9,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -1562,6 +1562,594 @@
       },
       "annotations": {
         "title": "files_operation_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_check",
+      "capability": "updater_check",
+      "schemaVersion": 1,
+      "description": "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "stable"
+            ],
+            "default": "stable"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "windows-x86_64",
+              "macos-aarch64"
+            ],
+            "default": "auto"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 120000,
+            "default": 30000
+          },
+          "include_release_notes": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_check",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_download",
+      "capability": "updater_download",
+      "schemaVersion": 1,
+      "description": "Download one Release-bound artifact into Kite's cache with Range resume, progress, cancellation, and SHA-256 verification.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_tag": {
+                "type": "string",
+                "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "stable"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "artifact_id",
+              "release_tag",
+              "version",
+              "channel",
+              "target",
+              "asset_name",
+              "asset_url",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "resume_policy": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "restart"
+            ],
+            "default": "auto"
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 21600000,
+            "default": 1800000
+          }
+        },
+        "required": [
+          "artifact"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_download",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_verify",
+      "capability": "updater_verify",
+      "schemaVersion": 1,
+      "description": "Hash a local artifact and compare its size and SHA-256 with Release-bound or local expected identity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release_tag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "channel": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "stable",
+                  null
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "asset_name",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1800000,
+            "default": 300000
+          }
+        },
+        "required": [
+          "artifact_path",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_verify",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_install",
+      "capability": "updater_install",
+      "schemaVersion": 1,
+      "description": "Re-verify a Release-bound artifact, require version-bound confirmation, write a durable helper journal, and hand off installation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_tag": {
+                "type": "string",
+                "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "stable"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "artifact_id",
+              "release_tag",
+              "version",
+              "channel",
+              "target",
+              "asset_name",
+              "asset_url",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "confirmed_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "restart": {
+            "type": "boolean",
+            "const": true
+          },
+          "wait_for_handoff_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 10000
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600000,
+            "default": 600000
+          }
+        },
+        "required": [
+          "artifact_path",
+          "artifact",
+          "confirmed_version",
+          "restart"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_install",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_status",
+      "capability": "updater_status",
+      "schemaVersion": 1,
+      "description": "Read updater operation state, incremental events, progress, recovery data, or a durable install journal.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after_event_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "include_events": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "updater_cancel",
+      "capability": "updater_cancel",
+      "schemaVersion": 1,
+      "description": "Request cooperative cancellation of a download or verify operation, or report that a handed-off install is no longer cancellable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 5000
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "updater_cancel",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,

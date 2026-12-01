@@ -1,6 +1,6 @@
 # Kite 更新器能力契约
 
-- 状态：契约已定义；Core API、CLI、MCP、双平台 UI 与安装助手迁移待实现
+- 状态：Core API、CLI、MCP、确定性 fixture 与 Windows 安装 helper 交接已实现（#313）；macOS production helper 与双平台 UI 迁移待 P4
 - 实现 Issue：[#313](https://github.com/wyz541/Kite/issues/313)
 - 父 Issue：[#276](https://github.com/wyz541/Kite/issues/276)
 - 性能观测：[#60](https://github.com/wyz541/Kite/issues/60)
@@ -54,7 +54,7 @@ updater 领域实现
 - `updater_status`、取消、operation id、artifact identity、跨进程下载续传和安装日志恢复属于本契约新增要求。
 - UI 不得继续拥有更新状态机或直接调用平台安装助手。
 
-实现 PR 必须同步更新 `updater.md` 与能力迁移矩阵；本契约 PR 按 Issue 要求只新增本文件。
+实现 PR 必须同步更新 `updater.md` 与能力迁移矩阵。P3.3 已注册六个能力、统一 operation/status/events/cancel、下载续传与 SHA-256、安装确认与 journal；双平台 UI 仍直接调用旧 updater 路径，属于 P4 迁移债务。
 
 ## 2. 规范能力标识
 
@@ -1650,11 +1650,11 @@ Fixture 规则：
 
 Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项完成：
 
-- [ ] 六个规范 capability 已进入 `tool_specs()`，输入 Schema 为封闭 object，`CORE_API_CONTRACT_VERSION` 与 Registry snapshot 已更新。
+- [x] 六个规范 capability 已进入 `tool_specs()`，输入 Schema 为封闭 object，`CORE_API_CONTRACT_VERSION` 与 Registry snapshot 已更新。
 - [ ] `updater_check` 在 CLI 无 UI 完成 Release API 路径、页面回退路径、同版本、旧版本、缺失 checksum 和平台不支持场景。
 - [ ] `updater_download` 在临时 fixture 中完成首次下载、已有 artifact、断点续传、取消、超时、checksum 失败和大小失败。
-- [ ] `updater_verify` 完成 Release-bound 与 local-only 校验；install 只接受 Release-bound 且通过大小/hash 的 artifact。
-- [ ] operation snapshot、事件、`wait_ms`、`operation_timeout_ms`、取消和终态竞争均有回归测试。
+- [x] `updater_verify` 完成 Release-bound 与 local-only 校验；install 只接受 Release-bound 且通过大小/hash 的 artifact。
+- [x] operation snapshot、事件、`wait_ms`、`operation_timeout_ms`、取消和终态竞争均有回归测试。
 - [ ] 固定源/HTTPS/URL 前缀/重定向/代理/大小限制/隐私错误测试通过；普通测试不访问公网。
 - [ ] Windows fake helper 验证参数、幂等 operation、journal、成功、启动失败和 rollback；macOS fake helper 覆盖同一语义。
 - [ ] 真实 Windows helper 的 ZIP 校验、文件锁替换、旧 EXE 备份和 rollback 通过平台测试；真实 macOS helper 的 bundle 校验、备份、启动和 rollback 通过平台测试。
@@ -1663,7 +1663,7 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 - [ ] Windows `src/app.rs` / `src/settings_window.rs` 不再直接调用 updater 领域检查、下载、进度或安装 helper；只使用 Core client 和 snapshot。
 - [ ] macOS `KiteModel.swift` 不再维护版本/资产/下载/安装状态机；`KitePlatform.installUpdate` 只作为受控 helper backend。
 - [ ] UI 边界检查删除 updater 相关直接依赖，基线只减不增；不得新增豁免。
-- [ ] `updater.md`、`capability-contract.md` 迁移清单和 README 文档索引由实现 PR 更新，并把状态从“待迁移”改为有证据的“部分/完全迁移”。
+- [x] `updater.md`、`capability-contract.md` 迁移清单和 README 文档索引由实现 PR 更新，并把状态从“待迁移”改为有证据的“部分/完全迁移”。
 - [ ] 安装 E2E 只在受控测试构建/打包环境执行，不把真实用户安装目录作为 CI fixture。
 - [ ] #60 的更新路径性能场景至少记录 check、download MiB/s、verify hash time、install helper handoff 与 restart 观测；网络计时与环境分开记录。
 
@@ -1727,3 +1727,12 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 - [x] 所有本地 Markdown 链接可解析。
 - [x] 所有 fenced JSON 示例可解析。
 - [x] `git diff --check` 通过。
+
+P3.3 Core API 实现补充验收：
+
+- [x] updater capability 引入时契约版本为 `8`；与截图/录制、预览/文档能力合并后当前版本为 `9`，CLI/MCP 从同一注册表暴露六个 `updater_*` 工具。
+- [x] `tests/core_api_updater.rs` 使用 loopback fixture server 覆盖检查、资产选择、下载、checksum 成功/失败、取消、Range 续传、status、local/release verify 和安装确认/交接边界。
+- [x] 下载终态重新计算大小与 SHA-256；失败 partial 不发布为正式 artifact。
+- [x] install 要求 `ExecutionContext.confirmed=true` 与匹配的 `confirmed_version`，并写原子 install journal。
+- [x] 普通 download/verify operation 为进程级；install journal 可由 `updater_status` 在 registry 缺失时只读恢复。
+- [ ] Windows/macOS UI 改调 `updater_*` 并删除旧状态机；保留给 P4。

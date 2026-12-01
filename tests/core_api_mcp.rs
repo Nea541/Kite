@@ -72,6 +72,19 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
     assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
     assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
+    for name in [
+        "updater_check",
+        "updater_download",
+        "updater_verify",
+        "updater_install",
+        "updater_status",
+        "updater_cancel",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing {name}"
+        );
+    }
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(

@@ -9,9 +9,11 @@ Kite 更新分为四层：
 - SHA-256 校验下载。
 - Windows 或 macOS 原子替换。
 
-共享 Rust Core 负责版本检查、资产选择和下载。
-平台 UI 负责用户确认、安装启动和重启。
+共享 Rust Core 通过 `updater_*` capability 负责版本检查、资产选择、下载、校验、operation/status/cancel、安装确认和 install journal。
+平台 UI 只负责用户确认意图、快照展示和退出/重启；平台助手只作为安装执行 backend。
 Windows 与 macOS 不共享安装脚本。
+
+> 实现状态：Core API、CLI、MCP 与确定性 HTTP fixture 已落地（#313，`docs/architecture/updater-capability.md`）。Windows/macOS UI 迁移到 `updater_*` 仍是 P4 工作；在此之前，旧 UI 直连路径是明确迁移债务，不是新增实现范例。
 
 ## 目标
 

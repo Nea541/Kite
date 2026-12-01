@@ -204,7 +204,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。当前 `CORE_API_CONTRACT_VERSION=8`，截图/录制能力与预览/文档能力合并后由 `7` 推进到 `8`。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。截图/录制与预览/文档能力合并后为 `8`；再与 updater 能力合并后，当前 `CORE_API_CONTRACT_VERSION=9`。
 
 ## 错误契约
 
@@ -327,7 +327,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN 与截图、标注、OCR、长截图、录屏、输出及独立 Preview/Edit capability 加入后当前版本为 `7`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；截图/录制、预览/文档合并后为 `8`；updater capability 再合并后当前版本为 `9`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -374,6 +374,7 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
 - 截图、标注、OCR、长截图、GIF、输出与 Preview/Edit 的 Core API、CLI 与 MCP 垂直切片；Windows/macOS capture UI 和独立多 Tab Preview/Edit 宿主已接入，macOS 原生后端仍待实机验收。
 - Git/SVN 的 `git_*`、`svn_*` 与 `vcs_operation_*` Core API、CLI 与 MCP 首片，包含非交互命令执行、封闭 Schema、确认、幂等、operation snapshot/events/cancel、Git 本地 bare remote 与 SVN 本地 repository fixture；双平台 UI 迁移仍待 P4。
+- updater 的 `updater_check/download/verify/install/status/cancel` Core API、CLI 与 MCP 垂直切片，包含固定 Release 资产身份、SHA-256、Range 续传、operation events/cancel、显式版本确认、install journal 与 loopback fixture；双平台 UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
@@ -382,7 +383,8 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - 搜索的 Windows/macOS UI 映射。
 - Git/SVN 双平台 UI 对同一 capability 的映射与完整验收。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
-- 更新器。
+- 预览和编辑器的双端 Workbench 与实机验收。
+- 更新器双平台 UI 映射。
 - 右键菜单的全部业务动作。
 
 当前边界不改变全局目标。迁移完成前，现有 UI 直接依赖和领域模块调用不能被视为新功能的实现范例。
@@ -399,6 +401,7 @@ cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
 cargo test --locked --test core_api_settings
 cargo test --locked --test core_api_vcs
+cargo test --locked --test core_api_updater
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
