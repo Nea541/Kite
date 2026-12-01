@@ -633,6 +633,33 @@ pub fn edit_mindmap_document(
     document_dto(path, &package)
 }
 
+/// Apply a structural edit to the selected sheet without writing the package.
+///
+/// Windows uses this bridge to keep the edited content in memory, persist the
+/// recovery journal first, and only commit the package on explicit save. The
+/// operation is still Core-backed through the shared `MindmapEditDto` rules.
+#[uniffi::export]
+pub fn apply_mindmap_edit_content(
+    content_json: String,
+    sheet_index: u32,
+    edit: MindmapEditDto,
+) -> Result<String, KiteError> {
+    let mut content: Value =
+        serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容不是有效 JSON：{error}"),
+        })?;
+    apply_edit_in_sheet(&mut content, sheet_index as usize, edit)
+        .map_err(|message| KiteError::OperationFailed { message })?;
+    crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
+        KiteError::OperationFailed {
+            message: error.to_string(),
+        }
+    })?;
+    serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
+        message: format!("Mindmap 内容序列化失败：{error}"),
+    })
+}
+
 #[uniffi::export]
 pub fn save_mindmap_content(
     path: String,
@@ -1754,12 +1781,20 @@ fn mindmap_error(error: crate::mindmap::XmindError) -> KiteError {
 }
 
 fn apply_edit(content: &mut Value, edit: MindmapEditDto) -> Result<(), String> {
+    apply_edit_in_sheet(content, 0, edit)
+}
+
+fn apply_edit_in_sheet(
+    content: &mut Value,
+    sheet_index: usize,
+    edit: MindmapEditDto,
+) -> Result<(), String> {
     let sheets = content
         .as_array_mut()
         .ok_or_else(|| "content.json 根节点必须是数组".to_string())?;
     let sheet = sheets
-        .first_mut()
-        .ok_or_else(|| "content.json 不能为空".to_string())?;
+        .get_mut(sheet_index)
+        .ok_or_else(|| format!("sheet {sheet_index} 不存在"))?;
     let root = sheet
         .get_mut("rootTopic")
         .ok_or_else(|| "文档缺少 rootTopic".to_string())?;
