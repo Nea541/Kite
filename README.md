@@ -385,6 +385,7 @@ Rust domain modules
 - [Core API 与多端外壳](docs/architecture/core-api.md)
 - [能力契约与 CLI 验收](docs/architecture/capability-contract.md)
 - [文件操作能力契约](docs/architecture/file-operations-capability.md)
+- [Git/SVN 能力契约](docs/architecture/git-svn-capability.md)
 - [UI 能力边界审计](docs/architecture/ui-capability-boundary-audit.md)
 - [Agent 表面架构](docs/architecture/agent-surface.md)
 - [归档能力契约](docs/architecture/archive-capability.md)
