@@ -425,12 +425,7 @@ fn normalize_preview_window_state(
 }
 
 fn same_path(left: &str, right: &Path) -> bool {
-    let right = right.to_string_lossy();
-    if cfg!(windows) {
-        left.eq_ignore_ascii_case(right.as_ref())
-    } else {
-        left == right
-    }
+    same_path_text(left, &right.to_string_lossy())
 }
 
 fn same_repository(left: &str, right: &Path) -> bool {
@@ -438,8 +433,15 @@ fn same_repository(left: &str, right: &Path) -> bool {
 }
 
 fn same_path_text(left: &str, right: &str) -> bool {
-    let left = Path::new(left.trim());
-    let right = Path::new(right.trim());
+    let left_text = left.trim();
+    let right_text = right.trim();
+    if has_windows_path_semantics(left_text) && has_windows_path_semantics(right_text) {
+        return normalize_windows_path(left_text)
+            .eq_ignore_ascii_case(&normalize_windows_path(right_text));
+    }
+
+    let left = Path::new(left_text);
+    let right = Path::new(right_text);
     let left = dunce::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
     let right = dunce::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
     if cfg!(windows) {
@@ -448,6 +450,21 @@ fn same_path_text(left: &str, right: &str) -> bool {
     } else {
         left == right
     }
+}
+
+fn has_windows_path_semantics(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\'))
+        || path.starts_with("\\\\")
+}
+
+fn normalize_windows_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .trim_end_matches(|character| character == '/' || character == '\\')
+        .to_string()
 }
 
 fn load_session_at(path: &Path) -> Option<SessionStateDto> {

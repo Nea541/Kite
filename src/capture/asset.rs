@@ -259,13 +259,18 @@ pub fn unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+
+    static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
     fn fixture_asset() -> CaptureAsset {
         let root = std::env::temp_dir().join(format!(
-            "kite-capture-asset-{}-{}",
+            "kite-capture-asset-{}-{}-{}",
             std::process::id(),
-            unix_ms()
+            unix_ms(),
+            NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&root).expect("temp dir");
         let path = root.join("source.png");
