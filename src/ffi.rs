@@ -25,6 +25,10 @@ use crate::diff::{
     DiffSyntaxKind, DiffSyntaxSpan, DiffWordRange, GitDiffDocument, GitDiffRequest,
 };
 use crate::favorites::{self as favorites_store, FavoriteEntryDto};
+use crate::file_operation::{
+    self, FileOperationCancellation, FileOperationItemStatus, FileOperationKind,
+    FileOperationOutcome, FileOperationPhase, FileOperationProgress,
+};
 use crate::fs::{EntryKind, FileEntry, SortSpec, VcsStatus, load_directory, transfer_entry};
 use crate::git::GitEventSink as _;
 use crate::git::log::{
@@ -211,6 +215,142 @@ impl ArchiveProgressMonitor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum FileOperationKindDto {
+    #[default]
+    Copy,
+    Move,
+    Recycle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum FileOperationPhaseDto {
+    #[default]
+    Scanning,
+    Transferring,
+    DeletingSource,
+    Recycling,
+    Finishing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FileOperationItemStatusDto {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct FileOperationProgressDto {
+    pub kind: FileOperationKindDto,
+    pub phase: FileOperationPhaseDto,
+    pub total_items: Option<u64>,
+    pub completed_items: u64,
+    pub total_bytes: Option<u64>,
+    pub completed_bytes: u64,
+    pub current_source: Option<String>,
+    pub current_destination: Option<String>,
+    pub indeterminate: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FileOperationItemDto {
+    pub source: String,
+    pub destination: Option<String>,
+    pub status: FileOperationItemStatusDto,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, uniffi::Record)]
+pub struct FileOperationResultDto {
+    pub cancelled: bool,
+    pub items: Vec<FileOperationItemDto>,
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct FileOperationProgressMonitor {
+    progress: Mutex<FileOperationProgressDto>,
+    cancellation: FileOperationCancellation,
+}
+
+#[uniffi::export]
+impl FileOperationProgressMonitor {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            progress: Mutex::default(),
+            cancellation: FileOperationCancellation::default(),
+        })
+    }
+
+    pub fn snapshot(&self) -> FileOperationProgressDto {
+        self.progress.lock().unwrap().clone()
+    }
+
+    pub fn cancel(&self) {
+        self.cancellation.cancel();
+    }
+}
+
+impl FileOperationProgressMonitor {
+    fn record(&self, progress: FileOperationProgress) {
+        *self.progress.lock().unwrap() = file_operation_progress_dto(progress);
+    }
+
+    fn cancellation(&self) -> FileOperationCancellation {
+        self.cancellation.clone()
+    }
+}
+
+fn file_operation_progress_dto(progress: FileOperationProgress) -> FileOperationProgressDto {
+    FileOperationProgressDto {
+        kind: match progress.kind {
+            FileOperationKind::Copy => FileOperationKindDto::Copy,
+            FileOperationKind::Move => FileOperationKindDto::Move,
+            FileOperationKind::Recycle => FileOperationKindDto::Recycle,
+        },
+        phase: match progress.phase {
+            FileOperationPhase::Scanning => FileOperationPhaseDto::Scanning,
+            FileOperationPhase::Transferring => FileOperationPhaseDto::Transferring,
+            FileOperationPhase::DeletingSource => FileOperationPhaseDto::DeletingSource,
+            FileOperationPhase::Recycling => FileOperationPhaseDto::Recycling,
+            FileOperationPhase::Finishing => FileOperationPhaseDto::Finishing,
+        },
+        total_items: progress.total_items,
+        completed_items: progress.completed_items,
+        total_bytes: progress.total_bytes,
+        completed_bytes: progress.completed_bytes,
+        current_source: progress
+            .current_source
+            .map(|path| path.to_string_lossy().into_owned()),
+        current_destination: progress
+            .current_destination
+            .map(|path| path.to_string_lossy().into_owned()),
+        indeterminate: progress.indeterminate,
+    }
+}
+
+fn file_operation_result_dto(outcome: FileOperationOutcome) -> FileOperationResultDto {
+    FileOperationResultDto {
+        cancelled: outcome.cancelled,
+        items: outcome
+            .items
+            .into_iter()
+            .map(|item| FileOperationItemDto {
+                source: item.source.to_string_lossy().into_owned(),
+                destination: item
+                    .destination
+                    .map(|path| path.to_string_lossy().into_owned()),
+                status: match item.status {
+                    FileOperationItemStatus::Completed => FileOperationItemStatusDto::Completed,
+                    FileOperationItemStatus::Failed => FileOperationItemStatusDto::Failed,
+                    FileOperationItemStatus::Cancelled => FileOperationItemStatusDto::Cancelled,
+                },
+                error: item.error,
+            })
+            .collect(),
+    }
+}
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct TextDocumentDto {
     pub path: String,
@@ -2205,6 +2345,51 @@ impl KiteCore {
         .map_err(KiteError::operation)
     }
 
+    pub fn copy_paths_with_progress(
+        &self,
+        sources: Vec<String>,
+        destination_directory: String,
+        monitor: Arc<FileOperationProgressMonitor>,
+    ) -> FileOperationResultDto {
+        let sources = sources.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+        let outcome = file_operation::copy_entries_with_progress(
+            &sources,
+            &PathBuf::from(destination_directory),
+            monitor.cancellation(),
+            |progress| monitor.record(progress),
+        );
+        file_operation_result_dto(outcome)
+    }
+
+    pub fn move_paths_with_progress(
+        &self,
+        sources: Vec<String>,
+        destination_directory: String,
+        monitor: Arc<FileOperationProgressMonitor>,
+    ) -> FileOperationResultDto {
+        let sources = sources.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+        let outcome = file_operation::move_entries_with_progress(
+            &sources,
+            &PathBuf::from(destination_directory),
+            monitor.cancellation(),
+            |progress| monitor.record(progress),
+        );
+        file_operation_result_dto(outcome)
+    }
+
+    pub fn recycle_paths_with_progress(
+        &self,
+        sources: Vec<String>,
+        monitor: Arc<FileOperationProgressMonitor>,
+    ) -> FileOperationResultDto {
+        let sources = sources.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+        let outcome = file_operation::recycle_entries_with_progress(
+            &sources,
+            monitor.cancellation(),
+            |progress| monitor.record(progress),
+        );
+        file_operation_result_dto(outcome)
+    }
     pub fn compress_path(&self, path: String, format: String) -> Result<String, KiteError> {
         let format = ArchiveFormat::parse(&format)
             .ok_or_else(|| KiteError::operation("不支持的压缩格式。当前支持 ZIP 和 TAR.GZ。"))?;
@@ -5120,6 +5305,59 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn file_operation_progress_binding_reports_completion_and_cancellation() {
+        let root = std::env::temp_dir().join(format!(
+            "kite-ffi-file-operation-progress-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("source.txt");
+        let destination = root.join("destination");
+        std::fs::write(&source, b"kite-ffi").unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        let core = KiteCore::new();
+        let monitor = FileOperationProgressMonitor::new();
+
+        let result = core.copy_paths_with_progress(
+            vec![source.to_string_lossy().into_owned()],
+            destination.to_string_lossy().into_owned(),
+            monitor.clone(),
+        );
+
+        assert!(!result.cancelled);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(
+            result.items[0].status,
+            FileOperationItemStatusDto::Completed
+        );
+        let snapshot = monitor.snapshot();
+        assert_eq!(snapshot.kind, FileOperationKindDto::Copy);
+        assert_eq!(snapshot.phase, FileOperationPhaseDto::Finishing);
+        assert_eq!(snapshot.total_items, Some(1));
+        assert_eq!(snapshot.completed_items, 1);
+        assert_eq!(snapshot.total_bytes, Some(8));
+        assert_eq!(snapshot.completed_bytes, 8);
+
+        let cancelled_monitor = FileOperationProgressMonitor::new();
+        cancelled_monitor.cancel();
+        let cancelled = core.copy_paths_with_progress(
+            vec![source.to_string_lossy().into_owned()],
+            destination.to_string_lossy().into_owned(),
+            cancelled_monitor,
+        );
+        assert!(cancelled.cancelled);
+        assert_eq!(
+            cancelled.items[0].status,
+            FileOperationItemStatusDto::Cancelled
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn update_record_round_trips_asset_fields() {
         let update = UpdateInfo {
