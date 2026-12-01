@@ -94,6 +94,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Test Mindmap performance acceptance contract
+        run: python3 tests/mindmap_ui_perf_contract_test.py
+
       - name: Run Mindmap import and format tests
         shell: bash
         run: |

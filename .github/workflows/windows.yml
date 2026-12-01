@@ -71,6 +71,9 @@ jobs:
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Test Mindmap performance acceptance contract
+        run: python tests/mindmap_ui_perf_contract_test.py
+
       - name: Run updater tests
         run: cargo test --locked --lib updater::tests -- --test-threads=1
 

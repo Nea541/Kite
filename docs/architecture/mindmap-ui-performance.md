@@ -56,10 +56,18 @@ written to stderr:
 - The status bar displays first-frame time, rendered/unfolded node counts,
   rendered edge count, interaction p95, and sample count.
 
-`scripts/performance/mindmap_ui_windows.py` launches the acceptance editor, sends
-real drag and Ctrl+wheel input, parses the JSON trace, checks that the canvas did
-not remain blank, records RSS before/after, and writes a report with fixture
-hashes and the executable hash.
+`scripts/performance/mindmap_ui_windows.py` launches the acceptance editor,
+zooms to the supported minimum, performs three independent pan gestures, and
+records separate zoom cycles. It parses only native GPUI frame events and writes
+a report with fixture hashes and the executable hash.
+
+The Windows run contains two hard scenarios:
+
+- `capability-3019`, requiring at least 500 rendered nodes and the 16.7 ms p95 budget.
+- `synthetic-5000`, requiring at least 2,000 rendered nodes and the 33 ms p95 budget.
+
+The synthetic fixture uses long sibling chains rather than a flat child list so
+minimum-zoom panning can expose a dense multi-thousand-node viewport.
 
 ## macOS SwiftUI
 
@@ -70,16 +78,32 @@ preorder and is capped at 40 rows.
 
 With `KITE_MINDMAP_PERF_TRACE=1`, the macOS renderer writes the same
 `mindmap_ready` and `mindmap_frame` JSON event names to stderr from the Canvas
-draw callback.
+draw callback. `scripts/performance/mindmap_ui_macos.sh` runs the same
+500-visible and 2,000-visible scenarios interactively and applies the same hard
+sample, visibility, and p95 gates.
+
+Once the executable and fixtures have been validated, both drivers write their
+report even when app launch or a hard gate fails, then return a non-zero exit
+status. This keeps failed JSON and logs available as CI artifacts instead of
+passing with absent evidence.
 
 ## Budgets
 
-| Scenario | Budget |
+| Scenario | Hard gate |
 | --- | ---: |
-| 3,019-topic fixture open to interactive | ≤ 2,000 ms |
-| ~500 visible nodes pan/zoom p95 | ≤ 16.7 ms |
-| ~2,000 visible nodes pan/zoom p95 | ≤ 33 ms |
-| 5,000-topic synthetic tree | must render, remain interactive, and keep bounded memory |
+| 3,019-topic fixture open to interactive | ready event present, `0 < open_to_interactive_ms ≤ 2,000` |
+| 500-visible scenario | peak `rendered_nodes ≥ 500`; pan and zoom p95 each `≤ 16.7 ms` |
+| 2,000-visible scenario | peak `rendered_nodes ≥ 2,000`; pan and zoom p95 each `≤ 33 ms` |
+| Native interaction samples | at least 20 pan and 20 zoom frame samples per scenario |
+| Frame evidence | at least one `mindmap_frame` sample with positive rendered edge count |
+
+The report also records raw `ready`, `frame_count`, pan/zoom p95, rendered node
+and edge peaks, required visibility tier, effective budget, per-case status, and
+all validation errors. Both a passing 500 tier and a passing 2,000 tier are
+required for full acceptance. `--allow-partial` on Windows or
+`KITE_MINDMAP_PERF_ALLOW_PARTIAL=1` on macOS lets a local run exit zero only with
+an explicit `status: partial` report and `full_acceptance: false`; CI and release
+evidence must use the default full mode.
 
 The model benchmark verifies culling and search contracts on every PR. Physical
 Windows and macOS UI evidence must come from the platform-specific driver on the

@@ -8,7 +8,7 @@ runs remain required before #297 may close.
 | Data | SHA-256 |
 | --- | --- |
 | `tests/fixtures/mindmap/kite-rust-gpui-capability.xmind` | `46030710c6396bd99a322c67c1f048d1820dde2abdf751bfc9c4678ed1a93a8e` |
-| 5,000-topic synthetic tree | Generated deterministically by `tests/mindmap_ui_performance.rs` and `scripts/performance/mindmap_ui_windows.py` |
+| Dense 5,000-topic native-UI tree | Generated deterministically by `scripts/performance/mindmap_ui_perf_contract.py` for both native drivers; the Rust model test uses its own flat synthetic tree |
 
 ## Evidence classes
 
@@ -17,10 +17,27 @@ runs remain required before #297 may close.
    viewport culling at the 500/2,000 visible-node targets.
 2. `scripts/performance/mindmap_ui_windows.py` records real Windows GPUI
    interaction frames. Its JSON includes the executable hash, fixture hash,
-   rendered node/edge counts, RSS before/after, and pan/zoom p95.
+   rendered node/edge counts, RSS before/after, pan/zoom p95, per-scenario
+   status, and validation errors.
 3. The macOS Canvas emits the same JSON event names when
-   `KITE_MINDMAP_PERF_TRACE=1`; a physical-Mac run must be attached before
+   `KITE_MINDMAP_PERF_TRACE=1`; `scripts/performance/mindmap_ui_macos.sh`
+   applies the same hard gates and a physical-Mac run must be attached before
    acceptance.
+
+## Hard acceptance gates
+
+Both platform drivers write a report even on failure and return non-zero when
+any gate fails:
+
+- a `mindmap_ready` event with positive open/interactive time and node count;
+- at least one native frame plus at least 20 pan and 20 zoom samples;
+- a passing 500-visible-node scenario at p95 `≤ 16.7 ms`;
+- a passing 2,000-visible-node scenario at p95 `≤ 33 ms`;
+- positive rendered node/edge peaks, with the node peak meeting the scenario tier.
+
+The scripts test pan and zoom p95 separately. A single pan event or a blank trace
+cannot pass. Full acceptance requires both tiers; partial mode must be explicitly
+requested for local debugging.
 
 ## Recorded results
 
