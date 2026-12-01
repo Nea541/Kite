@@ -26,6 +26,8 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
 - `macos-mindmap-content-editor.png`: advanced content inspector for note,
   hyperlink, image reference, attachment, relationship, boundary, and summary
   editing through the sheet-aware Core object commands.
+- `macos-mindmap-relationships.png`: relationship, boundary, and summary
+  overlays rendered on the canvas after editing.
 
 `manifest.json` records the host, physical-Mac marker, app hash, image hashes and
 pixel dimensions.

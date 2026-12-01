@@ -99,6 +99,24 @@ struct MindmapCanonicalConnector: Equatable {
     var pattern: String?
 }
 
+struct MindmapRelationshipVisual: Identifiable {
+    let id: String
+    let end1ID: String
+    let end2ID: String
+}
+
+struct MindmapBoundaryVisual: Identifiable {
+    let id: String
+    let ownerID: String
+    let range: String?
+}
+
+struct MindmapSummaryVisual: Identifiable {
+    let id: String
+    let ownerID: String
+    let range: String?
+}
+
 struct MindmapTreeParseResult {
     let topics: [String: MindmapTopic]
     let rootID: String?
@@ -111,6 +129,9 @@ struct MindmapTreeParseResult {
     let relationshipCount: Int
     let boundaryCount: Int
     let summaryCount: Int
+    let relationships: [MindmapRelationshipVisual]
+    let boundaries: [MindmapBoundaryVisual]
+    let summaries: [MindmapSummaryVisual]
 
     func canonicalObject() -> [String: Any] {
         var canonicalTopics: [Any] = []
@@ -221,6 +242,8 @@ enum MindmapTreeCanonicalizer {
         var rootID: String?
         var boundaryCount = 0
         var summaryCount = 0
+        var boundaries: [MindmapBoundaryVisual] = []
+        var summaries: [MindmapSummaryVisual] = []
 
         func walk(_ object: [String: Any], parentID: String?, depth: Int, path: String) throws {
             guard let id = object["id"] as? String, !id.isEmpty else {
@@ -242,8 +265,12 @@ enum MindmapTreeCanonicalizer {
             let task = parseTask(object, markers: markers)
             let isComplete = task?.effectiveStatus == "done"
                 || markers.contains { $0.id == "task-done" }
-            boundaryCount += collectionCount(object["boundaries"])
-            summaryCount += collectionCount(object["summaries"])
+            let topicBoundaries = parseBoundaryVisuals(ownerID: id, value: object["boundaries"])
+            let topicSummaries = parseSummaryVisuals(ownerID: id, value: object["summaries"])
+            boundaryCount += topicBoundaries.count
+            summaryCount += topicSummaries.count
+            boundaries.append(contentsOf: topicBoundaries)
+            summaries.append(contentsOf: topicSummaries)
             let childObjects = ((object["children"] as? [String: Any])?["attached"] as? [Any]) ?? []
             var childObjectsByID: [(String, [String: Any])] = []
             for (index, value) in childObjects.enumerated() {
@@ -294,9 +321,12 @@ enum MindmapTreeCanonicalizer {
             sheetIndex: sheetIndex,
             sheetTitle: normalizedSheetTitle,
             sheetCount: sheets.count,
-            relationshipCount: collectionCount(sheet["relationships"]),
+            relationshipCount: parseRelationshipVisuals(value: sheet["relationships"]).count,
             boundaryCount: boundaryCount + collectionCount(sheet["boundaries"]),
-            summaryCount: summaryCount + collectionCount(sheet["summaries"])
+            summaryCount: summaryCount + collectionCount(sheet["summaries"]),
+            relationships: parseRelationshipVisuals(value: sheet["relationships"]),
+            boundaries: boundaries,
+            summaries: summaries
         )
     }
 }
@@ -333,6 +363,43 @@ enum MindmapTopicClipboard {
             return nil
         }
         return json
+    }
+}
+
+private func parseRelationshipVisuals(value: Any?) -> [MindmapRelationshipVisual] {
+    guard let values = value as? [Any] else { return [] }
+    return values.compactMap { value in
+        guard let object = value as? [String: Any],
+              let id = nonEmptyString(object["id"]),
+              let end1 = nonEmptyString(object["end1Id"]),
+              let end2 = nonEmptyString(object["end2Id"]) else { return nil }
+        return MindmapRelationshipVisual(id: id, end1ID: end1, end2ID: end2)
+    }
+}
+
+private func parseBoundaryVisuals(ownerID: String, value: Any?) -> [MindmapBoundaryVisual] {
+    guard let values = value as? [Any] else { return [] }
+    return values.compactMap { value in
+        guard let object = value as? [String: Any],
+              let id = nonEmptyString(object["id"]) else { return nil }
+        return MindmapBoundaryVisual(
+            id: id,
+            ownerID: ownerID,
+            range: nonEmptyString(object["range"])
+        )
+    }
+}
+
+private func parseSummaryVisuals(ownerID: String, value: Any?) -> [MindmapSummaryVisual] {
+    guard let values = value as? [Any] else { return [] }
+    return values.compactMap { value in
+        guard let object = value as? [String: Any],
+              let id = nonEmptyString(object["id"]) else { return nil }
+        return MindmapSummaryVisual(
+            id: id,
+            ownerID: ownerID,
+            range: nonEmptyString(object["range"])
+        )
     }
 }
 

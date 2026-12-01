@@ -56,6 +56,7 @@ ALLOWED_IMAGES = {
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-editor.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-text-overlay.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-content-editor.png",
+    "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-relationships.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-sheets.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-tabs.png",
     "docs/images/agent-acceptance-v0.6.94/macos-agent-error.png",

@@ -107,7 +107,11 @@ struct MindmapTreeParitySmoke {
               secondSheet.sheetTitle == "Delivery",
               secondSheet.relationshipCount == 1,
               secondSheet.boundaryCount == 2,
-              secondSheet.summaryCount == 2 else {
+              secondSheet.summaryCount == 2,
+              secondSheet.relationships.first?.end1ID == "root-b",
+              secondSheet.relationships.first?.end2ID == "child-b",
+              secondSheet.boundaries.contains(where: { $0.ownerID == "child-b" }),
+              secondSheet.summaries.contains(where: { $0.ownerID == "child-b" }) else {
             fail("multi-sheet metadata parsing drifted")
         }
         guard let richChild = secondSheet.topics["child-b"],

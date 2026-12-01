@@ -29,7 +29,7 @@
 | Structures, connectors, topic styles | Implemented outside this slice | Covered by #203 and the existing Rust/Swift format UI. |
 | Markers, TODO, dates, fonts | Implemented outside this slice | Covered by #203 and existing Rust/Swift format UI. |
 | Images, attachments, notes, hyperlinks | Implemented | The Inspector edits note text, hyperlink URLs, image references, and attachment topics through lossless Core object commands. Binary resource import/copying remains a follow-up. |
-| Relationships, boundaries, summaries | Implemented edit / partial render | The Inspector can add relationships, boundaries, and summaries through lossless Core commands; counts and content badges update. Dedicated canvas overlays are still follow-up rendering work. |
+| Relationships, boundaries, summaries | Implemented | The Inspector adds lossless Core objects and the canvas renders relationship curves, boundary outlines, and summary badges. |
 | PNG export | Implemented | Full visible tree, connectors, multiline titles, markers, TODO state, and content badges are rendered to PNG. |
 | SVG export | Implemented | Full tree and connectors are rendered as XML SVG with escaped text and multiline text elements. |
 | Print | Implemented | The exported full tree is placed in an AppKit print operation with fit pagination. |
@@ -41,7 +41,6 @@
 
 1. Per-run rich text: a typed rich-text run model plus a `SetTopicRichText` edit that preserves unsupported runs verbatim.
 2. Binary resource management: copy/open image and attachment bytes into `resources/` and verify XMind resource hashes.
-3. Canvas overlays for relationships, boundaries, and summaries; editing and preservation are already wired.
 4. Hard-kill/restart UI proof on top of the Core recovery journal.
 5. Full XMind 27.01 bidirectional visual matrix and Windows real-machine parity.
 
