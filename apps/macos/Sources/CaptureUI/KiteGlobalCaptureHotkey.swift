@@ -33,7 +33,7 @@ final class KiteGlobalCaptureHotkey {
             return
         }
 
-        var hotKeyID = EventHotKeyID(signature: kiteHotKeySignature, id: 1)
+        let hotKeyID = EventHotKeyID(signature: kiteHotKeySignature, id: 1)
         let modifiers = UInt32(controlKey | cmdKey | shiftKey)
         let registerStatus = RegisterEventHotKey(
             UInt32(kVK_ANSI_4),
@@ -84,7 +84,7 @@ private let kiteGlobalHotKeyHandler: EventHandlerUPP = { _, event, userData in
         EventParamName(kEventParamDirectObject),
         EventParamType(typeEventHotKeyID),
         nil,
-        UInt32(MemoryLayout<EventHotKeyID>.size),
+        MemoryLayout<EventHotKeyID>.size,
         nil,
         &hotKeyID
     )
