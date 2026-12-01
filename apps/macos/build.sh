@@ -69,6 +69,7 @@ xcrun swiftc \
     -framework CoreMedia \
     -framework CoreImage \
     -framework ImageIO \
+    -framework Vision \
     -framework UniformTypeIdentifiers \
     "${HELPER_SWIFT_SOURCES[@]}" \
     -o "$TARGET_DIR/kite-capture-macos"

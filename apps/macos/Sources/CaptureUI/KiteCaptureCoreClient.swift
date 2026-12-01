@@ -194,6 +194,54 @@ final class KiteCaptureCoreClient {
         return try decode(KiteCaptureCopyPayload.self, from: data)
     }
 
+    func copyText(_ text: String) async throws -> KiteCaptureCopyPayload {
+        let data = try await invokeCapability(
+            "output.copy",
+            arguments: ["text": text]
+        )
+        return try decode(KiteCaptureCopyPayload.self, from: data)
+    }
+
+    func saveText(_ text: String, path: String) async throws -> KiteOutputTextArtifact {
+        let data = try await invokeCapability(
+            "output.saveText",
+            arguments: [
+                "text": text,
+                "destination": ["kind": "file", "path": path],
+                "conflictPolicy": "append"
+            ]
+        )
+        return try decode(KiteOutputTextSavePayload.self, from: data).artifact
+    }
+
+    func recognize(
+        asset: KiteCaptureAsset,
+        region: CGRect?,
+        languages: [String] = [],
+        minimumConfidence: Double = 0
+    ) async throws -> KiteOcrRecognition {
+        var arguments: [String: Any] = [
+            "assetPath": asset.tempPath,
+            "languages": languages,
+            "minimumConfidence": minimumConfidence
+        ]
+        if let region {
+            arguments["region"] = [
+                "x": region.origin.x,
+                "y": region.origin.y,
+                "width": region.width,
+                "height": region.height
+            ]
+        }
+        let data = try await invokeCapability("ocr.recognize", arguments: arguments)
+        return try decode(KiteOcrRecognition.self, from: data)
+    }
+
+    func ocrLanguages() async throws -> [KiteOcrLanguage] {
+        let data = try await invokeCapability("ocr.languages", arguments: [:])
+        return try decode(KiteOcrLanguagePayload.self, from: data).languages
+    }
+
     func share(asset: KiteCaptureAsset, documentJSON: String) async throws -> KiteCaptureSharePayload {
         let data = try await invokeCapability(
             "output.share",

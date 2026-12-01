@@ -9,6 +9,7 @@ pub type CaptureResult<T> = Result<T, CaptureError>;
 #[serde(rename_all = "snake_case")]
 pub enum CaptureErrorKind {
     InvalidInput,
+    Unauthorized,
     NotFound,
     Conflict,
     Unsupported,

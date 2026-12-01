@@ -16,6 +16,8 @@ final class KiteCaptureEditorModel: ObservableObject {
     @Published var annotationColor: KiteAnnotationColor = .red
     @Published var strokeWidth: Double = 3
     @Published var fill = false
+    @Published var ocrSelection: CGRect?
+    @Published private(set) var ocrText: String?
 
     init(asset: KiteCaptureAsset, client: KiteCaptureCoreClient) {
         self.asset = asset
@@ -158,6 +160,8 @@ final class KiteCaptureEditorModel: ObservableObject {
             asset = try await client.render(asset: asset, documentJSON: updatedJSON)
             previewImage = NSImage(contentsOfFile: asset.tempPath)
             documentJSON = try await client.newAnnotationDocument(for: asset)
+            ocrSelection = nil
+            ocrText = nil
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -193,6 +197,57 @@ final class KiteCaptureEditorModel: ObservableObject {
         do {
             _ = try await client.copy(asset: asset, documentJSON: documentJSON)
             message = "已复制到剪贴板"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setOCRRect(_ rect: CGRect) {
+        let clipped = rect.intersection(CGRect(origin: .zero, size: asset.pixelSize)).integral
+        guard clipped.width >= 1, clipped.height >= 1 else {
+            ocrSelection = nil
+            ocrText = nil
+            return
+        }
+        ocrSelection = clipped
+        ocrText = nil
+        message = "已选择 OCR 区域"
+    }
+
+    func copyOCRText() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let result = try await client.recognize(asset: asset, region: ocrSelection)
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                throw KiteCaptureClientError.invalidResponse("没有识别到文字。")
+            }
+            _ = try await client.copyText(text)
+            ocrText = text
+            message = "已复制 OCR 文本（\(text.count) 字）"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func saveOCRText() async {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "OCR_\(Self.timestamp()).txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let result = try await client.recognize(asset: asset, region: ocrSelection)
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                throw KiteCaptureClientError.invalidResponse("没有识别到文字。")
+            }
+            let artifact = try await client.saveText(text, path: url.path)
+            ocrText = text
+            message = "OCR 文本已保存：\(artifact.path)"
         } catch {
             errorMessage = error.localizedDescription
         }

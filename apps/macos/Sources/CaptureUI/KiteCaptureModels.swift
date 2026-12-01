@@ -109,6 +109,62 @@ struct KiteCaptureSharePayload: Codable {
     let target: String?
 }
 
+struct KiteOcrRect: Codable, Hashable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+}
+
+struct KiteOcrRegion: Codable, Hashable {
+    let text: String
+    let boundingBox: KiteOcrRect
+    let confidence: Double?
+    let lineIndex: Int
+    let wordIndex: Int?
+}
+
+struct KiteOcrLine: Codable, Hashable {
+    let text: String
+    let boundingBox: KiteOcrRect
+    let confidence: Double?
+    let regions: [KiteOcrRegion]
+}
+
+struct KiteOcrRecognition: Codable {
+    let text: String
+    let lines: [KiteOcrLine]
+    let regions: [KiteOcrRegion]
+    let confidence: Double?
+    let language: String?
+    let localOnly: Bool
+}
+
+struct KiteOcrLanguage: Codable, Hashable, Identifiable {
+    let tag: String
+    let name: String
+
+    var id: String { tag }
+}
+
+struct KiteOcrLanguagePayload: Codable {
+    let languages: [KiteOcrLanguage]
+    let localOnly: Bool
+}
+
+struct KiteOutputTextArtifact: Codable {
+    let path: String
+    let fileName: String
+    let format: String
+    let byteLen: UInt64
+    let contentSha256: String
+    let createdAtUnixMs: UInt64
+}
+
+struct KiteOutputTextSavePayload: Codable {
+    let artifact: KiteOutputTextArtifact
+}
+
 struct KiteAnnotationPoint: Codable, Hashable {
     var x: Double
     var y: Double
@@ -198,12 +254,13 @@ enum KiteCaptureTool: String, CaseIterable, Identifiable {
     case number
     case mosaic
     case blur
+    case ocr
 
     var id: String { rawValue }
 
     var coreType: String? {
         switch self {
-        case .select: return nil
+        case .select, .ocr: return nil
         case .crop: return "crop"
         case .rectangle: return "rect"
         case .ellipse: return "ellipse"
@@ -232,6 +289,7 @@ enum KiteCaptureTool: String, CaseIterable, Identifiable {
         case .number: return "序号"
         case .mosaic: return "马赛克"
         case .blur: return "模糊"
+        case .ocr: return "OCR 选区"
         }
     }
 
@@ -249,6 +307,7 @@ enum KiteCaptureTool: String, CaseIterable, Identifiable {
         case .number: return "1.circle"
         case .mosaic: return "square.grid.3x3.fill"
         case .blur: return "drop.halffull"
+        case .ocr: return "text.viewfinder"
         }
     }
 }

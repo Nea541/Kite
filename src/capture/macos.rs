@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::asset::{CaptureSource, CaptureSourceKind};
 use super::model::{CaptureError, CaptureErrorKind, CaptureResult};
+use super::ocr::{OcrLanguage, RawOcrResult};
 use super::temp::persist_temp_image;
 
 const HELPER_ENV: &str = "KITE_MACOS_CAPTURE_HELPER";
@@ -123,6 +124,63 @@ pub(crate) fn copy_image(path: &str, mime_type: &str) -> CaptureResult<Value> {
     Ok(Value::Object(payload))
 }
 
+pub(crate) fn copy_text(text: &str) -> CaptureResult<Value> {
+    let data = invoke_helper(
+        "output.copy",
+        &serde_json::json!({
+            "text": text,
+        }),
+    )?;
+    let mut payload = data.as_object().cloned().unwrap_or_default();
+    payload.insert("changed".to_string(), Value::Bool(false));
+    Ok(Value::Object(payload))
+}
+
+pub(crate) fn recognize_ocr(path: &str, languages: &[String]) -> CaptureResult<RawOcrResult> {
+    let data = invoke_helper(
+        "ocr.recognize",
+        &serde_json::json!({
+            "path": path,
+            "languages": languages,
+        }),
+    )?;
+    serde_json::from_value(data).map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::Internal,
+            "invalid_capture_helper_response",
+            format!("macOS OCR helper returned an invalid result: {error}"),
+        )
+    })
+}
+
+pub(crate) fn ocr_languages() -> CaptureResult<Vec<OcrLanguage>> {
+    let data = invoke_helper("ocr.languages", &serde_json::json!({}))?;
+    serde_json::from_value(
+        data.get("languages")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+    )
+    .map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::Internal,
+            "invalid_capture_helper_response",
+            format!("macOS OCR helper returned invalid language capabilities: {error}"),
+        )
+    })
+}
+
+pub(crate) fn share_image(path: &str) -> CaptureResult<Value> {
+    let data = invoke_helper(
+        "output.share",
+        &serde_json::json!({
+            "path": path,
+        }),
+    )?;
+    let mut payload = data.as_object().cloned().unwrap_or_default();
+    payload.insert("changed".to_string(), Value::Bool(false));
+    Ok(Value::Object(payload))
+}
+
 fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
     let helper = helper_path().ok_or_else(|| {
         CaptureError::unsupported(capability, "macOS ScreenCaptureKit helper")
@@ -163,6 +221,9 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
         "capture.sources" => Duration::from_secs(30),
         "capture.image" => Duration::from_secs(60),
         "output.copy" => Duration::from_secs(60),
+        "ocr.recognize" => Duration::from_secs(120),
+        "ocr.languages" => Duration::from_secs(30),
+        "output.share" => Duration::from_secs(120),
         _ => Duration::from_secs(60),
     };
     let started = Instant::now();
@@ -252,6 +313,7 @@ fn helper_path() -> Option<PathBuf> {
 fn helper_error(error: HelperError) -> CaptureError {
     let kind = match error.kind.as_str() {
         "invalid_input" | "invalidInput" => CaptureErrorKind::InvalidInput,
+        "unauthorized" => CaptureErrorKind::Unauthorized,
         "not_found" | "notFound" => CaptureErrorKind::NotFound,
         "conflict" => CaptureErrorKind::Conflict,
         "unsupported" => CaptureErrorKind::Unsupported,
@@ -303,6 +365,32 @@ mod tests {
         assert_eq!(permission.kind, CaptureErrorKind::External);
         assert_eq!(permission.code, "screen_capture_permission_denied");
         assert_eq!(permission.recovery.as_deref(), Some("Open System Settings"));
+    }
+
+    #[test]
+    fn share_authorization_and_failure_errors_remain_distinct() {
+        let denied = helper_error(HelperError {
+            kind: "unauthorized".to_string(),
+            code: "share_permission_denied".to_string(),
+            message: "sharing is not authorized".to_string(),
+            retryable: false,
+            recovery: Some("Allow sharing for Kite.".to_string()),
+            details: None,
+        });
+        assert_eq!(denied.kind, CaptureErrorKind::Unauthorized);
+        assert_eq!(denied.code, "share_permission_denied");
+
+        let failed = helper_error(HelperError {
+            kind: "external".to_string(),
+            code: "share_ui_failed".to_string(),
+            message: "share sheet failed".to_string(),
+            retryable: true,
+            recovery: None,
+            details: None,
+        });
+        assert_eq!(failed.kind, CaptureErrorKind::External);
+        assert_eq!(failed.code, "share_ui_failed");
+        assert!(failed.retryable);
     }
 
     #[test]

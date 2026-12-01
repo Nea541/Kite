@@ -8,6 +8,7 @@ mod history;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos;
 mod model;
+pub(crate) mod ocr;
 mod output;
 mod pinned;
 mod preview;
@@ -22,9 +23,11 @@ pub use annotation::{
 pub use asset::{CaptureAsset, CaptureSource, CaptureSourceKind};
 pub use history::{CaptureHistory, CaptureHistoryConfig, CaptureHistoryEntry};
 pub use model::{CaptureError, CaptureErrorKind, CaptureImageFormat, CaptureResult};
+pub use ocr::{OcrLanguage, OcrLine, OcrRecognition, OcrRect, OcrRegion};
 pub use output::{
     OutputArtifact, OutputConflictPolicy, OutputDestination, OutputDestinationKind,
-    OutputSaveInput, annotation_apply_with_optional_output, save_output,
+    OutputSaveInput, OutputTextArtifact, OutputTextSaveInput,
+    annotation_apply_with_optional_output, save_output, save_text_output,
 };
 pub use pinned::{PinnedImageSession, PinnedImageSessionState, PinnedImageStatus};
 pub use preview::{

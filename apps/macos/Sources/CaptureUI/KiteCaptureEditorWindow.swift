@@ -111,6 +111,20 @@ struct KiteCaptureEditorView: View {
                 }
 
                 Button {
+                    Task { await model.copyOCRText() }
+                } label: {
+                    Label("OCR 复制", systemImage: "text.viewfinder")
+                }
+                .disabled(model.isLoading)
+
+                Button {
+                    Task { await model.saveOCRText() }
+                } label: {
+                    Label("TXT", systemImage: "doc.plaintext")
+                }
+                .disabled(model.isLoading)
+
+                Button {
                     Task { await model.copyToPasteboard() }
                 } label: {
                     Label("复制", systemImage: "doc.on.doc")
@@ -281,6 +295,10 @@ private struct KiteCaptureEditorCanvas: View {
                     if let rect = draftRect {
                         Task { await model.crop(to: imageRect(rect)) }
                     }
+                case .ocr:
+                    if let rect = draftRect {
+                        model.setOCRRect(imageRect(rect))
+                    }
                 case .rectangle, .ellipse, .mosaic, .blur:
                     if let rect = draftRect {
                         Task { await model.commitRect(tool: tool, rect: imageRect(rect)) }
@@ -324,6 +342,12 @@ private struct KiteCaptureEditorCanvas: View {
                     .background(Color.black.opacity(0.18))
                     .frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY)
+            case .ocr:
+                Rectangle()
+                    .stroke(Color.orange, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .background(Color.orange.opacity(0.10))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
             default:
                 Rectangle()
                     .stroke(color, lineWidth: model.strokeWidth)
@@ -335,6 +359,20 @@ private struct KiteCaptureEditorCanvas: View {
                     .frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY)
             }
+        }
+
+        if let rect = model.ocrSelection, draftRect == nil {
+            let viewRect = CGRect(
+                x: rect.origin.x * frame.width / imageSize.width,
+                y: rect.origin.y * frame.height / imageSize.height,
+                width: rect.width * frame.width / imageSize.width,
+                height: rect.height * frame.height / imageSize.height
+            )
+            Rectangle()
+                .stroke(Color.orange, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                .background(Color.orange.opacity(0.10))
+                .frame(width: viewRect.width, height: viewRect.height)
+                .position(x: viewRect.midX, y: viewRect.midY)
         }
 
         if draftPoints.count >= 2 {

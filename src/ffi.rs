@@ -5534,8 +5534,8 @@ mod tests {
             .expect("serialize capability specs");
         let error = core
             .invoke_capability_json(
-                "output.share".to_string(),
-                r#"{"assetPath":"missing.png"}"#.to_string(),
+                "capture.long".to_string(),
+                r#"{"action":"start"}"#.to_string(),
                 CapabilityInvocationContext {
                     confirmed: true,
                     ..CapabilityInvocationContext::default()
@@ -5555,10 +5555,12 @@ mod tests {
             "annotation.apply",
             "annotation.edit",
             "ocr.recognize",
+            "ocr.languages",
             "capture.long",
             "recording.gif",
             "output.copy",
             "output.save",
+            "output.saveText",
             "output.share",
             "preview.inspect",
             "document.read",

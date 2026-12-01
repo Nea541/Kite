@@ -27,9 +27,9 @@ use crate::agent::{
 use crate::capture::{
     AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
     CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
-    OutputConflictPolicy, OutputSaveInput, annotation_apply_with_optional_output,
-    apply_annotation_document, inspect_preview, persist_temp_image, read_document, save_document,
-    save_output,
+    OutputConflictPolicy, OutputSaveInput, OutputTextSaveInput,
+    annotation_apply_with_optional_output, apply_annotation_document, inspect_preview,
+    persist_temp_image, read_document, save_document, save_output, save_text_output,
 };
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::session::load_session;
@@ -50,10 +50,12 @@ pub const CAPTURE_CAPABILITIES: &[&str] = &[
     "annotation.apply",
     "annotation.edit",
     "ocr.recognize",
+    "ocr.languages",
     "capture.long",
     "recording.gif",
     "output.copy",
     "output.save",
+    "output.saveText",
     "output.share",
     "preview.inspect",
     "document.read",
@@ -243,6 +245,7 @@ impl From<CaptureError> for CoreError {
     fn from(error: CaptureError) -> Self {
         let kind = match error.kind {
             CaptureErrorKind::InvalidInput => CoreErrorKind::InvalidInput,
+            CaptureErrorKind::Unauthorized => CoreErrorKind::Unauthorized,
             CaptureErrorKind::NotFound => CoreErrorKind::NotFound,
             CaptureErrorKind::Conflict => CoreErrorKind::Conflict,
             CaptureErrorKind::Unsupported => CoreErrorKind::Unsupported,
@@ -450,8 +453,12 @@ pub enum CoreRequest {
         #[serde(default)]
         languages: Vec<String>,
         #[serde(default)]
+        region: Option<Value>,
+        #[serde(default)]
         minimum_confidence: Option<f64>,
     },
+    #[serde(rename = "ocr.languages")]
+    OcrLanguages,
     #[serde(rename = "capture.long")]
     CaptureLong {
         #[serde(default)]
@@ -478,7 +485,10 @@ pub enum CoreRequest {
     },
     #[serde(rename = "output.copy")]
     OutputCopy {
-        asset_path: String,
+        #[serde(default)]
+        asset_path: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
         #[serde(default)]
         document: Option<AnnotationDocument>,
         #[serde(default)]
@@ -488,6 +498,10 @@ pub enum CoreRequest {
     OutputSave {
         input: OutputSaveInput,
     },
+    #[serde(rename = "output.saveText")]
+    OutputSaveText {
+        input: OutputTextSaveInput,
+    },
     #[serde(rename = "output.share")]
     OutputShare {
         asset_path: String,
@@ -495,6 +509,8 @@ pub enum CoreRequest {
         document: Option<AnnotationDocument>,
         #[serde(default)]
         format: Option<CaptureImageFormat>,
+        #[serde(default)]
+        window_handle: Option<u64>,
     },
     #[serde(rename = "preview.inspect")]
     PreviewInspect {
@@ -674,15 +690,18 @@ impl CoreRequest {
             Self::OcrRecognize {
                 asset_path,
                 languages,
+                region,
                 minimum_confidence,
             } => (
                 "ocr.recognize",
                 json!({
                     "assetPath": asset_path,
                     "languages": languages,
+                    "region": region,
                     "minimumConfidence": minimum_confidence,
                 }),
             ),
+            Self::OcrLanguages => ("ocr.languages", json!({})),
             Self::CaptureLong {
                 operation_id,
                 action,
@@ -715,27 +734,32 @@ impl CoreRequest {
             ),
             Self::OutputCopy {
                 asset_path,
+                text,
                 document,
                 format,
             } => (
                 "output.copy",
                 json!({
                     "assetPath": asset_path,
+                    "text": text,
                     "document": document,
                     "format": format,
                 }),
             ),
             Self::OutputSave { input } => ("output.save", typed_input_value(input)),
+            Self::OutputSaveText { input } => ("output.saveText", typed_input_value(input)),
             Self::OutputShare {
                 asset_path,
                 document,
                 format,
+                window_handle,
             } => (
                 "output.share",
                 json!({
                     "assetPath": asset_path,
                     "document": document,
                     "format": format,
+                    "windowHandle": window_handle,
                 }),
             ),
             Self::PreviewInspect { path } => ("preview.inspect", json!({ "path": path })),
@@ -929,10 +953,12 @@ impl CoreApi {
             "annotation.apply" => self.annotation_apply(arguments),
             "annotation.edit" => self.annotation_edit(arguments),
             "ocr.recognize" => self.ocr_recognize(arguments),
+            "ocr.languages" => self.ocr_languages(arguments),
             "capture.long" => self.capture_long(arguments),
             "recording.gif" => self.recording_gif(arguments),
             "output.copy" => self.output_copy(arguments),
             "output.save" => self.output_save(arguments),
+            "output.saveText" => self.output_save_text(arguments),
             "output.share" => self.output_share(arguments),
             "preview.inspect" => self.preview_inspect(arguments),
             "document.read" => self.document_read(arguments),
@@ -1426,7 +1452,7 @@ impl CoreApi {
             let include_thumbnails =
                 optional_bool(arguments, "includeThumbnails")?.unwrap_or(false);
             let sources = crate::capture::windows::enumerate_sources(include_thumbnails)?;
-            return Ok(json!({ "sources": sources }));
+            Ok(json!({ "sources": sources }))
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
@@ -1468,10 +1494,10 @@ impl CoreApi {
                     delay_ms,
                 },
             )?;
-            return Ok(json!({
+            Ok(json!({
                 "asset": result.asset,
                 "permission": result.permission,
-            }));
+            }))
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
@@ -1577,8 +1603,87 @@ impl CoreApi {
     }
 
     fn ocr_recognize(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        required_string(arguments, "assetPath")?;
-        Err(unsupported_capture_capability("ocr.recognize"))
+        let asset_path = required_string(arguments, "assetPath")?.to_string();
+        let languages = arguments
+            .get("languages")
+            .cloned()
+            .map(serde_json::from_value::<Vec<String>>)
+            .transpose()
+            .map_err(|error| {
+                CoreError::invalid_args(format!("languages must be an array of strings: {error}"))
+            })?
+            .unwrap_or_default();
+        let languages = crate::capture::ocr::normalize_languages(languages)?;
+        let minimum_confidence = match arguments.get("minimumConfidence") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_f64().ok_or_else(|| {
+                CoreError::invalid_args("minimumConfidence must be a number between 0 and 1")
+            })?),
+        };
+        let minimum_confidence =
+            crate::capture::ocr::validate_minimum_confidence(minimum_confidence)?;
+        let region = arguments
+            .get("region")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(|value| {
+                serde_json::from_value::<CaptureRect>(value).map_err(|error| {
+                    CoreError::invalid_args(format!("invalid OCR region: {error}"))
+                })
+            })
+            .transpose()?;
+        let prepared = crate::capture::ocr::prepare_ocr_image(Path::new(&asset_path), region)?;
+
+        #[cfg(target_os = "windows")]
+        let raw = crate::capture::windows::recognize_ocr(&prepared.bytes, &languages)?;
+        #[cfg(target_os = "macos")]
+        let raw = {
+            let temp_asset = persist_temp_image(
+                &prepared.bytes,
+                "png",
+                CaptureSource {
+                    kind: CaptureSourceKind::Derived,
+                    id: None,
+                    display_name: Some("Kite OCR image".to_string()),
+                },
+                1.0,
+            )?;
+            let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
+            crate::capture::macos::recognize_ocr(&temp_asset.temp_path, &languages)?
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let raw = {
+            let _ = (&prepared, &languages);
+            return Err(unsupported_capture_capability("ocr.recognize"));
+        };
+
+        let result = crate::capture::ocr::normalize_ocr_result(
+            raw,
+            minimum_confidence,
+            prepared.offset_x,
+            prepared.offset_y,
+        )?;
+        Ok(json!({
+            "text": result.text,
+            "lines": result.lines,
+            "regions": result.regions,
+            "confidence": result.confidence,
+            "language": result.language,
+            "localOnly": result.local_only,
+        }))
+    }
+
+    fn ocr_languages(&self, _arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        #[cfg(target_os = "windows")]
+        let languages = crate::capture::windows::ocr_languages()?;
+        #[cfg(target_os = "macos")]
+        let languages = crate::capture::macos::ocr_languages()?;
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        return Err(unsupported_capture_capability("ocr.languages"));
+        Ok(json!({
+            "languages": languages,
+            "localOnly": true,
+        }))
     }
 
     fn capture_long(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -1595,7 +1700,33 @@ impl CoreApi {
     }
 
     fn output_copy(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        let asset_path = required_string(arguments, "assetPath")?.to_string();
+        let text = arguments
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty());
+        let asset_path = arguments
+            .get("assetPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty());
+        if text.is_some() == asset_path.is_some() {
+            return Err(CoreError::invalid_args(
+                "output.copy requires exactly one of text or assetPath",
+            ));
+        }
+        if let Some(text) = text {
+            #[cfg(target_os = "windows")]
+            crate::capture::windows::copy_text_to_clipboard(text)?;
+            #[cfg(target_os = "macos")]
+            crate::capture::macos::copy_text(text)?;
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            return Err(unsupported_capture_capability("output.copy"));
+            return Ok(json!({
+                "copied": true,
+                "mimeType": "text/plain",
+            }));
+        }
+        let asset_path = asset_path.expect("validated assetPath").to_string();
         let format =
             parse_optional_image_format(arguments, "format")?.unwrap_or(CaptureImageFormat::Png);
         if !format.is_annotation_output() {
@@ -1618,14 +1749,15 @@ impl CoreApi {
             document,
             format,
         })?;
+        validate_encoded_image_format(rendered.format, &rendered.bytes)?;
 
         #[cfg(target_os = "windows")]
         {
             crate::capture::windows::copy_image_to_clipboard(&rendered.bytes)?;
-            return Ok(json!({
+            Ok(json!({
                 "copied": true,
                 "mimeType": rendered.format.mime_type(),
-            }));
+            }))
         }
         #[cfg(target_os = "macos")]
         {
@@ -1642,10 +1774,10 @@ impl CoreApi {
             let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
             crate::capture::macos::copy_image(&temp_asset.temp_path, rendered.format.mime_type())
                 .map_err(CoreError::from)?;
-            return Ok(json!({
+            Ok(json!({
                 "copied": true,
                 "mimeType": rendered.format.mime_type(),
-            }));
+            }))
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
@@ -1662,9 +1794,75 @@ impl CoreApi {
         }))
     }
 
+    fn output_save_text(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let input: OutputTextSaveInput = parse_tool_input(arguments, "output.saveText")?;
+        let artifact = save_text_output(input)?;
+        Ok(json!({
+            "artifact": artifact,
+            "changed": true,
+        }))
+    }
+
     fn output_share(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        required_string(arguments, "assetPath")?;
-        Err(unsupported_capture_capability("output.share"))
+        let asset_path = required_string(arguments, "assetPath")?.to_string();
+        let format =
+            parse_optional_image_format(arguments, "format")?.unwrap_or(CaptureImageFormat::Png);
+        if !format.is_annotation_output() {
+            return Err(CoreError::invalid_args(
+                "format must be png, jpeg, or webp for output.share",
+            ));
+        }
+        let asset =
+            CaptureAsset::from_path(Path::new(&asset_path), CaptureSource::file(), 1.0, None)?;
+        let document = match arguments.get("document") {
+            Some(value) if !value.is_null() => {
+                serde_json::from_value(value.clone()).map_err(|error| {
+                    CoreError::invalid_args(format!("invalid annotation document: {error}"))
+                })?
+            }
+            _ => AnnotationDocument::new(asset.asset_id.clone(), asset.width, asset.height),
+        };
+        let rendered = apply_annotation_document(AnnotationApplyInput {
+            asset_path,
+            document,
+            format,
+        })?;
+        validate_encoded_image_format(rendered.format, &rendered.bytes)?;
+
+        #[cfg(target_os = "windows")]
+        {
+            let window_handle =
+                optional_u64_alias(arguments, "windowHandle", "window_handle")?.unwrap_or_default();
+            crate::capture::windows::share_image_to_system(&rendered.bytes, window_handle)?;
+            Ok(json!({
+                "shared": true,
+                "target": "system",
+            }))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let temp_asset = persist_temp_image(
+                &rendered.bytes,
+                rendered.format.extension(),
+                CaptureSource {
+                    kind: CaptureSourceKind::Derived,
+                    id: None,
+                    display_name: Some("Kite share image".to_string()),
+                },
+                1.0,
+            )?;
+            let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
+            crate::capture::macos::share_image(&temp_asset.temp_path)?;
+            Ok(json!({
+                "shared": true,
+                "target": "system",
+            }))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = rendered;
+            Err(unsupported_capture_capability("output.share"))
+        }
     }
 
     fn preview_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -2310,6 +2508,32 @@ fn unsupported_capture_capability(capability: &str) -> CoreError {
     }))
 }
 
+fn validate_encoded_image_format(
+    format: CaptureImageFormat,
+    bytes: &[u8],
+) -> Result<(), CoreError> {
+    let valid = match format {
+        CaptureImageFormat::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        CaptureImageFormat::Jpeg => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        CaptureImageFormat::Webp => {
+            bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(CoreError::new(
+            "invalid_rendered_image",
+            format!(
+                "renderer returned bytes that do not match the requested {} format",
+                format.mime_type()
+            ),
+        )
+        .with_kind(CoreErrorKind::Internal))
+    }
+}
+
 fn normalize_arguments(arguments: Value) -> Result<Map<String, Value>, CoreError> {
     match arguments {
         Value::Null => Ok(Map::new()),
@@ -2700,23 +2924,28 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "c9b260e0e0a15278b5b13e1020ab89ef715d73682cdc75b35bdb854d685b2636",
+            "132a6a76d54546e7af5fe602aa99b35d508e7b3aaa148f1d6a725465d7acd354",
         );
     }
 
     #[test]
     fn unavailable_platform_side_effects_return_stable_unsupported_errors() {
+        let root = test_root("share-window-required");
+        let source = root.join("source.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+            .save(&source)
+            .expect("fixture image");
         let mut api = CoreApi::new();
         let error = api
             .invoke(
                 "output.share",
-                json!({ "assetPath": "missing.png" }),
+                json!({ "assetPath": source.to_string_lossy() }),
                 ExecutionContext {
                     confirmed: true,
                     ..ExecutionContext::default()
                 },
             )
-            .expect_err("system share backend is not available in this slice");
+            .expect_err("windowless share must return a stable unsupported error");
         assert_eq!(error.kind, CoreErrorKind::Unsupported);
         assert_eq!(error.code, "unsupported_platform_backend");
         assert!(!error.retryable);
@@ -2724,6 +2953,7 @@ mod tests {
             error.details.as_deref().expect("details")["capability"],
             "output.share"
         );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2740,6 +2970,23 @@ mod tests {
             .expect_err("sourceId is required");
         assert_eq!(error.kind, CoreErrorKind::InvalidInput);
         assert_eq!(error.code, "invalid_arguments");
+    }
+
+    #[test]
+    fn clipboard_image_mime_requires_matching_encoded_bytes() {
+        assert!(
+            validate_encoded_image_format(CaptureImageFormat::Png, b"\x89PNG\r\n\x1a\n").is_ok()
+        );
+        assert!(
+            validate_encoded_image_format(CaptureImageFormat::Jpeg, &[0xff, 0xd8, 0xff]).is_ok()
+        );
+        assert!(
+            validate_encoded_image_format(CaptureImageFormat::Webp, b"RIFF\0\0\0\0WEBP").is_ok()
+        );
+        let error = validate_encoded_image_format(CaptureImageFormat::Png, &[0xff, 0xd8, 0xff])
+            .expect_err("JPEG bytes must not be reported as PNG");
+        assert_eq!(error.code, "invalid_rendered_image");
+        assert_eq!(error.kind, CoreErrorKind::Internal);
     }
 
     #[test]

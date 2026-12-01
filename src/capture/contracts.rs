@@ -210,7 +210,17 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                 json!({
                     "assetPath": { "type": "string" },
                     "languages": { "type": "array", "items": { "type": "string" }, "default": [] },
-                    "region": { "type": "object" },
+                    "region": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "width": { "type": "number", "exclusiveMinimum": 0 },
+                            "height": { "type": "number", "exclusiveMinimum": 0 }
+                        },
+                        "additionalProperties": false
+                    },
                     "minimumConfidence": { "type": "number", "minimum": 0, "maximum": 1 }
                 }),
                 &["assetPath"],
@@ -218,11 +228,32 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             schema(
                 json!({
                     "text": { "type": "string" },
-                    "lines": { "type": "array", "items": { "type": "object" } },
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["text", "boundingBox", "confidence", "regions"],
+                            "properties": {
+                                "text": { "type": "string" },
+                                "boundingBox": ocr_rect_schema(),
+                                "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                                "regions": { "type": "array", "items": ocr_region_schema() }
+                            }
+                        }
+                    },
+                    "regions": { "type": "array", "items": ocr_region_schema() },
+                    "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
                     "language": { "type": ["string", "null"] },
                     "localOnly": { "type": "boolean", "const": true }
                 }),
-                &["text", "lines", "localOnly"],
+                &[
+                    "text",
+                    "lines",
+                    "regions",
+                    "confidence",
+                    "language",
+                    "localOnly",
+                ],
             ),
             true,
             false,
@@ -231,17 +262,59 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             false,
             120_000,
             None,
-            capture_platform_errors(),
+            ocr_errors(),
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Windows.Media.Ocr adapter is pending.",
+                    "implemented",
+                    "Uses Windows.Media.Ocr locally. Windows does not expose per-word confidence, so confidence is null; minimumConfidence filters only known macOS Vision confidence values.",
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "Vision VNRecognizeTextRequest adapter is pending.",
+                    "implemented_unverified",
+                    "Uses a local Vision VNRecognizeTextRequest helper; local macOS runtime verification is pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "ocr.languages",
+            "List locally installed OCR languages without contacting a network service.",
+            schema(json!({}), &[]),
+            schema(
+                json!({
+                    "languages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["tag", "name"],
+                            "properties": {
+                                "tag": { "type": "string" },
+                                "name": { "type": "string" }
+                            }
+                        }
+                    },
+                    "localOnly": { "type": "boolean", "const": true }
+                }),
+                &["languages", "localOnly"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            ocr_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Lists OcrEngine.AvailableRecognizerLanguages.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented_unverified",
+                    "Queries Vision supported recognition languages in the local helper; runtime verification is pending.",
                 ),
             ],
         ),
@@ -320,15 +393,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
         ),
         capability_spec(
             "output.copy",
-            "Copy a rendered capture or annotated image to the system clipboard.",
-            schema(
-                json!({
-                    "assetPath": { "type": "string" },
-                    "document": annotation_document_schema(),
-                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
-                }),
-                &["assetPath"],
-            ),
+            "Copy rendered image bytes or plain text to the system clipboard.",
+            copy_input_schema(),
             schema(
                 json!({ "copied": { "type": "boolean" }, "mimeType": { "type": "string" } }),
                 &["copied"],
@@ -345,7 +411,7 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                 platform_note(
                     "windows",
                     "implemented",
-                    "Writes CF_DIB and PNG clipboard formats.",
+                    "Uses a message-only owner HWND. Image copies always write CF_DIB; a native PNG format is written only when the rendered bytes are PNG. The reported mimeType is the actual rendered format.",
                 ),
                 platform_note(
                     "macos",
@@ -418,13 +484,73 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         capability_spec(
+            "output.saveText",
+            "Save plain text as a new TXT file without overwriting existing files.",
+            schema(
+                json!({
+                    "text": { "type": "string", "minLength": 1 },
+                    "destination": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["file", "directory", "current_directory"], "default": "directory" },
+                            "path": { "type": ["string", "null"] }
+                        },
+                        "additionalProperties": false
+                    },
+                    "fileName": { "type": ["string", "null"] },
+                    "baseDirectory": { "type": ["string", "null"] },
+                    "conflictPolicy": { "type": "string", "enum": ["append", "error"], "default": "append" }
+                }),
+                &["text"],
+            ),
+            schema(
+                json!({
+                    "artifact": {
+                        "type": "object",
+                        "required": ["path", "fileName", "format", "byteLen", "contentSha256", "createdAtUnixMs"],
+                        "properties": {
+                            "path": { "type": "string" },
+                            "fileName": { "type": "string" },
+                            "format": { "type": "string", "const": "txt" },
+                            "byteLen": { "type": "integer", "minimum": 1 },
+                            "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                            "createdAtUnixMs": { "type": "integer", "minimum": 0 }
+                        }
+                    },
+                    "changed": { "type": "boolean" }
+                }),
+                &["artifact", "changed"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            true,
+            30_000,
+            None,
+            output_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Core writes UTF-8 TXT files with conflict-safe names.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Core writes UTF-8 TXT files with conflict-safe names.",
+                ),
+            ],
+        ),
+        capability_spec(
             "output.share",
             "Share a rendered capture through the native system sharing surface.",
             schema(
                 json!({
                     "assetPath": { "type": "string" },
                     "document": annotation_document_schema(),
-                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" },
+                    "windowHandle": { "type": ["integer", "null"], "minimum": 1 }
                 }),
                 &["assetPath"],
             ),
@@ -443,13 +569,13 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Native share sheet integration is pending.",
+                    "implemented",
+                    "Uses Windows DataTransferManager through IDataTransferManagerInterop. The capture editor passes its HWND; windowless CLI calls return unsupported_platform_backend.",
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "NSSharingServicePicker integration is pending.",
+                    "implemented_unverified",
+                    "Uses NSSharingServicePicker from the macOS capture helper; local macOS runtime verification is pending.",
                 ),
             ],
         ),
@@ -698,6 +824,52 @@ fn capture_asset_schema() -> Value {
     })
 }
 
+fn ocr_rect_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["x", "y", "width", "height"],
+        "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "minimum": 0 },
+            "height": { "type": "number", "minimum": 0 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn copy_input_schema() -> Value {
+    let mut value = schema(
+        json!({
+            "assetPath": { "type": "string" },
+            "text": { "type": "string", "minLength": 1 },
+            "document": annotation_document_schema(),
+            "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
+        }),
+        &[],
+    );
+    value["anyOf"] = json!([
+        { "required": ["assetPath"], "not": { "required": ["text"] } },
+        { "required": ["text"], "not": { "required": ["assetPath"] } }
+    ]);
+    value
+}
+
+fn ocr_region_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["text", "boundingBox", "confidence", "lineIndex", "wordIndex"],
+        "properties": {
+            "text": { "type": "string" },
+            "boundingBox": ocr_rect_schema(),
+            "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "lineIndex": { "type": "integer", "minimum": 0 },
+            "wordIndex": { "type": ["integer", "null"], "minimum": 0 }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn annotation_document_schema() -> Value {
     json!({
         "type": "object",
@@ -809,6 +981,32 @@ fn capture_platform_errors() -> Vec<ToolErrorSpec> {
     errors
 }
 
+fn ocr_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.extend([
+        error_spec("asset_not_found", CoreErrorKind::NotFound, false),
+        error_spec("image_decode_failed", CoreErrorKind::External, false),
+        error_spec("invalid_capture_region", CoreErrorKind::InvalidInput, false),
+        error_spec("invalid_ocr_confidence", CoreErrorKind::InvalidInput, false),
+        error_spec("invalid_ocr_language", CoreErrorKind::InvalidInput, false),
+        error_spec(
+            "ocr_language_unsupported",
+            CoreErrorKind::Unsupported,
+            false,
+        ),
+        error_spec("ocr_engine_unavailable", CoreErrorKind::Unsupported, false),
+        error_spec("ocr_permission_denied", CoreErrorKind::Unauthorized, false),
+        error_spec("ocr_recognition_failed", CoreErrorKind::External, true),
+        error_spec("ocr_image_stream_failed", CoreErrorKind::External, true),
+        error_spec(
+            "unsupported_platform_backend",
+            CoreErrorKind::Unsupported,
+            false,
+        ),
+    ]);
+    errors
+}
+
 fn annotation_errors() -> Vec<ToolErrorSpec> {
     let mut errors = standard_errors();
     errors.extend([
@@ -842,6 +1040,17 @@ fn output_errors() -> Vec<ToolErrorSpec> {
             CoreErrorKind::Unsupported,
             false,
         ),
+        error_spec("clipboard_unavailable", CoreErrorKind::External, true),
+        error_spec("clipboard_write_failed", CoreErrorKind::External, true),
+        error_spec("share_ui_unavailable", CoreErrorKind::External, true),
+        error_spec("share_cancelled", CoreErrorKind::Cancelled, false),
+        error_spec(
+            "share_permission_denied",
+            CoreErrorKind::Unauthorized,
+            false,
+        ),
+        error_spec("empty_clipboard_text", CoreErrorKind::InvalidInput, false),
+        error_spec("empty_output_text", CoreErrorKind::InvalidInput, false),
     ]);
     errors
 }
