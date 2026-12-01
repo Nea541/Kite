@@ -23,13 +23,17 @@
 
 ## Real XMind compatibility fixtures
 
-`xmind-zen-multisheet.xmind` and `xmind-8-legacy.xmind` are public MIT-licensed
-fixtures from `tobyqin/xmindparser`. Exact source URLs and SHA-256 hashes are in
+`xmind-zen-multisheet.xmind`, `xmind-advanced-objects.xmind`, and
+`xmind-8-legacy.xmind` are public MIT-licensed fixtures from
+`tobyqin/xmindparser`. Exact source URLs and SHA-256 hashes are in
 `xmind-compatibility.manifest.json`. The upstream MIT copyright and permission
 notice is reproduced in `LICENSE-xmindparser.txt`.
 
-- Modern fixture: 2 sheets, rich text/theme/style/settings fields, 27 topics and
-  11 ZIP entries including resources and a thumbnail.
+- Modern multisheet fixture: 2 sheets, rich text/theme/style/settings fields,
+  27 topics and 11 ZIP entries including resources and a thumbnail.
+- XMind 2026 advanced-object fixture: 1 sheet, 42 topics and 10 ZIP entries.
+  It pins `notes.plain`, `notes.realHTML`, `topic.image`, attachment `href`,
+  sheet-level `relationships`, and `summaries` plus `children.summary`.
 - Legacy fixture: XMind 8 `content.xml`, 2 sheets, 41 topics, notes, markers,
   relationships and revisions.
 

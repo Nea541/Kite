@@ -69,12 +69,14 @@ AtomicFile 原子写入
 - `XmindPackage::entry_bytes` / `entry_bytes_with_limits`
 - `MindmapDocument` / `MindmapSheet` / `MindmapTopic`
 - `MindmapSession` / `MindmapCommand`（Core 撤销、重做、恢复日志）
+- `MindmapSheetEditDto` / `edit_mindmap_document_sheet`（sheet-aware 结构、reparent 与高级对象编辑）
+- `NoteEdit` / `ImageEdit` / `AttachmentEdit` / `RelationshipEdit` / `BoundaryEdit` / `SummaryEdit`
 - `MindmapScene` / `SceneLayoutOptions`（布局、命中测试、JSON 场景协议）
 - `LegacyXmindPackage` / `LegacyMigration` / `LegacyMigrationWarning`（XMind 8 只读、迁移和结构化警告）
 - FFI：`open_mindmap_core_document` / `search_mindmap_topics` / `build_mindmap_scene`
 - FFI：`write_mindmap_recovery_journal` / `read_mindmap_recovery_journal`
 
-图结构、连线、主题 marker 和 TODO 的字段映射、兼容性状态与 UI 消费约束见 [XMind 图结构与连线格式兼容性审计](mindmap-xmind-format-audit.md) 和 [XMind 主题标记与 TODO 语义](mindmap-markers-todo.md)。XMind 8 的已迁移能力与缺口见 [XMind 8 读取与迁移审计](mindmap-xmind8-migration-audit.md)。
+图结构、连线、主题 marker 和 TODO 的字段映射、兼容性状态与 UI 消费约束见 [XMind 图结构与连线格式兼容性审计](mindmap-xmind-format-audit.md) 和 [XMind 主题标记与 TODO 语义](mindmap-markers-todo.md)。高级对象字段级编辑契约与 fixture 证据见 [Mindmap 高级对象编辑](mindmap-advanced-objects.md)。XMind 8 的已迁移能力与缺口见 [XMind 8 读取与迁移审计](mindmap-xmind8-migration-audit.md)。
 
 ## 限制
 
@@ -83,6 +85,7 @@ AtomicFile 原子写入
 - 外部修改检测采用“读取哈希 → 原子写入”，不是跨进程文件锁。
 - 恢复日志、保存目标和 Legacy 迁移目标必须通过 canonical/symlink/hardlink 路径身份检查，不能指向源文件。
 - Raw ZIP 读取有每条目和聚合解压大小预算，预算按实际读取字节记账；超限返回 typed error。
+- 现代 XMind 的高级对象编辑覆盖 notes、hyperlink、image、attachment、relationship、boundary 和 summary 的 JSON 引用/字段层增删改；图片和附件二进制资源写入不在当前命令范围内，资源条目仍按 raw ZIP 无损保留。
 - XMind 8 已支持基础树、sheet、标题、结构 class 和纯文本备注迁移；sheet/topic 缺失或重复 ID 会失败关闭，迁移结果必须再次通过 `MindmapDocument` 校验。主题样式、marker、关系线、边界、概要、附件和图片仍未完整映射，并对每个丢弃 ZIP 条目/检测到的 Legacy feature 返回结构化 warning。
 - Core 场景是平台无关布局/命中测试协议；布局按子树实际 extent 隔离 nested internal siblings，macOS 首帧、AppKit IME、Windows GPUI 和真机视觉仍由对应 UI 工作流验收。
 - 恢复日志读写共享 `MAX_RECOVERY_JOURNAL_BYTES` 预算；写入使用 compact JSON 并在 atomic write 前预检长度，读写超限均返回 typed error。
@@ -119,6 +122,7 @@ AtomicFile 原子写入
 | 原子保存、外部修改检测、恢复日志 | Core 路径已通过；UI 接线待完成 | `MindmapSession`, `RecoveryJournal`, path-identity guard, transaction rollback and cleanup-warning tests |
 | 搜索结果、布局、命中测试和平台无关 scene JSON | Core 已通过；原生首帧待验收 | `MindmapScene`, typed FFI `build_mindmap_scene`, subtree-extent spacing tests |
 | 500–5,000 节点 Core 性能基线 | 已记录 | [Core 性能基线](mindmap-core-performance.md) |
+| Sheet 2+ 结构编辑、稳定 ID reparent、高级对象字段编辑 | Core 已通过 | `tests/mindmap_advanced_objects.rs` |
 | SwiftUI/AppKit 500 节点首帧、平移缩放、命中测试 | 未完成 | 归 macOS UI 验收 |
 | NSTextView/AppKit 中文 IME、选区和提交/取消 | 未完成 | 归 macOS UI 验收 |
 

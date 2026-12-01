@@ -6,14 +6,16 @@ use serde_json::{Value, json};
 
 use crate::ffi::KiteError;
 use crate::mindmap::{
-    BorderLinePattern, ConnectorColor, ConnectorCornerRadius, ConnectorKind, ConnectorLinePattern,
-    ConnectorStylePatch, ConnectorWidth, DateDisplayFormat, DateInsertionPlacement,
-    DateInsertionRequest, DateInsertionTarget, DateLocale, DatePartOrder, DatePrecision, DateStyle,
-    DocumentGraphStylePatch, FontFamily, FontSize, FontStyle, FontWeight, GraphStructure,
-    MarkerFamily, MarkerKind, NodeCornerRadius, NodeStylePatch, PriorityMarker, SlotUpdate,
-    StaticDateValue, StyleColor, StyleMeasurement, StyleUnit, SystemDatePattern, TaskProgress,
-    TextAlignment, TextStylePatch, TodoStatus, TodoUpdate, TopicMarkerPatch, TopicStylePatch,
-    XmindPackage, insert_date_into_topic, insert_text_into_topic,
+    AttachmentEdit, BorderLinePattern, BoundaryEdit, ConnectorColor, ConnectorCornerRadius,
+    ConnectorKind, ConnectorLinePattern, ConnectorStylePatch, ConnectorWidth, DateDisplayFormat,
+    DateInsertionPlacement, DateInsertionRequest, DateInsertionTarget, DateLocale, DatePartOrder,
+    DatePrecision, DateStyle, DocumentGraphStylePatch, FontFamily, FontSize, FontStyle, FontWeight,
+    GraphStructure, ImageEdit, MarkerFamily, MarkerKind, MindmapCommand, MindmapObjectEdit,
+    MindmapSession, NodeCornerRadius, NodeStylePatch, NoteEdit, ObjectFieldPatch, PriorityMarker,
+    RelationshipEdit, SlotUpdate, StaticDateValue, StyleColor, StyleMeasurement, StyleUnit,
+    SummaryEdit, SystemDatePattern, TaskProgress, TextAlignment, TextStylePatch, TodoStatus,
+    TodoUpdate, TopicMarkerPatch, TopicStylePatch, XmindPackage, insert_date_into_topic,
+    insert_text_into_topic,
 };
 use crate::mindmap_import::{
     CodeStrategy, ContentStrategies, ConversionOptions, ConversionPreset, ImageStrategy,
@@ -367,6 +369,178 @@ pub struct MindmapDateInsertionResultDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapFieldValueDto {
+    Set { value_json: String },
+    Delete,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MindmapObjectFieldPatchDto {
+    pub path: Vec<String>,
+    pub value: MindmapFieldValueDto,
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapNoteEditDto {
+    Set {
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete,
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapImageEditDto {
+    Set {
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete,
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapAttachmentEditDto {
+    Add {
+        parent_topic_id: String,
+        topic_id: String,
+        title: String,
+        href: String,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Update {
+        topic_id: String,
+        title: Option<String>,
+        href: Option<String>,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete {
+        topic_id: String,
+    },
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapRelationshipEditDto {
+    Add {
+        relationship_id: String,
+        end1_topic_id: String,
+        end2_topic_id: String,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Update {
+        relationship_id: String,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete {
+        relationship_id: String,
+    },
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapBoundaryEditDto {
+    Add {
+        owner_topic_id: String,
+        boundary_id: String,
+        range: String,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Update {
+        boundary_id: String,
+        fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete {
+        boundary_id: String,
+    },
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapSummaryEditDto {
+    Add {
+        owner_topic_id: String,
+        summary_id: String,
+        topic_id: String,
+        range: String,
+        title: String,
+        summary_fields: Vec<MindmapObjectFieldPatchDto>,
+        topic_fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Update {
+        summary_id: String,
+        summary_fields: Vec<MindmapObjectFieldPatchDto>,
+        topic_title: Option<String>,
+        topic_fields: Vec<MindmapObjectFieldPatchDto>,
+    },
+    Delete {
+        summary_id: String,
+    },
+}
+
+/// Sheet-aware structural and advanced-object edit contract.
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapSheetEditDto {
+    Rename {
+        topic_id: String,
+        title: String,
+    },
+    AddChild {
+        parent_id: String,
+        topic_id: String,
+        title: String,
+    },
+    AddSibling {
+        topic_id: String,
+        title: String,
+    },
+    InsertSiblingBefore {
+        topic_id: String,
+        title: String,
+    },
+    NewParent {
+        topic_id: String,
+        title: String,
+    },
+    MoveUp {
+        topic_id: String,
+    },
+    MoveDown {
+        topic_id: String,
+    },
+    Paste {
+        parent_id: String,
+        topic_json: String,
+    },
+    Delete {
+        topic_id: String,
+    },
+    Reparent {
+        topic_id: String,
+        new_parent_id: String,
+        index: u32,
+    },
+    Note {
+        topic_id: String,
+        edit: MindmapNoteEditDto,
+    },
+    Hyperlink {
+        topic_id: String,
+        href: Option<String>,
+    },
+    Image {
+        topic_id: String,
+        edit: MindmapImageEditDto,
+    },
+    Attachment {
+        edit: MindmapAttachmentEditDto,
+    },
+    Relationship {
+        edit: MindmapRelationshipEditDto,
+    },
+    Boundary {
+        edit: MindmapBoundaryEditDto,
+    },
+    Summary {
+        edit: MindmapSummaryEditDto,
+    },
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
 pub enum MindmapEditDto {
     Rename {
         topic_id: String,
@@ -631,6 +805,40 @@ pub fn edit_mindmap_document(
         .map_err(mindmap_error)?;
     package.save().map_err(mindmap_error)?;
     document_dto(path, &package)
+}
+
+#[uniffi::export]
+pub fn edit_mindmap_document_sheet(
+    path: String,
+    expected_source_sha256: String,
+    sheet_index: u32,
+    edit: MindmapSheetEditDto,
+) -> Result<MindmapDocumentDto, KiteError> {
+    let sheet_index = usize::try_from(sheet_index).map_err(|_| KiteError::OperationFailed {
+        message: "sheet_index 超出平台范围".to_string(),
+    })?;
+    let command = sheet_edit_command(sheet_index, edit)?;
+    execute_mindmap_command(path, expected_source_sha256, command)
+}
+
+fn execute_mindmap_command(
+    path: String,
+    expected_source_sha256: String,
+    command: MindmapCommand,
+) -> Result<MindmapDocumentDto, KiteError> {
+    let mut session = MindmapSession::open(std::path::Path::new(&path)).map_err(session_error)?;
+    if session.package().source_sha256() != expected_source_sha256 {
+        return Err(KiteError::OperationFailed {
+            message: "文件已在 Kite 外被修改，请重新打开后再编辑".to_string(),
+        });
+    }
+    let changed = session
+        .execute_with_change(command)
+        .map_err(session_error)?;
+    if changed {
+        session.save().map_err(session_error)?;
+    }
+    document_dto(path, session.package())
 }
 
 #[uniffi::export]
@@ -1748,6 +1956,275 @@ fn document_dto(path: String, package: &XmindPackage) -> Result<MindmapDocumentD
 }
 
 fn mindmap_error(error: crate::mindmap::XmindError) -> KiteError {
+    KiteError::OperationFailed {
+        message: error.to_string(),
+    }
+}
+
+fn sheet_edit_command(
+    sheet_index: usize,
+    edit: MindmapSheetEditDto,
+) -> Result<MindmapCommand, KiteError> {
+    let command = match edit {
+        MindmapSheetEditDto::Rename { topic_id, title } => MindmapCommand::RenameTopic {
+            sheet_index,
+            topic_id,
+            title,
+        },
+        MindmapSheetEditDto::AddChild {
+            parent_id,
+            topic_id,
+            title,
+        } => MindmapCommand::AddChild {
+            sheet_index,
+            parent_id,
+            topic_id,
+            title,
+        },
+        MindmapSheetEditDto::AddSibling { topic_id, title } => MindmapCommand::AddSibling {
+            sheet_index,
+            topic_id,
+            title,
+        },
+        MindmapSheetEditDto::InsertSiblingBefore { topic_id, title } => {
+            MindmapCommand::InsertSiblingBefore {
+                sheet_index,
+                topic_id,
+                title,
+            }
+        }
+        MindmapSheetEditDto::NewParent { topic_id, title } => MindmapCommand::NewParent {
+            sheet_index,
+            topic_id,
+            title,
+        },
+        MindmapSheetEditDto::MoveUp { topic_id } => MindmapCommand::MoveUp {
+            sheet_index,
+            topic_id,
+        },
+        MindmapSheetEditDto::MoveDown { topic_id } => MindmapCommand::MoveDown {
+            sheet_index,
+            topic_id,
+        },
+        MindmapSheetEditDto::Paste {
+            parent_id,
+            topic_json,
+        } => MindmapCommand::Paste {
+            sheet_index,
+            parent_id,
+            topic_json,
+        },
+        MindmapSheetEditDto::Delete { topic_id } => MindmapCommand::DeleteTopic {
+            sheet_index,
+            topic_id,
+        },
+        MindmapSheetEditDto::Reparent {
+            topic_id,
+            new_parent_id,
+            index,
+        } => MindmapCommand::ReparentTopic {
+            sheet_index,
+            topic_id,
+            new_parent_id,
+            index: usize::try_from(index).map_err(|_| KiteError::OperationFailed {
+                message: "reparent index 超出平台范围".to_string(),
+            })?,
+        },
+        MindmapSheetEditDto::Note { topic_id, edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Note {
+                topic_id,
+                edit: note_edit(edit)?,
+            },
+        },
+        MindmapSheetEditDto::Hyperlink { topic_id, href } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Hyperlink { topic_id, href },
+        },
+        MindmapSheetEditDto::Image { topic_id, edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Image {
+                topic_id,
+                edit: image_edit(edit)?,
+            },
+        },
+        MindmapSheetEditDto::Attachment { edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Attachment(attachment_edit(edit)?),
+        },
+        MindmapSheetEditDto::Relationship { edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Relationship(relationship_edit(edit)?),
+        },
+        MindmapSheetEditDto::Boundary { edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Boundary(boundary_edit(edit)?),
+        },
+        MindmapSheetEditDto::Summary { edit } => MindmapCommand::ObjectEdit {
+            sheet_index,
+            edit: MindmapObjectEdit::Summary(summary_edit(edit)?),
+        },
+    };
+    Ok(command)
+}
+
+fn note_edit(edit: MindmapNoteEditDto) -> Result<NoteEdit, KiteError> {
+    Ok(match edit {
+        MindmapNoteEditDto::Set { fields } => NoteEdit::Set {
+            fields: object_field_patches(fields)?,
+        },
+        MindmapNoteEditDto::Delete => NoteEdit::Delete,
+    })
+}
+
+fn image_edit(edit: MindmapImageEditDto) -> Result<ImageEdit, KiteError> {
+    Ok(match edit {
+        MindmapImageEditDto::Set { fields } => ImageEdit::Set {
+            fields: object_field_patches(fields)?,
+        },
+        MindmapImageEditDto::Delete => ImageEdit::Delete,
+    })
+}
+
+fn attachment_edit(edit: MindmapAttachmentEditDto) -> Result<AttachmentEdit, KiteError> {
+    Ok(match edit {
+        MindmapAttachmentEditDto::Add {
+            parent_topic_id,
+            topic_id,
+            title,
+            href,
+            fields,
+        } => AttachmentEdit::Add {
+            parent_topic_id,
+            topic_id,
+            title,
+            href,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapAttachmentEditDto::Update {
+            topic_id,
+            title,
+            href,
+            fields,
+        } => AttachmentEdit::Update {
+            topic_id,
+            title,
+            href,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapAttachmentEditDto::Delete { topic_id } => AttachmentEdit::Delete { topic_id },
+    })
+}
+
+fn relationship_edit(edit: MindmapRelationshipEditDto) -> Result<RelationshipEdit, KiteError> {
+    Ok(match edit {
+        MindmapRelationshipEditDto::Add {
+            relationship_id,
+            end1_topic_id,
+            end2_topic_id,
+            fields,
+        } => RelationshipEdit::Add {
+            relationship_id,
+            end1_topic_id,
+            end2_topic_id,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapRelationshipEditDto::Update {
+            relationship_id,
+            fields,
+        } => RelationshipEdit::Update {
+            relationship_id,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapRelationshipEditDto::Delete { relationship_id } => {
+            RelationshipEdit::Delete { relationship_id }
+        }
+    })
+}
+
+fn boundary_edit(edit: MindmapBoundaryEditDto) -> Result<BoundaryEdit, KiteError> {
+    Ok(match edit {
+        MindmapBoundaryEditDto::Add {
+            owner_topic_id,
+            boundary_id,
+            range,
+            fields,
+        } => BoundaryEdit::Add {
+            owner_topic_id,
+            boundary_id,
+            range,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapBoundaryEditDto::Update {
+            boundary_id,
+            fields,
+        } => BoundaryEdit::Update {
+            boundary_id,
+            fields: object_field_patches(fields)?,
+        },
+        MindmapBoundaryEditDto::Delete { boundary_id } => BoundaryEdit::Delete { boundary_id },
+    })
+}
+
+fn summary_edit(edit: MindmapSummaryEditDto) -> Result<SummaryEdit, KiteError> {
+    Ok(match edit {
+        MindmapSummaryEditDto::Add {
+            owner_topic_id,
+            summary_id,
+            topic_id,
+            range,
+            title,
+            summary_fields,
+            topic_fields,
+        } => SummaryEdit::Add {
+            owner_topic_id,
+            summary_id,
+            topic_id,
+            range,
+            title,
+            summary_fields: object_field_patches(summary_fields)?,
+            topic_fields: object_field_patches(topic_fields)?,
+        },
+        MindmapSummaryEditDto::Update {
+            summary_id,
+            summary_fields,
+            topic_title,
+            topic_fields,
+        } => SummaryEdit::Update {
+            summary_id,
+            summary_fields: object_field_patches(summary_fields)?,
+            topic_title,
+            topic_fields: object_field_patches(topic_fields)?,
+        },
+        MindmapSummaryEditDto::Delete { summary_id } => SummaryEdit::Delete { summary_id },
+    })
+}
+
+fn object_field_patches(
+    fields: Vec<MindmapObjectFieldPatchDto>,
+) -> Result<Vec<ObjectFieldPatch>, KiteError> {
+    fields
+        .into_iter()
+        .map(|field| {
+            let value = match field.value {
+                MindmapFieldValueDto::Set { value_json } => {
+                    Some(serde_json::from_str(&value_json).map_err(|error| {
+                        KiteError::OperationFailed {
+                            message: format!("对象字段值不是有效 JSON：{error}"),
+                        }
+                    })?)
+                }
+                MindmapFieldValueDto::Delete => None,
+            };
+            Ok(ObjectFieldPatch {
+                path: field.path,
+                value,
+            })
+        })
+        .collect()
+}
+
+fn session_error(error: crate::mindmap::MindmapSessionError) -> KiteError {
     KiteError::OperationFailed {
         message: error.to_string(),
     }
