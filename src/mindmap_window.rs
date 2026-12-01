@@ -12,13 +12,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
     self, MindmapConnectorKindDto, MindmapCoreDocumentDto, MindmapDateKindDto,
     MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto,
     MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
     MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
-    MindmapSheetSummaryDto, MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto,
-    MindmapTopicStyleDto,
+    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
 use serde_json::Value;
 
@@ -528,6 +528,10 @@ impl MindmapWindow {
             }
             self.todo = todo;
         }
+    }
+
+    fn load_inspector_from_tree(&mut self) {
+        self.load_inspector_detached();
     }
 
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -1386,8 +1390,8 @@ impl MindmapWindow {
 
     fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = ensure_xmind_extension(path);
-        if paths_refer_to_same_file(&self.path, &path) {
-            self.status = "另存为路径与原文件相同，请选择新文件名".into();
+        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
+            self.status = "另存为路径与原文件相同或无法证明不同，请选择新文件名".into();
             cx.notify();
             return;
         }
@@ -3553,4 +3557,52 @@ fn decorate_outline_row(
 ) -> MindmapOutlineRow {
     row.is_collapsed = collapsed.contains(&row.id);
     row
+}
+
+fn recovery_journal_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.xmind".to_string());
+    path.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{file_name}.recovery.json"))
+}
+
+fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
+    {
+        return path;
+    }
+    let mut candidate = path;
+    candidate.set_extension("xmind");
+    candidate
+}
+
+fn unique_sibling_path(path: &Path, label: &str) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mindmap".to_string());
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "xmind".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    parent.join(format!(
+        ".{stem}.{label}.{}.{nanos}.{extension}",
+        std::process::id()
+    ))
+}
+
+fn window_title_for_path(path: &Path) -> String {
+    path.file_name()
+        .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
+        .unwrap_or_else(|| "Kite Mindmap".to_string())
 }
