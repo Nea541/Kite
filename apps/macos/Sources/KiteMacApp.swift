@@ -121,6 +121,10 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         KiteMindmapWindowController.prepareForTermination()
     }
@@ -207,7 +211,7 @@ struct KiteMacApp: App {
                     if KiteMindmapWindowController.isKeyWindowMindmap {
                         KiteMindmapWindowController.saveKeyWindow()
                     } else {
-                        TextEditorWindowController.saveKeyWindow()
+                        KitePreviewWindowController.saveKeyWindow()
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.command])
@@ -222,12 +226,12 @@ struct KiteMacApp: App {
             }
             CommandMenu("编辑器") {
                 Button("查找…") {
-                    TextEditorWindowController.showFindInKeyWindow(replace: false)
+                    KitePreviewWindowController.showFindInKeyWindow(replace: false)
                 }
                 .keyboardShortcut("f", modifiers: [.command])
 
                 Button("查找并替换…") {
-                    TextEditorWindowController.showFindInKeyWindow(replace: true)
+                    KitePreviewWindowController.showFindInKeyWindow(replace: true)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
             }
