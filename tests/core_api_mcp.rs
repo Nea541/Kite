@@ -70,6 +70,8 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|tool| tool["name"] == "agent_session_prompt")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
+    assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
+    assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(
