@@ -4,6 +4,7 @@
 - 首轮验收：2026-12-01，识别 macOS 发布阻断
 - macOS 复验：2026-12-01，修复后通过 P0 功能验收
 - 原始合并基线：`aeca8af54dffa3e3d153ec44f95f30ea9a34c804`（PR #260）
+- 复验集成基线：`1f75b4ac8a7e3cf0f68f585d1c1a83987e52acc5`（latest `origin/main`）
 - 权威规范：[Workbench 架构](workbench.md)
 - 范围：Files / Git / Documents 三模式、会话 v2、文档路由与生命周期
 
@@ -148,12 +149,13 @@ bash apps/macos/verify.sh
 
 | Commit | 内容 |
 |---|---|
-| `713d0eb` | Core 文档身份、Mindmap dirty、v1 页签重映射、Provider 注册 |
-| `6f0aafb` | Markdown/XMind 外部修改检测与恢复动作 |
-| `83b8452` | macOS Git 共享 workspace/popout |
-| `68edb1a` | 文件打开路由、窗口 dirty 保护、Save As、上下文条、AX |
-| `7dda026` | Clippy、Content Search 就绪握手、VCS 菜单懒加载、CI 门禁 |
-| `21a354f` | 隐藏工作区焦点隔离、reopen 处理、新增 smoke 纳入 verify |
+| `0645a57` | Core 文档身份、Mindmap dirty、v1 页签重映射、Provider 注册 |
+| `23541e3` | Markdown/XMind 外部修改检测与恢复动作 |
+| `7c187ab` | macOS Git 共享 workspace/popout |
+| `3e3e38b` | 文件打开路由、窗口 dirty 保护、Save As、上下文条、AX |
+| `9b2100e` | Clippy、Content Search 就绪握手、VCS 菜单懒加载、CI 门禁 |
+| `b67a444` | 隐藏工作区焦点隔离、reopen 处理、新增 smoke 纳入 verify |
+| `0122cec` | rebase 到最新 main 后清理新增 capability Clippy 门禁 |
 
 ## 已知限制
 
