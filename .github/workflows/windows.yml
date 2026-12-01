@@ -134,7 +134,12 @@ jobs:
           python scripts/acceptance/mindmap_release_gate.py audit
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings
+        env:
+          # The all-targets lint build compiles the entire GPUI test harness and
+          # hits rustc stack overflow on windows-latest. Tests are built/run above;
+          # lint production library and binary targets here with a larger stack.
+          RUST_MIN_STACK: "33554432"
+        run: cargo clippy --locked --lib --bins --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings
 
       - name: Install screenshot acceptance dependencies
         shell: pwsh
