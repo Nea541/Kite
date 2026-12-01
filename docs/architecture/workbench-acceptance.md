@@ -116,7 +116,7 @@
 ## 自动化门禁
 
 ```bash
-export PATH=/Users/wyz/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
+export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 bash apps/macos/verify.sh
 ```
 
