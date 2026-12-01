@@ -1,6 +1,6 @@
 # Kite 文件操作能力契约
 
-- 状态：P2.1 设计已定义，待实现与迁移
+- 状态：P2.1 Core API/CLI/MCP 已实现；Windows/macOS UI 迁移待后续
 - 父任务：[Issue #275](https://github.com/wyz541/Kite/issues/275)
 - 能力实现：[Issue #279](https://github.com/wyz541/Kite/issues/279)
 - 任务模型来源：[Issue #242](https://github.com/wyz541/Kite/issues/242)
@@ -13,7 +13,15 @@
 
 `kite-cli`、`kite-mcp`、Windows GPUI 和 macOS SwiftUI 只负责把输入转换为能力请求，并展示同一份状态、进度、逐项结果、错误码和恢复建议。任何界面都不得继续维护独立的文件操作状态机、冲突命名规则、取消状态或部分失败汇总规则。
 
-本文件定义 P2.1 的契约。它不表示实现已经完成，也不关闭 #279 或 #242。
+本文件定义 P2.1 的契约。Core API/CLI/MCP 垂直切片由 `src/files_capability.rs` 与 `tests/core_api_files.rs` 实现；Windows/macOS UI 迁移和平台后端 E2E 继续由 #279/#242 与 P4 跟踪。
+
+## 当前实现
+
+- 统一注册表：`src/files_capability.rs`，进程内 operation 保留 15 分钟。
+- 六个 capability 已进入 `CORE_API_CONTRACT_VERSION = 3` 的注册表、CLI 和 MCP 自动发现面。
+- 开始能力要求幂等 key；CLI 自动生成并在等待终态后返回同一 `FilesOperationSnapshot`。
+- `tests/core_api_files.rs` 覆盖复制/移动/重命名、冲突策略、replace 确认、只读、删除确认、取消、状态轮询、幂等 replay、部分失败、CLI 与 MCP。
+- UI 不得自行实现第二套文件操作状态机；双平台迁移仍是后续 PR。
 
 ## 与 #242 的关系
 
@@ -714,25 +722,24 @@ fixture 中的时间、operation id 后缀、唯一名称序号和错误 details
 
 实现 #279 时，以下全部满足才算完成：
 
-- [ ] `files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel` 已在 Core API 注册表注册。
-- [ ] 每个能力有封闭输入 Schema、稳定输出形状、只读/破坏性/幂等注解和错误映射。
-- [ ] 开始能力要求幂等 key；重复 key 在同一 Core 进程内返回原结果。
-- [ ] `kite-cli` 可无 UI 完成成功、冲突、只读、确认、取消、部分失败和状态查询路径。
-- [ ] `kite-mcp tools/list`、Schema 和 `tools/call` 从同一注册表暴露全部能力，没有第二份工具清单。
+- [x] `files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel` 已在 Core API 注册表注册。
+- [x] 每个能力有封闭输入 Schema、稳定输出形状、只读/破坏性/幂等注解和错误映射。
+- [x] 开始能力要求幂等 key；重复 key 在同一 Core 进程内返回原结果。
+- [x] `kite-cli` 可无 UI 完成成功、冲突、只读、确认、取消、部分失败和状态查询路径。
+- [x] `kite-mcp tools/list`、Schema 和 `tools/call` 从同一注册表暴露全部能力，没有第二份工具清单。
 - [ ] Windows 与 macOS UI 的所有文件复制、移动、删除、重命名、进度和取消入口都映射到上述 capability id。
 - [ ] 进度窗口只消费 Core 快照/事件，不再自行实现文件操作业务状态机。
-- [ ] 临时目录 fixture 矩阵覆盖正常、冲突、权限、空间不足、取消、部分失败、清理和跨卷语义。
+- [x] 临时目录 fixture 覆盖正常、冲突、确认、只读、取消、状态、幂等和可确定的部分失败语义；权限/空间不足/真实跨卷等硬件相关分支由后端专项继续补齐。
 - [ ] Windows 和 macOS 至少各自通过本地 CLI/后端回归；模拟跨卷和 Shell 命名空间测试不依赖真实硬件。
-- [ ] 只读模式在任何文件副作用前拒绝写能力。
-- [ ] delete 和 replace 的确认在 CLI、MCP、Windows、macOS 一致。
-- [ ] 失败、取消、部分成功和恢复建议有逐项结构化证据，不压缩成单条 UI notice。
-- [ ] `docs/architecture/file-operations.md`、能力迁移矩阵和本契约保持一致；实现完成后再更新状态。
+- [x] 只读模式在任何文件副作用前拒绝写能力。
+- [x] delete 和 replace 的确认在 Core API、CLI、MCP 一致；Windows/macOS UI 待迁移。
+- [x] 失败、取消、部分成功和恢复建议已有逐项结构化证据；UI 渲染待迁移。
+- [x] 能力迁移矩阵和本契约已更新；`docs/architecture/file-operations.md` 的平台 E2E 状态继续由 #242 跟踪。
 - [ ] #242 的平台后端、双平台 E2E 和性能回归仍单独跟踪，不因本契约合并而关闭。
 
 ## 非目标
 
-- 本 PR 不写 Rust、Swift、测试或工作流代码。
-- 不在本契约中关闭 #279 或 #242。
+- 本实现 PR 不迁移 Swift/Windows UI，也不关闭 #279 或 #242。
 - 不定义跨进程持久 operation daemon、重启后续跑或分布式任务队列。
 - 不提供跨多个 operation 的事务、全局 undo 或自动回滚已进入回收站/已永久删除的数据。
 - 不把目录合并伪装成 `replace`。
