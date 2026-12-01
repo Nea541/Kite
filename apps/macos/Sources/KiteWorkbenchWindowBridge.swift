@@ -3,28 +3,47 @@ import AppKit
 import SwiftUI
 #endif
 
+private final class KiteWorkbenchFocusSinkView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        true
+    }
+}
+
 @MainActor
 enum KiteWorkbenchFocus {
+    private static let sinkIdentifier = NSUserInterfaceItemIdentifier(
+        "workbench.focus.sink"
+    )
+
     static func release(in window: NSWindow? = nil) {
         let window = window ?? NSApp.keyWindow
-        guard let window else { return }
-        guard window.firstResponder !== window else { return }
-        if !window.makeFirstResponder(nil) {
-            window.makeFirstResponder(window.contentView)
+        guard let window, let contentView = window.contentView else { return }
+        window.endEditing(for: nil)
+
+        let sink: KiteWorkbenchFocusSinkView
+        if let existing = contentView.subviews.compactMap({
+            $0 as? KiteWorkbenchFocusSinkView
+        }).first {
+            sink = existing
+        } else {
+            sink = KiteWorkbenchFocusSinkView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+            sink.identifier = sinkIdentifier
+            sink.alphaValue = 0
+            contentView.addSubview(sink)
         }
+        _ = window.makeFirstResponder(sink)
     }
 
     static func releaseSoon(in window: NSWindow? = nil) {
         let window = window ?? NSApp.keyWindow
         release(in: window)
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                release(in: window)
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            MainActor.assumeIsolated {
-                release(in: window)
+        for delay in [0.05, 0.15, 0.35] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated {
+                    release(in: window)
+                }
             }
         }
     }

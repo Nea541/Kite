@@ -16,6 +16,7 @@ on:
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
+      - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
@@ -49,6 +50,7 @@ on:
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
+      - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
@@ -111,6 +113,15 @@ jobs:
 
       - name: Run macOS context-menu plan smoke
         run: bash apps/macos/Tests/run-context-menu-plan-smoke.sh
+
+      - name: Run Workbench shell smoke
+        run: bash apps/macos/Tests/run-workbench-shell-smoke.sh
+
+      - name: Run Git workspace shared-model smoke
+        run: bash apps/macos/Tests/run-git-workspace-registry-smoke.sh
+
+      - name: Run document external-change state smoke
+        run: bash apps/macos/Tests/run-kite-document-state-smoke.sh
 
       - name: Build macOS app for screenshot acceptance
         env:

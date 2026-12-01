@@ -136,6 +136,20 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
             ? .terminateNow
             : .terminateCancel
     }
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        !sender.windows.contains { $0.isVisible }
+    }
+
+    func applicationShouldHandleReopen(
+        _ sender: NSApplication,
+        hasVisibleWindows flag: Bool
+    ) -> Bool {
+        if flag {
+            sender.windows.first(where: { $0.isVisible })?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        return true
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         KiteMindmapWindowController.prepareForTermination()

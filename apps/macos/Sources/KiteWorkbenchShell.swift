@@ -128,16 +128,19 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             files
                 .opacity(shell.mode == .files ? 1 : 0)
                 .allowsHitTesting(shell.mode == .files)
+                .disabled(shell.mode != .files)
                 .accessibilityHidden(shell.mode != .files)
 
             git
                 .opacity(shell.mode == .git ? 1 : 0)
                 .allowsHitTesting(shell.mode == .git)
+                .disabled(shell.mode != .git)
                 .accessibilityHidden(shell.mode != .git)
 
             documents
                 .opacity(shell.mode == .documents ? 1 : 0)
                 .allowsHitTesting(shell.mode == .documents)
+                .disabled(shell.mode != .documents)
                 .accessibilityHidden(shell.mode != .documents)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

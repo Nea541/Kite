@@ -53,7 +53,8 @@ struct ContentView: View {
         .background {
             KiteWindowConfigurator()
             KiteGlobalKeyboardMonitor { event in
-                model.handleGlobalKey(event)
+                guard model.activeWorkbenchTabID == "files" else { return false }
+                return model.handleGlobalKey(event)
             }
         }
         .onAppear {
