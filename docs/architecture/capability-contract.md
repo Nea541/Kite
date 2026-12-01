@@ -195,7 +195,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
 | 文件复制/移动/删除/重命名 | P2.1 契约已定义（#279），待 Core API/CLI/MCP/UI 迁移 | 按 [文件操作能力契约](file-operations-capability.md) 实现并更新验收证据 |
 | 搜索 | 契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [搜索能力契约](search-capability.md) | 实现 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
-| Git/SVN | 已有共享领域能力，UI 仍有直接路径 | 统一 `git_*` / `svn_*` 能力 |
+| Git/SVN | P2.4 契约已定义（#290），Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [Git/SVN 能力契约](git-svn-capability.md) | 按契约实现 `git_*` / `svn_*`，并移除 UI 直接命令/状态机 |
 | 设置与偏好 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |
 | 压缩/解压 | `archive_*` Core API、CLI、MCP 与 operation status/cancel 已实现；Windows/macOS UI 尚未迁移，见 [归档能力契约](archive-capability.md) | 按同一 capability id 迁移双平台右键菜单、进度窗口与取消按钮 |
