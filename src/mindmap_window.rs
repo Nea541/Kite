@@ -160,6 +160,19 @@ pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), Str
 
 impl MindmapWindow {
     fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(path, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(path, true, window, cx)
+    }
+
+    fn new_with_mode(
+        path: PathBuf,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("搜索主题")
@@ -255,9 +268,11 @@ impl MindmapWindow {
             _inline_subscription: inline_subscription,
         };
         this.reload(cx);
-        cx.defer_in(window, |this, window, cx| {
+        cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
-            window.activate_window();
+            if !embedded {
+                window.activate_window();
+            }
         });
         this
     }
@@ -945,7 +960,7 @@ impl MindmapWindow {
         }
     }
 
-    fn save_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_now(&mut self, cx: &mut Context<Self>) {
         match mindmap_ffi::save_mindmap_content(
             self.path.display().to_string(),
             self.document.source_sha256.clone(),
@@ -962,6 +977,14 @@ impl MindmapWindow {
             Err(error) => self.fail(error.to_string()),
         }
         cx.notify();
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
     }
 
     fn choose_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {

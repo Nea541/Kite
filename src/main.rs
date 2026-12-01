@@ -20,6 +20,8 @@ mod context_menu;
 #[cfg(windows)]
 mod diff_viewer_window;
 #[cfg(windows)]
+mod documents_workspace;
+#[cfg(windows)]
 mod explorer_integration;
 #[cfg(windows)]
 mod file_clipboard;
@@ -37,6 +39,8 @@ mod git_log_window;
 mod git_rebase_window;
 #[cfg(windows)]
 mod git_tools_window;
+#[cfg(windows)]
+mod git_workspace;
 #[cfg(windows)]
 mod global_search_window;
 #[cfg(windows)]
@@ -64,8 +68,8 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 #[cfg(windows)]
 pub use kite_core::{
-    archive, content_search, devices, favorites, fs, git_branches, mindmap_ui_model, platform,
-    plugins, session, text_editor, ui_preferences, update_notes, updater, vcs,
+    archive, content_search, devices, document, favorites, fs, git_branches, mindmap_ui_model,
+    platform, plugins, session, text_editor, ui_preferences, update_notes, updater, vcs, workbench,
 };
 #[cfg(windows)]
 use tabs::KiteWindow;
