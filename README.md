@@ -382,7 +382,7 @@ Rust domain modules
 - [Core API 与多端外壳](docs/architecture/core-api.md)
 - [能力契约与 CLI 验收](docs/architecture/capability-contract.md)
 - [Agent 表面架构](docs/architecture/agent-surface.md)
-- [压缩与解压实现](docs/architecture/context-menu.md#压缩菜单)
+- [归档能力契约](docs/architecture/archive-capability.md)
 - [默认文件管理器](docs/architecture/default-file-manager.md)
 - [文件操作任务矩阵](docs/architecture/file-operations.md)
 - [更新器架构](docs/architecture/updater.md)
