@@ -1240,7 +1240,7 @@ struct LineSelection {
     new_line: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(Serialize)]
 struct GitHistoryFilters {
@@ -1260,20 +1260,6 @@ struct GitHistoryFilters {
     hash: Option<String>,
 }
 
-impl Default for GitHistoryFilters {
-    fn default() -> Self {
-        Self {
-            branch: None,
-            author: None,
-            since: None,
-            until: None,
-            text: None,
-            regex: None,
-            hash: None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PushAfterRequest {
@@ -1291,7 +1277,7 @@ struct PushAfterRequest {
     set_upstream: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitStatusRequest {
     schema_version: Option<u64>,
@@ -1301,20 +1287,8 @@ struct GitStatusRequest {
     include_untracked: Option<bool>,
     include_gitlinks: Option<bool>,
 }
-impl Default for GitStatusRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            include_ignored: None,
-            include_untracked: None,
-            include_gitlinks: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitDiffRequest {
     schema_version: Option<u64>,
@@ -1329,25 +1303,8 @@ struct GitDiffRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitDiffRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            compare: None,
-            context_lines: None,
-            ignore_whitespace: None,
-            include_word_ranges: None,
-            max_bytes: None,
-            max_lines: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitHistoryRequest {
     schema_version: Option<u64>,
@@ -1360,23 +1317,8 @@ struct GitHistoryRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitHistoryRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            filters: None,
-            include_graph: None,
-            limit: None,
-            cursor: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitStageRequest {
     schema_version: Option<u64>,
@@ -1386,20 +1328,8 @@ struct GitStageRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitStageRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            targets: Vec::new(),
-            expected_state_revision: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitCommitRequest {
     schema_version: Option<u64>,
@@ -1415,26 +1345,8 @@ struct GitCommitRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitCommitRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            message: String::new(),
-            amend: None,
-            signoff: None,
-            signing: None,
-            skip_hooks: None,
-            author: None,
-            expected_head_oid: None,
-            push_after: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitFetchRequest {
     schema_version: Option<u64>,
@@ -1446,22 +1358,8 @@ struct GitFetchRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitFetchRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            remote: None,
-            all_remotes: None,
-            prune: None,
-            include_tags: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitPullRequest {
     schema_version: Option<u64>,
@@ -1474,23 +1372,8 @@ struct GitPullRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitPullRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            strategy: None,
-            auto_stash: None,
-            remote: None,
-            branch: None,
-            expected_head_oid: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitPushRequest {
     schema_version: Option<u64>,
@@ -1505,25 +1388,8 @@ struct GitPushRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitPushRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            remote: None,
-            branch: None,
-            include_tags: None,
-            force_with_lease: None,
-            up_to_commit: None,
-            set_upstream: None,
-            expected_local_oid: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct GitCleanRequest {
     schema_version: Option<u64>,
@@ -1533,20 +1399,8 @@ struct GitCleanRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for GitCleanRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            include_ignored: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnStatusRequest {
     schema_version: Option<u64>,
@@ -1556,20 +1410,8 @@ struct SvnStatusRequest {
     include_ignored: Option<bool>,
     include_externals: Option<bool>,
 }
-impl Default for SvnStatusRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            include_unversioned: None,
-            include_ignored: None,
-            include_externals: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnDiffRequest {
     schema_version: Option<u64>,
@@ -1583,22 +1425,6 @@ struct SvnDiffRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnDiffRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            compare: None,
-            ignore_whitespace: None,
-            include_properties: None,
-            max_bytes: None,
-            max_lines: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1610,7 +1436,7 @@ struct SvnRevisionRange {
     to: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnHistoryRequest {
     schema_version: Option<u64>,
@@ -1624,24 +1450,8 @@ struct SvnHistoryRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnHistoryRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            revision_range: None,
-            author: None,
-            limit: None,
-            cursor: None,
-            include_changed_paths: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnAddRequest {
     schema_version: Option<u64>,
@@ -1653,22 +1463,8 @@ struct SvnAddRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnAddRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            depth: None,
-            no_ignore: None,
-            force: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnRevertRequest {
     schema_version: Option<u64>,
@@ -1678,20 +1474,8 @@ struct SvnRevertRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnRevertRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            depth: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnCommitRequest {
     schema_version: Option<u64>,
@@ -1703,22 +1487,8 @@ struct SvnCommitRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnCommitRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            message: String::new(),
-            expected_working_copy_revision: None,
-            include_unversioned: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnUpdateRequest {
     schema_version: Option<u64>,
@@ -1732,24 +1502,8 @@ struct SvnUpdateRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnUpdateRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            revision: None,
-            depth: None,
-            ignore_externals: None,
-            force: None,
-            conflict_policy: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnCleanupRequest {
     schema_version: Option<u64>,
@@ -1761,22 +1515,8 @@ struct SvnCleanupRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnCleanupRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            remove_unversioned: None,
-            remove_ignored: None,
-            fix_recorded_timestamps: None,
-            vacuum_pristines: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnLockRequest {
     schema_version: Option<u64>,
@@ -1787,21 +1527,8 @@ struct SvnLockRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnLockRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            comment: None,
-            steal: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SvnUnlockRequest {
     schema_version: Option<u64>,
@@ -1811,20 +1538,8 @@ struct SvnUnlockRequest {
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
-impl Default for SvnUnlockRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            repository: String::new(),
-            scope: None,
-            break_lock: None,
-            wait_ms: None,
-            operation_timeout_ms: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct OperationStatusRequest {
     schema_version: Option<u64>,
@@ -1833,35 +1548,14 @@ struct OperationStatusRequest {
     wait_ms: Option<u64>,
     include_events: Option<bool>,
 }
-impl Default for OperationStatusRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            operation_id: String::new(),
-            after_event_seq: None,
-            wait_ms: None,
-            include_events: None,
-        }
-    }
-}
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct OperationCancelRequest {
     schema_version: Option<u64>,
     operation_id: String,
     reason: Option<String>,
     wait_ms: Option<u64>,
-}
-impl Default for OperationCancelRequest {
-    fn default() -> Self {
-        Self {
-            schema_version: None,
-            operation_id: String::new(),
-            reason: None,
-            wait_ms: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1971,7 +1665,7 @@ fn prepare_svn(path: &Path) -> Result<PreparedRepository, CoreError> {
     }
     let root = dunce::canonicalize(&root_text).unwrap_or_else(|_| PathBuf::from(root_text));
     Ok(PreparedRepository {
-        metadata: Some(PathBuf::from(root.join(".svn"))),
+        metadata: Some(root.join(".svn")),
         root,
     })
 }
@@ -3006,29 +2700,29 @@ fn parse_unified_diff(bytes: &[u8], max_bytes: u64, max_lines: u64) -> ParsedDif
                 "old_start": old_start, "old_count": old_count, "new_start": new_start,
                 "new_count": new_count, "lines": []}),
             );
-        } else if let Some(hunk) = current_hunk.as_mut() {
-            if line.starts_with('+') || line.starts_with('-') || line.starts_with(' ') {
-                let kind = if line.starts_with('+') {
-                    "added"
-                } else if line.starts_with('-') {
-                    "removed"
-                } else {
-                    "context"
-                };
-                if kind == "added" {
-                    added += 1;
-                }
-                if kind == "removed" {
-                    removed += 1;
-                }
-                let hunk_object = hunk.as_object_mut().expect("hunk object");
-                let lines = hunk_object
-                    .get_mut("lines")
-                    .and_then(Value::as_array_mut)
-                    .expect("hunk lines");
-                lines.push(json!({"kind": kind, "text": line.get(1..).unwrap_or(""),
-                    "old_line": null, "new_line": null, "word_ranges": []}));
+        } else if let Some(hunk) = current_hunk.as_mut()
+            && (line.starts_with('+') || line.starts_with('-') || line.starts_with(' '))
+        {
+            let kind = if line.starts_with('+') {
+                "added"
+            } else if line.starts_with('-') {
+                "removed"
+            } else {
+                "context"
+            };
+            if kind == "added" {
+                added += 1;
             }
+            if kind == "removed" {
+                removed += 1;
+            }
+            let hunk_object = hunk.as_object_mut().expect("hunk object");
+            let lines = hunk_object
+                .get_mut("lines")
+                .and_then(Value::as_array_mut)
+                .expect("hunk lines");
+            lines.push(json!({"kind": kind, "text": line.get(1..).unwrap_or(""),
+                "old_line": null, "new_line": null, "word_ranges": []}));
         }
     }
     if let Some(hunk) = current_hunk.take() {
@@ -4422,11 +4116,11 @@ fn svn_history(
         format!("--limit={}", limit.saturating_add(1)),
     ];
     let mut has_revision_range = false;
-    if let Some(range) = &request.revision_range {
-        if let (Some(from), Some(to)) = (range.from, range.to) {
-            args.push(format!("--revision={from}:{to}"));
-            has_revision_range = true;
-        }
+    if let Some(range) = &request.revision_range
+        && let (Some(from), Some(to)) = (range.from, range.to)
+    {
+        args.push(format!("--revision={from}:{to}"));
+        has_revision_range = true;
     }
     if !has_revision_range {
         args.push("--revision=HEAD:1".to_string());
