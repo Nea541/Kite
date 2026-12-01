@@ -4,7 +4,7 @@
 - 决策：[Issue #259](https://github.com/wyz541/Kite/issues/259)
 - 来源：[Discussion #258](https://github.com/wyz541/Kite/discussions/258)
 - 上位原则：[Kite 项目宪法](../design/manifesto.md)
-- 相关文档：[Core API](core-api.md)、[跨平台架构](platforms.md)
+- 相关文档：[Core API](core-api.md)、[跨平台架构](platforms.md)、[UI 能力边界审计](ui-capability-boundary-audit.md)
 
 ## 结论
 
@@ -183,8 +183,8 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 | 领域 | 当前状态 | 目标 |
 | --- | --- | --- |
-| Agent profile/session | Core API、CLI、MCP 已形成垂直切片 | 保持契约并补强双平台验收 |
-| 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具 | 补齐 Schema、错误和 UI 映射验收 |
+| Agent profile/session | Core API、CLI、MCP 已形成垂直切片；Windows session 走 `CoreClient`，macOS 仍有 `AgentRuntime` 直连 | #275/#276 清理双端 UI 映射，P4 保持基线只减不增 |
+| 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
 | 文件复制/移动/删除/重命名 | 仍以 UI/领域实现为主 | 先定义能力，再迁移 UI |
 | 搜索 | Kensaku CLI 是内部依赖，尚未形成 Kite 统一能力 | 定义 `search_*`，不把第三方 CLI 当事实源 |
 | Git/SVN | 已有共享领域能力，UI 仍有直接路径 | 统一 `git_*` / `svn_*` 能力 |
@@ -194,6 +194,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 预览/编辑器 | 领域能力存在，调用路径分散 | 统一预览和文档能力 |
 | 更新器 | 已有领域实现和平台助手 | 分阶段能力化检查、下载、校验和安装 |
 | 右键菜单 | 已有共享命令模型，未全部接 Core API | 菜单只组装能力，不执行私有业务逻辑 |
+| UI 边界门禁 | P4 首片已建立 693 项精确基线；Windows 与 macOS 新直接依赖会被拒绝 | #275/#276 分域清理，基线只减不增 |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | 按 UI-only 例外验收 |
 
 状态以代码和验收证据为准。
@@ -208,11 +209,12 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 - Core API 注册表是 CLI/MCP 的共同来源。
 - `tool_specs()` Schema 快照在 CI 中校验。
 - CLI `list-tools` 与 MCP `tools/list` 必须和同一注册表一致。
+- UI 直接领域依赖使用 `.github/scripts/check-ui-boundary.py` 与提交基线校验；新指纹失败，旧指纹未收缩也失败。
 
 ### 后续加固
 
 - 为已迁移能力建立 `tests/core_api_cli_*` 回归矩阵。
-- 收紧 UI 对领域模块的直接依赖。
+- 按 [UI 能力边界审计](ui-capability-boundary-audit.md) 持续收缩 Windows/macOS 基线。
 - 将只读、确认、deadline、幂等和错误码纳入统一契约测试。
 - 让功能矩阵显示“能力契约已迁移”状态，而不仅是 UI 是否可用。
 
@@ -247,9 +249,12 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 ### P4：收紧边界
 
-- 移除已迁移 UI 的直接领域依赖。
-- 清理临时例外。
-- 新功能默认不能绕过契约门禁。
+- [x] 盘点 Windows/macOS UI 直接领域依赖。
+- [x] 建立静态基线门禁与 CI 检查。
+- [x] 记录首批受保护边界和迁移目标。
+- [ ] 移除已迁移 UI 的直接领域依赖。
+- [ ] 清理临时例外。
+- [ ] 新功能默认不能绕过契约门禁。
 
 ## 非目标
 
@@ -275,6 +280,9 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 ## 验收
 
 ```bash
+# UI 能力边界基线
+python3 .github/scripts/check-ui-boundary.py
+
 # Core API 契约快照与 CLI/MCP 注册表一致性
 cargo test --locked --test core_api_contract
 

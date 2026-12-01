@@ -82,6 +82,9 @@ Core API
 
 迁移状态、完成定义和例外规则见 [能力契约与 CLI 验收](capability-contract.md)。
 
+P4 首片已建立 [UI 能力边界审计](ui-capability-boundary-audit.md)：Windows 26/31 个 UI 入口仍命直接领域依赖，macOS 15 个 Swift 文件依赖当前领域形状 UniFFI 面。
+`.github/scripts/check-ui-boundary.py` 冻结现有指纹并拒绝无评审扩张；基线是迁移债务，不是合规证明。
+
 ## Rust Core
 
 Rust Core 是第一公民共享层。
@@ -294,6 +297,12 @@ macOS 将文件查看器恢复为 Finder。
 
 ## 构建与验收
 
+所有 PR 先执行 UI 能力边界静态检查，再进入平台构建：
+
+```bash
+python3 .github/scripts/check-ui-boundary.py
+```
+
 Windows CI 执行以下检查：
 
 - Rust format。
@@ -327,5 +336,6 @@ macOS CI 执行以下检查：
 - macOS Universal Binary 未实现。
 - macOS 公证未实现。
 - Windows 和 macOS 文件操作仍需增加跨平台回归测试。
-- Agent 与只读文件能力已形成 Core API 垂直切片；文件修改、搜索、Git/SVN、设置、归档和窗口状态仍在迁移中。
-- 迁移完成前，现有 UI 直接依赖不能被视为目标架构。
+- Agent 与只读文件能力已形成 Core API 垂直切片；Windows Agent session 已走 `CoreClient`，macOS Agent panel 仍直接持有 `AgentRuntime`。
+- 文件修改、搜索、Git/SVN、设置、归档、Mindmap、编辑器和窗口状态仍在迁移中，分别由 #275 / #276 跟踪。
+- 迁移完成前，基线中的 UI 直接依赖不能被视为目标架构；每次迁移植入后只能收缩 `.github/scripts/ui-boundary-baseline.json`。
