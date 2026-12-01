@@ -35,6 +35,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
+pub const CORE_API_CONTRACT_VERSION: u32 = 1;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -1188,6 +1189,18 @@ impl CoreClient {
         })?;
         api.session_snapshot(session_id)
     }
+}
+
+/// Return the versioned registry consumed by the CLI, MCP, and UI adapters.
+///
+/// The snapshot is intentionally independent of the package version so routine
+/// releases do not invalidate the contract. Capability or schema changes must
+/// update `CORE_API_CONTRACT_VERSION` and the committed snapshot.
+pub fn contract_snapshot() -> Value {
+    json!({
+        "schemaVersion": CORE_API_CONTRACT_VERSION,
+        "tools": tool_specs(),
+    })
 }
 
 pub fn tool_specs() -> Vec<ToolSpec> {

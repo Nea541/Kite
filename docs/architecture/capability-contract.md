@@ -206,10 +206,11 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 - PR 模板要求说明能力契约、CLI 验收和 UI 映射。
 - 文档要求新能力先进入 Core API。
 - Core API 注册表是 CLI/MCP 的共同来源。
+- `tool_specs()` Schema 快照在 CI 中校验。
+- CLI `list-tools` 与 MCP `tools/list` 必须和同一注册表一致。
 
 ### 后续加固
 
-- 提交 `tool_specs()` Schema 快照并在 CI 中比较。
 - 为已迁移能力建立 `tests/core_api_cli_*` 回归矩阵。
 - 收紧 UI 对领域模块的直接依赖。
 - 将只读、确认、deadline、幂等和错误码纳入统一契约测试。
@@ -225,9 +226,9 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 ### P1：硬化 Core API
 
-- Schema 版本与快照。
-- 统一结果、错误、取消、超时和幂等语义。
-- CLI/MCP 自动发现与漂移检查。
+- [x] Schema 版本与注册表快照。
+- [ ] 统一结果、错误、取消、超时和幂等语义。
+- [x] CLI/MCP 自动发现与漂移检查。
 
 ### P2：高频业务域
 
@@ -274,6 +275,9 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 ## 验收
 
 ```bash
+# Core API 契约快照与 CLI/MCP 注册表一致性
+cargo test --locked --test core_api_contract
+
 # 当前既有 Agent/CLI/MCP 契约回归
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 
