@@ -99,6 +99,9 @@ private final class MindmapEditorModel: ObservableObject {
     @Published private(set) var relationshipCount = 0
     @Published private(set) var boundaryCount = 0
     @Published private(set) var summaryCount = 0
+    @Published private(set) var relationships: [MindmapRelationshipVisual] = []
+    @Published private(set) var boundaries: [MindmapBoundaryVisual] = []
+    @Published private(set) var summaries: [MindmapSummaryVisual] = []
     @Published private(set) var layout = MindmapLayout(nodes: [:], order: [], bounds: .zero)
     @Published var selectedID: String?
     @Published var collapsedIDs: Set<String> = []
@@ -1288,6 +1291,9 @@ private final class MindmapEditorModel: ObservableObject {
             relationshipCount = parsed.relationshipCount
             boundaryCount = parsed.boundaryCount
             summaryCount = parsed.summaryCount
+            relationships = parsed.relationships
+            boundaries = parsed.boundaries
+            summaries = parsed.summaries
             if initial {
                 let collapsed = parsed.topics.values
                     .filter { $0.depth >= 1 }
@@ -2285,10 +2291,23 @@ private struct KiteMindmapEditorView: View {
                       let parent = model.layout.nodes[parentID] else { continue }
                 drawEdge(context: &scene, parent: parent, child: node, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
             }
+            for relationship in model.relationships {
+                guard let start = model.layout.nodes[relationship.end1ID],
+                      let end = model.layout.nodes[relationship.end2ID] else { continue }
+                drawRelationship(context: &scene, start: start, end: end)
+            }
+            for boundary in model.boundaries {
+                guard let node = model.layout.nodes[boundary.ownerID] else { continue }
+                drawBoundary(context: &scene, node: node)
+            }
             for id in model.layout.order {
                 guard let node = model.layout.nodes[id],
                       let topic = model.topics[id] else { continue }
                 drawNode(context: &scene, topic: topic, layout: node)
+            }
+            for summary in model.summaries {
+                guard let node = model.layout.nodes[summary.ownerID] else { continue }
+                drawSummary(context: &scene, node: node)
             }
         }
         .background(Color(red: 0.92, green: 0.91, blue: 0.875))
@@ -2422,6 +2441,63 @@ private struct KiteMindmapEditorView: View {
             .padding(.vertical, 5)
             .background(.black.opacity(0.72), in: Capsule())
             .foregroundStyle(.white.opacity(0.8))
+    }
+
+    private func drawRelationship(
+        context: inout GraphicsContext,
+        start: MindmapNodeLayout,
+        end: MindmapNodeLayout
+    ) {
+        var path = Path()
+        path.move(to: CGPoint(x: start.rect.midX, y: start.rect.midY))
+        let control = CGPoint(
+            x: (start.rect.midX + end.rect.midX) / 2,
+            y: min(start.rect.midY, end.rect.midY) - 58
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: end.rect.midX, y: end.rect.midY),
+            control: control
+        )
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.22, green: 0.48, blue: 0.78).opacity(0.8)),
+            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+        )
+    }
+
+    private func drawBoundary(context: inout GraphicsContext, node: MindmapNodeLayout) {
+        let rect = node.rect.insetBy(dx: -12, dy: -10)
+        let path = Path(roundedRect: rect, cornerRadius: 12)
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.76, green: 0.43, blue: 0.18).opacity(0.75)),
+            style: StrokeStyle(lineWidth: 1.4, dash: [7, 4])
+        )
+    }
+
+    private func drawSummary(context: inout GraphicsContext, node: MindmapNodeLayout) {
+        let rect = CGRect(
+            x: node.rect.minX - 16,
+            y: node.rect.maxY + 4,
+            width: 32,
+            height: 18
+        )
+        let path = Path(roundedRect: rect, cornerRadius: 9)
+        context.fill(
+            path,
+            with: .color(Color(red: 0.48, green: 0.31, blue: 0.72).opacity(0.16))
+        )
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.48, green: 0.31, blue: 0.72).opacity(0.7)),
+            lineWidth: 1
+        )
+        let label = context.resolve(
+            Text("Σ")
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundColor(Color(red: 0.35, green: 0.2, blue: 0.58))
+        )
+        context.draw(label, at: CGPoint(x: rect.midX, y: rect.midY))
     }
 
     private func drawGrid(context: inout GraphicsContext, size: CGSize) {
