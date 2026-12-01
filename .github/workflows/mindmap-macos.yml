@@ -17,12 +17,15 @@ on:
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
       - apps/macos/Sources/KiteMacApp.swift
+      - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/ContextMenuPlanSmoke.swift
+      - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -47,12 +50,15 @@ on:
       - src/mindmap_ui_model.rs
       - src/mindmap_window.rs
       - apps/macos/Sources/KiteMacApp.swift
+      - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/ContextMenuPlanSmoke.swift
+      - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -102,6 +108,9 @@ jobs:
 
       - name: Run macOS UI tree canonical parity smoke
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+
+      - name: Run macOS context-menu plan smoke
+        run: bash apps/macos/Tests/run-context-menu-plan-smoke.sh
 
       - name: Build macOS app for screenshot acceptance
         env:

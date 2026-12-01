@@ -3987,7 +3987,7 @@ fn apply_context_timeout(
     let existing = arguments
         .get(key)
         .and_then(Value::as_u64)
-        .unwrap_or_else(|| remaining);
+        .unwrap_or(remaining);
     arguments.insert(key.to_string(), json!(existing.min(remaining)));
     Ok(())
 }
