@@ -139,5 +139,5 @@ fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
     }
 }
 
-#[cfg(not(all(windows, feature = "mindmap-acceptance")))]
-fn open_mindmap_acceptance_window(_: &mut gpui_kit::App) {}
+#[cfg(all(windows, not(feature = "mindmap-acceptance")))]
+fn open_mindmap_acceptance_window<T>(_: &mut T) {}

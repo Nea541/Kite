@@ -1,6 +1,6 @@
 # Kite Mindmap release-gate evidence
 
-Issue: [#299](https://github.com/wyz541/Kite/issues/299)  
+Issue: [#299](https://github.com/wyz541/Kite/issues/299)
 Parent: [#293](https://github.com/wyz541/Kite/issues/293)
 
 This directory is the source of truth for Mindmap release-gate evidence. The

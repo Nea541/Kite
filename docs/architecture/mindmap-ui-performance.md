@@ -1,6 +1,6 @@
 # Mindmap native UI performance and virtualization
 
-Tracking issue: #297  
+Tracking issue: #297
 Parent feature: #293
 
 ## Scope

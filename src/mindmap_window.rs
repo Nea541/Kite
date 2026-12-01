@@ -23,10 +23,10 @@ use kite_core::mindmap_ffi::{
     self, MindmapBoundaryEditDto, MindmapConnectorKindDto, MindmapConversionOptionsDto,
     MindmapCoreDocumentDto, MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto,
     MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto,
-    MindmapDocumentStyleDto, MindmapDocumentStylePatchDto, MindmapEditDto, MindmapFieldValueDto,
-    MindmapGraphStructureDto, MindmapObjectFieldPatchDto, MindmapRecoveryDto,
-    MindmapRelationshipEditDto, MindmapSheetEditDto, MindmapSummaryEditDto, MindmapTodoDto,
-    MindmapTodoStatusDto, MindmapTopicMarkerDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
+    MindmapDocumentStylePatchDto, MindmapEditDto, MindmapFieldValueDto, MindmapGraphStructureDto,
+    MindmapObjectFieldPatchDto, MindmapRecoveryDto, MindmapRelationshipEditDto,
+    MindmapSheetEditDto, MindmapSummaryEditDto, MindmapTodoDto, MindmapTodoStatusDto,
+    MindmapTopicMarkerDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
 use kite_core::mindmap_ui_perf::{MindmapFrameInteraction, MindmapRenderCounts, MindmapUiMetrics};
 use serde_json::Value;

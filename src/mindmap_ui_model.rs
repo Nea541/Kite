@@ -1535,14 +1535,13 @@ impl MindmapTree {
             MindmapNavigationDirection::Down => self.adjacent_sibling_id(topic, 1),
             MindmapNavigationDirection::Left => topic.parent_id.clone(),
             MindmapNavigationDirection::Right => {
-                if !collapsed.contains(id) {
-                    if let Some(child_id) = topic
+                if !collapsed.contains(id)
+                    && let Some(child_id) = topic
                         .child_ids
                         .iter()
                         .find(|child_id| self.topics.contains_key(*child_id))
-                    {
-                        return Some(child_id.clone());
-                    }
+                {
+                    return Some(child_id.clone());
                 }
                 self.adjacent_sibling_id(topic, 1)
             }
