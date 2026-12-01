@@ -1,0 +1,821 @@
+//! Stable capability contracts owned by the capture/preview feature.
+//!
+//! The registry remains exposed through `core_api::tool_specs()`; this module
+//! only keeps the declarative contract data out of the Core API dispatch file.
+
+use serde_json::{Value, json};
+
+use crate::core_api::{
+    CORE_CAPABILITY_SCHEMA_VERSION, CoreErrorKind, PlatformNote, ToolEffects, ToolErrorSpec,
+    ToolExecutionSpec, ToolSpec,
+};
+
+pub(crate) fn tool_specs() -> Vec<ToolSpec> {
+    vec![
+        capability_spec(
+            "capture.sources",
+            "Enumerate display, window, and region capture sources using platform-neutral ids.",
+            schema(
+                json!({
+                    "includeThumbnails": { "type": "boolean", "default": false }
+                }),
+                &[],
+            ),
+            schema(
+                json!({
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "kind", "name", "scaleFactor"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["display", "window", "region"] },
+                                "name": { "type": "string" },
+                                "displayBounds": { "$ref": "#/$defs/rect" },
+                                "scaleFactor": { "type": "number", "exclusiveMinimum": 0 },
+                                "thumbnailPath": { "type": ["string", "null"] },
+                                "permission": { "type": "string", "enum": ["granted", "denied", "unknown"] }
+                            }
+                        }
+                    },
+                    "$defs": { "rect": { "type": "object", "required": ["x", "y", "width", "height"], "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } } } }
+                }),
+                &["sources"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            true,
+            30_000,
+            None,
+            capture_platform_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Windows Graphics Capture source enumeration is pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "ScreenCaptureKit source enumeration is pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "capture.image",
+            "Capture one display, window, or region frame and return a temporary CaptureAsset.",
+            schema(
+                json!({
+                    "sourceId": { "type": "string" },
+                    "region": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "width": { "type": "number", "exclusiveMinimum": 0 },
+                            "height": { "type": "number", "exclusiveMinimum": 0 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "includeCursor": { "type": "boolean", "default": false },
+                    "delayMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
+                }),
+                &["sourceId"],
+            ),
+            schema(
+                json!({
+                    "asset": capture_asset_schema(),
+                    "permission": { "type": "string", "enum": ["granted", "denied", "unknown"] }
+                }),
+                &["asset"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            true,
+            60_000,
+            None,
+            capture_platform_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Windows Graphics Capture backend is pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "ScreenCaptureKit backend is pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "annotation.apply",
+            "Compose a non-destructive AnnotationDocument over a CaptureAsset and export PNG, JPEG, or WebP.",
+            schema(
+                json!({
+                    "assetPath": { "type": "string" },
+                    "document": annotation_document_schema(),
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" },
+                    "outputPath": { "type": "string" },
+                    "conflictPolicy": { "type": "string", "enum": ["append", "error"], "default": "append" }
+                }),
+                &["assetPath", "document"],
+            ),
+            schema(
+                json!({
+                    "asset": capture_asset_schema(),
+                    "artifact": { "type": ["object", "null"] },
+                    "rendered": {
+                        "type": "object",
+                        "required": ["width", "height", "format", "byteLen", "contentSha256"],
+                        "properties": {
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 },
+                            "format": { "type": "string", "enum": ["png", "jpeg", "webp"] },
+                            "byteLen": { "type": "integer", "minimum": 1 },
+                            "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                        }
+                    },
+                    "changed": { "type": "boolean" }
+                }),
+                &["asset", "rendered", "changed"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            false,
+            120_000,
+            None,
+            annotation_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Core compositor is platform-independent.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Core compositor is platform-independent.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "ocr.recognize",
+            "Recognize local text in a CaptureAsset and return text, regions, and confidence without translation.",
+            schema(
+                json!({
+                    "assetPath": { "type": "string" },
+                    "languages": { "type": "array", "items": { "type": "string" }, "default": [] },
+                    "region": { "type": "object" },
+                    "minimumConfidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                }),
+                &["assetPath"],
+            ),
+            schema(
+                json!({
+                    "text": { "type": "string" },
+                    "lines": { "type": "array", "items": { "type": "object" } },
+                    "language": { "type": ["string", "null"] },
+                    "localOnly": { "type": "boolean", "const": true }
+                }),
+                &["text", "lines", "localOnly"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            false,
+            120_000,
+            None,
+            capture_platform_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Windows.Media.Ocr adapter is pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "Vision VNRecognizeTextRequest adapter is pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "capture.long",
+            "Manage a long-capture operation with progress, cancellation, and a recovery point.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["start", "status", "cancel", "finish"] },
+                    "operationId": { "type": "string" },
+                    "sourceId": { "type": "string" },
+                    "region": { "type": "object" },
+                    "direction": { "type": "string", "enum": ["vertical", "horizontal"] },
+                    "mode": { "type": "string", "enum": ["automatic", "manual"] }
+                }),
+                &["action"],
+            ),
+            long_operation_output_schema(),
+            false,
+            false,
+            false,
+            true,
+            true,
+            30 * 60 * 1_000,
+            Some("operationId"),
+            long_task_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Scroll injection and stitch backend are pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "Accessibility scroll and stitch backend are pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "recording.gif",
+            "Manage a GIF recording operation with progress, cancellation, and a recovery point.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["start", "pause", "resume", "status", "cancel", "stop"] },
+                    "operationId": { "type": "string" },
+                    "sourceId": { "type": "string" },
+                    "region": { "type": "object" },
+                    "fps": { "type": "integer", "minimum": 1, "maximum": 30, "default": 15 },
+                    "durationMs": { "type": "integer", "minimum": 1, "maximum": 30000 },
+                    "includeCursor": { "type": "boolean", "default": false }
+                }),
+                &["action"],
+            ),
+            long_operation_output_schema(),
+            false,
+            false,
+            false,
+            true,
+            true,
+            30 * 60 * 1_000,
+            Some("operationId"),
+            long_task_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Recording and GIF encoder backend are pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "Recording and GIF encoder backend are pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "output.copy",
+            "Copy a rendered capture or annotated image to the system clipboard.",
+            schema(
+                json!({
+                    "assetPath": { "type": "string" },
+                    "document": annotation_document_schema(),
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
+                }),
+                &["assetPath"],
+            ),
+            schema(
+                json!({ "copied": { "type": "boolean" }, "mimeType": { "type": "string" } }),
+                &["copied"],
+            ),
+            false,
+            false,
+            true,
+            false,
+            true,
+            60_000,
+            None,
+            output_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "System clipboard adapter is pending.",
+                ),
+                platform_note("macos", "contract_only", "NSPasteboard adapter is pending."),
+            ],
+        ),
+        capability_spec(
+            "output.save",
+            "Render an image and save it as PNG, JPEG, or WebP without overwriting existing files.",
+            schema(
+                json!({
+                    "assetPath": { "type": "string" },
+                    "document": annotation_document_schema(),
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" },
+                    "destination": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["file", "directory", "current_directory"] },
+                            "path": { "type": ["string", "null"] }
+                        },
+                        "additionalProperties": false
+                    },
+                    "fileName": { "type": ["string", "null"] },
+                    "baseDirectory": { "type": ["string", "null"] },
+                    "conflictPolicy": { "type": "string", "enum": ["append", "error"], "default": "append" }
+                }),
+                &["assetPath"],
+            ),
+            schema(
+                json!({
+                    "artifact": {
+                        "type": "object",
+                        "required": ["path", "fileName", "format", "width", "height", "byteLen", "contentSha256", "createdAtUnixMs"],
+                        "properties": {
+                            "path": { "type": "string" },
+                            "fileName": { "type": "string" },
+                            "format": { "type": "string", "enum": ["png", "jpeg", "webp"] },
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 },
+                            "byteLen": { "type": "integer", "minimum": 1 },
+                            "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                            "createdAtUnixMs": { "type": "integer", "minimum": 0 }
+                        }
+                    },
+                    "changed": { "type": "boolean" }
+                }),
+                &["artifact", "changed"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            true,
+            120_000,
+            None,
+            output_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Core writes files and appends conflict suffixes.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Core writes files and appends conflict suffixes.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "output.share",
+            "Share a rendered capture through the native system sharing surface.",
+            schema(
+                json!({
+                    "assetPath": { "type": "string" },
+                    "document": annotation_document_schema(),
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
+                }),
+                &["assetPath"],
+            ),
+            schema(
+                json!({ "shared": { "type": "boolean" }, "target": { "type": ["string", "null"] } }),
+                &["shared"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            true,
+            60_000,
+            None,
+            output_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "contract_only",
+                    "Native share sheet integration is pending.",
+                ),
+                platform_note(
+                    "macos",
+                    "contract_only",
+                    "NSSharingServicePicker integration is pending.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "preview.inspect",
+            "Inspect a file and return its UI-independent preview provider, capabilities, and fingerprint.",
+            schema(json!({ "path": { "type": "string" } }), &["path"]),
+            schema(
+                json!({
+                    "preview": {
+                        "type": "object",
+                        "required": ["path", "displayName", "kind", "mimeType", "byteLen", "capabilities"],
+                        "properties": {
+                            "path": { "type": "string" },
+                            "displayName": { "type": "string" },
+                            "kind": { "type": "string", "enum": ["image", "text", "code", "markdown", "unsupported"] },
+                            "mimeType": { "type": "string" },
+                            "byteLen": { "type": "integer", "minimum": 0 },
+                            "modifiedUnixMs": { "type": ["integer", "null"] },
+                            "contentSha256": { "type": ["string", "null"] },
+                            "imageWidth": { "type": ["integer", "null"] },
+                            "imageHeight": { "type": ["integer", "null"] },
+                            "language": { "type": ["string", "null"] },
+                            "capabilities": { "type": "object" },
+                            "readOnlyReason": { "type": ["string", "null"] }
+                        }
+                    },
+                    "changed": { "type": "boolean" }
+                }),
+                &["preview", "changed"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            document_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Preview classification and metadata are Core-owned.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Preview classification and metadata are Core-owned.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "document.read",
+            "Read an editable text, code, Markdown, or supported document payload with a content fingerprint.",
+            schema(
+                json!({
+                    "path": { "type": "string" },
+                    "maxBytes": { "type": "integer", "minimum": 1 }
+                }),
+                &["path"],
+            ),
+            schema(
+                json!({
+                    "document": {
+                        "type": "object",
+                        "required": ["path", "text", "language", "lineEnding", "hasBom", "contentSha256", "byteLen", "truncated"],
+                        "properties": {
+                            "path": { "type": "string" },
+                            "text": { "type": "string" },
+                            "language": { "type": "string" },
+                            "lineEnding": { "type": "string", "enum": ["lf", "crlf"] },
+                            "hasBom": { "type": "boolean" },
+                            "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                            "byteLen": { "type": "integer", "minimum": 0 },
+                            "truncated": { "type": "boolean" }
+                        }
+                    },
+                    "changed": { "type": "boolean" }
+                }),
+                &["document", "changed"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            document_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Document reads are platform-independent.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Document reads are platform-independent.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "document.save",
+            "Save a document only when expectedSha256 still matches the current file.",
+            schema(
+                json!({
+                    "path": { "type": "string" },
+                    "text": { "type": "string" },
+                    "expectedSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "lineEnding": { "type": ["string", "null"], "enum": ["lf", "crlf", null] },
+                    "hasBom": { "type": ["boolean", "null"] },
+                    "maxBytes": { "type": ["integer", "null"], "minimum": 1 }
+                }),
+                &["path", "text", "expectedSha256"],
+            ),
+            schema(
+                json!({
+                    "document": { "type": "object" },
+                    "changed": { "type": "boolean" }
+                }),
+                &["document", "changed"],
+            ),
+            false,
+            true,
+            false,
+            false,
+            false,
+            60_000,
+            Some("expectedSha256"),
+            document_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Save guards use Core SHA-256 conflict detection.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Save guards use Core SHA-256 conflict detection.",
+                ),
+            ],
+        ),
+    ]
+}
+
+fn schema(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capability_spec(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    output_schema: Value,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    cancellable: bool,
+    open_world: bool,
+    timeout_ms: u64,
+    recovery_point: Option<&str>,
+    errors: Vec<ToolErrorSpec>,
+    platform_notes: Vec<PlatformNote>,
+) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        capability: name.to_string(),
+        schema_version: CORE_CAPABILITY_SCHEMA_VERSION,
+        description: description.to_string(),
+        input_schema,
+        output_schema,
+        annotations: json!({
+            "title": name,
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        }),
+        effects: ToolEffects {
+            read_only,
+            destructive,
+            idempotent,
+            cancellable,
+        },
+        errors,
+        execution: ToolExecutionSpec {
+            timeout_ms,
+            trace: true,
+            recovery_point: recovery_point.map(str::to_string),
+        },
+        platform_notes,
+    }
+}
+
+fn error_spec(code: &str, kind: CoreErrorKind, retryable: bool) -> ToolErrorSpec {
+    ToolErrorSpec {
+        code: code.to_string(),
+        kind,
+        retryable,
+        recovery: None,
+    }
+}
+
+fn platform_note(platform: &str, support: &str, note: &str) -> PlatformNote {
+    PlatformNote {
+        platform: platform.to_string(),
+        support: support.to_string(),
+        note: note.to_string(),
+    }
+}
+
+fn capture_asset_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["schemaVersion", "assetId", "source", "width", "height", "scaleFactor", "capturedAtUnixMs", "tempPath", "format", "byteLen", "contentSha256"],
+        "properties": {
+            "schemaVersion": { "type": "integer", "const": 1 },
+            "assetId": { "type": "string" },
+            "source": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["display", "window", "region", "clipboard", "file", "derived"] },
+                    "id": { "type": ["string", "null"] },
+                    "displayName": { "type": ["string", "null"] }
+                }
+            },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 },
+            "scaleFactor": { "type": "number", "exclusiveMinimum": 0 },
+            "capturedAtUnixMs": { "type": "integer", "minimum": 0 },
+            "tempPath": { "type": "string" },
+            "format": { "type": "string", "enum": ["png", "jpeg", "webp", "gif", "bmp", "ico"] },
+            "byteLen": { "type": "integer", "minimum": 1 },
+            "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+    })
+}
+
+fn annotation_document_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["schemaVersion", "assetId", "baseWidth", "baseHeight", "operations"],
+        "properties": {
+            "schemaVersion": { "type": "integer", "const": 1 },
+            "assetId": { "type": "string" },
+            "baseWidth": { "type": "integer", "minimum": 1 },
+            "baseHeight": { "type": "integer", "minimum": 1 },
+            "operations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "type"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "type": { "type": "string", "enum": ["crop", "rect", "ellipse", "arrow", "line", "pen", "highlight", "text", "number", "mosaic", "blur"] },
+                        "geometry": {
+                            "type": "object",
+                            "properties": {
+                                "rect": {
+                                    "type": "object",
+                                    "required": ["x", "y", "width", "height"],
+                                    "properties": {
+                                        "x": { "type": "number" },
+                                        "y": { "type": "number" },
+                                        "width": { "type": "number", "exclusiveMinimum": 0 },
+                                        "height": { "type": "number", "exclusiveMinimum": 0 }
+                                    }
+                                },
+                                "points": {
+                                    "type": "array",
+                                    "items": { "type": "object", "required": ["x", "y"], "properties": { "x": { "type": "number" }, "y": { "type": "number" } } }
+                                }
+                            }
+                        },
+                        "style": {
+                            "type": "object",
+                            "properties": {
+                                "color": { "type": "object" },
+                                "strokeWidth": { "type": "number", "exclusiveMinimum": 0 },
+                                "fill": { "type": "boolean" },
+                                "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+                            }
+                        },
+                        "text": { "type": ["string", "null"] },
+                        "number": { "type": ["integer", "null"], "minimum": 1 },
+                        "blockSize": { "type": ["integer", "null"], "minimum": 1 },
+                        "blurRadius": { "type": ["integer", "null"], "minimum": 1 },
+                        "fontSize": { "type": ["number", "null"], "exclusiveMinimum": 0 }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "redoOperations": { "type": "array", "items": { "type": "object" } },
+            "revision": { "type": "integer", "minimum": 0 },
+            "nextNumber": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn long_operation_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["operationId", "state", "progress", "cancellable", "recoveryPoint"],
+        "properties": {
+            "operationId": { "type": "string" },
+            "state": { "type": "string", "enum": ["pending", "running", "paused", "finished", "cancelled", "failed"] },
+            "progress": {
+                "type": "object",
+                "properties": {
+                    "capturedFrames": { "type": "integer", "minimum": 0 },
+                    "encodedBytes": { "type": "integer", "minimum": 0 },
+                    "message": { "type": "string" }
+                }
+            },
+            "cancellable": { "type": "boolean" },
+            "recoveryPoint": { "type": "string" },
+            "asset": { "type": ["object", "null"] }
+        }
+    })
+}
+
+fn standard_errors() -> Vec<ToolErrorSpec> {
+    vec![
+        error_spec("invalid_arguments", CoreErrorKind::InvalidInput, false),
+        error_spec("read_only_mode", CoreErrorKind::Forbidden, false),
+        error_spec("confirmation_required", CoreErrorKind::Forbidden, false),
+        error_spec("timeout", CoreErrorKind::Timeout, true),
+        error_spec("cancelled", CoreErrorKind::Cancelled, false),
+    ]
+}
+
+fn capture_platform_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.push(error_spec(
+        "unsupported_platform_backend",
+        CoreErrorKind::Unsupported,
+        false,
+    ));
+    errors
+}
+
+fn annotation_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.extend([
+        error_spec("asset_not_found", CoreErrorKind::NotFound, false),
+        error_spec("image_decode_failed", CoreErrorKind::External, false),
+        error_spec(
+            "invalid_annotation_geometry",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+        error_spec(
+            "asset_dimensions_mismatch",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+    ]);
+    errors
+}
+
+fn output_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = annotation_errors();
+    errors.extend([
+        error_spec("output_conflict", CoreErrorKind::Conflict, false),
+        error_spec(
+            "unsupported_output_format",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+        error_spec(
+            "unsupported_platform_backend",
+            CoreErrorKind::Unsupported,
+            false,
+        ),
+    ]);
+    errors
+}
+
+fn document_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.extend([
+        error_spec("document_not_found", CoreErrorKind::NotFound, false),
+        error_spec("document_conflict", CoreErrorKind::Conflict, false),
+        error_spec("expected_hash_required", CoreErrorKind::InvalidInput, false),
+        error_spec("document_io", CoreErrorKind::External, true),
+    ]);
+    errors
+}
+
+fn long_task_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = capture_platform_errors();
+    errors.push(error_spec(
+        "invalid_operation_state",
+        CoreErrorKind::Conflict,
+        false,
+    ));
+    errors
+}

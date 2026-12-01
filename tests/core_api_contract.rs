@@ -33,6 +33,7 @@ fn error_code(kind: CoreErrorKind) -> &'static str {
         CoreErrorKind::External => "external",
         CoreErrorKind::Timeout => "timeout",
         CoreErrorKind::Cancelled => "cancelled",
+        CoreErrorKind::Unsupported => "unsupported",
     }
 }
 
@@ -65,6 +66,7 @@ fn capability_contract_document() -> Value {
         CoreErrorKind::External,
         CoreErrorKind::Timeout,
         CoreErrorKind::Cancelled,
+        CoreErrorKind::Unsupported,
     ];
     let errors = error_kinds
         .into_iter()
@@ -245,6 +247,7 @@ fn error_exit_codes_cancellation_and_recovery_metadata_are_stable() {
         (CoreErrorKind::External, 6),
         (CoreErrorKind::Timeout, 7),
         (CoreErrorKind::Cancelled, 130),
+        (CoreErrorKind::Unsupported, 5),
     ];
     for (kind, exit_code) in expected {
         assert_eq!(kind.exit_code(), exit_code, "{kind:?} exit code changed");

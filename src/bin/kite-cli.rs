@@ -111,6 +111,7 @@ fn run_call(args: &[String], context: ExecutionContext) -> Result<(), CoreError>
                 })?;
             }
             "--compact" => compact = true,
+            "--json" => {}
             flag => {
                 return Err(CoreError::invalid_args(format!(
                     "unknown call flag: {flag}"
@@ -386,7 +387,7 @@ fn print_help() {
            --confirm\n\n\
          Usage:\n\
            kite-cli list-tools [--compact]\n\
-           kite-cli call <tool> [--args JSON | --args-file PATH] [--compact]\n\
+           kite-cli call <tool> [--args JSON | --args-file PATH] [--json] [--compact]\n\
            kite-cli batch\n\
            kite-cli agent profiles\n\
            kite-cli agent test [--profile ID]\n\

@@ -252,3 +252,106 @@ fn cli_contract_error_streams_and_exit_codes_are_stable() {
         "timeout",
     );
 }
+
+#[test]
+fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
+    let list = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args(["list-tools", "--compact"])
+        .output()
+        .expect("list tools");
+    assert!(list.status.success());
+    let tools = serde_json::from_slice::<Value>(&list.stdout).expect("tool list JSON");
+    let names = tools
+        .as_array()
+        .expect("tool array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    for capability in [
+        "capture.sources",
+        "capture.image",
+        "annotation.apply",
+        "ocr.recognize",
+        "capture.long",
+        "recording.gif",
+        "output.copy",
+        "output.save",
+        "output.share",
+        "preview.inspect",
+        "document.read",
+        "document.save",
+    ] {
+        assert!(names.contains(&capability), "missing {capability}");
+    }
+    let annotation = tools
+        .as_array()
+        .expect("tool array")
+        .iter()
+        .find(|tool| tool["name"] == "annotation.apply")
+        .expect("annotation.apply spec");
+    assert_eq!(annotation["schemaVersion"], 1);
+    assert_eq!(annotation["outputSchema"]["type"], "object");
+    assert_eq!(annotation["effects"]["readOnly"], false);
+    assert!(!annotation["errors"].as_array().expect("errors").is_empty());
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-cli-capture-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("temp directory");
+    let source = root.join("source.png");
+    image::RgbaImage::from_pixel(32, 20, image::Rgba([10, 20, 30, 255]))
+        .save(&source)
+        .expect("fixture image");
+    let output = root.join("annotated.webp");
+    let arguments = json!({
+        "assetPath": source.to_string_lossy(),
+        "document": {
+            "schemaVersion": 1,
+            "assetId": "cli-fixture",
+            "baseWidth": 32,
+            "baseHeight": 20,
+            "operations": [{
+                "id": "crop",
+                "type": "crop",
+                "geometry": {
+                    "rect": { "x": 4, "y": 2, "width": 16, "height": 10 }
+                }
+            }],
+            "redoOperations": [],
+            "revision": 1,
+            "nextNumber": 1
+        },
+        "format": "webp",
+        "outputPath": output.to_string_lossy(),
+        "conflictPolicy": "error"
+    })
+    .to_string();
+    let result = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--trace-id",
+            "cli-capture-trace",
+            "call",
+            "annotation.apply",
+            "--args",
+            arguments.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("run annotation.apply");
+    assert!(
+        result.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value = serde_json::from_slice::<Value>(&result.stdout).expect("CoreResult JSON");
+    assert_eq!(value["trace_id"], "cli-capture-trace");
+    assert_eq!(value["changed"], true);
+    assert_eq!(value["data"]["rendered"]["width"], 16);
+    assert_eq!(value["data"]["rendered"]["height"], 10);
+    let decoded = image::open(&output).expect("decode CLI output").to_rgba8();
+    assert_eq!((decoded.width(), decoded.height()), (16, 10));
+    let _ = fs::remove_dir_all(root);
+}

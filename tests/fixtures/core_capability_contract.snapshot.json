@@ -3,6 +3,8 @@
   "tools": [
     {
       "name": "agent_profiles_list",
+      "capability": "agent_profiles_list",
+      "schemaVersion": 1,
       "description": "List Agent profiles, the runnable default, and the shared transport capability matrix.",
       "inputSchema": {
         "type": "object",
@@ -10,16 +12,34 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_profiles_list",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_connection_test",
+      "capability": "agent_connection_test",
+      "schemaVersion": 1,
       "description": "Probe a profile without starting a prompt. A successful result may be diagnostic-only when session_supported is false.",
       "inputSchema": {
         "type": "object",
@@ -32,16 +52,34 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_connection_test",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_working_directory_resolve",
+      "capability": "agent_working_directory_resolve",
+      "schemaVersion": 1,
       "description": "Resolve a profile's WorkingDirectoryPolicy for a primary path without starting an Agent.",
       "inputSchema": {
         "type": "object",
@@ -61,16 +99,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_working_directory_resolve",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_start",
+      "capability": "agent_session_start",
+      "schemaVersion": 1,
       "description": "Start a persistent ACP stdio Agent session. Connection-test-only transports return unsupported_transport.",
       "inputSchema": {
         "type": "object",
@@ -91,16 +147,34 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_start",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_prompt",
+      "capability": "agent_session_prompt",
+      "schemaVersion": 1,
       "description": "Wait for an Agent session to become ready, then send a prompt and optional context paths.",
       "inputSchema": {
         "type": "object",
@@ -128,16 +202,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_prompt",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_status",
+      "capability": "agent_session_status",
+      "schemaVersion": 1,
       "description": "Read the current Agent runtime snapshot and session metadata.",
       "inputSchema": {
         "type": "object",
@@ -151,16 +243,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_status",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_events",
+      "capability": "agent_session_events",
+      "schemaVersion": 1,
       "description": "Drain incremental Agent events since the previous poll.",
       "inputSchema": {
         "type": "object",
@@ -174,16 +284,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_events",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_wait",
+      "capability": "agent_session_wait",
+      "schemaVersion": 1,
       "description": "Wait for an Agent session to reach a terminal state and return the remaining events.",
       "inputSchema": {
         "type": "object",
@@ -201,16 +329,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_wait",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_cancel",
+      "capability": "agent_session_cancel",
+      "schemaVersion": 1,
       "description": "Request cancellation of the active Agent prompt.",
       "inputSchema": {
         "type": "object",
@@ -224,16 +370,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_cancel",
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_permission",
+      "capability": "agent_session_permission",
+      "schemaVersion": 1,
       "description": "Respond to an Agent permission request with allow_once, allow_task, reject_once, reject_always, or cancel.",
       "inputSchema": {
         "type": "object",
@@ -262,16 +426,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_permission",
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_session_close",
+      "capability": "agent_session_close",
+      "schemaVersion": 1,
       "description": "Close an Agent session and terminate its complete child process tree.",
       "inputSchema": {
         "type": "object",
@@ -285,16 +467,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_session_close",
         "readOnlyHint": false,
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_run",
+      "capability": "agent_run",
+      "schemaVersion": 1,
       "description": "Start, prompt, wait for completion, and close an Agent session in one call. Best for CLI end-to-end debugging.",
       "inputSchema": {
         "type": "object",
@@ -324,16 +524,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_run",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true
-      }
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "agent_diagnostics",
+      "capability": "agent_diagnostics",
+      "schemaVersion": 1,
       "description": "Return profile installation state, redacted recent logs, and Agent diagnostic records.",
       "inputSchema": {
         "type": "object",
@@ -341,16 +559,34 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "agent_diagnostics",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "files_list",
+      "capability": "files_list",
+      "schemaVersion": 1,
       "description": "List a directory using the same core reader as the Kite file browser.",
       "inputSchema": {
         "type": "object",
@@ -374,16 +610,34 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "files_list",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "files_stat",
+      "capability": "files_stat",
+      "schemaVersion": 1,
       "description": "Read filesystem metadata for one path.",
       "inputSchema": {
         "type": "object",
@@ -397,16 +651,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "files_stat",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "files_read_text",
+      "capability": "files_read_text",
+      "schemaVersion": 1,
       "description": "Read a bounded UTF-8 text file for Agent context or binary-free diagnostics.",
       "inputSchema": {
         "type": "object",
@@ -427,16 +699,34 @@
         ],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "files_read_text",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
     },
     {
       "name": "app_state",
+      "capability": "app_state",
+      "schemaVersion": 1,
       "description": "Read persisted Kite tabs and UI preferences without opening a window.",
       "inputSchema": {
         "type": "object",
@@ -444,13 +734,2827 @@
         "required": [],
         "additionalProperties": false
       },
+      "outputSchema": {
+        "type": "object"
+      },
       "annotations": {
         "title": "app_state",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "capture.sources",
+      "capability": "capture.sources",
+      "schemaVersion": 1,
+      "description": "Enumerate display, window, and region capture sources using platform-neutral ids.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "includeThumbnails": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "kind",
+                "name",
+                "scaleFactor"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "display",
+                    "window",
+                    "region"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "displayBounds": {
+                  "$ref": "#/$defs/rect"
+                },
+                "scaleFactor": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "thumbnailPath": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "permission": {
+                  "type": "string",
+                  "enum": [
+                    "granted",
+                    "denied",
+                    "unknown"
+                  ]
+                }
+              }
+            }
+          },
+          "$defs": {
+            "rect": {
+              "type": "object",
+              "required": [
+                "x",
+                "y",
+                "width",
+                "height"
+              ],
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number"
+                },
+                "height": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "capture.sources",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Windows Graphics Capture source enumeration is pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "ScreenCaptureKit source enumeration is pending."
+        }
+      ]
+    },
+    {
+      "name": "capture.image",
+      "capability": "capture.image",
+      "schemaVersion": 1,
+      "description": "Capture one display, window, or region frame and return a temporary CaptureAsset.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceId": {
+            "type": "string"
+          },
+          "region": {
+            "type": "object",
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          "includeCursor": {
+            "type": "boolean",
+            "default": false
+          },
+          "delayMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000
+          }
+        },
+        "required": [
+          "sourceId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "source",
+              "width",
+              "height",
+              "scaleFactor",
+              "capturedAtUnixMs",
+              "tempPath",
+              "format",
+              "byteLen",
+              "contentSha256"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "source": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "display",
+                      "window",
+                      "region",
+                      "clipboard",
+                      "file",
+                      "derived"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "scaleFactor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "capturedAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tempPath": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp",
+                  "gif",
+                  "bmp",
+                  "ico"
+                ]
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "permission": {
+            "type": "string",
+            "enum": [
+              "granted",
+              "denied",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "capture.image",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 60000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Windows Graphics Capture backend is pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "ScreenCaptureKit backend is pending."
+        }
+      ]
+    },
+    {
+      "name": "annotation.apply",
+      "capability": "annotation.apply",
+      "schemaVersion": 1,
+      "description": "Compose a non-destructive AnnotationDocument over a CaptureAsset and export PNG, JPEG, or WebP.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetPath": {
+            "type": "string"
+          },
+          "document": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "baseWidth",
+              "baseHeight",
+              "operations"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "baseWidth": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "baseHeight": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "crop",
+                        "rect",
+                        "ellipse",
+                        "arrow",
+                        "line",
+                        "pen",
+                        "highlight",
+                        "text",
+                        "number",
+                        "mosaic",
+                        "blur"
+                      ]
+                    },
+                    "geometry": {
+                      "type": "object",
+                      "properties": {
+                        "rect": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "style": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "object"
+                        },
+                        "strokeWidth": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "fill": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blockSize": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blurRadius": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "fontSize": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "redoOperations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nextNumber": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "conflictPolicy": {
+            "type": "string",
+            "enum": [
+              "append",
+              "error"
+            ],
+            "default": "append"
+          }
+        },
+        "required": [
+          "assetPath",
+          "document"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "source",
+              "width",
+              "height",
+              "scaleFactor",
+              "capturedAtUnixMs",
+              "tempPath",
+              "format",
+              "byteLen",
+              "contentSha256"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "source": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "display",
+                      "window",
+                      "region",
+                      "clipboard",
+                      "file",
+                      "derived"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "scaleFactor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "capturedAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tempPath": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp",
+                  "gif",
+                  "bmp",
+                  "ico"
+                ]
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "artifact": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "rendered": {
+            "type": "object",
+            "required": [
+              "width",
+              "height",
+              "format",
+              "byteLen",
+              "contentSha256"
+            ],
+            "properties": {
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asset",
+          "rendered",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "annotation.apply",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Core compositor is platform-independent."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Core compositor is platform-independent."
+        }
+      ]
+    },
+    {
+      "name": "ocr.recognize",
+      "capability": "ocr.recognize",
+      "schemaVersion": 1,
+      "description": "Recognize local text in a CaptureAsset and return text, regions, and confidence without translation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetPath": {
+            "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "region": {
+            "type": "object"
+          },
+          "minimumConfidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "assetPath"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localOnly": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "text",
+          "lines",
+          "localOnly"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "ocr.recognize",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Windows.Media.Ocr adapter is pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "Vision VNRecognizeTextRequest adapter is pending."
+        }
+      ]
+    },
+    {
+      "name": "capture.long",
+      "capability": "capture.long",
+      "schemaVersion": 1,
+      "description": "Manage a long-capture operation with progress, cancellation, and a recovery point.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "status",
+              "cancel",
+              "finish"
+            ]
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "region": {
+            "type": "object"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "vertical",
+              "horizontal"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "automatic",
+              "manual"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "operationId",
+          "state",
+          "progress",
+          "cancellable",
+          "recoveryPoint"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "paused",
+              "finished",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "capturedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "encodedBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "cancellable": {
+            "type": "boolean"
+          },
+          "recoveryPoint": {
+            "type": "string"
+          },
+          "asset": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "title": "capture.long",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": true
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "invalid_operation_state",
+          "kind": "conflict",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 1800000,
+        "trace": true,
+        "recoveryPoint": "operationId"
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Scroll injection and stitch backend are pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "Accessibility scroll and stitch backend are pending."
+        }
+      ]
+    },
+    {
+      "name": "recording.gif",
+      "capability": "recording.gif",
+      "schemaVersion": 1,
+      "description": "Manage a GIF recording operation with progress, cancellation, and a recovery point.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "pause",
+              "resume",
+              "status",
+              "cancel",
+              "stop"
+            ]
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "region": {
+            "type": "object"
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 15
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30000
+          },
+          "includeCursor": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "operationId",
+          "state",
+          "progress",
+          "cancellable",
+          "recoveryPoint"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "paused",
+              "finished",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "progress": {
+            "type": "object",
+            "properties": {
+              "capturedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "encodedBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "cancellable": {
+            "type": "boolean"
+          },
+          "recoveryPoint": {
+            "type": "string"
+          },
+          "asset": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "title": "recording.gif",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": true
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "invalid_operation_state",
+          "kind": "conflict",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 1800000,
+        "trace": true,
+        "recoveryPoint": "operationId"
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Recording and GIF encoder backend are pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "Recording and GIF encoder backend are pending."
+        }
+      ]
+    },
+    {
+      "name": "output.copy",
+      "capability": "output.copy",
+      "schemaVersion": 1,
+      "description": "Copy a rendered capture or annotated image to the system clipboard.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetPath": {
+            "type": "string"
+          },
+          "document": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "baseWidth",
+              "baseHeight",
+              "operations"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "baseWidth": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "baseHeight": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "crop",
+                        "rect",
+                        "ellipse",
+                        "arrow",
+                        "line",
+                        "pen",
+                        "highlight",
+                        "text",
+                        "number",
+                        "mosaic",
+                        "blur"
+                      ]
+                    },
+                    "geometry": {
+                      "type": "object",
+                      "properties": {
+                        "rect": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "style": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "object"
+                        },
+                        "strokeWidth": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "fill": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blockSize": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blurRadius": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "fontSize": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "redoOperations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nextNumber": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          }
+        },
+        "required": [
+          "assetPath"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "copied": {
+            "type": "boolean"
+          },
+          "mimeType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "copied"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "output.copy",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "output_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_output_format",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 60000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "System clipboard adapter is pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "NSPasteboard adapter is pending."
+        }
+      ]
+    },
+    {
+      "name": "output.save",
+      "capability": "output.save",
+      "schemaVersion": 1,
+      "description": "Render an image and save it as PNG, JPEG, or WebP without overwriting existing files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetPath": {
+            "type": "string"
+          },
+          "document": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "baseWidth",
+              "baseHeight",
+              "operations"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "baseWidth": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "baseHeight": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "crop",
+                        "rect",
+                        "ellipse",
+                        "arrow",
+                        "line",
+                        "pen",
+                        "highlight",
+                        "text",
+                        "number",
+                        "mosaic",
+                        "blur"
+                      ]
+                    },
+                    "geometry": {
+                      "type": "object",
+                      "properties": {
+                        "rect": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "style": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "object"
+                        },
+                        "strokeWidth": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "fill": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blockSize": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blurRadius": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "fontSize": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "redoOperations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nextNumber": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          },
+          "destination": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "file",
+                  "directory",
+                  "current_directory"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "baseDirectory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflictPolicy": {
+            "type": "string",
+            "enum": [
+              "append",
+              "error"
+            ],
+            "default": "append"
+          }
+        },
+        "required": [
+          "assetPath"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "required": [
+              "path",
+              "fileName",
+              "format",
+              "width",
+              "height",
+              "byteLen",
+              "contentSha256",
+              "createdAtUnixMs"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "fileName": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "createdAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "artifact",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "output.save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "output_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_output_format",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Core writes files and appends conflict suffixes."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Core writes files and appends conflict suffixes."
+        }
+      ]
+    },
+    {
+      "name": "output.share",
+      "capability": "output.share",
+      "schemaVersion": 1,
+      "description": "Share a rendered capture through the native system sharing surface.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetPath": {
+            "type": "string"
+          },
+          "document": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "baseWidth",
+              "baseHeight",
+              "operations"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "baseWidth": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "baseHeight": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "crop",
+                        "rect",
+                        "ellipse",
+                        "arrow",
+                        "line",
+                        "pen",
+                        "highlight",
+                        "text",
+                        "number",
+                        "mosaic",
+                        "blur"
+                      ]
+                    },
+                    "geometry": {
+                      "type": "object",
+                      "properties": {
+                        "rect": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "style": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "object"
+                        },
+                        "strokeWidth": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "fill": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blockSize": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blurRadius": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "fontSize": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "redoOperations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nextNumber": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          }
+        },
+        "required": [
+          "assetPath"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "shared": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "shared"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "output.share",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "output_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_output_format",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "unsupported_platform_backend",
+          "kind": "unsupported",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 60000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "contract_only",
+          "note": "Native share sheet integration is pending."
+        },
+        {
+          "platform": "macos",
+          "support": "contract_only",
+          "note": "NSSharingServicePicker integration is pending."
+        }
+      ]
+    },
+    {
+      "name": "preview.inspect",
+      "capability": "preview.inspect",
+      "schemaVersion": 1,
+      "description": "Inspect a file and return its UI-independent preview provider, capabilities, and fingerprint.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "preview": {
+            "type": "object",
+            "required": [
+              "path",
+              "displayName",
+              "kind",
+              "mimeType",
+              "byteLen",
+              "capabilities"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "text",
+                  "code",
+                  "markdown",
+                  "unsupported"
+                ]
+              },
+              "mimeType": {
+                "type": "string"
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "modifiedUnixMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "contentSha256": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "imageWidth": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "imageHeight": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "language": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "capabilities": {
+                "type": "object"
+              },
+              "readOnlyReason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preview",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "preview.inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "document_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "document_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "expected_hash_required",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "document_io",
+          "kind": "external",
+          "retryable": true
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Preview classification and metadata are Core-owned."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Preview classification and metadata are Core-owned."
+        }
+      ]
+    },
+    {
+      "name": "document.read",
+      "capability": "document.read",
+      "schemaVersion": 1,
+      "description": "Read an editable text, code, Markdown, or supported document payload with a content fingerprint.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "required": [
+              "path",
+              "text",
+              "language",
+              "lineEnding",
+              "hasBom",
+              "contentSha256",
+              "byteLen",
+              "truncated"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "lineEnding": {
+                "type": "string",
+                "enum": [
+                  "lf",
+                  "crlf"
+                ]
+              },
+              "hasBom": {
+                "type": "boolean"
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "document",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document.read",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "document_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "document_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "expected_hash_required",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "document_io",
+          "kind": "external",
+          "retryable": true
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Document reads are platform-independent."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Document reads are platform-independent."
+        }
+      ]
+    },
+    {
+      "name": "document.save",
+      "capability": "document.save",
+      "schemaVersion": 1,
+      "description": "Save a document only when expectedSha256 still matches the current file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "expectedSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "lineEnding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "lf",
+              "crlf",
+              null
+            ]
+          },
+          "hasBom": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          }
+        },
+        "required": [
+          "path",
+          "text",
+          "expectedSha256"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "document",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document.save",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "document_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "document_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "expected_hash_required",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "document_io",
+          "kind": "external",
+          "retryable": true
+        }
+      ],
+      "execution": {
+        "timeoutMs": 60000,
+        "trace": true,
+        "recoveryPoint": "expectedSha256"
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Save guards use Core SHA-256 conflict detection."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Save guards use Core SHA-256 conflict detection."
+        }
+      ]
     }
   ],
   "execution": {
@@ -600,6 +3704,16 @@
         "error": {
           "kind": "cancelled",
           "code": "cancelled",
+          "message": "contract error",
+          "retryable": false
+        }
+      },
+      {
+        "kind": "unsupported",
+        "exitCode": 5,
+        "error": {
+          "kind": "unsupported",
+          "code": "unsupported",
           "message": "contract error",
           "retryable": false
         }
