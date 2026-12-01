@@ -3,9 +3,11 @@
 use std::ffi::c_void;
 use std::io::Cursor;
 use std::mem::size_of;
-use std::sync::Once;
-use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Once};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
 
 use image::{ImageFormat, RgbaImage};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
@@ -33,13 +35,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
 };
 use windows::core::{PCWSTR, w};
-use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::capture::{
+    CaptureControlError, Context, GraphicsCaptureApiError, GraphicsCaptureApiHandler,
+};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings, TryIntoCaptureItemWithType,
 };
 use windows_capture::window::Window;
 
@@ -49,6 +53,8 @@ use super::source::{CapturePermission, CaptureRect, CaptureSourceDescriptor};
 use super::temp::{create_unique_file, default_capture_temp_root, persist_temp_image};
 
 const WGC_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
+const WGC_STREAM_FRAME_CAPACITY: usize = 2;
+const WGC_STREAM_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const THUMBNAIL_WIDTH: u32 = 320;
 const THUMBNAIL_HEIGHT: u32 = 180;
 
@@ -72,6 +78,27 @@ pub(crate) struct CaptureImageRequest<'a> {
 pub(crate) struct CaptureImageResult {
     pub asset: CaptureAsset,
     pub permission: CapturePermission,
+}
+
+/// Keep this handle alive while consuming frames. Dropping it requests a stop.
+#[derive(Debug)]
+pub(crate) struct FrameStreamControl {
+    stop_requested: Arc<AtomicBool>,
+    worker: Thread,
+}
+
+impl FrameStreamControl {
+    /// Requests an asynchronous stop without waiting for Windows to tear down capture.
+    pub(crate) fn stop(&self) {
+        self.stop_requested.store(true, Ordering::Release);
+        self.worker.unpark();
+    }
+}
+
+impl Drop for FrameStreamControl {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 pub(crate) fn enumerate_sources(
@@ -229,6 +256,63 @@ pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<C
         asset,
         permission: CapturePermission::Granted,
     })
+}
+
+/// Starts Windows Graphics Capture without waiting for device or session setup.
+/// The optional region uses source-local pixels. FPS caps delivery; unchanged sources
+/// may produce no new frame. If the receiver falls behind, new frames are dropped.
+/// Setup and capture failures arrive as a terminal `Err` after queued frames.
+/// Stopping closes the channel after queued frames, without a terminal error.
+pub(crate) fn start_frame_stream(
+    source_id: &str,
+    region: Option<CaptureRect>,
+    include_cursor: bool,
+    fps: u32,
+) -> CaptureResult<(Receiver<CaptureResult<RgbaImage>>, FrameStreamControl)> {
+    if fps == 0 {
+        return Err(CaptureError::invalid(
+            "invalid_capture_fps",
+            "fps must be greater than zero",
+        ));
+    }
+    let frame_interval = Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(fps)));
+    let (sender, receiver) = mpsc::sync_channel(WGC_STREAM_FRAME_CAPACITY);
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop_requested);
+    let source_id = source_id.to_owned();
+    let worker = thread::Builder::new()
+        .name("kite-wgc-stream".into())
+        .spawn(move || {
+            if worker_stop.load(Ordering::Acquire) {
+                return;
+            }
+            let flags = FrameStreamFlags {
+                sender: sender.clone(),
+                window: None,
+                region,
+                frame_interval,
+            };
+            if let Err(error) = run_frame_stream(&source_id, include_cursor, flags, &worker_stop) {
+                // Windows capture has already stopped. Preserve a terminal error even if
+                // the frame queue is full, unless the consumer stops or disconnects.
+                let mut terminal = Err(error);
+                while !worker_stop.load(Ordering::Acquire) {
+                    match sender.try_send(terminal) {
+                        Err(TrySendError::Full(pending)) => terminal = pending,
+                        Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+                    }
+                    thread::park_timeout(WGC_STREAM_POLL_INTERVAL);
+                }
+            }
+        })
+        .map_err(|error| capture_failed("wgc_capture_worker_start_failed", error.to_string()))?;
+    Ok((
+        receiver,
+        FrameStreamControl {
+            stop_requested,
+            worker: worker.thread().clone(),
+        },
+    ))
 }
 
 pub(crate) fn copy_image_to_clipboard(bytes: &[u8]) -> CaptureResult<()> {
@@ -432,17 +516,7 @@ fn capture_monitor(monitor: Monitor, include_cursor: bool) -> CaptureResult<Rgba
 
 fn capture_window(window: Window, include_cursor: bool) -> CaptureResult<RgbaImage> {
     let hwnd = HWND(window.as_raw_hwnd());
-    if window_is_protected(hwnd) {
-        return Err(protected_content());
-    }
-    let rect = window_capture_rect(window).ok_or_else(|| {
-        CaptureError::new(
-            CaptureErrorKind::NotFound,
-            "capture_source_not_found",
-            "window bounds are no longer available",
-        )
-        .retryable(true)
-    })?;
+    let rect = capturable_window_rect(window)?;
     match capture_window_wgc(window, include_cursor) {
         Ok(image) => Ok(image),
         Err(wgc_error) => capture_window_gdi(hwnd, rect).map_err(|gdi_error| {
@@ -454,6 +528,20 @@ fn capture_window(window: Window, include_cursor: bool) -> CaptureResult<RgbaIma
             )
         }),
     }
+}
+
+fn capturable_window_rect(window: Window) -> CaptureResult<CaptureRect> {
+    if window_is_protected(HWND(window.as_raw_hwnd())) {
+        return Err(protected_content());
+    }
+    window_capture_rect(window).ok_or_else(|| {
+        CaptureError::new(
+            CaptureErrorKind::NotFound,
+            "capture_source_not_found",
+            "window bounds are no longer available",
+        )
+        .retryable(true)
+    })
 }
 
 fn capture_monitor_wgc(monitor: Monitor, include_cursor: bool) -> CaptureResult<RgbaImage> {
@@ -481,16 +569,12 @@ fn one_shot_wgc<T>(
     source_kind: &str,
 ) -> CaptureResult<RgbaImage>
 where
-    T: windows_capture::settings::TryIntoCaptureItemWithType + Send + 'static,
+    T: TryIntoCaptureItemWithType + Send + 'static,
 {
     let (sender, receiver) = mpsc::channel();
     let settings = Settings::new(
         item,
-        if include_cursor {
-            CursorCaptureSettings::WithCursor
-        } else {
-            CursorCaptureSettings::WithoutCursor
-        },
+        cursor_capture_settings(include_cursor),
         draw_border,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
@@ -511,13 +595,7 @@ where
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let _ = control.stop();
-            Err(CaptureError::new(
-                CaptureErrorKind::Timeout,
-                "timeout",
-                "Windows Graphics Capture did not deliver a frame before the deadline",
-            )
-            .retryable(true)
-            .with_recovery("Retry the capture or choose a different source."))
+            Err(wgc_first_frame_timeout())
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             let _ = control.stop();
@@ -527,6 +605,108 @@ where
             ))
         }
     }
+}
+
+fn cursor_capture_settings(include_cursor: bool) -> CursorCaptureSettings {
+    if include_cursor {
+        CursorCaptureSettings::WithCursor
+    } else {
+        CursorCaptureSettings::WithoutCursor
+    }
+}
+
+fn run_frame_stream(
+    source_id: &str,
+    include_cursor: bool,
+    mut flags: FrameStreamFlags,
+    stop_requested: &AtomicBool,
+) -> CaptureResult<()> {
+    ensure_dpi_awareness();
+    match parse_source_id(source_id)? {
+        ParsedSource::Display => stream_wgc(
+            find_monitor(source_id)?,
+            include_cursor,
+            "display",
+            flags,
+            stop_requested,
+        ),
+        ParsedSource::Window(hwnd) => {
+            let window = Window::from_raw_hwnd(hwnd.0);
+            capturable_window_rect(window)?;
+            flags.window = Some(window);
+            stream_wgc(window, include_cursor, "window", flags, stop_requested)
+        }
+        ParsedSource::VirtualDesktop => Err(CaptureError::invalid(
+            "invalid_capture_source",
+            "Windows frame streams require a display or window source",
+        )),
+    }
+}
+
+fn stream_wgc<T: TryIntoCaptureItemWithType + Send + 'static>(
+    item: T,
+    include_cursor: bool,
+    source_kind: &str,
+    flags: FrameStreamFlags,
+    stop_requested: &AtomicBool,
+) -> CaptureResult<()> {
+    if stop_requested.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let settings = Settings::new(
+        item,
+        cursor_capture_settings(include_cursor),
+        DrawBorderSettings::Default,
+        SecondaryWindowSettings::Default,
+        // Software throttling also works on Windows versions without SetMinUpdateInterval.
+        MinimumUpdateIntervalSettings::Default,
+        DirtyRegionSettings::Default,
+        ColorFormat::Rgba8,
+        flags,
+    );
+    let control = FrameStreamCapture::start_free_threaded(settings)
+        .map_err(|error| map_wgc_start_error(source_kind, error.to_string()))?;
+    let mut awaiting_first_frame = Some(control.callback());
+    let first_frame_deadline = Instant::now() + WGC_WAIT_TIMEOUT;
+    while !stop_requested.load(Ordering::Acquire) {
+        if control.is_finished() {
+            return match control.wait() {
+                Err(CaptureControlError::GraphicsCaptureApiError(
+                    GraphicsCaptureApiError::FrameHandlerError(error),
+                )) => Err(error),
+                Err(error) => Err(capture_failed("wgc_frame_stream_failed", error.to_string())),
+                Ok(()) => Err(capture_failed(
+                    "wgc_frame_stream_failed",
+                    "Windows Graphics Capture stopped unexpectedly",
+                )),
+            };
+        }
+        if let Some(callback) = &awaiting_first_frame
+            && let Some(has_frame) = callback
+                .try_lock()
+                .map(|handler| handler.delivered_first_frame)
+        {
+            if has_frame {
+                awaiting_first_frame = None;
+            } else if Instant::now() >= first_frame_deadline {
+                let _ = control.stop();
+                return Err(wgc_first_frame_timeout());
+            }
+        }
+        thread::park_timeout(WGC_STREAM_POLL_INTERVAL);
+    }
+    let _ = control.stop();
+    Ok(())
+}
+
+fn wgc_first_frame_timeout() -> CaptureError {
+    CaptureError::new(
+        CaptureErrorKind::Timeout,
+        "timeout",
+        "Windows Graphics Capture did not deliver a frame before the deadline",
+    )
+    .retryable(true)
+    .with_recovery("Retry the capture or choose a different source.")
 }
 
 fn map_wgc_start_error(source_kind: &str, message: String) -> CaptureError {
@@ -552,6 +732,74 @@ struct OneShotFlags {
 
 struct OneShotCapture {
     sender: Option<Sender<Result<WgcFrame, String>>>,
+}
+
+struct FrameStreamFlags {
+    sender: SyncSender<CaptureResult<RgbaImage>>,
+    window: Option<Window>,
+    region: Option<CaptureRect>,
+    frame_interval: Duration,
+}
+
+struct FrameStreamCapture {
+    flags: FrameStreamFlags,
+    last_sample: Option<Instant>,
+    delivered_first_frame: bool,
+}
+
+impl GraphicsCaptureApiHandler for FrameStreamCapture {
+    type Flags = FrameStreamFlags;
+    type Error = CaptureError;
+
+    fn new(context: Context<Self::Flags>) -> CaptureResult<Self> {
+        Ok(Self {
+            flags: context.flags,
+            last_sample: None,
+            delivered_first_frame: false,
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        capture_control: InternalCaptureControl,
+    ) -> CaptureResult<()> {
+        let now = Instant::now();
+        if self
+            .last_sample
+            .is_some_and(|last| now.duration_since(last) < self.flags.frame_interval)
+        {
+            return Ok(());
+        }
+        self.last_sample = Some(now);
+        if self
+            .flags
+            .window
+            .is_some_and(|window| window_is_protected(HWND(window.as_raw_hwnd())))
+        {
+            return Err(protected_content());
+        }
+        let image = frame_to_rgba(frame)?.into_image()?;
+        let image = match self.flags.region {
+            Some(region) => crop_local_region(image, region)?,
+            None => image,
+        };
+        match self.flags.sender.try_send(Ok(image)) {
+            Ok(()) => self.delivered_first_frame = true,
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => capture_control.stop(),
+        }
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> CaptureResult<()> {
+        Err(CaptureError::new(
+            CaptureErrorKind::NotFound,
+            "capture_source_closed",
+            "Windows Graphics Capture source closed during recording",
+        )
+        .retryable(true))
+    }
 }
 
 struct WgcFrame {
@@ -1016,6 +1264,24 @@ mod tests {
             parse_source_id("region:virtual-desktop").unwrap(),
             ParsedSource::VirtualDesktop
         );
+    }
+
+    #[test]
+    fn frame_stream_rejects_zero_fps() {
+        let error = start_frame_stream("display:unused", None, false, 0).unwrap_err();
+        assert_eq!(error.code, "invalid_capture_fps");
+    }
+
+    #[test]
+    fn frame_stream_delivers_startup_error_then_disconnects() {
+        let (frames, _control) =
+            start_frame_stream("region:virtual-desktop", None, false, 15).unwrap();
+        let error = frames.recv_timeout(WGC_WAIT_TIMEOUT).unwrap().unwrap_err();
+        assert_eq!(error.code, "invalid_capture_source");
+        assert!(matches!(
+            frames.recv_timeout(WGC_WAIT_TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]

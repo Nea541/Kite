@@ -77,6 +77,7 @@ struct KiteCaptureHelperImageResult: Codable {
 struct KiteCaptureFramePayload {
     let image: CGImage
     let presentationTime: CMTime
+    let receivedAt: ContinuousClock.Instant
 }
 
 enum KiteCaptureHelperResponse {

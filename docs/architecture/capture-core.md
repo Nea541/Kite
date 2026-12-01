@@ -12,7 +12,7 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 | `annotation.edit` | Implemented in Core | non-destructive document mutation |
 | `ocr.recognize` | Contract only; local OS engine pending | read-only |
 | `capture.long` | Contract only; cancellable long-task shape | cancellable |
-| `recording.gif` | Contract only; recorder/encoder pending | cancellable |
+| `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
 | `output.copy` | Implemented on Windows (CF_DIB + PNG) and macOS (NSPasteboard helper) | external side effect |
 | `output.save` | Implemented in Core | writes a new file, never overwrites |
 | `output.share` | Contract only; native share adapter pending | external side effect |
@@ -32,7 +32,7 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 
 ## Execution semantics
 
-Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. `document.save` requires the current `expectedSha256` before writing.
+Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. `recording.gif` persists operation status, pauses without counting paused time, cancels and removes partial output, samples by active timestamp, and enforces width, height, frame-count, duration, and encoded-byte limits in Core. `document.save` requires the current `expectedSha256` before writing.
 
 ## macOS backend
 
@@ -46,6 +46,7 @@ The implementation is statically reviewed on Windows but still requires a local 
 kite-cli list-tools --compact
 kite-cli call capture.sources --args '{"includeThumbnails":false}'
 kite-cli call capture.image --args '{"sourceId":"display:\\\\.\\DISPLAY1","region":{"x":0,"y":0,"width":640,"height":360}}' --json
+kite-cli recording gif --frames frames.json --output recording.gif --fps 15
 kite-cli call annotation.edit --args-file document-edit.json --json
 kite-cli call annotation.apply --args-file request.json --json
 kite-cli call preview.inspect --args '{"path":"README.md"}' --json
@@ -62,7 +63,7 @@ kite-cli call document.read --args '{"path":"README.md"}' --json
 - `GetWindowDisplayAffinity` is checked before window capture. Protected/DRM windows return `protected_content`; missing sources return `capture_source_not_found`.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
 - The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
-- The current Windows slice supports Ctrl+Alt+S and a tray menu entry. Long capture, GIF recording, and system sharing remain explicitly unsupported.
+- The current Windows slice supports Ctrl+Alt+S and a tray menu entry. GIF recording uses `start_frame_stream` (WGC content-driven frames with a 4s first-frame deadline) and the shared Core sampler/encoder. Local smoke passed for 320x240 capture, pause/resume, automatic stop, cancellation, persisted status, and GIF decoding; full DPI/permission/window matrices and UI status presentation remain pending. Long capture and system sharing remain explicitly unsupported.
 
 ## Windows UI smoke test
 

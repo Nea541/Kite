@@ -8,7 +8,7 @@ struct KiteCaptureCLI {
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard let capability = arguments.first else {
             KiteCaptureHelperResponse.writeFailure(
-                .invalidRequest("usage: kite-capture-macos <capture.sources|capture.image|output.copy>")
+                .invalidRequest("usage: kite-capture-macos <capture.sources|capture.image|recording.gif|output.copy>")
             )
             return
         }
@@ -53,6 +53,14 @@ struct KiteCaptureCLI {
             case "output.copy":
                 let result = try copyToPasteboard(payload)
                 KiteCaptureHelperResponse.writeSuccess(result)
+            case "recording.gif":
+                let request: RecordingRequest
+                do {
+                    request = try JSONDecoder().decode(RecordingRequest.self, from: input)
+                } catch {
+                    throw KiteCaptureHelperFailure.invalidRequest("invalid recording.gif input: \(error)")
+                }
+                KiteCaptureHelperResponse.writeSuccess(try await request.collect())
             default:
                 throw KiteCaptureHelperFailure.invalidRequest("unsupported capability: \(capability)")
             }
@@ -119,5 +127,67 @@ struct KiteCaptureCLI {
             pasteboard.setData(tiff, forType: .tiff)
         }
         return ["copied": true, "mimeType": mimeType]
+    }
+}
+
+private struct RecordingRequest: Decodable {
+    struct Region: Decodable {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+
+        func rect() throws -> CGRect {
+            guard [x, y, width, height, x + width, y + height].allSatisfy(\.isFinite),
+                  width >= 0.5, height >= 0.5 else {
+                throw KiteCaptureHelperFailure.invalidRequest("region must have finite coordinates and positive dimensions.")
+            }
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    let sourceId: String
+    let region: Region?
+    let includeCursor: Bool?
+    let fps: Int?
+    let durationMs: Int?
+    let maxWidth: Int?
+    let maxHeight: Int?
+    let maxFrames: Int?
+    let framesDirectory: String
+    let controlPath: String
+
+    @MainActor
+    func collect() async throws -> [String: Any] {
+        guard !sourceId.isEmpty else {
+            throw KiteCaptureHelperFailure.invalidRequest("recording.gif requires sourceId.")
+        }
+        guard [framesDirectory, controlPath].allSatisfy({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) else {
+            throw KiteCaptureHelperFailure.invalidRequest("framesDirectory and controlPath must be absolute paths.")
+        }
+        let fps = try checked(fps ?? 15, upperBound: 30, name: "fps")
+        let durationMs = try checked(durationMs ?? 30_000, upperBound: 30_000, name: "durationMs")
+        let width = try checked(maxWidth ?? 1920, upperBound: 4096, name: "maxWidth")
+        let height = try checked(maxHeight ?? 1080, upperBound: 4096, name: "maxHeight")
+        let frameLimit = try checked(maxFrames ?? (durationMs * fps + 999) / 1000, upperBound: 1800, name: "maxFrames")
+
+        return try await KiteScreenCaptureBackend().collectRecordingFrames(
+            sourceID: sourceId,
+            region: try region?.rect(),
+            includeCursor: includeCursor ?? false,
+            fps: fps,
+            durationMs: durationMs,
+            maximumSize: CGSize(width: width, height: height),
+            maxFrames: frameLimit,
+            directory: URL(fileURLWithPath: framesDirectory, isDirectory: true),
+            controlURL: URL(fileURLWithPath: controlPath)
+        )
+    }
+
+    private func checked(_ value: Int, upperBound: Int, name: String) throws -> Int {
+        guard (1...upperBound).contains(value) else {
+            throw KiteCaptureHelperFailure.invalidRequest("\(name) must be between 1 and \(upperBound).")
+        }
+        return value
     }
 }

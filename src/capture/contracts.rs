@@ -292,7 +292,26 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                     "region": { "type": "object" },
                     "fps": { "type": "integer", "minimum": 1, "maximum": 30, "default": 15 },
                     "durationMs": { "type": "integer", "minimum": 1, "maximum": 30000 },
-                    "includeCursor": { "type": "boolean", "default": false }
+                    "includeCursor": { "type": "boolean", "default": false },
+                    "maxWidth": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 1920 },
+                    "maxHeight": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 1080 },
+                    "maxBytes": { "type": "integer", "minimum": 1, "maximum": 268435456, "default": 52428800 },
+                    "maxFrames": { "type": "integer", "minimum": 1, "maximum": 1800 },
+                    "outputPath": { "type": "string" },
+                    "conflictPolicy": { "type": "string", "enum": ["append", "error"], "default": "append" },
+                    "fixtureFrames": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "timestampMs"],
+                            "properties": {
+                                "path": { "type": "string" },
+                                "timestampMs": { "type": "integer", "minimum": 0 }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
                 }),
                 &["action"],
             ),
@@ -308,13 +327,13 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Recording and GIF encoder backend are pending.",
+                    "implemented",
+                    "Windows Graphics Capture stream uses the shared Core sampler/encoder; local smoke passed for capture, pause/resume, stop, and cancel, with a full DPI/permission matrix still pending.",
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "Recording and GIF encoder backend are pending.",
+                    "implemented_unverified",
+                    "ScreenCaptureKit frame stream is wired through the macOS helper; local TCC/runtime acceptance remains pending.",
                 ),
             ],
         ),
@@ -766,18 +785,27 @@ fn long_operation_output_schema() -> Value {
         "required": ["operationId", "state", "progress", "cancellable", "recoveryPoint"],
         "properties": {
             "operationId": { "type": "string" },
-            "state": { "type": "string", "enum": ["pending", "running", "paused", "finished", "cancelled", "failed"] },
+            "state": { "type": "string", "enum": ["pending", "running", "paused", "finalizing", "finished", "cancelled", "failed"] },
             "progress": {
                 "type": "object",
+                "required": ["capturedFrames", "sampledFrames", "encodedFrames", "droppedFrames", "encodedBytes", "message"],
                 "properties": {
                     "capturedFrames": { "type": "integer", "minimum": 0 },
+                    "sampledFrames": { "type": "integer", "minimum": 0 },
+                    "encodedFrames": { "type": "integer", "minimum": 0 },
+                    "queuedFrames": { "type": "integer", "minimum": 0 },
+                    "droppedFrames": { "type": "integer", "minimum": 0 },
+                    "missedFrameIntervals": { "type": "integer", "minimum": 0 },
                     "encodedBytes": { "type": "integer", "minimum": 0 },
+                    "elapsedMs": { "type": "integer", "minimum": 0 },
                     "message": { "type": "string" }
                 }
             },
             "cancellable": { "type": "boolean" },
             "recoveryPoint": { "type": "string" },
-            "asset": { "type": ["object", "null"] }
+            "config": { "type": "object" },
+            "asset": { "type": ["object", "null"] },
+            "error": { "type": ["object", "null"] }
         }
     })
 }
@@ -864,5 +892,25 @@ fn long_task_errors() -> Vec<ToolErrorSpec> {
         CoreErrorKind::Conflict,
         false,
     ));
+    errors.extend([
+        error_spec(
+            "recording_operation_not_found",
+            CoreErrorKind::NotFound,
+            false,
+        ),
+        error_spec("recording_no_frames", CoreErrorKind::Conflict, true),
+        error_spec("gif_frame_decode_failed", CoreErrorKind::External, false),
+        error_spec("gif_encode_failed", CoreErrorKind::External, true),
+        error_spec("gif_size_limit_exceeded", CoreErrorKind::External, false),
+        error_spec("invalid_gif_fps", CoreErrorKind::InvalidInput, false),
+        error_spec("invalid_gif_duration", CoreErrorKind::InvalidInput, false),
+        error_spec("invalid_gif_dimensions", CoreErrorKind::InvalidInput, false),
+        error_spec("invalid_gif_size_limit", CoreErrorKind::InvalidInput, false),
+        error_spec(
+            "invalid_gif_frame_limit",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+    ]);
     errors
 }

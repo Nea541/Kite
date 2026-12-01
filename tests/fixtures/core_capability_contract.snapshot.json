@@ -2152,6 +2152,7 @@
               "pending",
               "running",
               "paused",
+              "finalizing",
               "finished",
               "cancelled",
               "failed"
@@ -2159,12 +2160,44 @@
           },
           "progress": {
             "type": "object",
+            "required": [
+              "capturedFrames",
+              "sampledFrames",
+              "encodedFrames",
+              "droppedFrames",
+              "encodedBytes",
+              "message"
+            ],
             "properties": {
               "capturedFrames": {
                 "type": "integer",
                 "minimum": 0
               },
+              "sampledFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "encodedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "queuedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "droppedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "missedFrameIntervals": {
+                "type": "integer",
+                "minimum": 0
+              },
               "encodedBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elapsedMs": {
                 "type": "integer",
                 "minimum": 0
               },
@@ -2179,7 +2212,16 @@
           "recoveryPoint": {
             "type": "string"
           },
+          "config": {
+            "type": "object"
+          },
           "asset": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "error": {
             "type": [
               "object",
               "null"
@@ -2260,6 +2302,56 @@
           "code": "invalid_operation_state",
           "kind": "conflict",
           "retryable": false
+        },
+        {
+          "code": "recording_operation_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "recording_no_frames",
+          "kind": "conflict",
+          "retryable": true
+        },
+        {
+          "code": "gif_frame_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "gif_encode_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "gif_size_limit_exceeded",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_fps",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_duration",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_dimensions",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_size_limit",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_frame_limit",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -2322,6 +2414,61 @@
           "includeCursor": {
             "type": "boolean",
             "default": false
+          },
+          "maxWidth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096,
+            "default": 1920
+          },
+          "maxHeight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096,
+            "default": 1080
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 268435456,
+            "default": 52428800
+          },
+          "maxFrames": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1800
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "conflictPolicy": {
+            "type": "string",
+            "enum": [
+              "append",
+              "error"
+            ],
+            "default": "append"
+          },
+          "fixtureFrames": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "timestampMs"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "timestampMs": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -2348,6 +2495,7 @@
               "pending",
               "running",
               "paused",
+              "finalizing",
               "finished",
               "cancelled",
               "failed"
@@ -2355,12 +2503,44 @@
           },
           "progress": {
             "type": "object",
+            "required": [
+              "capturedFrames",
+              "sampledFrames",
+              "encodedFrames",
+              "droppedFrames",
+              "encodedBytes",
+              "message"
+            ],
             "properties": {
               "capturedFrames": {
                 "type": "integer",
                 "minimum": 0
               },
+              "sampledFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "encodedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "queuedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "droppedFrames": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "missedFrameIntervals": {
+                "type": "integer",
+                "minimum": 0
+              },
               "encodedBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elapsedMs": {
                 "type": "integer",
                 "minimum": 0
               },
@@ -2375,7 +2555,16 @@
           "recoveryPoint": {
             "type": "string"
           },
+          "config": {
+            "type": "object"
+          },
           "asset": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "error": {
             "type": [
               "object",
               "null"
@@ -2456,6 +2645,56 @@
           "code": "invalid_operation_state",
           "kind": "conflict",
           "retryable": false
+        },
+        {
+          "code": "recording_operation_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "recording_no_frames",
+          "kind": "conflict",
+          "retryable": true
+        },
+        {
+          "code": "gif_frame_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "gif_encode_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "gif_size_limit_exceeded",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_fps",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_duration",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_dimensions",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_size_limit",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "invalid_gif_frame_limit",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -2466,13 +2705,13 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "Recording and GIF encoder backend are pending."
+          "support": "implemented",
+          "note": "Windows Graphics Capture stream uses the shared Core sampler/encoder; local smoke passed for capture, pause/resume, stop, and cancel, with a full DPI/permission matrix still pending."
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "Recording and GIF encoder backend are pending."
+          "support": "implemented_unverified",
+          "note": "ScreenCaptureKit frame stream is wired through the macOS helper; local TCC/runtime acceptance remains pending."
         }
       ]
     },

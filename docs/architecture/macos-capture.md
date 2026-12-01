@@ -68,7 +68,7 @@ The helper calls `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAcc
 
 ## Continuous frames
 
-`KiteScreenCaptureBackend.frames(sourceID:region:includeCursor:fps:)` exposes an `AsyncThrowingStream` of `CGImage` plus `CMTime` presentation timestamps. This is the backend entry point for the future long-capture and GIF issues. No long-capture stitching or GIF encoder is implemented in this slice.
+`KiteScreenCaptureBackend.frames(sourceID:region:includeCursor:fps:)` exposes an `AsyncThrowingStream` of `CGImage` plus `CMTime` presentation timestamps. The `recording.gif` helper consumes this stream, performs FPS sampling and pause/stop/cancel control-file handling, writes PNG frames, and returns a frame manifest to Rust Core. Rust Core remains the only GIF encoder. Local TCC/runtime and Swift compile acceptance are still pending.
 
 ## Implemented UI slice
 

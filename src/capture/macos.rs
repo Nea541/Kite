@@ -1,7 +1,6 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -110,6 +109,36 @@ pub(crate) fn capture_image(arguments: &Value) -> CaptureResult<Value> {
     }))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordingFrame {
+    pub path: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordingFrames {
+    #[serde(default)]
+    pub frames: Vec<RecordingFrame>,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub frames_directory: Option<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
+pub(crate) fn collect_recording_frames(arguments: &Value) -> CaptureResult<RecordingFrames> {
+    let data = invoke_helper("recording.gif", arguments)?;
+    serde_json::from_value(data).map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::Internal,
+            "invalid_capture_helper_response",
+            format!("macOS capture helper returned an invalid recording payload: {error}"),
+        )
+    })
+}
 pub(crate) fn copy_image(path: &str, mime_type: &str) -> CaptureResult<Value> {
     let data = invoke_helper(
         "output.copy",
@@ -125,10 +154,9 @@ pub(crate) fn copy_image(path: &str, mime_type: &str) -> CaptureResult<Value> {
 
 fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
     let helper = helper_path().ok_or_else(|| {
-        CaptureError::unsupported(capability, "macOS ScreenCaptureKit helper")
-            .with_recovery(format!(
-                "Build apps/macos/build.sh so {HELPER_NAME} is installed next to the Kite executable, or set {HELPER_ENV}."
-            ))
+        CaptureError::unsupported(capability, "macOS ScreenCaptureKit helper").with_recovery(format!(
+            "Build apps/macos/build.sh so {HELPER_NAME} is installed next to the Kite executable, or set {HELPER_ENV}."
+        ))
     })?;
     let mut child = Command::new(&helper)
         .arg(capability)
@@ -159,29 +187,55 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
                 )
             })?;
     }
+    let stdout_reader = child.stdout.take().map(|mut reader| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = reader.read_to_end(&mut bytes);
+            bytes
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut reader| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = reader.read_to_end(&mut bytes);
+            bytes
+        })
+    });
     let timeout = match capability {
         "capture.sources" => Duration::from_secs(30),
         "capture.image" => Duration::from_secs(60),
         "output.copy" => Duration::from_secs(60),
+        "recording.gif" => Duration::from_secs(30 * 60),
         _ => Duration::from_secs(60),
     };
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.map(|reader| reader.join());
+                let _ = stderr_reader.map(|reader| reader.join());
                 return Err(CaptureError::new(
                     CaptureErrorKind::Timeout,
                     "capture_helper_timeout",
-                    format!("macOS capture helper timed out after {} seconds", timeout.as_secs()),
+                    format!(
+                        "macOS capture helper timed out after {} seconds",
+                        timeout.as_secs()
+                    ),
                 )
                 .retryable(true)
-                .with_recovery("Retry the capture after checking Screen Recording permission and the helper executable."));
+                .with_recovery(
+                    "Retry after checking Screen Recording permission and the helper executable.",
+                ));
             }
             Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.map(|reader| reader.join());
+                let _ = stderr_reader.map(|reader| reader.join());
                 return Err(CaptureError::new(
                     CaptureErrorKind::External,
                     "capture_helper_wait_failed",
@@ -190,16 +244,14 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
                 .retryable(true));
             }
         }
-    }
-    let output = child.wait_with_output().map_err(|error| {
-        CaptureError::new(
-            CaptureErrorKind::External,
-            "capture_helper_wait_failed",
-            format!("cannot wait for the macOS capture helper: {error}"),
-        )
-        .retryable(true)
-    })?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
+    let stdout = stdout_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout);
     let envelope = serde_json::from_str::<HelperEnvelope>(stdout.trim()).ok();
     if let Some(envelope) = envelope {
         if !envelope.ok {
@@ -219,9 +271,9 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
             )
         });
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
     let detail = if stderr.is_empty() {
-        format!("helper exited with status {}", output.status)
+        format!("helper exited with status {status}")
     } else {
         stderr
     };
@@ -232,7 +284,7 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
     )
     .with_details(serde_json::json!({
         "capability": capability,
-        "status": output.status.code(),
+        "status": status.code(),
         "stdout": stdout.chars().take(2_048).collect::<String>(),
     })))
 }
