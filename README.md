@@ -347,8 +347,10 @@ bash apps/macos/build.sh
 ### 验证
 
 ```powershell
+python .github/scripts/check-ui-boundary.py
 cargo fmt --all -- --check
 cargo test --locked --lib
+cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
@@ -374,8 +376,9 @@ Rust domain modules
 - macOS 前端负责 SwiftUI 界面、AppKit 窗口、系统剪贴板、Quick Look 和 Finder 集成。
 - `kite-cli` 是每项业务能力的强制无 UI 验收面；`kite-mcp` 从同一注册表提供自动化适配。
 - 两端不共享 UI 渲染器，只共享经过类型化的 Core API 能力。
+- P4 静态门禁冻结 UI 直接领域依赖，只允许在能力迁移后收缩基线。
 
-更多设计说明见 [能力契约](docs/architecture/capability-contract.md)、[平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
+更多设计说明见 [能力契约](docs/architecture/capability-contract.md)、[UI 能力边界审计](docs/architecture/ui-capability-boundary-audit.md)、[平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
 
 ## 文档
 
@@ -387,14 +390,17 @@ Rust domain modules
 - [Agent 集成架构](docs/architecture/agent-integration.md)
 - [Core API 与多端外壳](docs/architecture/core-api.md)
 - [能力契约与 CLI 验收](docs/architecture/capability-contract.md)
+- [文件操作能力契约](docs/architecture/file-operations-capability.md)
+- [UI 能力边界审计](docs/architecture/ui-capability-boundary-audit.md)
 - [Agent 表面架构](docs/architecture/agent-surface.md)
-- [压缩与解压实现](docs/architecture/context-menu.md#压缩菜单)
+- [归档能力契约](docs/architecture/archive-capability.md)
 - [默认文件管理器](docs/architecture/default-file-manager.md)
 - [文件操作任务矩阵](docs/architecture/file-operations.md)
 - [更新器架构](docs/architecture/updater.md)
 - [收藏架构](docs/architecture/favorites.md)
 - [macOS 分栏显示规则](docs/architecture/macos-column-rules.md)
 - [macOS 分栏搜索](docs/architecture/macos-column-search.md)
+- [搜索能力契约](docs/architecture/search-capability.md)
 - [全局文件内容搜索](docs/architecture/content-search.md)
 - [分栏自动刷新](docs/architecture/auto-refresh.md)
 - [图标系统](docs/design/icon-system.md)
@@ -420,7 +426,7 @@ Rust domain modules
 1. 说明改动属于业务能力、UI-only 呈现，还是外部系统集成。
 2. 业务能力先说明 Core API 契约、`kite-cli` 无 UI 验收和 UI 映射。
 3. 说明改动影响 Windows、macOS，还是两端，并补上平台对齐说明。
-4. 运行格式检查、测试和 Clippy。
+4. 运行格式检查、UI 能力边界检查、测试和 Clippy。
 5. UI 改动附带清晰的验证结果；UI 截图不能替代能力契约测试。
 6. UI-only 例外需说明为何不拥有业务规则和独立验收方式。
 

@@ -4,7 +4,7 @@
 - 决策：[Issue #259](https://github.com/wyz541/Kite/issues/259)
 - 来源：[Discussion #258](https://github.com/wyz541/Kite/discussions/258)
 - 上位原则：[Kite 项目宪法](../design/manifesto.md)
-- 相关文档：[Core API](core-api.md)、[跨平台架构](platforms.md)
+- 相关文档：[Core API](core-api.md)、[跨平台架构](platforms.md)、[UI 能力边界审计](ui-capability-boundary-audit.md)
 
 ## 结论
 
@@ -65,6 +65,14 @@ Core API 是业务能力的唯一分发层。
 - 声明副作用、只读、破坏性、幂等和可取消语义。
 - 返回稳定错误码、错误分类和恢复建议。
 - 对长任务提供状态、事件、取消或恢复点。
+
+#### 结果与幂等语义
+
+- `CoreResult.changed` 表示当前成功调用是否改变了业务或可观察状态，不从 `readOnlyHint` 推断。
+- 每个 dispatch 分支必须显式声明结果是否发生变更；只读查询返回 `false`。
+- 消费事件或排空事件队列只有在本次确实取走事件时才算变更。
+- 幂等 replay 返回首次成功调用的缓存结果，但设置 `idempotent_replay=true` 且 `changed=false`，因为 replay 不执行新的副作用。
+- 注解只描述权限和调用策略，不能替代真实执行结果。
 
 ### CLI
 
@@ -183,17 +191,18 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 | 领域 | 当前状态 | 目标 |
 | --- | --- | --- |
-| Agent profile/session | Core API、CLI、MCP 已形成垂直切片 | 保持契约并补强双平台验收 |
-| 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具 | 补齐 Schema、错误和 UI 映射验收 |
-| 文件复制/移动/删除/重命名 | 仍以 UI/领域实现为主 | 先定义能力，再迁移 UI |
-| 搜索 | Kensaku CLI 是内部依赖，尚未形成 Kite 统一能力 | 定义 `search_*`，不把第三方 CLI 当事实源 |
+| Agent profile/session | Core API、CLI、MCP 已形成垂直切片；Windows session 走 `CoreClient`，macOS 仍有 `AgentRuntime` 直连 | #275/#276 清理双端 UI 映射，P4 保持基线只减不增 |
+| 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
+| 文件复制/移动/删除/重命名 | P2.1 契约已定义（#279），待 Core API/CLI/MCP/UI 迁移 | 按 [文件操作能力契约](file-operations-capability.md) 实现并更新验收证据 |
+| 搜索 | 契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [搜索能力契约](search-capability.md) | 实现 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
 | Git/SVN | 已有共享领域能力，UI 仍有直接路径 | 统一 `git_*` / `svn_*` 能力 |
 | 设置与偏好 | 未全部进入 Core API | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | 已有状态模型，契约不完整 | 定义查询、恢复和窗口状态能力 |
-| 压缩/解压 | 主要走 UI 和领域实现 | 统一归档能力，覆盖进度、取消和冲突 |
+| 压缩/解压 | 契约已定义，领域实现与 UI 尚未迁移；见 [归档能力契约](archive-capability.md) | 实现 `archive_*` Core API、CLI/MCP 与双平台 UI 映射 |
 | 预览/编辑器 | 领域能力存在，调用路径分散 | 统一预览和文档能力 |
 | 更新器 | 已有领域实现和平台助手 | 分阶段能力化检查、下载、校验和安装 |
 | 右键菜单 | 已有共享命令模型，未全部接 Core API | 菜单只组装能力，不执行私有业务逻辑 |
+| UI 边界门禁 | P4 首片已建立 693 项精确基线；Windows 与 macOS 新直接依赖会被拒绝 | #275/#276 分域清理，基线只减不增 |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | 按 UI-only 例外验收 |
 
 状态以代码和验收证据为准。
@@ -206,12 +215,14 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 - PR 模板要求说明能力契约、CLI 验收和 UI 映射。
 - 文档要求新能力先进入 Core API。
 - Core API 注册表是 CLI/MCP 的共同来源。
+- `tool_specs()` Schema 快照在 CI 中校验。
+- CLI `list-tools` 与 MCP `tools/list` 必须和同一注册表一致。
+- UI 直接领域依赖使用 `.github/scripts/check-ui-boundary.py` 与提交基线校验；新指纹失败，旧指纹未收缩也失败。
 
 ### 后续加固
 
-- 提交 `tool_specs()` Schema 快照并在 CI 中比较。
 - 为已迁移能力建立 `tests/core_api_cli_*` 回归矩阵。
-- 收紧 UI 对领域模块的直接依赖。
+- 按 [UI 能力边界审计](ui-capability-boundary-audit.md) 持续收缩 Windows/macOS 基线。
 - 将只读、确认、deadline、幂等和错误码纳入统一契约测试。
 - 让功能矩阵显示“能力契约已迁移”状态，而不仅是 UI 是否可用。
 
@@ -225,9 +236,10 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 ### P1：硬化 Core API
 
-- Schema 版本与快照。
-- 统一结果、错误、取消、超时和幂等语义。
-- CLI/MCP 自动发现与漂移检查。
+- [x] Schema 版本与注册表快照。
+- [x] `CoreResult.changed` 真实业务语义与幂等 replay 语义。
+- [ ] 统一其余错误、取消和超时语义。
+- [x] CLI/MCP 自动发现与漂移检查。
 
 ### P2：高频业务域
 
@@ -246,9 +258,12 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 ### P4：收紧边界
 
-- 移除已迁移 UI 的直接领域依赖。
-- 清理临时例外。
-- 新功能默认不能绕过契约门禁。
+- [x] 盘点 Windows/macOS UI 直接领域依赖。
+- [x] 建立静态基线门禁与 CI 检查。
+- [x] 记录首批受保护边界和迁移目标。
+- [ ] 移除已迁移 UI 的直接领域依赖。
+- [ ] 清理临时例外。
+- [ ] 新功能默认不能绕过契约门禁。
 
 ## 非目标
 
@@ -274,6 +289,12 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 ## 验收
 
 ```bash
+# UI 能力边界基线
+python3 .github/scripts/check-ui-boundary.py
+
+# Core API 契约快照与 CLI/MCP 注册表一致性
+cargo test --locked --test core_api_contract
+
 # 当前既有 Agent/CLI/MCP 契约回归
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 
