@@ -19,6 +19,8 @@ use crate::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff_viewer_window;
 use crate::favorites::{self as favorites_store, FavoriteEntryDto};
 use crate::file_clipboard::{self, ClipboardMode, FileClipboard};
+use crate::file_operation::{self, FileOperationKind};
+use crate::file_operation_window;
 use crate::fs::{
     DirectorySnapshot, FileEntry, SortKey, SortSpec, VcsStatus, create_file, create_folder,
     format_size, load_directory, open_file, recycle_entry, rename_entry, search_directory,
@@ -5023,6 +5025,183 @@ impl KiteApp {
         self.paste_clipboard_into(self.current_dir.clone(), window, cx);
     }
 
+    fn start_local_transfer(
+        &mut self,
+        kind: FileOperationKind,
+        sources: Vec<PathBuf>,
+        destination_dir: PathBuf,
+        move_source: bool,
+        clear_cut_clipboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        let operation_sources = sources.clone();
+        let progress =
+            file_operation_window::open(kind, sources.clone(), Some(destination_dir.clone()), cx);
+        let reporter = progress.clone();
+        let cancellation = progress.cancellation();
+        self.error = None;
+        self.notice = Some(format!("正在{} {} 项…", kind.label(), sources.len()).into());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let outcome = match kind {
+                        FileOperationKind::Copy => file_operation::copy_entries_with_progress(
+                            &sources,
+                            &destination_dir,
+                            cancellation,
+                            |event| reporter.report(event),
+                        ),
+                        FileOperationKind::Move => file_operation::move_entries_with_progress(
+                            &sources,
+                            &destination_dir,
+                            cancellation,
+                            |event| reporter.report(event),
+                        ),
+                        FileOperationKind::Recycle => {
+                            unreachable!("local transfer only supports copy and move")
+                        }
+                    };
+                    progress.finish(outcome.clone());
+                    outcome
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                if move_source && clear_cut_clipboard {
+                    let remaining = outcome.unfinished_sources();
+                    file_clipboard::clear_if_matches(&operation_sources);
+                    if remaining.is_empty() {
+                        *this.clipboard.borrow_mut() = None;
+                    } else {
+                        let _ =
+                            file_clipboard::write_file_clipboard(&remaining, ClipboardMode::Cut);
+                        *this.clipboard.borrow_mut() = Some(FileClipboard {
+                            paths: remaining,
+                            mode: ClipboardMode::Cut,
+                        });
+                    }
+                    this.sync_clipboard_state(cx);
+                }
+
+                if outcome.is_success() {
+                    this.error = None;
+                    this.notice =
+                        Some(format!("已{} {} 项", kind.label(), outcome.completed_count()).into());
+                } else if outcome.cancelled {
+                    this.error = None;
+                    this.notice = Some(
+                        format!(
+                            "已取消{}，已完成 {} 项",
+                            kind.label(),
+                            outcome.completed_count()
+                        )
+                        .into(),
+                    );
+                } else if outcome.completed_count() == 0 {
+                    this.notice = None;
+                    this.error = Some(
+                        outcome
+                            .first_error()
+                            .unwrap_or("文件操作失败")
+                            .to_string()
+                            .into(),
+                    );
+                } else {
+                    this.error = None;
+                    this.notice = Some(
+                        format!(
+                            "已{} {} 项，{} 项未完成：{}",
+                            kind.label(),
+                            outcome.completed_count(),
+                            outcome.failed_count(),
+                            outcome.first_error().unwrap_or("未知错误")
+                        )
+                        .into(),
+                    );
+                }
+                this.refresh(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn start_local_recycle(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let progress =
+            file_operation_window::open(FileOperationKind::Recycle, paths.clone(), None, cx);
+        let reporter = progress.clone();
+        let cancellation = progress.cancellation();
+        self.error = None;
+        self.notice = Some(format!("正在移到回收站：{} 项…", paths.len()).into());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let outcome = file_operation::recycle_entries_with_progress(
+                        &paths,
+                        cancellation,
+                        |event| reporter.report(event),
+                    );
+                    progress.finish(outcome.clone());
+                    outcome
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                if outcome.is_success() {
+                    this.error = None;
+                    this.notice =
+                        Some(format!("已将 {} 项移到回收站", outcome.completed_count()).into());
+                } else if outcome.cancelled {
+                    this.error = None;
+                    this.notice =
+                        Some(format!("已取消删除，已处理 {} 项", outcome.completed_count()).into());
+                } else if outcome.completed_count() == 0 {
+                    this.notice = None;
+                    this.error = Some(
+                        outcome
+                            .first_error()
+                            .unwrap_or("移到回收站失败")
+                            .to_string()
+                            .into(),
+                    );
+                } else {
+                    this.error = None;
+                    this.notice = Some(
+                        format!(
+                            "已处理 {} 项，{} 项失败：{}",
+                            outcome.completed_count(),
+                            outcome.failed_count(),
+                            outcome.first_error().unwrap_or("未知错误")
+                        )
+                        .into(),
+                    );
+                }
+                if outcome.completed_count() > 0 || outcome.is_success() {
+                    this.navigate_to(destination, NavigationIntent::Refresh, window, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn copy_to_directory(
         &mut self,
         sources: Vec<PathBuf>,
@@ -5063,6 +5242,25 @@ impl KiteApp {
                 });
                 return;
             };
+
+            if !sources
+                .iter()
+                .any(|source| shell_fs::is_shell_namespace_path(source))
+                && !shell_fs::is_shell_namespace_path(&destination_dir)
+            {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.start_local_transfer(
+                        FileOperationKind::Copy,
+                        sources,
+                        destination_dir,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    );
+                });
+                return;
+            }
 
             let Ok(owner) = this.update_in(cx, |this, window, cx| {
                 this.notice = Some(format!("正在拷贝到 {}…", destination_dir.display()).into());
@@ -5108,7 +5306,6 @@ impl KiteApp {
         })
         .detach();
     }
-
     fn compress_path(
         &mut self,
         source: PathBuf,
@@ -5328,40 +5525,19 @@ impl KiteApp {
             return;
         }
 
-        self.error = None;
-        self.notice = Some(if move_source {
-            format!("正在移动 {} 项…", sources.len()).into()
-        } else {
-            format!("正在复制 {} 项…", sources.len()).into()
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let mut destinations = Vec::with_capacity(sources.len());
-                    for source in &sources {
-                        destinations.push(transfer_entry(source, &destination_dir, move_source)?);
-                    }
-                    Ok::<_, String>(destinations)
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(destinations) => {
-                    this.error = None;
-                    this.notice = Some(if move_source {
-                        format!("已移动 {} 项", destinations.len()).into()
-                    } else {
-                        format!("已复制 {} 项", destinations.len()).into()
-                    });
-                    this.refresh(window, cx);
-                }
-                Err(error) => {
-                    this.notice = None;
-                    this.error = Some(error.into());
-                    this.refresh(window, cx);
-                }
-            });
-        })
-        .detach();
+        self.start_local_transfer(
+            if move_source {
+                FileOperationKind::Move
+            } else {
+                FileOperationKind::Copy
+            },
+            sources,
+            destination_dir,
+            move_source,
+            false,
+            window,
+            cx,
+        );
     }
 
     fn paste_clipboard_into(
@@ -5393,6 +5569,22 @@ impl KiteApp {
             .iter()
             .any(|source| shell_fs::is_shell_namespace_path(source))
             || shell_fs::is_shell_namespace_path(&destination_dir);
+        if !uses_shell_operation {
+            self.start_local_transfer(
+                if move_source {
+                    FileOperationKind::Move
+                } else {
+                    FileOperationKind::Copy
+                },
+                sources,
+                destination_dir,
+                move_source,
+                move_source,
+                window,
+                cx,
+            );
+            return;
+        }
         let cleared_sources = sources.clone();
         self.error = None;
         self.notice = Some(if move_source {
@@ -5901,6 +6093,12 @@ impl KiteApp {
                 return;
             };
             if choice != 0 {
+                return;
+            }
+            if !has_shell_path {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.start_local_recycle(paths, destination, window, cx);
+                });
                 return;
             }
             let result = cx

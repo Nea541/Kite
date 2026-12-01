@@ -349,6 +349,7 @@ bash apps/macos/build.sh
 ```powershell
 cargo fmt --all -- --check
 cargo test --locked --lib
+cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 ```
@@ -356,26 +357,25 @@ cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 ## 架构
 
 ```text
-                  ┌──────────────────────┐
-                  │      Rust Core       │
-                  │ files · search · fs  │
-                  │ session · VCS · sync │
-                  └──────────┬───────────┘
-                             │ UniFFI
-                ┌────────────┴────────────┐
-                │                         │
-      ┌─────────▼─────────┐     ┌─────────▼─────────┐
-      │    Windows UI     │     │      macOS UI     │
-      │    Rust + GPUI    │     │  SwiftUI + AppKit │
-      └───────────────────┘     └───────────────────┘
+Rust domain modules
+  files · search · VCS · session · settings · archive · Agent
+                              │
+                              ▼
+                          Core API
+          capability registry · schemas · errors
+          ┌───────────────┼────────────────┬──────────────┐
+          ▼               ▼                ▼              ▼
+    Windows GPUI    macOS SwiftUI/AppKit   kite-cli      kite-mcp
 ```
 
-- Rust Core 负责文件读取、搜索、排序、会话、收藏、归档、更新和 VCS。
+- Rust Core 负责文件读取、搜索、排序、会话、收藏、归档、更新和 VCS 等领域规则。
+- Core API 是能力的唯一分发层，统一 Schema、执行上下文、结果、错误和恢复语义。
 - Windows 前端负责 GPUI 界面、Windows Shell、原生菜单、系统剪贴板和 Explorer 集成。
 - macOS 前端负责 SwiftUI 界面、AppKit 窗口、系统剪贴板、Quick Look 和 Finder 集成。
-- 两端不共享 UI 渲染器，只共享经过类型化的 Core 能力。
+- `kite-cli` 是每项业务能力的强制无 UI 验收面；`kite-mcp` 从同一注册表提供自动化适配。
+- 两端不共享 UI 渲染器，只共享经过类型化的 Core API 能力。
 
-更多设计说明见 [平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
+更多设计说明见 [能力契约](docs/architecture/capability-contract.md)、[平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
 
 ## 文档
 
@@ -386,9 +386,11 @@ cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 - [右键菜单架构](docs/architecture/context-menu.md)
 - [Agent 集成架构](docs/architecture/agent-integration.md)
 - [Core API 与多端外壳](docs/architecture/core-api.md)
+- [能力契约与 CLI 验收](docs/architecture/capability-contract.md)
 - [Agent 表面架构](docs/architecture/agent-surface.md)
 - [压缩与解压实现](docs/architecture/context-menu.md#压缩菜单)
 - [默认文件管理器](docs/architecture/default-file-manager.md)
+- [文件操作任务矩阵](docs/architecture/file-operations.md)
 - [更新器架构](docs/architecture/updater.md)
 - [收藏架构](docs/architecture/favorites.md)
 - [macOS 分栏显示规则](docs/architecture/macos-column-rules.md)
@@ -415,10 +417,12 @@ cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 
 提交 PR 前：
 
-1. 说明改动影响 Windows、macOS，还是两端。
-2. 补上平台对齐说明。
-3. 运行格式检查、测试和 Clippy。
-4. UI 改动附带清晰的验证结果。
+1. 说明改动属于业务能力、UI-only 呈现，还是外部系统集成。
+2. 业务能力先说明 Core API 契约、`kite-cli` 无 UI 验收和 UI 映射。
+3. 说明改动影响 Windows、macOS，还是两端，并补上平台对齐说明。
+4. 运行格式检查、测试和 Clippy。
+5. UI 改动附带清晰的验证结果；UI 截图不能替代能力契约测试。
+6. UI-only 例外需说明为何不拥有业务规则和独立验收方式。
 
 [提交 Issue](https://github.com/wyz541/kite/issues) · [查看 Pull Requests](https://github.com/wyz541/kite/pulls)
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-01T00:00:00Z",
+  "generated_at": "2026-12-01T04:00:00Z",
   "capture_environment": {
     "kind": "physical-mac",
     "github_hosted_runner": false,
@@ -14,11 +14,11 @@
     "kern_hv_vmm_present": 0
   },
   "source": {
-    "base_commit": "3316152d8177459ee370375bed18fa2b8432280a",
+    "base_commit": "89153069afdcd6c03caf23f9ff382d2e5a0f2854",
     "working_tree": true,
     "build_profile": "debug",
     "app_executable": "KiteMindmapDev",
-    "app_sha256": "425b24c77b122c849973f9969db79d4d26a73e0dd8beaea36d05055a09b706a2"
+    "app_sha256": "0e82d992b0820e240ef6dbe819ce29c02b3edc96516a3d3bff8a5711f543f998"
   },
   "captures": [
     {
@@ -42,6 +42,18 @@
     {
       "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-text-overlay.png",
       "sha256": "aa1be4b0fec54970dac0e145af46bb8d25f88d0f892acb69952c1c99c23cf9b6",
+      "width": 3116,
+      "height": 1692
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-content-editor.png",
+      "sha256": "b6fd06805cc18256c215b149f3b9240b7778542c2a1e3fa6370d66af3ad62dfe",
+      "width": 3116,
+      "height": 1692
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-relationships.png",
+      "sha256": "fd8e4cd1b423e00fb0cca6d74e44020be6a28bfa6c5ed6d4cd9e92a1f5020f5a",
       "width": 3116,
       "height": 1692
     }

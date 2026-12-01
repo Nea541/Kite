@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap::{
     LegacyXmindError, LegacyXmindPackage, MindmapCommand, MindmapDocument, MindmapDocumentError,
     MindmapScene, MindmapSession, MindmapSessionError, SceneLayoutOptions, XmindError,
@@ -539,9 +540,9 @@ fn typed_ffi_recovery_journal_round_trips_without_touching_source() {
 
     let recovered = read_mindmap_recovery_journal(journal.to_string_lossy().into_owned()).unwrap();
     assert!(recovered.has_unsaved_changes);
-    assert_eq!(
-        Path::new(&recovered.source_path),
-        fs::canonicalize(&source).unwrap()
+    assert!(
+        paths_refer_to_same_file(Path::new(&recovered.source_path), &source).unwrap(),
+        "recovery source path must identify the original package across Windows verbatim prefixes"
     );
     let recovered_content: Value = serde_json::from_str(&recovered.content_json).unwrap();
     assert_eq!(recovered_content[0]["rootTopic"]["title"], "Recovery draft");

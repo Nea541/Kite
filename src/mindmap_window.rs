@@ -1,20 +1,26 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
+use atomicwrites::{AllowOverwrite, AtomicFile};
 use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
-    self, MindmapConnectorKindDto, MindmapDateKindDto, MindmapDatePlacementDto,
-    MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto,
-    MindmapDocumentDto, MindmapDocumentStyleDto, MindmapDocumentStylePatchDto, MindmapEditDto,
-    MindmapGraphStructureDto, MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto,
-    MindmapTopicStyleDto,
+    self, MindmapConnectorKindDto, MindmapCoreDocumentDto, MindmapDateKindDto,
+    MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto,
+    MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
+    MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
+    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
 use serde_json::Value;
 
@@ -101,6 +107,8 @@ struct EdgeRender {
 pub struct MindmapWindow {
     path: PathBuf,
     document: MindmapDocumentDto,
+    core_document: MindmapCoreDocumentDto,
+    sheet_index: usize,
     tree: MindmapTree,
     layout: MindmapLayout,
     selected_id: Option<String>,
@@ -129,6 +137,10 @@ pub struct MindmapWindow {
     system_fonts: Vec<String>,
     undo_stack: Vec<MindmapSnapshot>,
     redo_stack: Vec<MindmapSnapshot>,
+    dirty: bool,
+    external_modified: bool,
+    recovery_path: PathBuf,
+    pending_recovery: Option<MindmapRecoveryDto>,
     status: SharedString,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -217,6 +229,7 @@ impl MindmapWindow {
                 _ => {}
             },
         );
+        let recovery_path = recovery_journal_path(&path);
         let mut this = Self {
             path: path.clone(),
             document: MindmapDocumentDto {
@@ -226,6 +239,14 @@ impl MindmapWindow {
                 sheet_count: 0,
                 entry_count: 0,
             },
+            core_document: MindmapCoreDocumentDto {
+                source_sha256: String::new(),
+                sheet_count: 0,
+                topic_count: 0,
+                max_depth: 0,
+                sheets: Vec::new(),
+            },
+            sheet_index: 0,
             tree: MindmapTree::default(),
             layout: MindmapLayout::default(),
             selected_id: None,
@@ -261,6 +282,10 @@ impl MindmapWindow {
             system_fonts: system_font_families(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            dirty: false,
+            external_modified: false,
+            recovery_path,
+            pending_recovery: None,
             status: "正在通过 Rust Core 读取 XMind…".into(),
             error: None,
             focus_handle: cx.focus_handle(),
@@ -278,26 +303,86 @@ impl MindmapWindow {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
-            Ok(document) => match MindmapTree::from_content_json(&document.content_json) {
-                Ok(tree) => {
-                    self.selected_id = tree.root_id.clone();
-                    self.document = document;
-                    self.tree = tree;
-                    self.error = None;
-                    self.status = format!(
-                        "Rust Core 已读取 {} 个主题 · {} 个包条目 · 自动保存",
-                        self.tree.topics.len(),
-                        self.document.entry_count
-                    )
-                    .into();
-                    self.load_graph(cx);
-                    self.load_inspector(cx);
-                    self.rebuild_layout();
-                }
-                Err(error) => self.fail(error),
-            },
-            Err(error) => self.fail(error.to_string()),
+        let path = self.path.display().to_string();
+        let core = match mindmap_ffi::open_mindmap_core_document(path.clone()) {
+            Ok(core) => core,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let document = match mindmap_ffi::open_mindmap_document(path) {
+            Ok(document) => document,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.core_document = core;
+        self.sheet_index = self
+            .sheet_index
+            .min(self.core_document.sheets.len().saturating_sub(1));
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.dirty = false;
+        self.external_modified = false;
+        match self.apply_loaded_document(document, true, cx) {
+            Ok(()) => {
+                self.error = None;
+                self.status = format!(
+                    "Rust Core 已读取 {} 个主题 · {} 个 sheet · 显式保存",
+                    self.tree.topics.len(),
+                    self.core_document.sheet_count
+                )
+                .into();
+                self.inspect_recovery_state(cx);
+            }
+            Err(error) => self.fail(error),
+        }
+        cx.notify();
+    }
+
+    fn apply_loaded_document(
+        &mut self,
+        document: MindmapDocumentDto,
+        reset_selection: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let tree = MindmapTree::from_content_json_sheet(&document.content_json, self.sheet_index)?;
+        if reset_selection
+            || self
+                .selected_id
+                .as_ref()
+                .is_none_or(|id| !tree.topics.contains_key(id))
+        {
+            self.selected_id = tree.root_id.clone();
+        }
+        self.document = document;
+        self.tree = tree;
+        self.load_graph(cx);
+        self.load_inspector(cx);
+        self.rebuild_layout();
+        Ok(())
+    }
+
+    fn inspect_recovery_state(&mut self, cx: &mut Context<Self>) {
+        self.pending_recovery = None;
+        if !self.recovery_path.is_file() {
+            return;
+        }
+        match mindmap_ffi::read_mindmap_recovery_journal(self.recovery_path.display().to_string()) {
+            Ok(recovery) if recovery.has_unsaved_changes => {
+                self.status = "发现可恢复的未保存 Mindmap 改动".into();
+                self.pending_recovery = Some(recovery);
+            }
+            Ok(_) => {
+                let _ = fs::remove_file(&self.recovery_path);
+            }
+            Err(error) => {
+                self.error = Some(format!("恢复日志不可用：{error}").into());
+            }
         }
         cx.notify();
     }
@@ -308,7 +393,10 @@ impl MindmapWindow {
     }
 
     fn load_graph(&mut self, _cx: &mut Context<Self>) {
-        match mindmap_ffi::read_mindmap_document_style(self.path.display().to_string(), 0) {
+        match mindmap_ffi::read_mindmap_document_style(
+            self.path.display().to_string(),
+            self.sheet_index as u32,
+        ) {
             Ok(style) => self.graph = graph_draft_from_style(style),
             Err(error) => self.fail(error.to_string()),
         }
@@ -321,15 +409,23 @@ impl MindmapWindow {
             return;
         };
         let path = self.path.display().to_string();
-        match mindmap_ffi::read_mindmap_topic_style(path.clone(), 0, topic_id.clone()) {
+        match mindmap_ffi::read_mindmap_topic_style(
+            path.clone(),
+            self.sheet_index as u32,
+            topic_id.clone(),
+        ) {
             Ok(style) => self.style_draft = style,
             Err(error) => self.fail(error.to_string()),
         }
-        match mindmap_ffi::read_mindmap_topic_markers(path.clone(), 0, topic_id.clone()) {
+        match mindmap_ffi::read_mindmap_topic_markers(
+            path.clone(),
+            self.sheet_index as u32,
+            topic_id.clone(),
+        ) {
             Ok(markers) => self.markers = markers,
             Err(error) => self.fail(error.to_string()),
         }
-        match mindmap_ffi::read_mindmap_topic_todo(path, 0, topic_id) {
+        match mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id) {
             Ok(mut todo) => {
                 if let Some(topic) = self
                     .tree
@@ -356,9 +452,25 @@ impl MindmapWindow {
     }
 
     fn rebuild_layout(&mut self) {
-        self.layout = self
-            .tree
-            .layout(&self.collapsed, self.graph.structure, self.zoom);
+        let core_scene = if self.dirty {
+            None
+        } else {
+            mindmap_ffi::build_mindmap_scene(
+                self.path.display().to_string(),
+                self.sheet_index as u32,
+                self.collapsed.iter().cloned().collect(),
+                self.graph.structure,
+                self.graph.connector,
+                f64::from(self.zoom),
+            )
+            .ok()
+        };
+        self.layout = core_scene
+            .and_then(|scene| MindmapLayout::from_scene_json(&scene.scene_json).ok())
+            .unwrap_or_else(|| {
+                self.tree
+                    .layout(&self.collapsed, self.graph.structure, self.zoom)
+            });
         if let Some(selected) = self.selected_id.as_deref()
             && self.layout.node(selected).is_none()
         {
@@ -375,7 +487,7 @@ impl MindmapWindow {
         self.redo_stack.clear();
         let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
         self.document = next;
-        match MindmapTree::from_content_json(&self.document.content_json) {
+        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 let new_id = tree
                     .topics
@@ -394,6 +506,9 @@ impl MindmapWindow {
                 }
                 self.rebuild_layout();
                 self.load_inspector_detached();
+                self.dirty = false;
+                self.external_modified = false;
+                let _ = fs::remove_file(&self.recovery_path);
                 self.error = None;
                 self.status = "已通过 Rust Core 原子保存".into();
             }
@@ -406,16 +521,23 @@ impl MindmapWindow {
             return;
         };
         let path = self.path.display().to_string();
-        if let Ok(style) = mindmap_ffi::read_mindmap_topic_style(path.clone(), 0, topic_id.clone())
-        {
+        if let Ok(style) = mindmap_ffi::read_mindmap_topic_style(
+            path.clone(),
+            self.sheet_index as u32,
+            topic_id.clone(),
+        ) {
             self.style_draft = style;
         }
-        if let Ok(markers) =
-            mindmap_ffi::read_mindmap_topic_markers(path.clone(), 0, topic_id.clone())
-        {
+        if let Ok(markers) = mindmap_ffi::read_mindmap_topic_markers(
+            path.clone(),
+            self.sheet_index as u32,
+            topic_id.clone(),
+        ) {
             self.markers = markers;
         }
-        if let Ok(mut todo) = mindmap_ffi::read_mindmap_topic_todo(path, 0, topic_id.clone()) {
+        if let Ok(mut todo) =
+            mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id.clone())
+        {
             if let Some(topic) = self.tree.topics.get(&topic_id) {
                 merge_topic_task_fields(&mut todo, topic);
             }
@@ -423,26 +545,147 @@ impl MindmapWindow {
         }
     }
 
+    fn load_inspector_from_tree(&mut self) {
+        self.load_inspector_detached();
+    }
+
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.document.clone();
-        match mindmap_ffi::edit_mindmap_document(
-            self.path.display().to_string(),
-            previous.source_sha256.clone(),
+        let next_content = match mindmap_ffi::apply_mindmap_edit_content(
+            previous.content_json.clone(),
+            self.sheet_index as u32,
             edit,
         ) {
-            Ok(next) => {
-                self.record_success(previous, next);
-                self.focus_canvas(window, cx);
+            Ok(content) => content,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return;
             }
-            Err(error) => self.fail(error.to_string()),
+        };
+        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
+            self.path.display().to_string(),
+            previous.source_sha256.clone(),
+            next_content.clone(),
+            self.recovery_path.display().to_string(),
+        ) {
+            self.fail(format!("写入恢复日志失败：{error}"));
+            cx.notify();
+            return;
+        }
+        if self.apply_local_content(previous, next_content, "有未保存改动", cx) {
+            self.pending_recovery = None;
+            self.focus_canvas(window, cx);
         }
         cx.notify();
+    }
+
+    fn apply_local_content(
+        &mut self,
+        previous: MindmapDocumentDto,
+        next_content: String,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.undo_stack
+            .push(MindmapSnapshot::from_document(&previous));
+        if self.undo_stack.len() > 100 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
+        let mut document = self.document.clone();
+        document.content_json = next_content;
+        self.document = document;
+        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
+            Ok(tree) => {
+                let new_id = tree
+                    .topics
+                    .keys()
+                    .find(|id| !previous_ids.contains(*id))
+                    .cloned();
+                self.tree = tree;
+                if let Some(new_id) = new_id {
+                    self.selected_id = Some(new_id);
+                } else if self
+                    .selected_id
+                    .as_ref()
+                    .is_some_and(|id| !self.tree.topics.contains_key(id))
+                {
+                    self.selected_id = self.tree.root_id.clone();
+                }
+                self.dirty = true;
+                self.rebuild_layout();
+                self.load_inspector_from_tree();
+                self.error = None;
+                self.status = format!("{label} · 恢复日志已更新").into();
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.fail(error);
+                false
+            }
+        }
+    }
+
+    fn flush_dirty(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.dirty {
+            return true;
+        }
+        let path = self.path.display().to_string();
+        let report = match mindmap_ffi::save_mindmap_content(
+            path.clone(),
+            self.document.source_sha256.clone(),
+            self.document.content_json.clone(),
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                self.handle_operation_error(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        let document = match mindmap_ffi::open_mindmap_document(path) {
+            Ok(document) => document,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        if let Err(error) = self.apply_loaded_document(document, false, cx) {
+            self.fail(error);
+            cx.notify();
+            return false;
+        }
+        self.dirty = false;
+        self.external_modified = false;
+        self.pending_recovery = None;
+        let cleanup_warning = match fs::remove_file(&self.recovery_path) {
+            Ok(()) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => Some(format!("恢复日志未删除：{error}")),
+        };
+        self.error = None;
+        self.status = if let Some(warning) = cleanup_warning {
+            format!("保存完成；{warning}").into()
+        } else if report.byte_identical {
+            "保存校验通过：文件字节一致".into()
+        } else {
+            format!("保存完成：{} 字节", report.bytes_written).into()
+        };
+        cx.notify();
+        true
     }
 
     fn run_document_operation<F>(&mut self, operation: F, cx: &mut Context<Self>) -> bool
     where
         F: FnOnce(String) -> Result<MindmapDocumentDto, kite_core::ffi::KiteError>,
     {
+        if !self.flush_dirty(cx) {
+            return false;
+        }
         let previous = self.document.clone();
         let succeeded = match operation(previous.source_sha256.clone()) {
             Ok(next) => {
@@ -450,7 +693,7 @@ impl MindmapWindow {
                 true
             }
             Err(error) => {
-                self.fail(error.to_string());
+                self.handle_operation_error(error.to_string());
                 false
             }
         };
@@ -715,8 +958,17 @@ impl MindmapWindow {
             return;
         };
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::update_mindmap_topic_style(path, expected, 0, topic_id, style),
+            |expected| {
+                mindmap_ffi::update_mindmap_topic_style(
+                    path,
+                    expected,
+                    sheet_index,
+                    topic_id,
+                    style,
+                )
+            },
             cx,
         );
     }
@@ -741,10 +993,13 @@ impl MindmapWindow {
             connector_pattern: Some(graph.pattern.clone()),
         };
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         let previous_graph = self.graph.clone();
         self.graph = graph;
         if !self.run_document_operation(
-            |expected| mindmap_ffi::update_mindmap_document_style(path, expected, 0, patch),
+            |expected| {
+                mindmap_ffi::update_mindmap_document_style(path, expected, sheet_index, patch)
+            },
             cx,
         ) {
             self.graph = previous_graph;
@@ -757,8 +1012,11 @@ impl MindmapWindow {
             return;
         };
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::set_mindmap_priority(path, expected, 0, topic_id, level),
+            |expected| {
+                mindmap_ffi::set_mindmap_priority(path, expected, sheet_index, topic_id, level)
+            },
             cx,
         );
     }
@@ -769,9 +1027,16 @@ impl MindmapWindow {
         };
         let marker_id = marker_id.to_string();
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
             |expected| {
-                mindmap_ffi::set_mindmap_task_progress(path, expected, 0, topic_id, marker_id)
+                mindmap_ffi::set_mindmap_task_progress(
+                    path,
+                    expected,
+                    sheet_index,
+                    topic_id,
+                    marker_id,
+                )
             },
             cx,
         );
@@ -783,8 +1048,11 @@ impl MindmapWindow {
         };
         let marker_id = marker_id.to_string();
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::add_mindmap_marker(path, expected, 0, topic_id, marker_id),
+            |expected| {
+                mindmap_ffi::add_mindmap_marker(path, expected, sheet_index, topic_id, marker_id)
+            },
             cx,
         );
     }
@@ -795,8 +1063,11 @@ impl MindmapWindow {
         };
         let marker_id = marker_id.to_string();
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::remove_mindmap_marker(path, expected, 0, topic_id, marker_id),
+            |expected| {
+                mindmap_ffi::remove_mindmap_marker(path, expected, sheet_index, topic_id, marker_id)
+            },
             cx,
         );
     }
@@ -806,8 +1077,9 @@ impl MindmapWindow {
             return;
         };
         let path = self.path.display().to_string();
+        let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::toggle_mindmap_todo(path, expected, 0, topic_id),
+            |expected| mindmap_ffi::toggle_mindmap_todo(path, expected, sheet_index, topic_id),
             cx,
         );
     }
@@ -830,6 +1102,9 @@ impl MindmapWindow {
     }
 
     fn insert_date(&mut self, cx: &mut Context<Self>) {
+        if !self.flush_dirty(cx) {
+            return;
+        }
         let Some(topic_id) = self.selected_id.clone() else {
             return;
         };
@@ -859,10 +1134,11 @@ impl MindmapWindow {
             system_date_separator,
         };
         let previous = self.document.clone();
+        let sheet_index = self.sheet_index as u32;
         match mindmap_ffi::insert_mindmap_date(
             self.path.display().to_string(),
             previous.source_sha256.clone(),
-            0,
+            sheet_index,
             topic_id,
             request,
         ) {
@@ -884,24 +1160,19 @@ impl MindmapWindow {
             return;
         };
         let current = MindmapSnapshot::from_document(&self.document);
-        match mindmap_ffi::save_mindmap_content(
+        match mindmap_ffi::write_mindmap_recovery_journal(
             self.path.display().to_string(),
             current.source_sha256.clone(),
             snapshot.content_json.clone(),
+            self.recovery_path.display().to_string(),
         ) {
             Ok(_) => {
                 self.redo_stack.push(current);
-                match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
-                    Ok(document) => {
-                        self.apply_restored_document(document, cx);
-                        self.status = "已撤销".into();
-                    }
-                    Err(error) => self.fail(error.to_string()),
-                }
+                self.apply_restored_content(snapshot.content_json, "已撤销", cx);
             }
             Err(error) => {
                 self.undo_stack.push(snapshot);
-                self.fail(error.to_string());
+                self.handle_operation_error(error.to_string());
             }
         }
         cx.notify();
@@ -912,33 +1183,34 @@ impl MindmapWindow {
             return;
         };
         let current = MindmapSnapshot::from_document(&self.document);
-        match mindmap_ffi::save_mindmap_content(
+        match mindmap_ffi::write_mindmap_recovery_journal(
             self.path.display().to_string(),
             current.source_sha256.clone(),
             snapshot.content_json.clone(),
+            self.recovery_path.display().to_string(),
         ) {
             Ok(_) => {
                 self.undo_stack.push(current);
-                match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
-                    Ok(document) => {
-                        self.apply_restored_document(document, cx);
-                        self.status = "已重做".into();
-                    }
-                    Err(error) => self.fail(error.to_string()),
-                }
+                self.apply_restored_content(snapshot.content_json, "已重做", cx);
             }
             Err(error) => {
                 self.redo_stack.push(snapshot);
-                self.fail(error.to_string());
+                self.handle_operation_error(error.to_string());
             }
         }
         cx.notify();
     }
 
-    fn apply_restored_document(&mut self, document: MindmapDocumentDto, cx: &mut Context<Self>) {
-        let previous_structure = self.graph.structure;
-        self.document = document;
-        match MindmapTree::from_content_json(&self.document.content_json) {
+    fn apply_restored_content(
+        &mut self,
+        content_json: String,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.document.content_json = content_json;
+        self.dirty = true;
+        self.pending_recovery = None;
+        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 if self
                     .selected_id
@@ -948,25 +1220,42 @@ impl MindmapWindow {
                     self.selected_id = tree.root_id.clone();
                 }
                 self.tree = tree;
-                self.load_graph(cx);
                 self.rebuild_layout();
-                self.load_inspector_detached();
+                self.load_inspector_from_tree();
                 self.error = None;
-                if self.graph.structure != previous_structure {
-                    self.fit_canvas(cx);
-                }
+                self.status = format!("{label} · 有未保存改动").into();
             }
             Err(error) => self.fail(error),
         }
+        cx.notify();
     }
 
     pub(crate) fn save_now(&mut self, cx: &mut Context<Self>) {
+        if self.dirty {
+            let _ = self.flush_dirty(cx);
+            return;
+        }
         match mindmap_ffi::save_mindmap_content(
             self.path.display().to_string(),
             self.document.source_sha256.clone(),
             self.document.content_json.clone(),
         ) {
             Ok(report) => {
+                match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
+                    Ok(document) => {
+                        if let Err(error) = self.apply_loaded_document(document, false, cx) {
+                            self.fail(error);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        self.fail(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                }
+                self.external_modified = false;
                 self.error = None;
                 self.status = if report.byte_identical {
                     "保存校验通过：文件字节一致".into()
@@ -974,7 +1263,221 @@ impl MindmapWindow {
                     format!("保存完成：{} 字节", report.bytes_written).into()
                 };
             }
-            Err(error) => self.fail(error.to_string()),
+            Err(error) => self.handle_operation_error(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn handle_operation_error(&mut self, message: String) {
+        if message.contains("外部") || message.contains("已在 Kite 外") {
+            self.external_modified = true;
+            self.error = Some(format!("{message}。可重新载入磁盘版本，或另存为当前改动。").into());
+            self.status = "检测到外部修改".into();
+        } else {
+            self.fail(message);
+        }
+    }
+
+    fn check_external_change(&mut self, cx: &mut Context<Self>) {
+        match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
+            Ok(document) if document.source_sha256 != self.document.source_sha256 => {
+                self.external_modified = true;
+                self.error = Some(
+                    "文件已在 Kite 外被修改。重新载入会丢弃当前未保存改动；另存为会保留当前内容。"
+                        .into(),
+                );
+                self.status = "检测到外部修改".into();
+            }
+            Ok(_) => {
+                self.external_modified = false;
+                self.error = None;
+                self.status = "源文件哈希仍与当前会话一致".into();
+            }
+            Err(error) => {
+                self.external_modified = true;
+                self.error = Some(format!("无法重新校验源文件：{error}").into());
+                self.status = "源文件不可读".into();
+            }
+        }
+        cx.notify();
+    }
+
+    fn request_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dirty && self.pending_recovery.is_none() {
+            self.reload(cx);
+            self.fit_canvas(cx);
+            return;
+        }
+        let entity = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            alert
+                .title("放弃未保存改动并重新载入？")
+                .description("磁盘上的源文件会成为当前版本，未保存的恢复日志将被删除。")
+                .confirm()
+                .ok_text("重新载入")
+                .cancel_text("取消")
+                .on_ok(move |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.discard_pending_changes(cx);
+                            this.reload(cx);
+                            this.fit_canvas(cx);
+                            window.activate_window();
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn discard_pending_changes(&mut self, cx: &mut Context<Self>) {
+        let _ = fs::remove_file(&self.recovery_path);
+        self.pending_recovery = None;
+        self.dirty = false;
+        cx.notify();
+    }
+
+    fn restore_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(recovery) = self.pending_recovery.clone() else {
+            return;
+        };
+        self.document.content_json = recovery.content_json;
+        self.dirty = true;
+        self.pending_recovery = None;
+        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
+            Ok(tree) => {
+                self.selected_id = tree.root_id.clone();
+                self.tree = tree;
+                self.rebuild_layout();
+                self.load_inspector_from_tree();
+                self.error = None;
+                self.status = "已恢复未保存改动；保存后清理恢复日志".into();
+            }
+            Err(error) => self.fail(error),
+        }
+        cx.notify();
+    }
+
+    fn switch_sheet(&mut self, sheet_index: usize, cx: &mut Context<Self>) {
+        if sheet_index == self.sheet_index || sheet_index >= self.core_document.sheets.len() {
+            return;
+        }
+        if !self.flush_dirty(cx) {
+            return;
+        }
+        self.sheet_index = sheet_index;
+        self.collapsed.clear();
+        let document = self.document.clone();
+        match self.apply_loaded_document(document, true, cx) {
+            Ok(()) => {
+                self.error = None;
+                self.status = format!(
+                    "已切换到 sheet {} · {}/{}",
+                    sheet_index + 1,
+                    sheet_index + 1,
+                    self.core_document.sheets.len()
+                )
+                .into();
+                self.fit_canvas(cx);
+            }
+            Err(error) => self.fail(error),
+        }
+        cx.notify();
+    }
+
+    fn choose_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let file_name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.xmind".to_string());
+        let directory = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&file_name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.save_as_to(path, window, cx));
+        })
+        .detach();
+    }
+
+    fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = ensure_xmind_extension(path);
+        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
+            self.status = "另存为路径与原文件相同或无法证明不同，请选择新文件名".into();
+            cx.notify();
+            return;
+        }
+        let parent = match path.parent() {
+            Some(parent) => parent,
+            None => {
+                self.fail("另存为目标没有父目录");
+                cx.notify();
+                return;
+            }
+        };
+        if let Err(error) = fs::create_dir_all(parent) {
+            self.fail(format!("无法创建目标目录：{error}"));
+            cx.notify();
+            return;
+        }
+        let temp_path = unique_sibling_path(&path, "save-as");
+        if let Err(error) = fs::copy(&self.path, &temp_path) {
+            self.fail(format!("无法复制源 XMind 容器：{error}"));
+            cx.notify();
+            return;
+        }
+        let result = (|| -> Result<MindmapDocumentDto, String> {
+            mindmap_ffi::save_mindmap_content(
+                temp_path.display().to_string(),
+                self.document.source_sha256.clone(),
+                self.document.content_json.clone(),
+            )
+            .map_err(|error| error.to_string())?;
+            let bytes = fs::read(&temp_path).map_err(|error| error.to_string())?;
+            AtomicFile::new(&path, AllowOverwrite)
+                .write(|file| file.write_all(&bytes))
+                .map_err(|error| format!("写入另存为目标失败：{error}"))?;
+            mindmap_ffi::open_mindmap_document(path.display().to_string())
+                .map_err(|error| error.to_string())
+        })();
+        let _ = fs::remove_file(&temp_path);
+        match result {
+            Ok(document) => {
+                let old_recovery = self.recovery_path.clone();
+                self.path = path.clone();
+                self.recovery_path = recovery_journal_path(&path);
+                self.core_document =
+                    match mindmap_ffi::open_mindmap_core_document(path.display().to_string()) {
+                        Ok(core) => core,
+                        Err(error) => {
+                            self.fail(error.to_string());
+                            cx.notify();
+                            return;
+                        }
+                    };
+                self.sheet_index = self
+                    .sheet_index
+                    .min(self.core_document.sheets.len().saturating_sub(1));
+                match self.apply_loaded_document(document, false, cx) {
+                    Ok(()) => {
+                        self.dirty = false;
+                        self.external_modified = false;
+                        self.pending_recovery = None;
+                        let _ = fs::remove_file(old_recovery);
+                        let _ = fs::remove_file(&self.recovery_path);
+                        self.error = None;
+                        self.status = format!("已另存为 {}", path.display()).into();
+                        window.set_window_title(&window_title_for_path(&path));
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
+            Err(error) => {
+                self.handle_operation_error(error);
+            }
         }
         cx.notify();
     }
@@ -1088,6 +1591,27 @@ impl MindmapWindow {
                             .child("XMind · Rust Core · 原子保存"),
                     ),
             )
+            .children(
+                self.core_document
+                    .sheets
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sheet)| {
+                        Button::new(SharedString::from(format!("mindmap-sheet-{index}")))
+                            .ghost()
+                            .compact()
+                            .label(sheet.title.clone())
+                            .selected(index == self.sheet_index)
+                            .tooltip(format!(
+                                "切换到 sheet {} / {}",
+                                index + 1,
+                                self.core_document.sheets.len()
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.switch_sheet(index, cx)
+                            }))
+                    }),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("mindmap-undo")
@@ -1145,6 +1669,25 @@ impl MindmapWindow {
                     .tooltip("保存 Ctrl+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_now(cx))),
             )
+            .child(
+                Button::new("mindmap-save-as")
+                    .ghost()
+                    .compact()
+                    .label("另存为")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.choose_save_as(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("mindmap-check-external")
+                    .ghost()
+                    .compact()
+                    .label("校验")
+                    .tooltip("检查文件是否在 Kite 外被修改")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.check_external_change(cx)),
+                    ),
+            )
             .child(div().w(px(1.)).h(px(22.)).bg(cx.theme().border))
             .child(
                 Button::new("mindmap-fit")
@@ -1165,6 +1708,67 @@ impl MindmapWindow {
                         cx.notify();
                     })),
             )
+            .into_any_element()
+    }
+
+    fn render_recovery_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .bg(rgb(0x3A2A18))
+            .border_b_1()
+            .border_color(rgb(0xB7791F))
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .child(if self.pending_recovery.is_some() {
+                        "发现上次会话的恢复日志。恢复后可继续编辑，丢弃会删除恢复日志。"
+                    } else {
+                        "源文件已在 Kite 外被修改。重新载入会丢弃当前内存改动，另存为会保留当前内容。"
+                    }),
+            )
+            .when(self.pending_recovery.is_some(), |this| {
+                this.child(
+                    Button::new("mindmap-restore-recovery")
+                        .compact()
+                        .label("恢复")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.restore_recovery(cx)
+                        })),
+                )
+                .child(
+                    Button::new("mindmap-discard-recovery")
+                        .ghost()
+                        .compact()
+                        .label("丢弃")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.discard_pending_changes(cx)
+                        })),
+                )
+            })
+            .when(self.external_modified, |this| {
+                this.child(
+                    Button::new("mindmap-reload-external")
+                        .compact()
+                        .label("重新载入")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.request_reload(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("mindmap-save-as-external")
+                        .ghost()
+                        .compact()
+                        .label("另存为")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.choose_save_as(window, cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -1907,6 +2511,8 @@ impl Render for MindmapWindow {
         let outline = (!self.zen_mode).then(|| self.render_outline(cx));
         let inspector = (self.show_inspector && !self.zen_mode).then(|| self.render_inspector(cx));
         let status = (!self.zen_mode).then(|| self.render_status(cx));
+        let recovery = (self.pending_recovery.is_some() || self.external_modified)
+            .then(|| self.render_recovery_banner(cx));
         let canvas = self.render_canvas(window, cx);
         v_flex()
             .id("kite-mindmap-root")
@@ -2004,6 +2610,7 @@ impl Render for MindmapWindow {
                 this.not_implemented("超链接编辑", cx)
             }))
             .when_some(header, |this, header| this.child(header))
+            .when_some(recovery, |this, recovery| this.child(recovery))
             .child(
                 h_flex()
                     .flex_1()
@@ -3077,4 +3684,52 @@ fn decorate_outline_row(
 ) -> MindmapOutlineRow {
     row.is_collapsed = collapsed.contains(&row.id);
     row
+}
+
+fn recovery_journal_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.xmind".to_string());
+    path.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{file_name}.recovery.json"))
+}
+
+fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
+    {
+        return path;
+    }
+    let mut candidate = path;
+    candidate.set_extension("xmind");
+    candidate
+}
+
+fn unique_sibling_path(path: &Path, label: &str) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mindmap".to_string());
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "xmind".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    parent.join(format!(
+        ".{stem}.{label}.{}.{nanos}.{extension}",
+        std::process::id()
+    ))
+}
+
+fn window_title_for_path(path: &Path) -> String {
+    path.file_name()
+        .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
+        .unwrap_or_else(|| "Kite Mindmap".to_string())
 }

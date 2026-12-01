@@ -99,6 +99,9 @@ final class MindmapEditorModel: ObservableObject {
     @Published private(set) var relationshipCount = 0
     @Published private(set) var boundaryCount = 0
     @Published private(set) var summaryCount = 0
+    @Published private(set) var relationships: [MindmapRelationshipVisual] = []
+    @Published private(set) var boundaries: [MindmapBoundaryVisual] = []
+    @Published private(set) var summaries: [MindmapSummaryVisual] = []
     @Published private(set) var layout = MindmapLayout(nodes: [:], order: [], bounds: .zero)
     @Published var selectedID: String?
     @Published var collapsedIDs: Set<String> = []
@@ -121,6 +124,15 @@ final class MindmapEditorModel: ObservableObject {
     @Published var priorityLevel = 0
     @Published var taskProgressMarkerID = ""
     @Published var topicIsComplete = false
+    @Published var noteDraft = ""
+    @Published var hyperlinkDraft = ""
+    @Published var imageSourceDraft = ""
+    @Published var attachmentTitleDraft = ""
+    @Published var attachmentHrefDraft = ""
+    @Published var relationshipTargetDraft = ""
+    @Published var boundaryRangeDraft = "(0,1)"
+    @Published var summaryRangeDraft = "(0,1)"
+    @Published var summaryTitleDraft = "概要"
     @Published var dateDraft = MindmapDateDraft()
     @Published var externalChangeDetected = false
     @Published var exportProgress: Double?
@@ -243,7 +255,7 @@ final class MindmapEditorModel: ObservableObject {
     var canRedo: Bool { !redoStack.isEmpty }
     var undoDepth: Int { undoStack.count }
     var redoDepth: Int { redoStack.count }
-    var canEditTopicTree: Bool { sheetIndex == 0 }
+    var canEditTopicTree: Bool { true }
 
     var outlineRows: [MindmapOutlineRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -937,10 +949,28 @@ final class MindmapEditorModel: ObservableObject {
             priorityLevel = 0
             taskProgressMarkerID = ""
             topicIsComplete = false
+            noteDraft = ""
+            hyperlinkDraft = ""
+            imageSourceDraft = ""
+            attachmentTitleDraft = ""
+            attachmentHrefDraft = ""
+            relationshipTargetDraft = ""
+            boundaryRangeDraft = "(0,1)"
+            summaryRangeDraft = "(0,1)"
+            summaryTitleDraft = "概要"
             return
         }
         topicMarkers = topic.markers
         topicIsComplete = topic.isComplete
+        noteDraft = topic.note ?? ""
+        hyperlinkDraft = topic.hyperlink ?? ""
+        imageSourceDraft = topic.imageSource ?? ""
+        attachmentTitleDraft = ""
+        attachmentHrefDraft = ""
+        relationshipTargetDraft = ""
+        boundaryRangeDraft = "(0,1)"
+        summaryRangeDraft = "(0,1)"
+        summaryTitleDraft = "概要"
         priorityLevel = topic.markers.first(where: { $0.family == "priority" })
             .flatMap { Int($0.id.split(separator: "-").last ?? "") } ?? 0
         taskProgressMarkerID = topic.markers.first(where: { $0.family == "task" })?.id
@@ -997,11 +1027,39 @@ final class MindmapEditorModel: ObservableObject {
 
     @discardableResult
     private func performEdit(_ edit: MindmapEditDto, selecting rule: SelectionRule) -> Bool {
-        guard canEditTopicTree else {
-            errorMessage = "Core 主题树编辑命令目前只支持第一个 sheet；当前 sheet 可查看和编辑格式，但不能增删改名。"
-            status = "当前 sheet 的主题树为只读"
-            return false
+        let sheetEdit: MindmapSheetEditDto
+        switch edit {
+        case .rename(let topicId, let title):
+            sheetEdit = .rename(topicId: topicId, title: title)
+        case .addChild(let parentId, let title):
+            sheetEdit = .addChild(
+                parentId: parentId,
+                topicId: Self.newTopicID(),
+                title: title
+            )
+        case .addSibling(let topicId, let title):
+            sheetEdit = .addSibling(topicId: topicId, title: title)
+        case .insertSiblingBefore(let topicId, let title):
+            sheetEdit = .insertSiblingBefore(topicId: topicId, title: title)
+        case .newParent(let topicId, let title):
+            sheetEdit = .newParent(topicId: topicId, title: title)
+        case .moveUp(let topicId):
+            sheetEdit = .moveUp(topicId: topicId)
+        case .moveDown(let topicId):
+            sheetEdit = .moveDown(topicId: topicId)
+        case .paste(let parentId, let topicJson):
+            sheetEdit = .paste(parentId: parentId, topicJson: topicJson)
+        case .delete(let topicId):
+            sheetEdit = .delete(topicId: topicId)
         }
+        return performSheetEdit(sheetEdit, selecting: rule)
+    }
+
+    @discardableResult
+    private func performSheetEdit(
+        _ edit: MindmapSheetEditDto,
+        selecting rule: SelectionRule
+    ) -> Bool {
         isWorking = true
         defer { isWorking = false }
         let previousIDs = Set(topics.keys)
@@ -1010,23 +1068,170 @@ final class MindmapEditorModel: ObservableObject {
             sourceSha256: document.sourceSha256
         )
         do {
-            document = try editMindmapDocument(
+            document = try editMindmapDocumentSheet(
                 path: path,
                 expectedSourceSha256: document.sourceSha256,
+                sheetIndex: UInt32(sheetIndex),
                 edit: edit
             )
+            sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
             undoStack.append(snapshot)
             redoStack.removeAll()
             rebuildFromDocument(initial: false, previousIDs: previousIDs, selectionRule: rule)
             refreshRecoverySnapshot()
             externalChangeDetected = false
             errorMessage = nil
+            status = "已应用到 sheet \(sheetIndex + 1) 并保存"
             return true
         } catch {
             errorMessage = error.localizedDescription
             status = "编辑未保存"
             return false
         }
+    }
+
+    private static func newTopicID() -> String {
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    private static func fieldPatch(path: [String], string value: String) -> MindmapObjectFieldPatchDto {
+        let data = (try? JSONSerialization.data(
+            withJSONObject: value,
+            options: [.fragmentsAllowed]
+        )) ?? Data("\"\"".utf8)
+        return MindmapObjectFieldPatchDto(
+            path: path,
+            value: .set(valueJson: String(decoding: data, as: UTF8.self))
+        )
+    }
+
+    func reparent(topicID: String, to parentID: String) -> Bool {
+        guard topicID != parentID else { return false }
+        let index = UInt32(topics[parentID]?.childIDs.count ?? 0)
+        return performSheetEdit(
+            .reparent(topicId: topicID, newParentId: parentID, index: index),
+            selecting: .keep(topicID)
+        )
+    }
+
+    func applyNote() {
+        guard let topicID = selectedID else { return }
+        let value = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty {
+            clearNote()
+            return
+        }
+        _ = performSheetEdit(
+            .note(
+                topicId: topicID,
+                edit: .set(fields: [Self.fieldPatch(path: ["plain", "content"], string: noteDraft)])
+            ),
+            selecting: .keep(topicID)
+        )
+    }
+
+    func clearNote() {
+        guard let topicID = selectedID else { return }
+        _ = performSheetEdit(
+            .note(topicId: topicID, edit: .delete),
+            selecting: .keep(topicID)
+        )
+    }
+
+    func applyHyperlink() {
+        guard let topicID = selectedID else { return }
+        let value = hyperlinkDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = performSheetEdit(
+            .hyperlink(topicId: topicID, href: value.isEmpty ? nil : value),
+            selecting: .keep(topicID)
+        )
+    }
+
+    func applyImageSource() {
+        guard let topicID = selectedID else { return }
+        let value = imageSourceDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let edit: MindmapImageEditDto = value.isEmpty
+            ? .delete
+            : .set(fields: [Self.fieldPatch(path: ["src"], string: value)])
+        _ = performSheetEdit(.image(topicId: topicID, edit: edit), selecting: .keep(topicID))
+    }
+
+    func addAttachment() {
+        guard let parentID = selectedID else { return }
+        let title = attachmentTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let href = attachmentHrefDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !href.isEmpty else {
+            status = "附件需要名称和链接"
+            return
+        }
+        _ = performSheetEdit(
+            .attachment(edit: .add(
+                parentTopicId: parentID,
+                topicId: Self.newTopicID(),
+                title: title,
+                href: href,
+                fields: []
+            )),
+            selecting: .keep(parentID)
+        )
+    }
+
+    func addRelationship() {
+        guard let sourceID = selectedID else { return }
+        let target = relationshipTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, topics[target] != nil, target != sourceID else {
+            status = "请输入当前 sheet 中另一个主题的 ID"
+            return
+        }
+        _ = performSheetEdit(
+            .relationship(edit: .add(
+                relationshipId: Self.newTopicID(),
+                end1TopicId: sourceID,
+                end2TopicId: target,
+                fields: []
+            )),
+            selecting: .keep(sourceID)
+        )
+    }
+
+    func addBoundary() {
+        guard let topicID = selectedID else { return }
+        let range = boundaryRangeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !range.isEmpty else {
+            status = "外框范围不能为空"
+            return
+        }
+        _ = performSheetEdit(
+            .boundary(edit: .add(
+                ownerTopicId: topicID,
+                boundaryId: Self.newTopicID(),
+                range: range,
+                fields: []
+            )),
+            selecting: .keep(topicID)
+        )
+    }
+
+    func addSummary() {
+        guard let ownerID = selectedID else { return }
+        let title = summaryTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = summaryRangeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !range.isEmpty else {
+            status = "概要标题和范围不能为空"
+            return
+        }
+        _ = performSheetEdit(
+            .summary(edit: .add(
+                ownerTopicId: ownerID,
+                summaryId: Self.newTopicID(),
+                topicId: Self.newTopicID(),
+                range: range,
+                title: title,
+                summaryFields: [],
+                topicFields: []
+            )),
+            selecting: .keep(ownerID)
+        )
     }
 
     private func restore(_ snapshot: MindmapSnapshot) -> Bool {
@@ -1087,6 +1292,9 @@ final class MindmapEditorModel: ObservableObject {
             relationshipCount = parsed.relationshipCount
             boundaryCount = parsed.boundaryCount
             summaryCount = parsed.summaryCount
+            relationships = parsed.relationships
+            boundaries = parsed.boundaries
+            summaries = parsed.summaries
             if initial {
                 let collapsed = parsed.topics.values
                     .filter { $0.depth >= 1 }
@@ -1650,6 +1858,11 @@ struct KiteMindmapEditorView: View {
                 )
             }
             .buttonStyle(.plain)
+            .draggable(row.id)
+            .dropDestination(for: String.self) { items, _ in
+                guard let source = items.first else { return false }
+                return model.reparent(topicID: source, to: row.id)
+            }
         }
     }
 
@@ -1696,6 +1909,8 @@ struct KiteMindmapEditorView: View {
                 Divider().overlay(Color.white.opacity(0.08))
                 topicSemanticPanel
                 Divider().overlay(Color.white.opacity(0.08))
+                topicContentPanel(topic)
+                Divider().overlay(Color.white.opacity(0.08))
                 topicFormatPanel
                 Divider().overlay(Color.white.opacity(0.08))
 
@@ -1705,8 +1920,6 @@ struct KiteMindmapEditorView: View {
                     metaRow("形状", topic.shapeClass ?? "默认")
                     metaRow("字体", topic.style.fontFamily ?? "系统")
                 }
-
-                topicCapabilityPanel(topic)
 
                 HStack(spacing: 6) {
                     Button("添加同级") { model.addSibling() }
@@ -1756,33 +1969,88 @@ struct KiteMindmapEditorView: View {
         }
     }
 
-    private func topicCapabilityPanel(_ topic: MindmapTopic) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if topic.imageSource != nil || topic.attachmentCount > 0 || topic.note != nil || topic.hyperlink != nil || topic.summaryCount > 0 {
-                Text("内容能力（保留读取）")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 5) {
-                    if topic.imageSource != nil { capabilityChip("图片", "photo") }
-                    if topic.attachmentCount > 0 { capabilityChip("附件 \(topic.attachmentCount)", "paperclip") }
-                    if topic.note != nil { capabilityChip("备注", "note.text") }
-                    if topic.hyperlink != nil { capabilityChip("链接", "link") }
-                    if topic.summaryCount > 0 { capabilityChip("概要 \(topic.summaryCount)", "text.append") }
-                }
-                if let note = topic.note {
-                    Text(note)
+    private func topicContentPanel(_ topic: MindmapTopic) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("CONTENT")
+            HStack(spacing: 5) {
+                if topic.imageSource != nil { capabilityChip("图片", "photo") }
+                if topic.attachmentCount > 0 { capabilityChip("附件 \(topic.attachmentCount)", "paperclip") }
+                if topic.note != nil { capabilityChip("备注", "note.text") }
+                if topic.hyperlink != nil { capabilityChip("链接", "link") }
+                if topic.summaryCount > 0 { capabilityChip("概要 \(topic.summaryCount)", "text.append") }
+            }
+
+            TextField("备注（纯文本）", text: $model.noteDraft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            HStack {
+                Button("应用备注") { model.applyNote() }
+                    .controlSize(.small)
+                Button("删除备注") { model.clearNote() }
+                    .controlSize(.small)
+                    .disabled(topic.note == nil)
+            }
+
+            TextField("https://…", text: $model.hyperlinkDraft)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            HStack {
+                Button("应用链接") { model.applyHyperlink() }
+                    .controlSize(.small)
+                if let hyperlink = topic.hyperlink, let url = URL(string: hyperlink) {
+                    Link("打开", destination: url)
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                }
-                if let hyperlink = topic.hyperlink,
-                   let url = URL(string: hyperlink) {
-                    Link(hyperlink, destination: url)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .lineLimit(1)
                 }
             }
+
+            TextField("图片资源，如 xap:resources/image.png", text: $model.imageSourceDraft)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            Button("应用图片引用") { model.applyImageSource() }
+                .controlSize(.small)
+
+            HStack(spacing: 6) {
+                TextField("附件名称", text: $model.attachmentTitleDraft)
+                TextField("附件链接", text: $model.attachmentHrefDraft)
+                Button("添加附件") { model.addAttachment() }
+                    .controlSize(.small)
+            }
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+
+            HStack(spacing: 6) {
+                Picker("关系目标", selection: $model.relationshipTargetDraft) {
+                    Text("选择目标主题").tag("")
+                    ForEach(
+                        model.topics.values
+                            .filter { $0.id != topic.id }
+                            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                    ) { candidate in
+                        Text(candidate.title).tag(candidate.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                Button("添加关系线") { model.addRelationship() }
+                    .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                TextField("外框范围", text: $model.boundaryRangeDraft)
+                Button("添加外框") { model.addBoundary() }
+                    .controlSize(.small)
+            }
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+
+            HStack(spacing: 6) {
+                TextField("概要范围", text: $model.summaryRangeDraft)
+                TextField("概要标题", text: $model.summaryTitleDraft)
+                Button("添加概要") { model.addSummary() }
+                    .controlSize(.small)
+            }
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
         }
     }
 
@@ -2031,10 +2299,23 @@ struct KiteMindmapEditorView: View {
                       let parent = model.layout.nodes[parentID] else { continue }
                 drawEdge(context: &scene, parent: parent, child: node, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
             }
+            for relationship in model.relationships {
+                guard let start = model.layout.nodes[relationship.end1ID],
+                      let end = model.layout.nodes[relationship.end2ID] else { continue }
+                drawRelationship(context: &scene, start: start, end: end)
+            }
+            for boundary in model.boundaries {
+                guard let node = model.layout.nodes[boundary.ownerID] else { continue }
+                drawBoundary(context: &scene, node: node)
+            }
             for id in model.layout.order {
                 guard let node = model.layout.nodes[id],
                       let topic = model.topics[id] else { continue }
                 drawNode(context: &scene, topic: topic, layout: node)
+            }
+            for summary in model.summaries {
+                guard let node = model.layout.nodes[summary.ownerID] else { continue }
+                drawSummary(context: &scene, node: node)
             }
         }
         .background(Color(red: 0.92, green: 0.91, blue: 0.875))
@@ -2168,6 +2449,63 @@ struct KiteMindmapEditorView: View {
             .padding(.vertical, 5)
             .background(.black.opacity(0.72), in: Capsule())
             .foregroundStyle(.white.opacity(0.8))
+    }
+
+    private func drawRelationship(
+        context: inout GraphicsContext,
+        start: MindmapNodeLayout,
+        end: MindmapNodeLayout
+    ) {
+        var path = Path()
+        path.move(to: CGPoint(x: start.rect.midX, y: start.rect.midY))
+        let control = CGPoint(
+            x: (start.rect.midX + end.rect.midX) / 2,
+            y: min(start.rect.midY, end.rect.midY) - 58
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: end.rect.midX, y: end.rect.midY),
+            control: control
+        )
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.22, green: 0.48, blue: 0.78).opacity(0.8)),
+            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+        )
+    }
+
+    private func drawBoundary(context: inout GraphicsContext, node: MindmapNodeLayout) {
+        let rect = node.rect.insetBy(dx: -12, dy: -10)
+        let path = Path(roundedRect: rect, cornerRadius: 12)
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.76, green: 0.43, blue: 0.18).opacity(0.75)),
+            style: StrokeStyle(lineWidth: 1.4, dash: [7, 4])
+        )
+    }
+
+    private func drawSummary(context: inout GraphicsContext, node: MindmapNodeLayout) {
+        let rect = CGRect(
+            x: node.rect.minX - 16,
+            y: node.rect.maxY + 4,
+            width: 32,
+            height: 18
+        )
+        let path = Path(roundedRect: rect, cornerRadius: 9)
+        context.fill(
+            path,
+            with: .color(Color(red: 0.48, green: 0.31, blue: 0.72).opacity(0.16))
+        )
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.48, green: 0.31, blue: 0.72).opacity(0.7)),
+            lineWidth: 1
+        )
+        let label = context.resolve(
+            Text("Σ")
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundColor(Color(red: 0.35, green: 0.2, blue: 0.58))
+        )
+        context.draw(label, at: CGPoint(x: rect.midX, y: rect.midY))
     }
 
     private func drawGrid(context: inout GraphicsContext, size: CGSize) {
@@ -3033,7 +3371,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 return nil
             }
             if command, shift, key == "n" {
-                self.model.status = "备注尚未实现"
+                self.model.applyNote()
                 return nil
             }
             if command, key == "n" {
@@ -3109,19 +3447,19 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 return nil
             }
             if command, key == "l" {
-                self.model.status = "联系线尚未实现"
+                self.model.addRelationship()
                 return nil
             }
             if command, key == "b" {
-                self.model.status = "外框尚未实现"
+                self.model.addBoundary()
                 return nil
             }
             if command, key == "]" {
-                self.model.status = "概要尚未实现"
+                self.model.addSummary()
                 return nil
             }
             if command, key == "k" {
-                self.model.status = "超链接尚未实现"
+                self.model.applyHyperlink()
                 return nil
             }
             if event.keyCode == 100 {

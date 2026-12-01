@@ -26,6 +26,8 @@ mod explorer_integration;
 #[cfg(windows)]
 mod file_clipboard;
 #[cfg(windows)]
+mod file_operation_window;
+#[cfg(windows)]
 mod git_branches_window;
 #[cfg(windows)]
 mod git_client_window;
@@ -68,8 +70,9 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 #[cfg(windows)]
 pub use kite_core::{
-    archive, content_search, devices, document, favorites, fs, git_branches, mindmap_ui_model,
-    platform, plugins, session, text_editor, ui_preferences, update_notes, updater, vcs, workbench,
+    archive, content_search, devices, document, favorites, file_operation, fs, git_branches,
+    mindmap_ui_model, platform, plugins, session, text_editor, ui_preferences, update_notes,
+    updater, vcs, workbench,
 };
 #[cfg(windows)]
 use tabs::KiteWindow;

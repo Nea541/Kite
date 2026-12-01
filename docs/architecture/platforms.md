@@ -17,6 +17,10 @@ macOS 原生 UI 是视觉与交互基准。
 Windows GPUI UI 按 macOS Kite UI 实现。
 该边界由 [Kite 项目宪法](../design/manifesto.md) 约束。
 
+Rust Core 的业务能力通过 Core API 分发。
+Windows/macOS UI、`kite-cli` 和 `kite-mcp` 是同一能力层的适配器，不是各自独立的业务实现。
+详细规范见 [能力契约与 CLI 验收](capability-contract.md)。
+
 ## 模块边界
 
 ```text
@@ -30,7 +34,14 @@ kite_core
   session store (v1 compatibility, v2 authoritative)
   agent profiles and ACP session
   agent session / ACP transport
+  Core API capability registry
   UniFFI interface
+
+kite-cli
+  terminal adapter over Core API
+
+kite-mcp
+  JSON-RPC adapter over the same Core API registry
 
 Windows frontend
   GPUI views
@@ -71,6 +82,32 @@ WorkbenchShell
 - Windows 与 macOS 各自实现 Workbench Shell，共享会话语义和能力判定，不共享 UI 组件。
 - 旧版文件页签会话由 Core 迁移为 Workbench v2；迁移在读取时完成，未知版本不覆盖。
 
+## 能力契约边界
+
+Kite 的业务能力不是 UI 的私有实现。
+
+```text
+领域实现
+    │
+    ▼
+Core API
+    ├── kite-cli：强制脚本化验收面
+    ├── kite-mcp：自动化协议适配
+    ├── Windows GPUI：原生调用方
+    └── macOS SwiftUI/AppKit：原生调用方
+```
+
+规则：
+
+- 查询、状态变更和业务副作用先定义 UI 无关的契约。
+- 能力注册表是 CLI 和 MCP 的共同来源。
+- CLI 不得直接调用领域模块。
+- UI 不得复制业务状态机或直接维护长期业务状态。
+- 纯呈现和系统交互可以保留 UI-only 例外，但不得拥有业务规则。
+- UI 自动化只能作为能力契约测试的补充。
+
+迁移状态、完成定义和例外规则见 [能力契约与 CLI 验收](capability-contract.md)。
+
 ## Rust Core
 
 Rust Core 是第一公民共享层。
@@ -87,6 +124,7 @@ Core 负责以下能力：
 - 设备和卷发现。
 - 平台路径规则。
 - 稳定命令标识。
+- Core API 能力注册表、Schema、执行上下文和结构化错误。
 - 跨语言数据记录。
 - 会话保存和恢复。
 - Workbench 模式、文档模型和 EditorProvider 注册表。
@@ -324,3 +362,5 @@ macOS CI 执行以下检查：
 - macOS Universal Binary 未实现。
 - macOS 公证未实现。
 - Windows 和 macOS 文件操作仍需增加跨平台回归测试。
+- Agent 与只读文件能力已形成 Core API 垂直切片；文件修改、搜索、Git/SVN、设置、归档和窗口状态仍在迁移中。
+- 迁移完成前，现有 UI 直接依赖不能被视为目标架构。

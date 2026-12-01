@@ -2786,48 +2786,16 @@ final class KiteModel: ObservableObject {
             return
         }
         let moveFiles = KitePlatform.filePasteboardIsCut()
-        let core = self.core
-
-        Task {
-            var completed = 0
-            do {
-                for path in paths {
-                    if moveFiles {
-                        _ = try await Task.detached(priority: .userInitiated) {
-                            try core.movePathTo(
-                                source: path,
-                                destinationDirectory: directory
-                            )
-                        }.value
-                    } else {
-                        _ = try await Task.detached(priority: .userInitiated) {
-                            try core.copyPathTo(
-                                source: path,
-                                destinationDirectory: directory
-                            )
-                        }.value
-                    }
-                    completed += 1
-                }
-                if moveFiles {
-                    KitePlatform.clearFilePasteboard()
-                }
-                errorMessage = nil
-                refreshVisibleColumns()
-            } catch {
-                if moveFiles, completed > 0 {
-                    let remaining = Array(paths.dropFirst(completed))
-                    if remaining.isEmpty {
-                        KitePlatform.clearFilePasteboard()
-                    } else {
-                        KitePlatform.writeFilePasteboard(remaining, cut: true)
-                    }
-                }
-                refreshVisibleColumns()
-                errorMessage = completed > 0
-                    ? "已处理 \(completed) 项，后续操作失败：\(error.localizedDescription)"
-                    : error.localizedDescription
+        let request: KiteFileOperationRequest = moveFiles
+            ? .move(paths: paths, destination: directory)
+            : .copy(paths: paths, destination: directory)
+        runFileOperation(request) { [weak self] result in
+            guard let self else { return }
+            if moveFiles {
+                self.updateCutClipboard(result: result)
             }
+            self.refreshVisibleColumns()
+            self.applyFileOperationFeedback(result)
         }
     }
 
@@ -2915,37 +2883,55 @@ final class KiteModel: ObservableObject {
         var seen = Set<String>()
         let paths = paths.filter { seen.insert($0).inserted }
         guard !paths.isEmpty else { return }
+        let request: KiteFileOperationRequest = moveFiles
+            ? .move(paths: paths, destination: directory)
+            : .copy(paths: paths, destination: directory)
+        runFileOperation(request) { [weak self] result in
+            guard let self else { return }
+            self.revealDropDestination(directory)
+            self.applyFileOperationFeedback(result)
+        }
+    }
+
+    private func runFileOperation(
+        _ request: KiteFileOperationRequest,
+        completion: @escaping (FileOperationResultDto) -> Void
+    ) {
+        let state = KiteFileOperationWindowController.show(request: request)
+        let monitor = state.monitor
         let core = self.core
         Task {
-            var completed = 0
-            do {
-                for path in paths {
-                    if moveFiles {
-                        _ = try await Task.detached(priority: .userInitiated) {
-                            try core.movePathTo(
-                                source: path,
-                                destinationDirectory: directory
-                            )
-                        }.value
-                    } else {
-                        _ = try await Task.detached(priority: .userInitiated) {
-                            try core.copyPathTo(
-                                source: path,
-                                destinationDirectory: directory
-                            )
-                        }.value
-                    }
-                    completed += 1
-                }
-                errorMessage = nil
-                revealDropDestination(directory)
-            } catch {
-                refresh()
-                errorMessage = completed > 0
-                    ? "已处理 \(completed) 项，后续操作失败：\(error.localizedDescription)"
-                    : error.localizedDescription
-            }
+            let result = await Task.detached(priority: .userInitiated) {
+                request.run(core: core, monitor: monitor)
+            }.value
+            state.finish(.success(result))
+            completion(result)
         }
+    }
+
+    private func updateCutClipboard(result: FileOperationResultDto) {
+        let remaining = result.items
+            .filter { $0.status != .completed }
+            .map(\.source)
+        if remaining.isEmpty {
+            KitePlatform.clearFilePasteboard()
+        } else {
+            KitePlatform.writeFilePasteboard(remaining, cut: true)
+        }
+    }
+
+    private func applyFileOperationFeedback(_ result: FileOperationResultDto) {
+        if result.cancelled {
+            errorMessage = nil
+            return
+        }
+        let failed = result.items.filter { $0.status == .failed }
+        guard !failed.isEmpty else {
+            errorMessage = nil
+            return
+        }
+        let first = failed.first?.error ?? "文件操作失败"
+        errorMessage = "\(failed.count) 项未完成：\(first)"
     }
 
     private func revealDropDestination(_ directory: String) {
@@ -3030,22 +3016,16 @@ final class KiteModel: ObservableObject {
 
     func moveToTrash(paths: [String]) {
         guard !paths.isEmpty else { return }
-        var destination = currentPath
-        var completed = 0
-        do {
-            for path in paths {
-                try KitePlatform.moveToTrash(path)
-                destination = pathAfterRecycle(destination, removed: path)
-                completed += 1
+        runFileOperation(.recycle(paths: paths)) { [weak self] result in
+            guard let self else { return }
+            var destination = self.currentPath
+            for item in result.items where item.status == .completed {
+                destination = self.pathAfterRecycle(destination, removed: item.source)
             }
-            loadRoot(destination)
-        } catch {
-            if completed > 0 {
-                loadRoot(destination)
+            if result.items.contains(where: { $0.status == .completed }) || result.cancelled {
+                self.loadRoot(destination)
             }
-            errorMessage = completed > 0
-                ? "已处理 \(completed) 项，后续操作失败：\(error.localizedDescription)"
-                : error.localizedDescription
+            self.applyFileOperationFeedback(result)
         }
     }
 

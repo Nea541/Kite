@@ -88,7 +88,9 @@ struct MindmapTreeParitySmoke {
               "image": {"src": "xap:resources/image.png"},
               "attachments": [{"path": "spec.pdf"}],
               "notes": {"plain": {"content": "A note"}},
-              "href": "https://example.com/spec"
+              "href": "https://example.com/spec",
+              "boundaries": [{"id": "topic-boundary", "range": "(0,1)"}],
+              "summaries": [{"id": "topic-summary", "range": "(0,1)"}]
             }]}
           },
           "relationships": [{"id": "rel", "end1Id": "root-b", "end2Id": "child-b"}],
@@ -104,8 +106,12 @@ struct MindmapTreeParitySmoke {
               secondSheet.sheetCount == 2,
               secondSheet.sheetTitle == "Delivery",
               secondSheet.relationshipCount == 1,
-              secondSheet.boundaryCount == 1,
-              secondSheet.summaryCount == 1 else {
+              secondSheet.boundaryCount == 2,
+              secondSheet.summaryCount == 2,
+              secondSheet.relationships.first?.end1ID == "root-b",
+              secondSheet.relationships.first?.end2ID == "child-b",
+              secondSheet.boundaries.contains(where: { $0.ownerID == "child-b" }),
+              secondSheet.summaries.contains(where: { $0.ownerID == "child-b" }) else {
             fail("multi-sheet metadata parsing drifted")
         }
         guard let richChild = secondSheet.topics["child-b"],
