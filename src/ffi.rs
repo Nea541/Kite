@@ -24,6 +24,7 @@ use crate::diff::{
     self, DiffContentKind, DiffEndpoint, DiffHunk, DiffLine, DiffRow, DiffRowKind, DiffStats,
     DiffSyntaxKind, DiffSyntaxSpan, DiffWordRange, GitDiffDocument, GitDiffRequest,
 };
+use crate::document::{self as document_store, EditorResolution};
 use crate::favorites::{self as favorites_store, FavoriteEntryDto};
 use crate::file_operation::{
     self, FileOperationCancellation, FileOperationItemStatus, FileOperationKind,
@@ -2153,6 +2154,21 @@ impl KiteCore {
         state: GitClientWindowSessionDto,
     ) -> Result<(), KiteError> {
         session_store::save_git_client_window_state(&state).map_err(KiteError::operation)
+    }
+
+    pub fn probe_document(&self, path: String) -> Result<EditorResolution, KiteError> {
+        document_store::probe_document(Path::new(&path)).map_err(KiteError::operation)
+    }
+
+    pub fn resolve_editor(
+        &self,
+        path: String,
+        mime_hint: Option<String>,
+        probe: Option<Vec<u8>>,
+    ) -> Result<EditorResolution, KiteError> {
+        document_store::builtin_registry()
+            .resolve(Path::new(&path), mime_hint.as_deref(), probe.as_deref())
+            .map_err(KiteError::operation)
     }
 
     pub fn agent_build_review(

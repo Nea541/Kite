@@ -194,6 +194,7 @@ pub(crate) struct GitClientWindow {
     initial_changes_width: f32,
     initial_console_height: f32,
     task_generation: u64,
+    embedded: bool,
     focus_handle: FocusHandle,
     _filter_subscription: Subscription,
     _load_task: Task<()>,
@@ -205,6 +206,25 @@ impl GitClientWindow {
     pub(crate) fn new(
         repository_root: PathBuf,
         saved: Option<GitClientWindowSessionDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(repository_root, saved, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        repository_root: PathBuf,
+        saved: Option<GitClientWindowSessionDto>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(repository_root, saved, true, window, cx)
+    }
+
+    fn new_with_mode(
+        repository_root: PathBuf,
+        saved: Option<GitClientWindowSessionDto>,
+        embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -267,17 +287,20 @@ impl GitClientWindow {
             initial_changes_width: width * f32::from(changes_ratio_bp) / 10_000.0,
             initial_console_height: height * f32::from(console_ratio_bp) / 10_000.0,
             task_generation: 0,
+            embedded,
             focus_handle: cx.focus_handle(),
             _filter_subscription: subscription,
             _load_task: Task::ready(()),
             _diff_task: Task::ready(()),
             _operation_task: Task::ready(()),
         };
-        this.register_close_persistence(window, cx);
-        cx.defer_in(window, |this, window, cx| {
-            window.focus(&this.focus_handle, cx);
-            cx.notify();
-        });
+        if !this.embedded {
+            this.register_close_persistence(window, cx);
+            cx.defer_in(window, |this, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            });
+        }
         this.start_load(cx);
         this
     }
@@ -298,6 +321,18 @@ impl GitClientWindow {
         let bounds = window.bounds();
         let width = bounds.size.width.as_f32().round().max(1.0) as u32;
         let height = bounds.size.height.as_f32().round().max(1.0) as u32;
+        let state = self.session_state(width, height, cx);
+        if let Err(error) = save_git_client_window_state(&state) {
+            eprintln!("无法保存 Git 客户端窗口状态：{error}");
+        }
+    }
+
+    pub(crate) fn session_state(
+        &self,
+        width: u32,
+        height: u32,
+        cx: &App,
+    ) -> GitClientWindowSessionDto {
         let horizontal = self.horizontal_state.read(cx).sizes();
         let total_width = horizontal.iter().map(|value| value.as_f32()).sum::<f32>();
         let changes_ratio_bp = if horizontal.len() >= 2 && total_width > 0.0 {
@@ -317,7 +352,7 @@ impl GitClientWindow {
         } else {
             DEFAULT_CONSOLE_RATIO_BP
         };
-        let state = GitClientWindowSessionDto {
+        GitClientWindowSessionDto {
             repository_root: self.repository_root.to_string_lossy().into_owned(),
             width,
             height,
@@ -326,10 +361,19 @@ impl GitClientWindow {
             console_ratio_bp,
             console_expanded: self.console_expanded,
             last_view: self.active_view.as_str().to_string(),
-        };
-        if let Err(error) = save_git_client_window_state(&state) {
-            eprintln!("无法保存 Git 客户端窗口状态：{error}");
         }
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    pub(crate) fn repository_root(&self) -> &Path {
+        &self.repository_root
+    }
+
+    pub(crate) fn set_view_name(&mut self, view: &str, cx: &mut Context<Self>) {
+        self.set_view(GitClientView::from_str(view), cx);
     }
 
     fn push_console(&mut self, message: impl Into<SharedString>) {
@@ -1179,6 +1223,107 @@ pub(crate) fn open_git_client_window(
         .map_err(|_| "无法保存 Git 窗口状态".to_string())?
         .insert(key, handle);
     let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
+}
+
+pub(crate) struct GitClientHost {
+    client: Entity<GitClientWindow>,
+    _client_subscription: Subscription,
+}
+
+impl GitClientHost {
+    fn new(client: Entity<GitClientWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let repository_root = client.read(cx).repository_root().to_path_buf();
+        let weak_client = client.downgrade();
+        window.on_window_should_close(cx, move |window, app| {
+            if let Some(client) = weak_client.upgrade() {
+                client.update(app, |this, cx| this.persist_session(window, cx));
+            }
+            forget_open_window(&repository_root);
+            true
+        });
+        let _client_subscription = cx.observe_in(&client, window, |_, _, _, cx| cx.notify());
+        let focus_client = client.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            focus_client.update(cx, |this, cx| this.focus_embedded(window, cx));
+        });
+        Self {
+            client,
+            _client_subscription,
+        }
+    }
+}
+
+impl Focusable for GitClientHost {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.client.read(cx).focus_handle.clone()
+    }
+}
+
+impl Render for GitClientHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(self.client.clone())
+    }
+}
+
+pub(crate) fn open_git_client_window_for_entity(
+    client: Entity<GitClientWindow>,
+    saved: Option<GitClientWindowSessionDto>,
+    cx: &mut App,
+) -> Result<(), String> {
+    let repository_root = client.read(cx).repository_root().to_path_buf();
+    let key = repository_key(&repository_root);
+    if let Ok(windows) = open_windows().lock()
+        && let Some(handle) = windows.get(&key).copied()
+        && handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        return Ok(());
+    }
+    if let Ok(mut windows) = open_windows().lock() {
+        windows.remove(&key);
+    }
+
+    let width = saved
+        .as_ref()
+        .map_or(DEFAULT_WINDOW_WIDTH, |state| state.width)
+        .clamp(MIN_WINDOW_WIDTH, 3_840);
+    let height = saved
+        .as_ref()
+        .map_or(DEFAULT_WINDOW_HEIGHT, |state| state.height)
+        .clamp(MIN_WINDOW_HEIGHT, 2_160);
+    let title = repository_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| repository_root.display().to_string());
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(format!("Git — {title}").into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(
+            size(px(width as f32), px(height as f32)),
+            cx,
+        )),
+        window_min_size: Some(size(
+            px(MIN_WINDOW_WIDTH as f32),
+            px(MIN_WINDOW_HEIGHT as f32),
+        )),
+        ..Default::default()
+    };
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| GitClientHost::new(client, window, cx))
+    })
+    .map_err(|error| format!("无法打开 Git 客户端窗口：{error}"))?;
+    open_windows()
+        .lock()
+        .map_err(|_| "无法保存 Git 窗口状态".to_string())?
+        .insert(key, handle);
     Ok(())
 }
 

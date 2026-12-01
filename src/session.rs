@@ -4,9 +4,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SESSION_SCHEMA_VERSION: u32 = 1;
+use crate::document::EditorRegistry;
+use crate::workbench::{
+    WORKBENCH_TAB_FILES, WorkbenchTab, WorkbenchTabKind, builtin_workbench_tabs,
+    ensure_builtin_workbench_tabs,
+};
+
+pub const SESSION_SCHEMA_VERSION: u32 = 2;
 const MAX_SESSION_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SESSION_TABS: usize = 64;
+const MAX_DOCUMENT_TABS: usize = 64;
 const MAX_GIT_CLIENT_WINDOWS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -19,8 +26,14 @@ pub struct SessionTabDto {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct SessionStateDto {
     pub schema_version: u32,
+    #[serde(default)]
     pub active_tab: u32,
+    #[serde(default)]
     pub tabs: Vec<SessionTabDto>,
+    #[serde(default)]
+    pub workbench_tabs: Vec<WorkbenchTab>,
+    #[serde(default)]
+    pub active_workbench_tab: Option<String>,
     #[serde(default)]
     pub git_client_windows: Vec<GitClientWindowSessionDto>,
 }
@@ -38,6 +51,22 @@ pub struct GitClientWindowSessionDto {
     pub console_ratio_bp: u16,
     pub console_expanded: bool,
     pub last_view: String,
+}
+
+#[derive(Deserialize)]
+struct SessionVersionProbe {
+    schema_version: u32,
+}
+
+#[derive(Deserialize)]
+struct SessionV1Dto {
+    schema_version: u32,
+    #[serde(default)]
+    active_tab: u32,
+    #[serde(default)]
+    tabs: Vec<SessionTabDto>,
+    #[serde(default)]
+    git_client_windows: Vec<GitClientWindowSessionDto>,
 }
 
 pub fn load_session() -> Option<SessionStateDto> {
@@ -95,30 +124,138 @@ fn session_path() -> Option<PathBuf> {
 }
 
 fn normalize_state(state: &SessionStateDto) -> Option<SessionStateDto> {
+    match state.schema_version {
+        1 => normalize_v1_state(&SessionV1Dto {
+            schema_version: 1,
+            active_tab: state.active_tab,
+            tabs: state.tabs.clone(),
+            git_client_windows: state.git_client_windows.clone(),
+        }),
+        SESSION_SCHEMA_VERSION => normalize_v2_state(state),
+        _ => None,
+    }
+}
+
+fn normalize_v1_state(state: &SessionV1Dto) -> Option<SessionStateDto> {
+    if state.schema_version != 1 {
+        return None;
+    }
+    let registry = EditorRegistry::builtin();
+    let (tabs, active_tab) = normalize_file_tabs(&state.tabs, state.active_tab);
+    let git_client_windows = normalize_git_client_windows(&state.git_client_windows);
+    if tabs.is_empty() && git_client_windows.is_empty() {
+        return None;
+    }
+    Some(SessionStateDto {
+        schema_version: SESSION_SCHEMA_VERSION,
+        active_tab,
+        tabs,
+        workbench_tabs: builtin_workbench_tabs()
+            .into_iter()
+            .map(|tab| tab.normalized(&registry))
+            .collect(),
+        active_workbench_tab: Some(WORKBENCH_TAB_FILES.to_string()),
+        git_client_windows,
+    })
+}
+
+fn normalize_v2_state(state: &SessionStateDto) -> Option<SessionStateDto> {
     if state.schema_version != SESSION_SCHEMA_VERSION {
         return None;
     }
+    if state.tabs.is_empty()
+        && state.workbench_tabs.is_empty()
+        && state.git_client_windows.is_empty()
+    {
+        return None;
+    }
+    let registry = EditorRegistry::builtin();
+    let (tabs, active_tab) = normalize_file_tabs(&state.tabs, state.active_tab);
+    let git_client_windows = normalize_git_client_windows(&state.git_client_windows);
 
-    let mut tabs = Vec::new();
-    for tab in state.tabs.iter().take(MAX_SESSION_TABS) {
+    let mut workbench_tabs = ensure_builtin_workbench_tabs(&state.workbench_tabs, &registry);
+
+    for tab in &mut workbench_tabs {
+        tab.documents.truncate(MAX_DOCUMENT_TABS);
+        tab.active_document_tab = tab
+            .active_document_tab
+            .as_ref()
+            .filter(|id| {
+                tab.documents
+                    .iter()
+                    .any(|document| document.document_id == **id)
+            })
+            .cloned()
+            .or_else(|| {
+                tab.documents
+                    .first()
+                    .map(|document| document.document_id.clone())
+            });
+    }
+
+    let active_workbench_tab = state
+        .active_workbench_tab
+        .as_ref()
+        .filter(|id| workbench_tabs.iter().any(|tab| tab.id == **id))
+        .cloned()
+        .or_else(|| {
+            workbench_tabs
+                .iter()
+                .find(|tab| tab.kind == WorkbenchTabKind::Files)
+                .or_else(|| workbench_tabs.first())
+                .map(|tab| tab.id.clone())
+        });
+
+    if tabs.is_empty() && workbench_tabs.is_empty() && git_client_windows.is_empty() {
+        return None;
+    }
+
+    Some(SessionStateDto {
+        schema_version: SESSION_SCHEMA_VERSION,
+        active_tab,
+        tabs,
+        workbench_tabs,
+        active_workbench_tab,
+        git_client_windows,
+    })
+}
+
+fn normalize_file_tabs(tabs: &[SessionTabDto], active_tab: u32) -> (Vec<SessionTabDto>, u32) {
+    let mut normalized = Vec::new();
+    let mut active = None;
+    let requested_active = usize::try_from(active_tab).unwrap_or(usize::MAX);
+    for (index, tab) in tabs.iter().take(MAX_SESSION_TABS).enumerate() {
         let current_directory = tab.current_directory.trim().to_string();
-        if current_directory.is_empty() {
+        if current_directory.is_empty()
+            || normalized.iter().any(|existing: &SessionTabDto| {
+                same_path_text(&existing.current_directory, &current_directory)
+            })
+        {
             continue;
+        }
+        if index == requested_active {
+            active = Some(normalized.len());
         }
         let view_mode = if tab.view_mode == "list" {
             "list"
         } else {
             "columns"
         };
-        tabs.push(SessionTabDto {
+        normalized.push(SessionTabDto {
             current_directory,
             view_mode: view_mode.to_string(),
             show_path_bar: tab.show_path_bar,
         });
     }
+    let active_tab =
+        active.unwrap_or_else(|| requested_active.min(normalized.len().saturating_sub(1))) as u32;
+    (normalized, active_tab)
+}
 
-    let git_client_windows = state
-        .git_client_windows
+fn normalize_git_client_windows(
+    windows: &[GitClientWindowSessionDto],
+) -> Vec<GitClientWindowSessionDto> {
+    windows
         .iter()
         .take(MAX_GIT_CLIENT_WINDOWS)
         .filter_map(normalize_git_client_window)
@@ -132,25 +269,7 @@ fn normalize_state(state: &SessionStateDto) -> Option<SessionStateDto> {
                 windows.push(window);
             }
             windows
-        });
-
-    if tabs.is_empty() && git_client_windows.is_empty() {
-        return None;
-    }
-
-    let active_tab = if tabs.is_empty() {
-        0
-    } else {
-        usize::try_from(state.active_tab)
-            .unwrap_or(usize::MAX)
-            .min(tabs.len() - 1) as u32
-    };
-    Some(SessionStateDto {
-        schema_version: SESSION_SCHEMA_VERSION,
-        active_tab,
-        tabs,
-        git_client_windows,
-    })
+        })
 }
 
 fn normalize_git_client_window(
@@ -175,8 +294,9 @@ fn normalize_git_client_window(
         changes_ratio_bp -= overflow - details_trim;
     }
     let last_view = match state.last_view.as_str() {
-        "changes" | "log" | "details" => state.last_view.as_str(),
-        _ => "log",
+        "changes" | "diff" | "log" | "graph" => state.last_view.as_str(),
+        "details" => "log",
+        _ => "changes",
     }
     .to_string();
 
@@ -197,15 +317,24 @@ fn empty_session_state() -> SessionStateDto {
         schema_version: SESSION_SCHEMA_VERSION,
         active_tab: 0,
         tabs: Vec::new(),
+        workbench_tabs: Vec::new(),
+        active_workbench_tab: None,
         git_client_windows: Vec::new(),
     }
 }
 
 fn same_repository(left: &str, right: &Path) -> bool {
-    let left = left.trim();
-    let right = right.to_string_lossy();
+    same_path_text(left, &right.to_string_lossy())
+}
+
+fn same_path_text(left: &str, right: &str) -> bool {
+    let left = Path::new(left.trim());
+    let right = Path::new(right.trim());
+    let left = dunce::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let right = dunce::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
     if cfg!(windows) {
-        left.eq_ignore_ascii_case(right.as_ref())
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
     } else {
         left == right
     }
@@ -223,10 +352,23 @@ fn load_session_at(path: &Path) -> Option<SessionStateDto> {
         let Ok(bytes) = fs::read(candidate) else {
             continue;
         };
-        let Ok(state) = serde_json::from_slice::<SessionStateDto>(&bytes) else {
+        let Ok(probe) = serde_json::from_slice::<SessionVersionProbe>(&bytes) else {
             continue;
         };
-        if let Some(state) = normalize_state(&state) {
+        let migrated_v1 = probe.schema_version == 1;
+        let state = match probe.schema_version {
+            1 => serde_json::from_slice::<SessionV1Dto>(&bytes)
+                .ok()
+                .and_then(|state| normalize_v1_state(&state)),
+            SESSION_SCHEMA_VERSION => serde_json::from_slice::<SessionStateDto>(&bytes)
+                .ok()
+                .and_then(|state| normalize_state(&state)),
+            _ => return None,
+        };
+        if let Some(state) = state {
+            if migrated_v1 && candidate == path {
+                let _ = save_session_at(path, &state);
+            }
             return Some(state);
         }
     }
@@ -234,6 +376,7 @@ fn load_session_at(path: &Path) -> Option<SessionStateDto> {
 }
 
 fn save_session_at(path: &Path, state: &SessionStateDto) -> Result<(), String> {
+    ensure_existing_session_is_rewritable(path)?;
     let state = normalize_state(state).ok_or_else(|| "session state is invalid".to_string())?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -256,9 +399,9 @@ fn save_session_at(path: &Path, state: &SessionStateDto) -> Result<(), String> {
             .open(&temporary)
             .map_err(|error| format!("cannot create temporary session file: {error}"))?;
         file.write_all(&bytes)
-            .map_err(|error| format!("cannot write temporary session file: {error}"))?;
+            .map_err(|error| format!("could not write temporary session file: {error}"))?;
         file.sync_all()
-            .map_err(|error| format!("cannot sync temporary session file: {error}"))?;
+            .map_err(|error| format!("could not sync temporary session file: {error}"))?;
     }
 
     if path.exists() {
@@ -280,6 +423,29 @@ fn save_session_at(path: &Path, state: &SessionStateDto) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_existing_session_is_rewritable(path: &Path) -> Result<(), String> {
+    let Ok(metadata) = fs::metadata(path) else {
+        return Ok(());
+    };
+    if !metadata.is_file() {
+        return Err("session path is not a file".to_string());
+    }
+    if metadata.len() > MAX_SESSION_BYTES {
+        return Err("existing session file is too large to replace".to_string());
+    }
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot inspect existing session file: {error}"))?;
+    let probe = serde_json::from_slice::<SessionVersionProbe>(&bytes)
+        .map_err(|_| "existing session file is invalid and was not overwritten".to_string())?;
+    if !(1..=SESSION_SCHEMA_VERSION).contains(&probe.schema_version) {
+        return Err(format!(
+            "unsupported session schema version {}; existing file was not overwritten",
+            probe.schema_version
+        ));
+    }
+    Ok(())
+}
+
 fn temporary_path(path: &Path) -> PathBuf {
     path.with_extension("json.tmp")
 }
@@ -291,6 +457,8 @@ fn backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::PROVIDER_MARKDOWN;
+    use crate::workbench::{DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_GIT, WorkbenchTab};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_session_path(label: &str) -> PathBuf {
@@ -306,6 +474,21 @@ mod tests {
             .join("session.json")
     }
 
+    fn temp_document_path(label: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "kite-session-document-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create document directory");
+        let path = directory.join("README.md");
+        fs::write(&path, "# hello").expect("write document");
+        path
+    }
+
     fn tab(path: &str) -> SessionTabDto {
         SessionTabDto {
             current_directory: path.to_string(),
@@ -314,15 +497,36 @@ mod tests {
         }
     }
 
+    fn git_window(last_view: &str) -> GitClientWindowSessionDto {
+        GitClientWindowSessionDto {
+            repository_root: "C:/repo".to_string(),
+            width: 1_200,
+            height: 800,
+            changes_ratio_bp: 2_500,
+            details_ratio_bp: 2_500,
+            console_ratio_bp: 2_000,
+            console_expanded: true,
+            last_view: last_view.to_string(),
+        }
+    }
+
+    fn v2_state() -> SessionStateDto {
+        SessionStateDto {
+            schema_version: SESSION_SCHEMA_VERSION,
+            active_tab: 0,
+            tabs: vec![tab("C:/one")],
+            workbench_tabs: builtin_workbench_tabs(),
+            active_workbench_tab: Some(WORKBENCH_TAB_FILES.to_string()),
+            git_client_windows: Vec::new(),
+        }
+    }
+
     #[test]
     fn saves_and_loads_a_normalized_session() {
         let path = temp_session_path("roundtrip");
-        let state = SessionStateDto {
-            schema_version: SESSION_SCHEMA_VERSION,
-            active_tab: 99,
-            tabs: vec![tab("C:/one"), tab("C:/two")],
-            git_client_windows: Vec::new(),
-        };
+        let mut state = v2_state();
+        state.active_tab = 99;
+        state.tabs.push(tab("C:/two"));
 
         save_session_at(&path, &state).expect("save session");
         let loaded = load_session_at(&path).expect("load session");
@@ -330,23 +534,22 @@ mod tests {
         assert_eq!(loaded.schema_version, SESSION_SCHEMA_VERSION);
         assert_eq!(loaded.active_tab, 1);
         assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.workbench_tabs.len(), 3);
         let _ = fs::remove_dir_all(path.parent().expect("session parent"));
     }
 
     #[test]
     fn falls_back_to_the_previous_session_when_the_primary_is_corrupt() {
         let path = temp_session_path("backup");
-        let first = SessionStateDto {
-            schema_version: SESSION_SCHEMA_VERSION,
-            active_tab: 0,
-            tabs: vec![tab("C:/first")],
-            git_client_windows: Vec::new(),
+        let first = {
+            let mut state = v2_state();
+            state.tabs = vec![tab("C:/first")];
+            state
         };
-        let second = SessionStateDto {
-            schema_version: SESSION_SCHEMA_VERSION,
-            active_tab: 0,
-            tabs: vec![tab("C:/second")],
-            git_client_windows: Vec::new(),
+        let second = {
+            let mut state = v2_state();
+            state.tabs = vec![tab("C:/second")];
+            state
         };
 
         save_session_at(&path, &first).expect("save first session");
@@ -359,24 +562,203 @@ mod tests {
     }
 
     #[test]
+    fn refuses_to_overwrite_future_or_corrupt_session_files() {
+        let path = temp_session_path("preserve-future");
+        fs::create_dir_all(path.parent().expect("parent")).expect("create session parent");
+        let future = br#"{"schema_version":99,"active_tab":0,"tabs":[]}"#;
+        fs::write(&path, future).expect("write future session");
+        assert!(save_session_at(&path, &v2_state()).is_err());
+        assert_eq!(fs::read(&path).expect("read future session"), future);
+
+        fs::write(&path, b"not json").expect("write corrupt session");
+        assert!(save_session_at(&path, &v2_state()).is_err());
+        assert_eq!(fs::read(&path).expect("read corrupt session"), b"not json");
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
     fn rejects_an_empty_or_future_session() {
         let path = temp_session_path("invalid");
-        let empty = SessionStateDto {
+        let mut empty = empty_session_state();
+        assert!(save_session_at(&path, &empty).is_err());
+
+        empty.schema_version = SESSION_SCHEMA_VERSION + 1;
+        empty.tabs.push(tab("C:/future"));
+        assert!(save_session_at(&path, &empty).is_err());
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn migrates_v1_file_tabs_and_rewrites_json_as_v2() {
+        let path = temp_session_path("migration");
+        fs::create_dir_all(path.parent().expect("parent")).expect("create session parent");
+        let v1 = serde_json::json!({
+            "schema_version": 1,
+            "active_tab": 1,
+            "tabs": [
+                {"current_directory": "C:/one", "view_mode": "columns", "show_path_bar": true},
+                {"current_directory": "C:/two", "view_mode": "list", "show_path_bar": false}
+            ],
+            "git_client_windows": [{
+                "repository_root": "C:/repo",
+                "width": 1200,
+                "height": 800,
+                "changes_ratio_bp": 2500,
+                "details_ratio_bp": 2500,
+                "console_ratio_bp": 2000,
+                "console_expanded": true,
+                "last_view": "diff"
+            }]
+        });
+        fs::write(&path, serde_json::to_vec_pretty(&v1).expect("serialize v1"))
+            .expect("write v1 session");
+
+        let loaded = load_session_at(&path).expect("load migrated session");
+        assert_eq!(loaded.schema_version, SESSION_SCHEMA_VERSION);
+        assert_eq!(loaded.tabs.len(), 2);
+        assert_eq!(loaded.active_tab, 1);
+        assert_eq!(
+            loaded.active_workbench_tab.as_deref(),
+            Some(WORKBENCH_TAB_FILES)
+        );
+        assert_eq!(loaded.workbench_tabs.len(), 3);
+        assert_eq!(loaded.git_client_windows[0].last_view, "diff");
+
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read rewritten session"))
+                .expect("parse rewritten session");
+        assert_eq!(persisted["schema_version"], SESSION_SCHEMA_VERSION);
+        assert!(persisted.get("workbench_tabs").is_some());
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn v2_restores_builtin_modes_when_only_git_and_documents_are_saved() {
+        let path = temp_session_path("git-documents");
+        let document_path = temp_document_path("only");
+        let registry = EditorRegistry::builtin();
+        let document = DocumentTab::from_path(&document_path, &registry).expect("document tab");
+        let mut documents = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        documents.open_document(document);
+        let state = SessionStateDto {
             schema_version: SESSION_SCHEMA_VERSION,
             active_tab: 0,
             tabs: Vec::new(),
+            workbench_tabs: vec![WorkbenchTab::new(WorkbenchTabKind::Git), documents],
+            active_workbench_tab: Some(WORKBENCH_TAB_DOCUMENTS.to_string()),
             git_client_windows: Vec::new(),
         };
-        assert!(save_session_at(&path, &empty).is_err());
 
-        let future = SessionStateDto {
-            schema_version: SESSION_SCHEMA_VERSION + 1,
-            active_tab: 0,
-            tabs: vec![tab("C:/future")],
+        save_session_at(&path, &state).expect("save v2 git/documents session");
+        let loaded = load_session_at(&path).expect("load v2 session");
+        assert_eq!(loaded.workbench_tabs.len(), 3);
+        assert!(
+            loaded
+                .workbench_tabs
+                .iter()
+                .any(|tab| tab.id == WORKBENCH_TAB_FILES)
+        );
+        assert!(
+            loaded
+                .workbench_tabs
+                .iter()
+                .any(|tab| tab.id == WORKBENCH_TAB_GIT)
+        );
+        let documents = loaded
+            .workbench_tabs
+            .iter()
+            .find(|tab| tab.id == WORKBENCH_TAB_DOCUMENTS)
+            .expect("documents tab");
+        assert_eq!(documents.documents.len(), 1);
+        assert_eq!(
+            loaded.active_workbench_tab.as_deref(),
+            Some(WORKBENCH_TAB_DOCUMENTS)
+        );
+        let _ = fs::remove_dir_all(document_path.parent().expect("document parent"));
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn v2_roundtrip_preserves_git_layout_and_deduplicates_documents() {
+        let path = temp_session_path("v2-roundtrip");
+        let document_path = temp_document_path("roundtrip");
+        let registry = EditorRegistry::builtin();
+        let document = DocumentTab::from_path(&document_path, &registry).expect("document tab");
+        let mut documents = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        documents.open_document(document.clone());
+        documents.open_document(document);
+        let mut state = v2_state();
+        state.workbench_tabs = vec![
+            WorkbenchTab::new(WorkbenchTabKind::Files),
+            WorkbenchTab::new(WorkbenchTabKind::Git),
+            documents,
+        ];
+        state.git_client_windows = vec![git_window("diff")];
+
+        save_session_at(&path, &state).expect("save v2");
+        let loaded = load_session_at(&path).expect("load v2");
+        assert_eq!(loaded.git_client_windows.len(), 1);
+        assert!(loaded.git_client_windows[0].console_expanded);
+        assert_eq!(loaded.git_client_windows[0].last_view, "diff");
+        let documents = loaded
+            .workbench_tabs
+            .iter()
+            .find(|tab| tab.kind == WorkbenchTabKind::Documents)
+            .expect("documents tab");
+        assert_eq!(documents.documents.len(), 1);
+        assert_eq!(documents.documents[0].provider_id, PROVIDER_MARKDOWN);
+        let _ = fs::remove_dir_all(document_path.parent().expect("document parent"));
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn v1_and_v2_file_tab_deduplication_and_active_remapping() {
+        let v1 = SessionV1Dto {
+            schema_version: 1,
+            active_tab: 2,
+            tabs: vec![tab("C:/one"), tab("C:/one"), tab("C:/two")],
             git_client_windows: Vec::new(),
         };
-        assert!(save_session_at(&path, &future).is_err());
-        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+        let migrated = normalize_v1_state(&v1).expect("migrate");
+        assert_eq!(migrated.tabs.len(), 2);
+        assert_eq!(migrated.tabs[1].current_directory, "C:/two");
+        assert_eq!(migrated.active_tab, 1);
+
+        let mut v2 = v2_state();
+        v2.tabs = vec![tab("C:/one"), tab("C:/one"), tab("C:/two")];
+        v2.active_tab = 2;
+        let normalized = normalize_state(&v2).expect("normalize v2");
+        assert_eq!(normalized.tabs.len(), 2);
+        assert_eq!(normalized.active_tab, 1);
+    }
+
+    #[test]
+    fn document_normalization_drops_empty_invalid_and_duplicate_paths() {
+        let registry = EditorRegistry::builtin();
+        let path = temp_document_path("normalize");
+        let valid = DocumentTab::from_path(&path, &registry).expect("document tab");
+        let mut empty = valid.clone();
+        empty.document_id = "empty".to_string();
+        empty.path.clear();
+        let mut missing = valid.clone();
+        missing.document_id = "missing".to_string();
+        missing.path = path
+            .with_extension("missing")
+            .to_string_lossy()
+            .into_owned();
+        let mut duplicate = valid.clone();
+        duplicate.document_id = "duplicate".to_string();
+        let tab = WorkbenchTab {
+            id: "documents".to_string(),
+            kind: WorkbenchTabKind::Documents,
+            title: "Documents".to_string(),
+            closable: false,
+            documents: vec![valid, empty, missing, duplicate],
+            active_document_tab: None,
+        }
+        .normalized(&registry);
+        assert_eq!(tab.documents.len(), 1);
+        let _ = fs::remove_dir_all(path.parent().expect("document parent"));
     }
 
     #[test]
@@ -398,6 +780,6 @@ mod tests {
         assert!(normalized.details_ratio_bp >= 1_600);
         assert!(normalized.changes_ratio_bp + normalized.details_ratio_bp <= 7_400);
         assert_eq!(normalized.console_ratio_bp, 1_200);
-        assert_eq!(normalized.last_view, "log");
+        assert_eq!(normalized.last_view, "changes");
     }
 }

@@ -772,12 +772,20 @@ struct UpdateDownloadState: Equatable {
     }
 }
 
+struct KiteWorkbenchDocumentSession: Identifiable, Equatable {
+    let documentID: String
+    var path: String
+    var providerID: String
+
+    var id: String { documentID }
+}
+
 @MainActor
 final class KiteModel: ObservableObject {
     static let restoreSessionDefaultsKey = "kite.macos.restore-session"
     static let appearanceDefaultsKey = "kite.macos.appearance"
     static let gitAutoFetchDefaultsKey = "kite.macos.git-auto-fetch"
-    private static let sessionSchemaVersion: UInt32 = 1
+    private static let sessionSchemaVersion: UInt32 = 2
     private static let columnSearchDebounceNanoseconds: UInt64 = 180_000_000
     private static let columnViewRulesDefaultsKey = "kite.macos.column-view-rules-v1"
     private static let maxStoredColumnRules = 512
@@ -804,6 +812,9 @@ final class KiteModel: ObservableObject {
     }
 
     @Published private(set) var tabs: [BrowserTab] = []
+    @Published private(set) var activeWorkbenchTabID = "files"
+    @Published private(set) var workbenchDocuments: [KiteWorkbenchDocumentSession] = []
+    @Published private(set) var activeWorkbenchDocumentID: String?
     @Published private(set) var favorites: [FavoriteEntryDto] = []
     @Published private(set) var volumes: [VolumeDto] = []
     @Published private(set) var activeTabID: UUID?
@@ -3344,8 +3355,28 @@ final class KiteModel: ObservableObject {
         errorMessage = nil
     }
 
+    func setActiveWorkbenchTab(_ id: String) {
+        guard ["files", "git", "documents"].contains(id) else { return }
+        activeWorkbenchTabID = id
+    }
+
+    func setWorkbenchDocuments(
+        _ documents: [KiteWorkbenchDocumentSession],
+        activeDocumentID: String?
+    ) {
+        let filtered = documents.filter {
+            !$0.documentID.isEmpty && !$0.path.isEmpty && !$0.providerID.isEmpty
+        }
+        workbenchDocuments = filtered
+        if let activeDocumentID,
+           filtered.contains(where: { $0.documentID == activeDocumentID }) {
+            self.activeWorkbenchDocumentID = activeDocumentID
+        } else {
+            self.activeWorkbenchDocumentID = filtered.first?.documentID
+        }
+    }
+
     func saveSession() {
-        guard !tabs.isEmpty else { return }
         let savedTabs = tabs.map { tab in
             SessionTabDto(
                 currentDirectory: tab.currentPath,
@@ -3353,18 +3384,79 @@ final class KiteModel: ObservableObject {
                 showPathBar: true
             )
         }
+        let documentTabs = workbenchDocuments.map { document in
+            DocumentTab(
+                documentId: document.documentID,
+                path: document.path,
+                providerId: document.providerID,
+                viewState: nil
+            )
+        }
+        let workbenchTabs = [
+            WorkbenchTab(
+                id: "files",
+                kind: .files,
+                title: "Files",
+                closable: false,
+                documents: [],
+                activeDocumentTab: nil
+            ),
+            WorkbenchTab(
+                id: "git",
+                kind: .git,
+                title: "Git",
+                closable: false,
+                documents: [],
+                activeDocumentTab: nil
+            ),
+            WorkbenchTab(
+                id: "documents",
+                kind: .documents,
+                title: "Documents",
+                closable: false,
+                documents: documentTabs,
+                activeDocumentTab: activeWorkbenchDocumentID
+            ),
+        ]
         let activeTab = UInt32(activeTabIndex ?? 0)
+        let gitClientWindows = core.loadSession()?.gitClientWindows ?? []
         let state = SessionStateDto(
             schemaVersion: Self.sessionSchemaVersion,
             activeTab: activeTab,
             tabs: savedTabs,
-            gitClientWindows: core.loadSession()?.gitClientWindows ?? []
+            workbenchTabs: workbenchTabs,
+            activeWorkbenchTab: activeWorkbenchTabID,
+            gitClientWindows: gitClientWindows
         )
         do {
             try core.saveSession(state: state)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func restoreWorkbenchState(from state: SessionStateDto) {
+        if let active = state.activeWorkbenchTab,
+           ["files", "git", "documents"].contains(active) {
+            activeWorkbenchTabID = active
+        }
+        guard let documentsTab = state.workbenchTabs.first(where: {
+            $0.kind == .documents
+        }) else {
+            workbenchDocuments = []
+            activeWorkbenchDocumentID = nil
+            return
+        }
+        setWorkbenchDocuments(
+            documentsTab.documents.map {
+                KiteWorkbenchDocumentSession(
+                    documentID: $0.documentId,
+                    path: $0.path,
+                    providerID: $0.providerId
+                )
+            },
+            activeDocumentID: documentsTab.activeDocumentTab
+        )
     }
 
     private func restoreOrCreateTabs() {
@@ -3385,6 +3477,7 @@ final class KiteModel: ObservableObject {
             forKey: Self.restoreSessionDefaultsKey
         ) as? Bool ?? true
         if restoresSession, let state = core.loadSession() {
+            restoreWorkbenchState(from: state)
             let requestedIndex = min(Int(state.activeTab), max(state.tabs.count - 1, 0))
             var restoredTabs: [BrowserTab] = []
             var restoredActiveID: UUID?

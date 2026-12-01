@@ -28,14 +28,13 @@ use crate::fs::{
 };
 use crate::git_branches::GitHeadSummary;
 use crate::git_branches_window;
-use crate::git_client_window;
 use crate::git_log_window;
 use crate::global_search_window;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_import_window;
 use crate::mindmap_window;
 use crate::platform::{default_root_path, root_directory};
-use crate::preview_window::{PreviewWindow, preview_render_image};
+use crate::preview_window::preview_render_image;
 use crate::settings_window;
 use crate::shell_fs;
 use crate::table::{
@@ -73,9 +72,7 @@ use kite_core::agent::{
 };
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
-use kite_core::git::{
-    GitChangeCounts, GitPathSummary, GitService, git_path_summary, git_repository_root,
-};
+use kite_core::git::{GitChangeCounts, GitPathSummary, GitService, git_path_summary};
 pub(crate) use kite_core::preview::read_log_preview;
 use kite_core::preview::{PreviewImageData, load_image_preview};
 
@@ -429,12 +426,14 @@ enum ViewMode {
     List,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TabRequest {
     New,
     Close,
     Next,
     Previous,
+    OpenDocument(PathBuf),
+    OpenGit(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1958,6 +1957,9 @@ impl KiteApp {
             KeyBinding::new("secondary-w", CloseTab, Some("Kite")),
             KeyBinding::new("secondary-tab", NextTab, Some("Kite")),
             KeyBinding::new("secondary-shift-tab", PreviousTab, Some("Kite")),
+            KeyBinding::new("secondary-shift-1", ShowFilesMode, Some("Kite")),
+            KeyBinding::new("secondary-shift-2", ShowGitMode, Some("Kite")),
+            KeyBinding::new("secondary-shift-3", ShowDocumentsMode, Some("Kite")),
             KeyBinding::new("alt-p", TogglePathBar, Some("Kite")),
             KeyBinding::new("secondary-shift-n", CreateFolder, Some("Kite")),
             KeyBinding::new("secondary-c", CopySelection, Some("Kite")),
@@ -2040,6 +2042,9 @@ impl KiteApp {
             KeyBinding::new("secondary-k", MindmapInsertLink, Some("KiteMindmap")),
             KeyBinding::new("secondary-shift-m", OpenMindmap, Some("Kite")),
             KeyBinding::new("secondary-s", SaveEditor, Some("KiteEditor")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteEditor")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteMindmap")),
+            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteDocuments")),
             KeyBinding::new("f7", DiffNextChange, Some("KiteDiff")),
             KeyBinding::new("shift-f7", DiffPreviousChange, Some("KiteDiff")),
         ]);
@@ -2049,6 +2054,7 @@ impl KiteApp {
             Menu::new("文件").items([
                 MenuItem::action("新建页签", NewTab),
                 MenuItem::action("关闭页签", CloseTab),
+                MenuItem::action("另存为…", SaveEditorAs),
                 MenuItem::separator(),
                 MenuItem::action("打开 Mindmap…", OpenMindmap),
                 MenuItem::action("转换文档为 Mindmap…", ConvertDocumentToMindmap),
@@ -2068,6 +2074,10 @@ impl KiteApp {
             ]),
             Menu::new("Agent").items([MenuItem::action("审阅结构化结果…", OpenAgentReview)]),
             Menu::new("显示").items([
+                MenuItem::action("Files 模式", ShowFilesMode),
+                MenuItem::action("Git 模式", ShowGitMode),
+                MenuItem::action("Documents 模式", ShowDocumentsMode),
+                MenuItem::separator(),
                 MenuItem::action("列表视图", ShowListView),
                 MenuItem::action("分栏视图", ShowColumnsView),
                 MenuItem::separator(),
@@ -3357,32 +3367,9 @@ impl KiteApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editor_target = is_editor_preview_entry(&entry);
-        let title = if editor_target {
-            format!("Kite 编辑器 — {}", entry.name)
-        } else {
-            format!("Kite 预览 — {}", entry.name)
-        };
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
-            window_bounds: Some(WindowBounds::centered(size(px(980.), px(760.)), cx)),
-            window_min_size: Some(size(px(640.), px(480.))),
-            ..Default::default()
-        };
-        match gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| PreviewWindow::new(entry, window, cx))
-        }) {
-            Ok(_) => {
-                self.error = None;
-            }
-            Err(error) => {
-                self.notice = None;
-                self.error = Some(format!("无法打开预览窗口：{error}").into());
-            }
-        }
+        self.error = None;
+        self.notice = None;
+        self.request_tab(TabRequest::OpenDocument(entry.path), cx);
         cx.notify();
     }
 
@@ -3613,44 +3600,16 @@ impl KiteApp {
     }
 
     fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
-        {
-            self.open_mindmap_path(path, window, cx);
-            return;
-        }
         let shell_path = shell_fs::is_shell_namespace_path(&path);
         if path.is_dir() || (shell_path && shell_fs::is_directory(&path)) {
             self.navigate_to(path, NavigationIntent::Push, window, cx);
             return;
         }
         self.error = None;
-        self.notice = Some("正在打开文件…".into());
+        self.notice = None;
+        self.request_tab(TabRequest::OpenDocument(path), cx);
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    if shell_path {
-                        shell_fs::open_item(&path)
-                    } else {
-                        open_file(&path)
-                    }
-                })
-                .await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                match result {
-                    Ok(()) => this.notice = None,
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let _ = window;
     }
 
     fn selected_entries(&self, cx: &App) -> Vec<FileEntry> {
@@ -5070,6 +5029,7 @@ impl KiteApp {
         self.paste_clipboard_into(self.current_dir.clone(), window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_local_transfer(
         &mut self,
         kind: FileOperationKind,
@@ -6548,50 +6508,12 @@ impl KiteApp {
     fn open_git_client_at_path(
         &mut self,
         path: PathBuf,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some("正在查找 Git 仓库…".into());
         self.error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { git_repository_root(&path) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(Some(root)) => this.open_git_client_root(root, window, cx),
-                    Ok(None) => {
-                        this.notice = None;
-                        this.error = Some("当前项目不在 Git 仓库中".into());
-                    }
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn open_git_client_root(
-        &mut self,
-        repository_root: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match git_client_window::open_git_client_window(repository_root, window, cx) {
-            Ok(()) => {
-                self.error = None;
-                self.notice = Some("Git 客户端已打开".into());
-            }
-            Err(error) => {
-                self.notice = None;
-                self.error = Some(error.into());
-            }
-        }
+        self.notice = None;
+        self.request_tab(TabRequest::OpenGit(path), cx);
         cx.notify();
     }
 
@@ -8082,7 +8004,7 @@ impl KiteApp {
                 .compact()
                 .label("Git 客户端")
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_git_client_root(repository_root.clone(), window, cx);
+                    this.open_git_client_at_path(repository_root.clone(), window, cx);
                 })),
         );
         if !summary.is_directory && !summary.ignored {

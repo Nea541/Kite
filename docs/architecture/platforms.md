@@ -30,7 +30,8 @@ kite_core
   devices
   platform paths
   command model
-  session store
+  workbench model and editor registry
+  session store (v1 compatibility, v2 authoritative)
   agent profiles and ACP session
   agent session / ACP transport
   Core API capability registry
@@ -44,17 +45,42 @@ kite-mcp
 
 Windows frontend
   GPUI views
+  Workbench Shell (Files / Git / Documents)
   GPUI tabs
   Agent panel and window
   Windows Shell bridge
 
 macOS frontend
   SwiftUI views
+  Workbench Shell (Files / Git / Documents)
   SwiftUI tabs
   Agent panel and window
   AppKit menu and workspace
   UniFFI Swift bindings
 ```
+
+## Workbench 分层
+
+主窗口是统一 Workbench Shell，不再为每个能力维护独立主窗口。
+详细规范见 [Workbench 架构](workbench.md)。
+
+```text
+WorkbenchShell
+├── 模式页签：Files / Git / Documents
+├── 上下文条：项目根、仓库、分支、scope、当前文档
+└── 当前模式内容
+    ├── Files：现有分栏文件管理器
+    ├── Git：可嵌入的 Git Workspace
+    └── Documents：文档页签 + EditorProvider
+```
+
+边界：
+
+- Core 拥有 Tab 与文档模型、`EditorRegistry`、能力声明和会话 v2；不含任何视图类型。
+- `WorkbenchTab` 固定为三个工作区模式；文档格式只注册 `EditorProvider`，不新增顶层模式。
+- 一个窗口承载一个项目上下文；Git 实例按仓库根去重，嵌入页签与弹出窗口共享同一状态模型。
+- Windows 与 macOS 各自实现 Workbench Shell，共享会话语义和能力判定，不共享 UI 组件。
+- 旧版文件页签会话由 Core 迁移为 Workbench v2；迁移在读取时完成，未知版本不覆盖。
 
 ## 能力契约边界
 
@@ -104,6 +130,9 @@ Core 负责以下能力：
 - Core API 能力注册表、Schema、执行上下文和结构化错误。
 - 跨语言数据记录。
 - 会话保存和恢复。
+- Workbench 模式、文档模型和 EditorProvider 注册表。
+- 文档打开、保存、外部修改和能力判定语义。
+- Workbench 会话 v2、v1 迁移和会话校验。
 - GitHub Release 检查和版本比较。
 - 平台更新资产选择和 SHA-256 校验。
 - Agent profile、上下文快照和 ACP 会话生命周期。
@@ -123,6 +152,8 @@ Windows 前端继续使用 Rust 和 GPUI。
 Windows 前端负责以下能力：
 
 - GPUI 窗口和表格。
+- Workbench Shell 与 `Files / Git / Documents` 模式页签。
+- 内部文档页签、脏状态和关闭保护。
 - 多页签。
 - 页签会话快照。
 - 分栏滚动。
@@ -163,6 +194,8 @@ macOS 13 到 15 使用标准材质降级。
 SwiftUI 负责以下能力：
 
 - Liquid Glass 导航外壳、侧边栏、预览栏和状态栏。
+- Workbench Shell 与 `Files / Git / Documents` 模式页签。
+- 上下文条、内部文档页签、脏状态和关闭确认。
 - 页签栏。
 - 窗口和工具栏。
 - 标准位置、收藏和 Rust 卷枚举侧边栏。
@@ -284,6 +317,8 @@ macOS 将文件查看器恢复为 Finder。
 | 项目 | Windows | macOS |
 |---|---|---|
 | 主 UI | GPUI | SwiftUI |
+| 主窗口结构 | Workbench Shell（GPUI） | Workbench Shell（SwiftUI） |
+| 顶层模式 | Files / Git / Documents | Files / Git / Documents |
 | 页签 | GPUI 页签 | SwiftUI 页签 |
 | 功能层材质 | GPUI 主题 | Liquid Glass / 标准材质 |
 | 菜单渲染 | GPUI + Win32 | SwiftUI + AppKit |

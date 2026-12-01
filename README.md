@@ -142,6 +142,7 @@ macOS 可与 Finder 共享文件剪贴板。
 ### 预览与编辑
 
 - 图片、文本、TXT、Markdown 和代码预览。
+- 主窗口统一使用 Files / Git / Documents 三种 Workbench 模式；Documents 以文档页签承载 Markdown、文本、图片和 Mindmap。
 - Windows 提供独立预览窗口和内置文本编辑器。
 - macOS 提供系统快速预览、原生预览卡和内置文本编辑器。
 - Markdown（`.md`、`.markdown`、`.mdx`、`.mk`）在独立编辑窗口中支持边编辑、边预览。
@@ -210,6 +211,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | 界面体验 | 符合 Windows 习惯 | 符合 macOS 习惯 |
 | 分栏导航 | 已支持 | 已支持 |
 | 页签与会话恢复 | 已支持 | 已支持 |
+| Workbench Files/Git/Documents 三模式 | 已支持（本轮验收通过） | 源码已合入，待 macOS 26 / Xcode CI 验证 |
 | 详细信息列 | 已支持 | 已支持 |
 | 分栏排序方向 | 已支持 | 已支持 |
 | 分栏排序字段、筛选和分组 | 已支持 | 已支持 |
@@ -259,6 +261,8 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
+- Workbench 的 Windows 路径已完成本轮验收；macOS 源码已合入，但尚未完成 macOS 26 / Xcode 工具链、CI 和实机生命周期验证。
+- Workbench 中 DOCX/XLSX 按 ExternalOpen 交给系统程序；Markdown/文本外部修改目前以保存前哈希冲突检测为主，不承诺所有 Provider 实时自动重载。
 - 分栏视图支持批量选择。列表视图仍只保留一个当前行。
 - 文件名搜索最多显示 1000 个结果。
 - 内容搜索最多显示 50 个文件。
@@ -288,6 +292,7 @@ Kite 仍处于 `0.6.x` 活跃开发阶段。
 - 增加便携设备操作进度窗口。
 - 增加拖动列顺序和自由列宽。
 - 增加跨平台文件操作回归测试。
+- 完成 macOS Workbench 编译、文档生命周期与双平台实机验收。
 - 继续完善 Windows 与 macOS 的功能矩阵。
 
 ## 安装与更新
@@ -382,6 +387,8 @@ Rust domain modules
 
 - [项目宪法与设计原则](docs/design/manifesto.md)
 - [平台边界](docs/architecture/platforms.md)
+- [Workbench 架构](docs/architecture/workbench.md)
+- [Workbench 双平台验收](docs/architecture/workbench-acceptance.md)
 - [右键菜单架构](docs/architecture/context-menu.md)
 - [Agent 集成架构](docs/architecture/agent-integration.md)
 - [Core API 与多端外壳](docs/architecture/core-api.md)

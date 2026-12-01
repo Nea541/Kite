@@ -34,6 +34,15 @@ enum PreviewKind {
     Other,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum PreviewDocumentEvent {
+    DirtyChanged,
+    SaveFinished(Result<(), String>),
+    SaveConflict(String),
+    SaveAsRequested,
+    SavedAs(Result<PathBuf, String>),
+}
+
 pub(crate) struct PreviewWindow {
     path: PathBuf,
     name: SharedString,
@@ -42,6 +51,7 @@ pub(crate) struct PreviewWindow {
     loading: bool,
     saving: bool,
     dirty: bool,
+    embedded: bool,
     allow_close: bool,
     document: Option<TextDocument>,
     editor: Option<Entity<EditorState>>,
@@ -61,6 +71,23 @@ pub(crate) struct PreviewWindow {
 
 impl PreviewWindow {
     pub(crate) fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(entry, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        entry: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(entry, true, window, cx)
+    }
+
+    fn new_with_mode(
+        entry: FileEntry,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let kind = if is_editor_preview_entry(&entry) {
             PreviewKind::Editor
         } else if is_image_preview_entry(&entry) {
@@ -96,6 +123,7 @@ impl PreviewWindow {
             loading: editor.is_some() || text_view.is_some() || raster_image,
             saving: false,
             dirty: false,
+            embedded,
             allow_close: false,
             document: None,
             editor,
@@ -122,7 +150,11 @@ impl PreviewWindow {
                 window,
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
+                        let changed = !this.dirty;
                         this.dirty = true;
+                        if changed {
+                            cx.emit(PreviewDocumentEvent::DirtyChanged);
+                        }
                         this.schedule_markdown_preview(cx);
                         this.update_window_title(window);
                         cx.notify();
@@ -133,7 +165,9 @@ impl PreviewWindow {
         if this.loading {
             this.start_load(cx);
         }
-        this.install_close_guard(window, cx);
+        if !this.embedded {
+            this.install_close_guard(window, cx);
+        }
         this
     }
 
@@ -162,13 +196,16 @@ impl PreviewWindow {
                         let text = document.text.clone();
                         editor.update(cx, |editor, cx| {
                             editor.set_value(text, window, cx);
-                            editor.focus(window, cx);
+                            if !this.embedded {
+                                editor.focus(window, cx);
+                            }
                         });
                         this.document = Some(document);
                         this.update_markdown_preview(cx);
                         this.message = None;
                         this.dirty = false;
                         this.update_window_title(window);
+                        cx.emit(PreviewDocumentEvent::DirtyChanged);
                     }
                     Err(error) => {
                         this.document = None;
@@ -281,6 +318,9 @@ impl PreviewWindow {
     }
 
     fn update_window_title(&self, window: &mut Window) {
+        if self.embedded {
+            return;
+        }
         let marker = if self.dirty { "● " } else { "" };
         window.set_window_title(&format!("{marker}{} — Kite 编辑器", self.name));
     }
@@ -289,7 +329,7 @@ impl PreviewWindow {
         self.save(window, cx);
     }
 
-    fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.loading || self.saving || !self.dirty {
             return;
         }
@@ -319,15 +359,128 @@ impl PreviewWindow {
                             .into(),
                         );
                         this.update_window_title(window);
-                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        if !this.embedded {
+                            editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        }
+                        cx.emit(PreviewDocumentEvent::DirtyChanged);
+                        cx.emit(PreviewDocumentEvent::SaveFinished(Ok(())));
                     }
                     Err(error) => {
-                        this.message = Some(error.into());
+                        this.message = Some(error.clone().into());
+                        if is_external_modification_error(&error) {
+                            cx.emit(PreviewDocumentEvent::SaveConflict(error));
+                        } else {
+                            cx.emit(PreviewDocumentEvent::SaveFinished(Err(error)));
+                        }
                     }
                 }
                 cx.notify();
             });
         });
+    }
+
+    pub(crate) fn save_as(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading || self.saving {
+            return;
+        }
+        let (Some(document), Some(editor)) = (self.document.clone(), self.editor.clone()) else {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "当前文档没有可保存的文本缓冲区".to_string(),
+            )));
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        self.saving = true;
+        self.message = Some("正在另存为…".into());
+        cx.notify();
+        self._save_task = cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let result = cx
+                .background_spawn(async move { document.save_as(&target, &text) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match result {
+                    Ok(document) => {
+                        this.path = document.path.clone();
+                        this.name = document
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| document.path.display().to_string())
+                            .into();
+                        this.path_label = document.path.display().to_string().into();
+                        this.dirty = editor.read(cx).value().as_ref() != document.text;
+                        this.document = Some(document);
+                        this.message = Some("已另存为".into());
+                        this.update_window_title(window);
+                        cx.emit(PreviewDocumentEvent::DirtyChanged);
+                        cx.emit(PreviewDocumentEvent::SavedAs(Ok(path)));
+                    }
+                    Err(error) => {
+                        this.message = Some(error.clone().into());
+                        cx.emit(PreviewDocumentEvent::SavedAs(Err(error)));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub(crate) fn overwrite_current(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading || self.saving {
+            return;
+        }
+        let (Some(document), Some(editor)) = (self.document.clone(), self.editor.clone()) else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        self.saving = true;
+        self.message = Some("正在覆盖磁盘文件…".into());
+        cx.notify();
+        self._save_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { document.overwrite(&text) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match result {
+                    Ok(document) => {
+                        this.dirty = editor.read(cx).value().as_ref() != document.text;
+                        this.document = Some(document);
+                        this.message = Some("已覆盖磁盘文件".into());
+                        this.update_window_title(window);
+                        cx.emit(PreviewDocumentEvent::DirtyChanged);
+                        cx.emit(PreviewDocumentEvent::SaveFinished(Ok(())));
+                    }
+                    Err(error) => {
+                        this.message = Some(error.clone().into());
+                        cx.emit(PreviewDocumentEvent::SaveFinished(Err(error)));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub(crate) fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.saving {
+            return;
+        }
+        self.loading = true;
+        self.message = Some("正在重新加载磁盘内容…".into());
+        self.start_load(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.as_ref() {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
     }
 
     fn schedule_markdown_preview(&mut self, cx: &mut Context<Self>) {
@@ -444,6 +597,18 @@ impl PreviewWindow {
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)),
                     ),
+            )
+            .child(
+                Button::new("editor-save-as")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Save)
+                    .label("另存为")
+                    .tooltip("另存为 Ctrl+Shift+S")
+                    .disabled(self.saving || self.loading || self.document.is_none())
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(PreviewDocumentEvent::SaveAsRequested)
+                    })),
             )
             .child(div().w(px(1.)).h(px(20.)).bg(cx.theme().border).mx_1())
             .child(
@@ -751,6 +916,8 @@ impl PreviewWindow {
     }
 }
 
+impl EventEmitter<PreviewDocumentEvent> for PreviewWindow {}
+
 impl Render for PreviewWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -894,6 +1061,10 @@ fn centered_message(message: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn is_external_modification_error(error: &str) -> bool {
+    error.contains("Kite 外被修改") || error.contains("外部修改")
+}
+
 fn display_language(language: &str) -> &'static str {
     match language {
         "rust" => "Rust",
@@ -944,7 +1115,7 @@ fn plain_text_markdown(text: &str, extension: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_language, plain_text_markdown};
+    use super::{display_language, is_external_modification_error, plain_text_markdown};
 
     #[test]
     fn plain_text_uses_a_safe_code_fence() {
@@ -957,6 +1128,14 @@ mod tests {
     fn editor_language_labels_are_stable() {
         assert_eq!(display_language("rust"), "Rust");
         assert_eq!(display_language("unknown"), "纯文本");
+    }
+
+    #[test]
+    fn external_modification_errors_are_classified_for_conflict_ui() {
+        assert!(is_external_modification_error(
+            "文件已在 Kite 外被修改。请重新打开后再保存。"
+        ));
+        assert!(!is_external_modification_error("无法保存文本文件"));
     }
 
     #[test]

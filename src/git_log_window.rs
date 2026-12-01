@@ -144,7 +144,7 @@ impl DetailTab {
     }
 }
 
-struct GitLogWindow {
+pub(crate) struct GitLogWindow {
     repository_root: PathBuf,
     scope: GitGraphScope,
     context: Option<GitGraphContext>,
@@ -174,6 +174,7 @@ struct GitLogWindow {
     detail_scroll: ScrollHandle,
     detail_resize_state: Entity<ResizableState>,
     diff_viewer: Option<Entity<DiffViewer>>,
+    embedded: bool,
     _subscription: Subscription,
 }
 
@@ -181,6 +182,25 @@ impl GitLogWindow {
     fn new(
         repository_root: PathBuf,
         scope: GitGraphScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(repository_root, scope, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        repository_root: PathBuf,
+        scope: GitGraphScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(repository_root, scope, true, window, cx)
+    }
+
+    fn new_with_mode(
+        repository_root: PathBuf,
+        scope: GitGraphScope,
+        embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -228,13 +248,18 @@ impl GitLogWindow {
             detail_scroll: ScrollHandle::new(),
             detail_resize_state: cx.new(|_| ResizableState::default()),
             diff_viewer: None,
+            embedded,
             _subscription: subscription,
         };
-        this.register_close_cleanup(window, cx);
-        window.set_window_title(&this.window_title());
+        if !this.embedded {
+            this.register_close_cleanup(window, cx);
+            window.set_window_title(&this.window_title());
+        }
         this.refresh(window, cx);
-        this.query_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        if !this.embedded {
+            this.query_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
         this
     }
 
@@ -297,7 +322,9 @@ impl GitLogWindow {
         self.has_more = false;
         self.error = None;
         self.notice = Some("正在加载提交历史…".into());
-        window.set_window_title(&self.window_title());
+        if !self.embedded {
+            window.set_window_title(&self.window_title());
+        }
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -523,7 +550,12 @@ impl GitLogWindow {
         .detach();
     }
 
-    fn set_scope(&mut self, scope: GitGraphScope, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_scope(
+        &mut self,
+        scope: GitGraphScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.scope == scope {
             self.refresh(window, cx);
             return;
@@ -561,6 +593,10 @@ impl GitLogWindow {
         self.query_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.query_input.focus_handle(cx), cx);
     }
 
     fn selected_commit(&self) -> Option<&GitLogCommit> {
@@ -2278,7 +2314,7 @@ fn window_title_for(repository_root: &Path, scope: &GitGraphScope) -> String {
     }
 }
 
-fn scope_for_path(path: &Path, repository_root: &Path) -> GitGraphScope {
+pub(crate) fn scope_for_path(path: &Path, repository_root: &Path) -> GitGraphScope {
     let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let relative = canonical
         .strip_prefix(repository_root)

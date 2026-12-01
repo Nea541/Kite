@@ -1,71 +1,146 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::actions::{CloseTab, NewTab, NextTab, PreviousTab};
+use crate::actions::{
+    CloseTab, NewTab, NextTab, PreviousTab, ShowDocumentsMode, ShowFilesMode, ShowGitMode,
+};
 use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
-use crate::session::{self, SessionStateDto, SessionTabDto};
+use crate::documents_workspace::{DocumentsWorkspace, OpenDocumentOutcome};
+use crate::git_workspace::GitWorkspace;
+use crate::session::{self, GitClientWindowSessionDto, SessionStateDto, SessionTabDto};
 use crate::ui_preferences;
+use crate::workbench::{
+    WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
+};
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Theme, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, StyledExt as _, Theme, ThemeMode, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const WINDOW_SHELL_PADDING: f32 = 4.;
 const WINDOW_SHELL_GAP: f32 = 4.;
+const MODE_BAR_HEIGHT: f32 = 36.;
 const TAB_BAR_HEIGHT: f32 = 34.;
 const TAB_HEIGHT: f32 = 26.;
 const TAB_WIDTH: f32 = 168.;
+const CONTEXT_BAR_HEIGHT: f32 = 28.;
 
-struct TabEntry {
+struct FilesTabEntry {
     view: Entity<KiteApp>,
     _subscription: Subscription,
     _tab_subscription: Subscription,
 }
 
 pub struct KiteWindow {
-    tabs: Vec<TabEntry>,
-    active_index: usize,
+    files_tabs: Vec<FilesTabEntry>,
+    active_files_index: usize,
+    documents: Entity<DocumentsWorkspace>,
+    git_workspaces: HashMap<String, Entity<GitWorkspace>>,
+    active_git_repository: Option<String>,
+    active_mode: WorkbenchTabKind,
     clipboard: SharedClipboard,
-    tab_scroll: ScrollHandle,
+    files_tab_scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    restored_git_client_windows: Vec<GitClientWindowSessionDto>,
+    status_message: Option<SharedString>,
     last_persisted_session: Option<SessionStateDto>,
+    _documents_subscription: Subscription,
+    _git_subscriptions: Vec<Subscription>,
 }
 
 impl KiteWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let clipboard = Rc::new(RefCell::new(None));
-        let mut this = Self {
-            tabs: Vec::new(),
-            active_index: 0,
-            clipboard: clipboard.clone(),
-            tab_scroll: ScrollHandle::new(),
-            focus_handle: cx.focus_handle(),
-            last_persisted_session: None,
-        };
-
         let launch_target = KiteApp::launch_target_override();
         let preferences = ui_preferences::load_ui_preferences();
         if preferences.appearance == ui_preferences::AppearancePreference::System {
             Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
         }
-        if launch_target.is_none()
-            && preferences.restore_session
-            && let Some(state) = session::load_session()
-        {
-            this.restore_session(&state, window, cx);
-        }
+        let restored = if launch_target.is_none() && preferences.restore_session {
+            session::load_session()
+        } else {
+            None
+        };
+        let documents_tab = restored
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .workbench_tabs
+                    .iter()
+                    .find(|tab| tab.kind == WorkbenchTabKind::Documents)
+                    .cloned()
+            })
+            .unwrap_or_else(|| WorkbenchTab::new(WorkbenchTabKind::Documents));
+        let documents = cx.new(|cx| DocumentsWorkspace::new(documents_tab, window, cx));
+        let restored_git_client_windows = restored
+            .as_ref()
+            .map(|state| state.git_client_windows.clone())
+            .unwrap_or_default();
+        let active_mode = restored
+            .as_ref()
+            .and_then(|state| state.active_workbench_tab.as_deref())
+            .and_then(mode_from_id)
+            .unwrap_or(WorkbenchTabKind::Files);
+        let documents_subscription = cx.observe_in(&documents, window, |this, _, window, cx| {
+            this.update_window_title(window, cx);
+            this.persist_session(cx);
+            cx.notify();
+        });
+        let mut this = Self {
+            files_tabs: Vec::new(),
+            active_files_index: 0,
+            documents,
+            git_workspaces: HashMap::new(),
+            active_git_repository: None,
+            active_mode,
+            clipboard,
+            files_tab_scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            restored_git_client_windows,
+            status_message: None,
+            last_persisted_session: None,
+            _documents_subscription: documents_subscription,
+            _git_subscriptions: Vec::new(),
+        };
 
-        if this.tabs.is_empty() {
-            let view = match launch_target {
-                Some(target) => Self::create_launch_tab(target, clipboard, window, cx),
-                None => Self::create_tab(KiteApp::default_directory(), clipboard, window, cx),
+        if let Some(state) = restored.as_ref() {
+            this.restore_files(state, window, cx);
+        }
+        if this.files_tabs.is_empty() {
+            let view = match launch_target.clone() {
+                Some(target) => Self::create_launch_tab(target, this.clipboard.clone(), window, cx),
+                None => Self::create_tab(
+                    KiteApp::default_directory(),
+                    this.clipboard.clone(),
+                    window,
+                    cx,
+                ),
             };
-            this.attach_tab(view, window, cx);
+            this.attach_files_tab(view, window, cx);
+        }
+        this.active_files_index = this
+            .active_files_index
+            .min(this.files_tabs.len().saturating_sub(1));
+
+        if let Some(file) = launch_target
+            .as_ref()
+            .and_then(|target| target.file.clone())
+        {
+            this.active_mode = WorkbenchTabKind::Documents;
+            this.open_document_path(file, window, cx);
+        } else if this.active_mode == WorkbenchTabKind::Git {
+            let path = this.active_files_path(cx);
+            if let Some(path) = path {
+                let _ = this.ensure_git_workspace(path, window, cx);
+            }
         }
 
-        this.active_index = this.active_index.min(this.tabs.len().saturating_sub(1));
         this.persist_session(cx);
         this.register_close_persistence(window, cx);
         this.update_window_title(window, cx);
@@ -75,7 +150,7 @@ impl KiteWindow {
         this
     }
 
-    fn restore_session(
+    fn restore_files(
         &mut self,
         state: &SessionStateDto,
         window: &mut Window,
@@ -89,19 +164,24 @@ impl KiteWindow {
                 continue;
             }
             if index == requested_active {
-                restored_active = Some(self.tabs.len());
+                restored_active = Some(self.files_tabs.len());
             }
             let view = Self::create_restored_tab(tab, self.clipboard.clone(), window, cx);
-            self.attach_tab(view, window, cx);
+            self.attach_files_tab(view, window, cx);
         }
-        self.active_index = restored_active
-            .unwrap_or_else(|| requested_active.min(self.tabs.len().saturating_sub(1)));
+        self.active_files_index = restored_active
+            .unwrap_or_else(|| requested_active.min(self.files_tabs.len().saturating_sub(1)));
     }
 
-    fn attach_tab(&mut self, view: Entity<KiteApp>, window: &mut Window, cx: &mut Context<Self>) {
-        let subscription = self.subscribe_tab(&view, window, cx);
-        let tab_subscription = self.subscribe_tab_requests(&view, window, cx);
-        self.tabs.push(TabEntry {
+    fn attach_files_tab(
+        &mut self,
+        view: Entity<KiteApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = self.subscribe_files_tab(&view, window, cx);
+        let tab_subscription = self.subscribe_files_requests(&view, window, cx);
+        self.files_tabs.push(FilesTabEntry {
             view,
             _subscription: subscription,
             _tab_subscription: tab_subscription,
@@ -110,29 +190,45 @@ impl KiteWindow {
 
     fn register_close_persistence(&self, window: &mut Window, cx: &mut Context<Self>) {
         let weak_entity = cx.weak_entity();
-        window.on_window_should_close(cx, move |_window, app| {
-            if let Some(entity) = weak_entity.upgrade() {
-                entity.update(app, |this, cx| this.persist_session(cx));
+        let documents = self.documents.clone();
+        window.on_window_should_close(cx, move |window, app| {
+            let Some(entity) = weak_entity.upgrade() else {
+                return true;
+            };
+            let dirty_documents = documents.read(app).has_dirty_documents(app);
+            if dirty_documents {
+                documents.update(app, |documents, cx| {
+                    documents.close_first_dirty(window, cx);
+                });
+                return false;
             }
+            entity.update(app, |this, cx| this.persist_session(cx));
             true
         });
     }
 
     fn persist_session(&mut self, cx: &App) {
-        if self.tabs.is_empty() {
+        if self.files_tabs.is_empty() {
             return;
         }
+        let documents_tab = self.documents.read(cx).workbench_tab();
         let state = SessionStateDto {
             schema_version: session::SESSION_SCHEMA_VERSION,
-            active_tab: self.active_index.min(self.tabs.len() - 1) as u32,
+            active_tab: self
+                .active_files_index
+                .min(self.files_tabs.len().saturating_sub(1)) as u32,
             tabs: self
-                .tabs
+                .files_tabs
                 .iter()
                 .map(|entry| entry.view.read(cx).session_tab())
                 .collect(),
-            git_client_windows: session::load_session()
-                .map(|state| state.git_client_windows)
-                .unwrap_or_default(),
+            workbench_tabs: vec![
+                WorkbenchTab::new(WorkbenchTabKind::Files),
+                WorkbenchTab::new(WorkbenchTabKind::Git),
+                documents_tab,
+            ],
+            active_workbench_tab: Some(self.active_mode.stable_id().to_string()),
+            git_client_windows: self.collect_git_client_windows(cx),
         };
         if self.last_persisted_session.as_ref() == Some(&state) {
             return;
@@ -140,6 +236,22 @@ impl KiteWindow {
         if session::save_session(&state).is_ok() {
             self.last_persisted_session = Some(state);
         }
+    }
+
+    fn collect_git_client_windows(&self, cx: &App) -> Vec<GitClientWindowSessionDto> {
+        let mut windows = self.restored_git_client_windows.clone();
+        for workspace in self.git_workspaces.values() {
+            let state = workspace.read(cx).session_state(cx);
+            if let Some(existing) = windows
+                .iter_mut()
+                .find(|existing| same_path_text(&existing.repository_root, &state.repository_root))
+            {
+                *existing = state;
+            } else {
+                windows.push(state);
+            }
+        }
+        windows
     }
 
     fn create_restored_tab(
@@ -150,6 +262,7 @@ impl KiteWindow {
     ) -> Entity<KiteApp> {
         cx.new(|cx| KiteApp::new_restored(state, clipboard, window, cx))
     }
+
     fn create_launch_tab(
         target: AppLaunchTarget,
         clipboard: SharedClipboard,
@@ -168,14 +281,14 @@ impl KiteWindow {
         cx.new(|cx| KiteApp::new_at(path, clipboard, window, cx))
     }
 
-    fn subscribe_tab(
+    fn subscribe_files_tab(
         &mut self,
         view: &Entity<KiteApp>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Subscription {
         cx.observe_in(view, window, |this, observed, window, cx| {
-            if this.active_view_id() == Some(observed.entity_id()) {
+            if this.active_files_view_id() == Some(observed.entity_id()) {
                 this.update_window_title(window, cx);
             }
             this.persist_session(cx);
@@ -183,7 +296,7 @@ impl KiteWindow {
         })
     }
 
-    fn subscribe_tab_requests(
+    fn subscribe_files_requests(
         &mut self,
         view: &Entity<KiteApp>,
         window: &mut Window,
@@ -193,7 +306,7 @@ impl KiteWindow {
             view,
             window,
             |this, source, request: &TabRequest, window, cx| {
-                if this.active_view_id() != Some(source.entity_id()) {
+                if this.active_files_view_id() != Some(source.entity_id()) {
                     return;
                 }
                 match request {
@@ -201,115 +314,306 @@ impl KiteWindow {
                     TabRequest::Close => this.on_close_tab(&CloseTab, window, cx),
                     TabRequest::Next => this.on_next_tab(&NextTab, window, cx),
                     TabRequest::Previous => this.on_previous_tab(&PreviousTab, window, cx),
+                    TabRequest::OpenDocument(path) => {
+                        this.open_document_path(path.clone(), window, cx)
+                    }
+                    TabRequest::OpenGit(path) => this.open_git_path(path.clone(), window, cx),
                 }
             },
         )
     }
 
-    fn active_view_id(&self) -> Option<EntityId> {
-        self.tabs
-            .get(self.active_index)
+    fn subscribe_git_workspace(
+        &mut self,
+        workspace: &Entity<GitWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.observe_in(workspace, window, |this, _, window, cx| {
+            this.update_window_title(window, cx);
+            this.persist_session(cx);
+            cx.notify();
+        });
+        self._git_subscriptions.push(subscription);
+    }
+
+    fn active_files_view_id(&self) -> Option<EntityId> {
+        self.files_tabs
+            .get(self.active_files_index)
             .map(|entry| entry.view.entity_id())
     }
 
-    fn active_view(&self) -> Option<Entity<KiteApp>> {
-        self.tabs
-            .get(self.active_index)
+    fn active_files_view(&self) -> Option<Entity<KiteApp>> {
+        self.files_tabs
+            .get(self.active_files_index)
             .map(|entry| entry.view.clone())
     }
 
+    fn active_files_path(&self, cx: &App) -> Option<PathBuf> {
+        self.files_tabs
+            .get(self.active_files_index)
+            .map(|entry| entry.view.read(cx).current_dir().to_path_buf())
+    }
+
+    fn active_git_workspace(&self) -> Option<Entity<GitWorkspace>> {
+        let key = self.active_git_repository.as_ref()?;
+        self.git_workspaces.get(key).cloned()
+    }
+
     fn update_window_title(&self, window: &mut Window, cx: &App) {
-        let Some(entry) = self.tabs.get(self.active_index) else {
-            return;
+        let project = self
+            .active_files_view()
+            .map(|view| view.read(cx).current_dir().display().to_string())
+            .unwrap_or_else(|| "Kite".to_string());
+        let title = match self.active_mode {
+            WorkbenchTabKind::Files => format!("Kite — {project}"),
+            WorkbenchTabKind::Git => {
+                let repository = self
+                    .active_git_workspace()
+                    .map(|workspace| workspace.read(cx).repository_root().display().to_string())
+                    .unwrap_or_else(|| "未找到 Git 仓库".to_string());
+                format!("Kite — {project} — Git — {repository}")
+            }
+            WorkbenchTabKind::Documents => {
+                let name = self
+                    .documents
+                    .read(cx)
+                    .active_document_name()
+                    .unwrap_or("Documents");
+                let marker = if self.documents.read(cx).active_is_dirty(cx) {
+                    "●"
+                } else {
+                    ""
+                };
+                format!("Kite — {project} — {name}{marker}")
+            }
         };
-        let path = entry.view.read(cx).current_dir().display().to_string();
-        window.set_window_title(&format!("Kite — {path}"));
+        window.set_window_title(&title);
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.tabs.get(self.active_index) else {
-            return;
-        };
-        let handle = entry.view.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-    }
-
-    fn sync_active_clipboard(&self, cx: &mut Context<Self>) {
-        let Some(entry) = self.tabs.get(self.active_index) else {
-            return;
-        };
-        entry
-            .view
-            .update(cx, |view, cx| view.sync_clipboard_state(cx));
-    }
-
-    fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
+        match self.active_mode {
+            WorkbenchTabKind::Files => {
+                if let Some(entry) = self.files_tabs.get(self.active_files_index) {
+                    let handle = entry.view.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                } else {
+                    window.focus(&self.focus_handle, cx);
+                }
+            }
+            WorkbenchTabKind::Git => {
+                if let Some(workspace) = self.active_git_workspace() {
+                    workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+                } else {
+                    window.focus(&self.focus_handle, cx);
+                }
+            }
+            WorkbenchTabKind::Documents => {
+                self.documents
+                    .update(cx, |documents, cx| documents.focus_active(window, cx));
+            }
         }
-        self.active_index = index;
-        self.tab_scroll.scroll_to_item(index);
-        self.sync_active_clipboard(cx);
-        self.update_window_title(window, cx);
+    }
+
+    fn set_mode(&mut self, mode: WorkbenchTabKind, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == WorkbenchTabKind::Git
+            && let Some(path) = self.active_files_path(cx)
+            && let Err(error) = self.ensure_git_workspace(path, window, cx)
+        {
+            self.status_message = Some(error.into());
+        }
+        self.active_mode = mode;
         self.focus_active(window, cx);
+        self.update_window_title(window, cx);
         self.persist_session(cx);
         cx.notify();
     }
 
-    fn open_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let view = Self::create_tab(path, self.clipboard.clone(), window, cx);
-        let subscription = self.subscribe_tab(&view, window, cx);
-        let tab_subscription = self.subscribe_tab_requests(&view, window, cx);
-        self.tabs.push(TabEntry {
-            view,
-            _subscription: subscription,
-            _tab_subscription: tab_subscription,
-        });
-        self.activate_tab(self.tabs.len() - 1, window, cx);
+    fn ensure_git_workspace(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let repository_root = GitWorkspace::repository_root_for(&path)?;
+        let key = repository_key(&repository_root);
+        if let Some(workspace) = self.git_workspaces.get(&key).cloned() {
+            workspace.update(cx, |workspace, cx| {
+                workspace.update_scope(&path, window, cx)
+            });
+            self.active_git_repository = Some(key);
+            self.status_message = None;
+            return Ok(());
+        }
+        let saved = self
+            .restored_git_client_windows
+            .iter()
+            .find(|state| {
+                same_path_text(&state.repository_root, &repository_root.to_string_lossy())
+            })
+            .cloned();
+        let workspace =
+            cx.new(|cx| GitWorkspace::new(repository_root.clone(), path, saved, window, cx));
+        self.subscribe_git_workspace(&workspace, window, cx);
+        self.git_workspaces.insert(key.clone(), workspace);
+        self.active_git_repository = Some(key);
+        self.status_message = None;
+        Ok(())
     }
 
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next_active) = active_after_close(self.active_index, index, self.tabs.len())
+    fn open_document_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .documents
+            .update(cx, |documents, cx| documents.open_path(&path, window, cx));
+        match result {
+            Ok(OpenDocumentOutcome::Opened) => {
+                self.active_mode = WorkbenchTabKind::Documents;
+                self.status_message = None;
+            }
+            Ok(OpenDocumentOutcome::External) => {
+                self.status_message = Some("该格式由系统默认程序打开。".into());
+            }
+            Err(error) => {
+                self.status_message = Some(error.into());
+            }
+        }
+        self.focus_active(window, cx);
+        self.update_window_title(window, cx);
+        self.persist_session(cx);
+        cx.notify();
+    }
+
+    fn open_git_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match self.ensure_git_workspace(path, window, cx) {
+            Ok(()) => {
+                self.active_mode = WorkbenchTabKind::Git;
+                self.status_message = None;
+            }
+            Err(error) => {
+                self.active_mode = WorkbenchTabKind::Git;
+                self.status_message = Some(error.into());
+            }
+        }
+        self.focus_active(window, cx);
+        self.update_window_title(window, cx);
+        self.persist_session(cx);
+        cx.notify();
+    }
+
+    fn activate_files_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.files_tabs.len() {
+            return;
+        }
+        self.active_files_index = index;
+        self.active_mode = WorkbenchTabKind::Files;
+        self.files_tab_scroll.scroll_to_item(index);
+        self.sync_active_clipboard(cx);
+        self.focus_active(window, cx);
+        self.update_window_title(window, cx);
+        self.persist_session(cx);
+        cx.notify();
+    }
+
+    fn open_file_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let view = Self::create_tab(path, self.clipboard.clone(), window, cx);
+        self.attach_files_tab(view, window, cx);
+        self.activate_files_tab(self.files_tabs.len() - 1, window, cx);
+    }
+
+    fn close_file_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next_active) =
+            active_after_close(self.active_files_index, index, self.files_tabs.len())
         else {
             return;
         };
-        self.tabs.remove(index);
-        self.active_index = next_active;
+        self.files_tabs.remove(index);
+        self.active_files_index = next_active;
         self.sync_active_clipboard(cx);
-        self.update_window_title(window, cx);
         self.focus_active(window, cx);
+        self.update_window_title(window, cx);
         self.persist_session(cx);
         cx.notify();
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         let path = self
-            .tabs
-            .get(self.active_index)
-            .map(|entry| entry.view.read(cx).current_dir().to_path_buf())
+            .active_files_path(cx)
             .unwrap_or_else(KiteApp::default_directory);
-        self.open_tab(path, window, cx);
+        self.open_file_tab(path, window, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.active_index, window, cx);
+        match self.active_mode {
+            WorkbenchTabKind::Files => self.close_file_tab(self.active_files_index, window, cx),
+            WorkbenchTabKind::Documents => self
+                .documents
+                .update(cx, |documents, cx| documents.close_active(window, cx)),
+            WorkbenchTabKind::Git => {}
+        }
     }
 
     fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = next_tab_index(self.active_index, self.tabs.len()) else {
-            return;
-        };
-        self.activate_tab(index, window, cx);
+        match self.active_mode {
+            WorkbenchTabKind::Files => {
+                if let Some(index) = next_tab_index(self.active_files_index, self.files_tabs.len())
+                {
+                    self.activate_files_tab(index, window, cx);
+                }
+            }
+            WorkbenchTabKind::Documents => self
+                .documents
+                .update(cx, |documents, cx| documents.next_tab(window, cx)),
+            WorkbenchTabKind::Git => {}
+        }
     }
 
     fn on_previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = previous_tab_index(self.active_index, self.tabs.len()) else {
-            return;
-        };
-        self.activate_tab(index, window, cx);
+        match self.active_mode {
+            WorkbenchTabKind::Files => {
+                if let Some(index) =
+                    previous_tab_index(self.active_files_index, self.files_tabs.len())
+                {
+                    self.activate_files_tab(index, window, cx);
+                }
+            }
+            WorkbenchTabKind::Documents => self
+                .documents
+                .update(cx, |documents, cx| documents.previous_tab(window, cx)),
+            WorkbenchTabKind::Git => {}
+        }
     }
 
-    fn new_tab_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_show_files(&mut self, _: &ShowFilesMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(WorkbenchTabKind::Files, window, cx);
+    }
+
+    fn on_show_git(&mut self, _: &ShowGitMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(WorkbenchTabKind::Git, window, cx);
+    }
+
+    fn on_show_documents(
+        &mut self,
+        _: &ShowDocumentsMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_mode(WorkbenchTabKind::Documents, window, cx);
+    }
+
+    fn sync_active_clipboard(&self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.files_tabs.get(self.active_files_index) {
+            entry
+                .view
+                .update(cx, |view, cx| view.sync_clipboard_state(cx));
+        }
+    }
+
+    fn new_file_tab_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.on_new_tab(&NewTab, window, cx);
     }
 
@@ -319,18 +623,79 @@ impl KiteWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.active_view() else {
+        let Some(view) = self.active_files_view() else {
             return;
         };
         view.update(cx, |view, cx| view.toggle_preview(cx));
         cx.notify();
     }
 
-    fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tab_count = self.tabs.len();
-        let active_index = self.active_index;
+    fn render_mode_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let modes = [
+            (WorkbenchTabKind::Files, "Files", IconName::Folder),
+            (WorkbenchTabKind::Git, "Git", IconName::GitBranch),
+            (WorkbenchTabKind::Documents, "Documents", IconName::FileText),
+        ];
+        h_flex()
+            .h(px(MODE_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .gap_1()
+            .px_1()
+            .items_center()
+            .rounded_lg()
+            .bg(cx.theme().title_bar)
+            .border_1()
+            .border_color(cx.theme().border)
+            .children(modes.into_iter().map(|(mode, label, icon)| {
+                let active = self.active_mode == mode;
+                h_flex()
+                    .id(label)
+                    .h(px(28.))
+                    .px_3()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if active {
+                        cx.theme().background
+                    } else {
+                        cx.theme().title_bar
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        cx.theme().border
+                    } else {
+                        cx.theme().title_bar
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_mode(mode, window, cx)
+                    }))
+                    .child(Icon::new(icon).size_3p5().text_color(if active {
+                        primary
+                    } else {
+                        muted
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(if active { foreground } else { muted })
+                            .child(label),
+                    )
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+
+    fn render_files_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tab_count = self.files_tabs.len();
+        let active_index = self.active_files_index;
         let preview_visible = self
-            .active_view()
+            .active_files_view()
             .is_some_and(|view| view.read(cx).preview_visible());
         let hover_color = cx.theme().muted_foreground.opacity(0.12);
         let active_background = cx.theme().background;
@@ -339,7 +704,7 @@ impl KiteWindow {
         let primary = cx.theme().primary;
 
         let tabs = self
-            .tabs
+            .files_tabs
             .iter()
             .enumerate()
             .map(|(index, entry)| {
@@ -359,7 +724,7 @@ impl KiteWindow {
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover_color))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.activate_tab(index, window, cx);
+                        this.activate_files_tab(index, window, cx);
                     }))
                     .child(
                         Icon::new(IconName::Folder)
@@ -378,7 +743,6 @@ impl KiteWindow {
                             })
                             .child(label),
                     );
-
                 let close = div()
                     .id(format!("kite-tab-close-{index}"))
                     .flex()
@@ -391,10 +755,9 @@ impl KiteWindow {
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover_color))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.close_tab(index, window, cx);
+                        this.close_file_tab(index, window, cx);
                     }))
                     .child(Icon::new(IconName::X).size_3());
-
                 h_flex()
                     .id(format!("kite-tab-{index}"))
                     .relative()
@@ -424,12 +787,11 @@ impl KiteWindow {
             .h(px(TAB_BAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .px(px(WINDOW_SHELL_PADDING))
-            .gap(px(WINDOW_SHELL_GAP))
+            .px_1()
+            .gap_1()
             .items_center()
-            .rounded_lg()
             .bg(cx.theme().title_bar)
-            .border_1()
+            .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 h_flex()
@@ -437,10 +799,10 @@ impl KiteWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap(px(WINDOW_SHELL_GAP))
+                    .gap_1()
                     .items_center()
                     .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
+                    .track_scroll(&self.files_tab_scroll)
                     .children(tabs),
             )
             .child(
@@ -453,7 +815,7 @@ impl KiteWindow {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover_color))
-                    .on_click(cx.listener(Self::new_tab_clicked))
+                    .on_click(cx.listener(Self::new_file_tab_clicked))
                     .child(Icon::new(IconName::Plus).size_4()),
             )
             .child(div().h(px(16.)).w(px(0.5)).bg(cx.theme().border))
@@ -472,6 +834,90 @@ impl KiteWindow {
                         "显示预览"
                     })
                     .on_click(cx.listener(Self::toggle_preview_clicked)),
+            )
+            .into_any_element()
+    }
+
+    fn render_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (label, detail) = match self.active_mode {
+            WorkbenchTabKind::Files => (
+                "Files",
+                self.active_files_path(cx)
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+            ),
+            WorkbenchTabKind::Git => (
+                "Git",
+                self.active_git_workspace()
+                    .map(|workspace| workspace.read(cx).repository_root().display().to_string())
+                    .unwrap_or_else(|| "当前目录不在 Git 仓库中".to_string()),
+            ),
+            WorkbenchTabKind::Documents => (
+                "Documents",
+                self.documents
+                    .read(cx)
+                    .active_document_name()
+                    .unwrap_or("尚未打开文档")
+                    .to_string(),
+            ),
+        };
+        let detail = self.status_message.clone().unwrap_or_else(|| detail.into());
+        h_flex()
+            .h(px(CONTEXT_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .gap_2()
+            .px_2()
+            .items_center()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().font_semibold().child(label))
+            .child(div().min_w_0().truncate().child(detail))
+            .into_any_element()
+    }
+
+    fn render_files_workspace(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tab_bar = self.render_files_tab_bar(cx);
+        let active_view = self.active_files_view();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(tab_bar)
+            .when_some(active_view, |this, view| {
+                this.child(div().flex_1().min_h_0().w_full().child(view))
+            })
+            .into_any_element()
+    }
+
+    fn render_git_workspace(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(workspace) = self.active_git_workspace() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(workspace)
+                .into_any_element();
+        }
+        v_flex()
+            .flex_1()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                Icon::new(IconName::GitBranch)
+                    .size(px(64.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(div().text_sm().font_semibold().child("当前目录不在 Git 仓库中"))
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .text_xs()
+                    .text_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("在 Files 中进入仓库目录后重新打开 Git 模式，或通过 Git 菜单显式指定仓库范围。"),
             )
             .into_any_element()
     }
@@ -506,6 +952,37 @@ fn active_after_close(active: usize, closing: usize, len: usize) -> Option<usize
     Some(next.min(new_len - 1))
 }
 
+fn mode_from_id(id: &str) -> Option<WorkbenchTabKind> {
+    match id {
+        WORKBENCH_TAB_FILES => Some(WorkbenchTabKind::Files),
+        WORKBENCH_TAB_GIT => Some(WorkbenchTabKind::Git),
+        WORKBENCH_TAB_DOCUMENTS => Some(WorkbenchTabKind::Documents),
+        _ => None,
+    }
+}
+
+fn repository_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.into_owned()
+    }
+}
+
+fn same_path_text(left: &str, right: &str) -> bool {
+    let left = Path::new(left.trim());
+    let right = Path::new(right.trim());
+    let left = dunce::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let right = dunce::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
 impl Focusable for KiteWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -515,9 +992,18 @@ impl Focusable for KiteWindow {
 impl Render for KiteWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         kite_core::perf_trace::mark_once("windows.first_window_render");
-        let tab_bar = self.render_tab_bar(cx);
-        let active_view = self.active_view();
-
+        let mode_tabs = self.render_mode_tabs(cx);
+        let context_bar = self.render_context_bar(cx);
+        let content = match self.active_mode {
+            WorkbenchTabKind::Files => self.render_files_workspace(cx),
+            WorkbenchTabKind::Git => self.render_git_workspace(cx),
+            WorkbenchTabKind::Documents => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.documents.clone())
+                .into_any_element(),
+        };
         v_flex()
             .id("kite-window-root")
             .key_context("Kite")
@@ -532,16 +1018,24 @@ impl Render for KiteWindow {
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_next_tab))
             .on_action(cx.listener(Self::on_previous_tab))
-            .child(tab_bar)
-            .when_some(active_view, |this, view| {
-                this.child(div().flex_1().min_h_0().w_full().child(view))
-            })
+            .on_action(cx.listener(Self::on_show_files))
+            .on_action(cx.listener(Self::on_show_git))
+            .on_action(cx.listener(Self::on_show_documents))
+            .child(mode_tabs)
+            .child(context_bar)
+            .child(content)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{active_after_close, next_tab_index, previous_tab_index};
+    use super::{
+        active_after_close, mode_from_id, next_tab_index, previous_tab_index, repository_key,
+    };
+    use crate::workbench::{
+        WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTabKind,
+    };
+    use std::path::Path;
 
     #[test]
     fn tab_switching_wraps_in_both_directions() {
@@ -561,5 +1055,29 @@ mod tests {
         assert_eq!(active_after_close(2, 2, 3), Some(1));
         assert_eq!(active_after_close(0, 0, 1), None);
         assert_eq!(active_after_close(0, 4, 3), None);
+    }
+
+    #[test]
+    fn workbench_mode_ids_roundtrip() {
+        assert_eq!(
+            mode_from_id(WORKBENCH_TAB_FILES),
+            Some(WorkbenchTabKind::Files)
+        );
+        assert_eq!(mode_from_id(WORKBENCH_TAB_GIT), Some(WorkbenchTabKind::Git));
+        assert_eq!(
+            mode_from_id(WORKBENCH_TAB_DOCUMENTS),
+            Some(WorkbenchTabKind::Documents)
+        );
+        assert_eq!(mode_from_id("unknown"), None);
+    }
+
+    #[test]
+    fn repository_keys_are_case_insensitive_on_windows() {
+        let key = repository_key(Path::new(r"C:\Repo"));
+        if cfg!(windows) {
+            assert_eq!(key, r"c:\repo");
+        } else {
+            assert_eq!(key, r"C:\Repo");
+        }
     }
 }

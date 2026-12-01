@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-private struct MindmapTopicFormatDraft: Equatable {
+struct MindmapTopicFormatDraft: Equatable {
     var fontFamily = ""
     var fontSize = 12.5
     var fontWeight = "normal"
@@ -24,7 +24,7 @@ private struct MindmapTopicFormatDraft: Equatable {
 }
 
 @MainActor
-private struct MindmapGraphDraft: Equatable {
+struct MindmapGraphDraft: Equatable {
     var structure: MindmapGraphStructureDto = .logicRight
     var connectorKind: MindmapConnectorKindDto = .curved
     var cornerRadius = 12.0
@@ -34,7 +34,7 @@ private struct MindmapGraphDraft: Equatable {
 }
 
 @MainActor
-private struct MindmapDateDraft: Equatable {
+struct MindmapDateDraft: Equatable {
     var date = Date()
     var style: MindmapDateStyleDto = .iso
     var precision: MindmapDatePrecisionDto = .dateOnly
@@ -44,21 +44,21 @@ private struct MindmapDateDraft: Equatable {
 }
 
 @MainActor
-private struct MindmapNodeLayout {
+struct MindmapNodeLayout {
     let id: String
     let rect: CGRect
     let parentID: String?
 }
 
 @MainActor
-private struct MindmapLayout {
+struct MindmapLayout {
     let nodes: [String: MindmapNodeLayout]
     let order: [String]
     let bounds: CGRect
 }
 
 @MainActor
-private struct MindmapOutlineRow: Identifiable {
+struct MindmapOutlineRow: Identifiable {
     let id: String
     let title: String
     let depth: Int
@@ -67,7 +67,7 @@ private struct MindmapOutlineRow: Identifiable {
 }
 
 @MainActor
-private struct MindmapSnapshot {
+struct MindmapSnapshot {
     let contentJson: String
     let sourceSha256: String
 }
@@ -81,7 +81,7 @@ struct MindmapDocumentTab: Identifiable, Equatable {
 }
 
 @MainActor
-private enum MindmapMoveDirection {
+enum MindmapMoveDirection {
     case up
     case down
     case left
@@ -89,7 +89,7 @@ private enum MindmapMoveDirection {
 }
 
 @MainActor
-private final class MindmapEditorModel: ObservableObject {
+final class MindmapEditorModel: ObservableObject {
     private(set) var path: String
     @Published private(set) var document: MindmapDocumentDto
     @Published private(set) var topics: [String: MindmapTopic] = [:]
@@ -251,6 +251,7 @@ private final class MindmapEditorModel: ObservableObject {
     var connectorLineWidth: CGFloat { Self.measurement(graphDraft.connectorWidth) ?? 1.25 }
 
     var canUndo: Bool { !undoStack.isEmpty }
+    var hasUnsavedChanges: Bool { inlineEditSession.isEditing }
     var canRedo: Bool { !redoStack.isEmpty }
     var undoDepth: Int { undoStack.count }
     var redoDepth: Int { redoStack.count }
@@ -1532,13 +1533,19 @@ private final class MindmapEditorModel: ObservableObject {
 }
 
 @MainActor
-private struct KiteMindmapEditorView: View {
+struct KiteMindmapEditorView: View {
     @ObservedObject var model: MindmapEditorModel
+    let embedsInWorkbench: Bool
     @State private var dragOrigin: CGSize?
     @State private var magnificationOrigin: CGFloat?
     @FocusState private var inlineEditorFocused: Bool
     @FocusState private var searchFocused: Bool
     @FocusState private var inspectorTitleFocused: Bool
+
+    init(model: MindmapEditorModel, embedsInWorkbench: Bool = false) {
+        self.model = model
+        self.embedsInWorkbench = embedsInWorkbench
+    }
 
     var body: some View {
         ZStack {
@@ -1573,6 +1580,7 @@ private struct KiteMindmapEditorView: View {
                 }
             }
         }
+        .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 700)
         .preferredColorScheme(.dark)
         .onAppear {
             searchFocused = false
