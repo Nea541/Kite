@@ -268,3 +268,135 @@ impl Drop for Batch {
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
+
+#[test]
+fn cli_git_friendly_commands_use_the_shared_vcs_registry() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!("kite-cli-vcs-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&repo).expect("create git fixture");
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Kite Fixture"]);
+    run_git(&["config", "user.email", "fixture@example.com"]);
+    fs::write(repo.join("tracked.txt"), b"one\n").expect("write fixture");
+    run_git(&["add", "tracked.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+    fs::write(repo.join("tracked.txt"), b"one\ntwo\n").expect("modify fixture");
+
+    let status = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "git",
+            "status",
+            repo.to_str().unwrap(),
+            "--path",
+            "tracked.txt",
+        ])
+        .output()
+        .expect("run git status CLI");
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let value: Value = serde_json::from_slice(&status.stdout).expect("status JSON");
+    assert_eq!(
+        value["data"]["changes"]["unstaged"][0]["path"],
+        "tracked.txt"
+    );
+
+    let clean = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "git",
+            "clean",
+            repo.to_str().unwrap(),
+            "--path",
+            "tracked.txt",
+        ])
+        .output()
+        .expect("run unconfirmed clean");
+    assert_eq!(clean.status.code(), Some(3));
+    let error: Value = serde_json::from_slice(&clean.stderr).expect("clean error JSON");
+    assert_eq!(error["code"], "confirmation_required");
+
+    let _ = fs::remove_dir_all(repo);
+}
+
+#[test]
+fn cli_preview_and_document_save_use_shared_core_capabilities() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-cli-document-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("create document CLI fixture");
+    let document = root.join("README.md");
+    let content_file = root.join("README.next.md");
+    fs::write(&document, "# Before\n").expect("write document");
+    fs::write(&content_file, "# After\n").expect("write replacement");
+
+    let preview = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "preview",
+            "inspect",
+            document.to_str().unwrap(),
+            "--max-text-chars",
+            "4",
+        ])
+        .output()
+        .expect("run preview CLI");
+    assert!(
+        preview.status.success(),
+        "preview failed: {}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview_value: Value = serde_json::from_slice(&preview.stdout).expect("preview JSON");
+    assert_eq!(
+        preview_value["data"]["document"]["content_class"],
+        "markdown"
+    );
+    assert_eq!(preview_value["data"]["preview"]["content"]["text"], "# Be");
+
+    let save = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--idempotency-key",
+            "cli-document-save",
+            "document",
+            "save",
+            document.to_str().unwrap(),
+            "--content-file",
+            content_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run document save CLI");
+    assert!(
+        save.status.success(),
+        "save failed: {}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let save_value: Value = serde_json::from_slice(&save.stdout).expect("save JSON");
+    assert_eq!(save_value["changed"], true);
+    assert_eq!(
+        fs::read_to_string(&document).expect("read saved document"),
+        "# After\n"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}

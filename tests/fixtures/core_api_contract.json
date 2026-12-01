@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 5,
+  "schemaVersion": 8,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -1096,6 +1096,486 @@
       }
     },
     {
+      "name": "updater_check",
+      "description": "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "stable"
+            ],
+            "default": "stable"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "windows-x86_64",
+              "macos-aarch64"
+            ],
+            "default": "auto"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 120000,
+            "default": 30000
+          },
+          "include_release_notes": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_check",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "updater_download",
+      "description": "Download one Release-bound artifact into Kite's cache with Range resume, progress, cancellation, and SHA-256 verification.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_tag": {
+                "type": "string",
+                "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "stable"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "artifact_id",
+              "release_tag",
+              "version",
+              "channel",
+              "target",
+              "asset_name",
+              "asset_url",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "resume_policy": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "restart"
+            ],
+            "default": "auto"
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 21600000,
+            "default": 1800000
+          }
+        },
+        "required": [
+          "artifact"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_download",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "updater_verify",
+      "description": "Hash a local artifact and compare its size and SHA-256 with Release-bound or local expected identity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release_tag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "channel": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "stable",
+                  null
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "asset_name",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1800000,
+            "default": 300000
+          }
+        },
+        "required": [
+          "artifact_path",
+          "expected"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_verify",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "updater_install",
+      "description": "Re-verify a Release-bound artifact, require version-bound confirmation, write a durable helper journal, and hand off installation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "artifact_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "artifact": {
+            "type": "object",
+            "properties": {
+              "artifact_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release_tag": {
+                "type": "string",
+                "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "stable"
+                ]
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "windows-x86_64",
+                  "macos-aarch64"
+                ]
+              },
+              "asset_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "asset_url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 268435456
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              "release_bound": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "artifact_id",
+              "release_tag",
+              "version",
+              "channel",
+              "target",
+              "asset_name",
+              "asset_url",
+              "size",
+              "sha256",
+              "release_bound"
+            ],
+            "additionalProperties": false
+          },
+          "confirmed_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "restart": {
+            "type": "boolean",
+            "const": true
+          },
+          "wait_for_handoff_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 10000
+          },
+          "operation_timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600000,
+            "default": 600000
+          }
+        },
+        "required": [
+          "artifact_path",
+          "artifact",
+          "confirmed_version",
+          "restart"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_install",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "updater_status",
+      "description": "Read updater operation state, incremental events, progress, recovery data, or a durable install journal.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after_event_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          },
+          "include_events": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "updater_cancel",
+      "description": "Request cooperative cancellation of a download or verify operation, or report that a handed-off install is no longer cancellable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ],
+            "default": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 5000
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "updater_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "search_status",
       "description": "Read search index coverage, generations, active requests, or one request snapshot.",
       "inputSchema": {
@@ -1508,6 +1988,392 @@
       },
       "annotations": {
         "title": "search_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "preview_inspect",
+      "description": "Inspect a file provider and return a bounded text, Markdown, or image preview without creating a document session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_text_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536,
+            "default": 6000
+          },
+          "max_image_width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 1920
+          },
+          "max_image_height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 1440
+          },
+          "include_image_data": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "preview_inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_open",
+      "description": "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "preview",
+              "edit",
+              null
+            ],
+            "default": "preview"
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          },
+          "untitled": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "display_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "content_class": {
+                "type": "string",
+                "enum": [
+                  "markdown",
+                  "code",
+                  "plain_text"
+                ]
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "initial_content": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "display_name",
+              "content_class",
+              "language"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_open",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_save",
+      "description": "Atomically save, save-as, or explicitly overwrite an external change with revision, hash, and target conflict checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "save",
+              "save_as",
+              "overwrite_external",
+              null
+            ],
+            "default": "save"
+          },
+          "destination_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "change_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_target_disk_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision",
+          "content",
+          "content_sha256"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_status",
+      "description": "Read the authoritative document revision, dirty state, disk fingerprint, external change, and recovery options.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "check_external": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "document_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_recover",
+      "description": "Reload from disk, keep a working copy after external change, or rebind a missing document path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "reload_from_disk",
+              "keep_working_copy",
+              "rebind_path"
+            ]
+          },
+          "change_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_recover",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_close",
+      "description": "Close a clean document session, or discard a dirty working copy with explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "dirty_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "error",
+              "discard",
+              null
+            ],
+            "default": "error"
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_close",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -2307,6 +3173,2156 @@
       },
       "annotations": {
         "title": "window_state_update",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_status",
+      "description": "Read Git repository, worktree, HEAD, upstream, index, worktree, conflict, and scoped status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "include_ignored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_untracked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_gitlinks": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_diff",
+      "description": "Read a bounded, parsed Git diff between treeish, index, and worktree endpoints.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "compare": {
+            "type": "object",
+            "properties": {
+              "old": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "treeish",
+                      "index",
+                      "worktree",
+                      "merge_base",
+                      "base",
+                      "head",
+                      "number"
+                    ]
+                  },
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "left": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "right": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "new": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "treeish",
+                      "index",
+                      "worktree",
+                      "merge_base",
+                      "base",
+                      "head",
+                      "number"
+                    ]
+                  },
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "left": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "right": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "old",
+              "new"
+            ],
+            "additionalProperties": false
+          },
+          "context_lines": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "ignore_whitespace": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_word_ranges": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "max_lines": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_diff",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_history",
+      "description": "Read paged Git history with graph topology, refs, paths, and stable stale-cursor checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "until": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "regex": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "include_graph": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_history",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_stage",
+      "description": "Stage whole paths through a cancellable Git operation; partial selections return explicit unsupported errors.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "old_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "selection": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "all",
+                        "hunks",
+                        "lines"
+                      ]
+                    },
+                    "selection_token": {
+                      "type": "string"
+                    },
+                    "hunks": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "expected_state_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "repository",
+          "targets"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_stage",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_unstage",
+      "description": "Unstage whole paths through a cancellable Git operation without modifying worktree content.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "old_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "selection": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "all",
+                        "hunks",
+                        "lines"
+                      ]
+                    },
+                    "selection_token": {
+                      "type": "string"
+                    },
+                    "hunks": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "expected_state_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 3600000
+          }
+        },
+        "required": [
+          "repository",
+          "targets"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_unstage",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "git_commit",
+      "description": "Create or amend a Git commit, with explicit confirmation required for amend and push-after.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "amend": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "signoff": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "signing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "git_config",
+              "enabled",
+              "disabled",
+              null
+            ]
+          },
+          "skip_hooks": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head_oid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "push_after": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "remote": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "include_tags": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "force_with_lease": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "up_to_commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "set_upstream": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_commit",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "git_fetch",
+      "description": "Fetch Git refs and optionally prune or include tags using non-interactive credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "all_remotes": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "prune": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_tags": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_fetch",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "git_pull",
+      "description": "Fetch and integrate upstream changes with merge, rebase, or fast-forward-only strategy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "strategy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "merge",
+              "rebase",
+              "fast_forward_only",
+              null
+            ]
+          },
+          "auto_stash": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head_oid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_pull",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "git_push",
+      "description": "Push Git refs after explicit confirmation, with protected-branch force checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_tags": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "force_with_lease": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "up_to_commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "set_upstream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_local_oid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_push",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "git_clean",
+      "description": "Permanently delete scoped untracked paths after a dry-run and explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "include_ignored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "git_clean",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "svn_status",
+      "description": "Read SVN working-copy URL, revision, item/property status, locks, and scope without network access.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "include_unversioned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_ignored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_externals": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "svn_diff",
+      "description": "Read a bounded SVN diff between BASE, working copy, HEAD, or revision endpoints.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "compare": {
+            "type": "object",
+            "properties": {
+              "old": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "treeish",
+                      "index",
+                      "worktree",
+                      "merge_base",
+                      "base",
+                      "head",
+                      "number"
+                    ]
+                  },
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "left": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "right": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "new": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "treeish",
+                      "index",
+                      "worktree",
+                      "merge_base",
+                      "base",
+                      "head",
+                      "number"
+                    ]
+                  },
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "left": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "right": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "old",
+              "new"
+            ],
+            "additionalProperties": false
+          },
+          "ignore_whitespace": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "include_properties": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "max_lines": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_diff",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "svn_history",
+      "description": "Read paged SVN revisions, authors, messages, and optional changed paths.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "revision_range": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_changed_paths": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_history",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "svn_add",
+      "description": "Schedule unversioned paths for the next SVN commit.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object"
+          },
+          "depth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "empty",
+              "files",
+              "immediates",
+              "infinity",
+              null
+            ]
+          },
+          "no_ignore": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "force": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_add",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "svn_revert",
+      "description": "Revert selected SVN paths and cancel scheduled changes after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object"
+          },
+          "depth": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_revert",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "svn_commit",
+      "description": "Commit an exact SVN path set to the repository after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_working_copy_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "include_unversioned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "scope",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_commit",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "svn_update",
+      "description": "Update an SVN working copy with postponed conflict handling and external control.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "depth": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ignore_externals": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "force": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "conflict_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "postpone",
+              null
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_update",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "svn_cleanup",
+      "description": "Clean SVN working-copy locks and transactions without deleting user files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remove_unversioned": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "enum": [
+              false,
+              null
+            ]
+          },
+          "remove_ignored": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "enum": [
+              false,
+              null
+            ]
+          },
+          "fix_recorded_timestamps": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "vacuum_pristines": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_cleanup",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "svn_lock",
+      "description": "Lock selected SVN paths using non-interactive credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steal": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_lock",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "svn_unlock",
+      "description": "Unlock selected SVN paths; breaking another lock requires explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "object"
+          },
+          "break_lock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          }
+        },
+        "required": [
+          "repository",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "svn_unlock",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "vcs_operation_status",
+      "description": "Read the authoritative Git/SVN operation snapshot and incremental events.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after_event_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "include_events": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "vcs_operation_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "vcs_operation_cancel",
+      "description": "Request cooperative cancellation of a Git/SVN operation and return its snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1024
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "vcs_operation_cancel",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,

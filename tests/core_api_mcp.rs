@@ -70,6 +70,21 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|tool| tool["name"] == "agent_session_prompt")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
+    assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
+    assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
+    for name in [
+        "updater_check",
+        "updater_download",
+        "updater_verify",
+        "updater_install",
+        "updater_status",
+        "updater_cancel",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing {name}"
+        );
+    }
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(
@@ -261,4 +276,76 @@ fn run_server_with_profile(config: &PathBuf, requests: Vec<Value>) -> Vec<Value>
         .collect::<Vec<_>>();
     assert!(child.wait().expect("server exit").success());
     responses
+}
+
+#[test]
+fn mcp_document_preview_summary_does_not_copy_document_body() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-mcp-document-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("create MCP document fixture");
+    let path = root.join("secret.md");
+    let sentinel = "unique-document-body-sentinel";
+    fs::write(&path, format!("# {sentinel}\n")).expect("write preview document");
+
+    let responses = run_server(
+        &[],
+        vec![
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {}
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "preview_inspect",
+                    "arguments": {
+                        "path": path,
+                        "include_content": true
+                    }
+                }
+            }),
+        ],
+    );
+
+    let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+    let document_tools = [
+        "preview_inspect",
+        "document_open",
+        "document_save",
+        "document_status",
+        "document_recover",
+        "document_close",
+    ];
+    for name in document_tools {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing MCP tool {name}"
+        );
+    }
+
+    let call = &responses[2]["result"];
+    assert_eq!(call["isError"], false);
+    let summary = call["content"][0]["text"].as_str().expect("summary text");
+    assert!(!summary.contains(sentinel));
+    assert!(
+        call["structuredContent"]["data"]["preview"]["content"]["text"]
+            .as_str()
+            .is_some_and(|value| value.contains(sentinel))
+    );
+
+    let _ = fs::remove_dir_all(root);
 }

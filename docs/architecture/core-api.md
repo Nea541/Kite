@@ -202,7 +202,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更分别把契约版本推进到归档 capability 的 `2` 和文件操作 capability 的 `3`。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。当前 `CORE_API_CONTRACT_VERSION=8`，其中 updater capability PR 将版本从 `7` 推进到 `8`。
 
 ## 错误契约
 
@@ -235,6 +235,8 @@ pub struct CoreError {
 - Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 - Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
+- Git/SVN：`git_status`、`git_diff`、`git_history`、`git_stage`、`git_unstage`、`git_commit`、`git_fetch`、`git_pull`、`git_push`、`git_clean`、`svn_status`、`svn_diff`、`svn_history`、`svn_add`、`svn_revert`、`svn_commit`、`svn_update`、`svn_cleanup`、`svn_lock`、`svn_unlock`、`vcs_operation_status`、`vcs_operation_cancel`。
+- Preview/Document：`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`。文档会话为进程范围，支持 revision、逻辑/磁盘 hash、dirty、外部修改、原子保存、恢复和敏感正文输出边界。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -276,6 +278,11 @@ kite-cli files rename ./out/a.txt --name b.txt
 kite-cli --read-only search names needle --root . --kind markdown --limit 50
 kite-cli --read-only search content 'capability contract' --root . --max-files 20
 kite-cli search rebuild . --indices name,content --mode incremental --wait-ms 30000
+
+# 预览与文档能力：预览无会话；保存糖在同一 CLI 进程中 open/save/close
+kite-cli --read-only preview inspect ./README.md --max-text-chars 2000
+kite-cli --idempotency-key doc-save-1 document save ./README.md   --content-file ./.fixtures/README.next.md
+kite-cli --idempotency-key doc-save-as-1 document save ./README.md   --content-file ./.fixtures/README.next.md   --mode save-as --destination ./README-copy.md
 ```
 
 JSONL batch：
@@ -318,7 +325,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后当前版本为 `5`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后当前版本为 `8`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -363,16 +370,17 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
 - 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
 - 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
+- Git/SVN 的 `git_*`、`svn_*` 与 `vcs_operation_*` Core API、CLI 与 MCP 首片，包含非交互命令执行、封闭 Schema、确认、幂等、operation snapshot/events/cancel、Git 本地 bare remote 与 SVN 本地 repository fixture；双平台 UI 迁移仍待 P4。
+- updater 的 `updater_check/download/verify/install/status/cancel` Core API、CLI 与 MCP 垂直切片，包含固定 Release 资产身份、SHA-256、Range 续传、operation events/cancel、显式版本确认、install journal 与 loopback fixture；双平台 UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
 
 - 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
 - 搜索的 Windows/macOS UI 映射。
-- Git/SVN 完整操作面。
+- Git/SVN 双平台 UI 对同一 capability 的映射与完整验收。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
 - 预览和编辑器。
-- 更新器。
 - 右键菜单的全部业务动作。
 
 当前边界不改变全局目标。迁移完成前，现有 UI 直接依赖和领域模块调用不能被视为新功能的实现范例。
@@ -388,6 +396,8 @@ cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
 cargo test --locked --test core_api_settings
+cargo test --locked --test core_api_vcs
+cargo test --locked --test core_api_updater
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

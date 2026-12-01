@@ -63,6 +63,8 @@ jobs:
         with:
           components: rustfmt
 
+      - name: Install VCS fixture tools
+        run: sudo apt-get update && sudo apt-get install -y subversion
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
 
@@ -87,11 +89,20 @@ jobs:
       - name: Run files capability tests
         run: cargo test --locked --test core_api_files
 
+      - name: Run document capability tests
+        run: cargo test --locked --test core_api_document
+
       - name: Run search capability tests
         run: cargo test --locked --test core_api_search
 
       - name: Run settings capability tests
         run: cargo test --locked --test core_api_settings
+
+      - name: Run Git/SVN capability tests
+        run: cargo test --locked --test core_api_vcs
+
+      - name: Run updater capability tests
+        run: cargo test --locked --test core_api_updater
 
       - name: Run Agent fixture contract tests
         run: cargo test --locked --test agent_fixture_protocol

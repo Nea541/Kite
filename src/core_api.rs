@@ -25,12 +25,15 @@ use crate::agent::{
     test_agent_connection,
 };
 use crate::archive_capability::ArchiveOperationRegistry;
+use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
 use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
 use crate::session::load_session;
 use crate::settings_capability::SettingsCapability;
 use crate::ui_preferences::load_ui_preferences;
+use crate::updater_capability::UpdaterCapability;
+use crate::vcs_capability::VcsOperationRegistry;
 
 const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 120_000;
@@ -39,7 +42,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 5;
+pub const CORE_API_CONTRACT_VERSION: u32 = 8;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -607,6 +610,509 @@ pub enum CoreRequest {
         expected_revision: Option<String>,
         state: Value,
     },
+    GitStatus {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        include_ignored: Option<bool>,
+        #[serde(default)]
+        include_untracked: Option<bool>,
+        #[serde(default)]
+        include_gitlinks: Option<bool>,
+    },
+    GitDiff {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        compare: Option<Value>,
+        #[serde(default)]
+        context_lines: Option<u64>,
+        #[serde(default)]
+        ignore_whitespace: Option<bool>,
+        #[serde(default)]
+        include_word_ranges: Option<bool>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        max_lines: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitHistory {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        filters: Option<Value>,
+        #[serde(default)]
+        include_graph: Option<bool>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitStage {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        targets: Vec<Value>,
+        #[serde(default)]
+        expected_state_revision: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitUnstage {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        targets: Vec<Value>,
+        #[serde(default)]
+        expected_state_revision: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitCommit {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        message: String,
+        #[serde(default)]
+        amend: Option<bool>,
+        #[serde(default)]
+        signoff: Option<bool>,
+        #[serde(default)]
+        signing: Option<String>,
+        #[serde(default)]
+        skip_hooks: Option<bool>,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        expected_head_oid: Option<String>,
+        #[serde(default)]
+        push_after: Option<Value>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitFetch {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        all_remotes: Option<bool>,
+        #[serde(default)]
+        prune: Option<bool>,
+        #[serde(default)]
+        include_tags: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitPull {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        strategy: Option<String>,
+        #[serde(default)]
+        auto_stash: Option<bool>,
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        expected_head_oid: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitPush {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        remote: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        include_tags: Option<bool>,
+        #[serde(default)]
+        force_with_lease: Option<bool>,
+        #[serde(default)]
+        up_to_commit: Option<String>,
+        #[serde(default)]
+        set_upstream: Option<bool>,
+        #[serde(default)]
+        expected_local_oid: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    GitClean {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        include_ignored: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnStatus {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        include_unversioned: Option<bool>,
+        #[serde(default)]
+        include_ignored: Option<bool>,
+        #[serde(default)]
+        include_externals: Option<bool>,
+    },
+    SvnDiff {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        compare: Option<Value>,
+        #[serde(default)]
+        ignore_whitespace: Option<bool>,
+        #[serde(default)]
+        include_properties: Option<bool>,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+        #[serde(default)]
+        max_lines: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnHistory {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        revision_range: Option<Value>,
+        #[serde(default)]
+        author: Option<String>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        include_changed_paths: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnAdd {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        scope: Value,
+        #[serde(default)]
+        depth: Option<String>,
+        #[serde(default)]
+        no_ignore: Option<bool>,
+        #[serde(default)]
+        force: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnRevert {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        scope: Value,
+        #[serde(default)]
+        depth: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnCommit {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        scope: Value,
+        message: String,
+        #[serde(default)]
+        expected_working_copy_revision: Option<u64>,
+        #[serde(default)]
+        include_unversioned: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnUpdate {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        scope: Option<Value>,
+        #[serde(default)]
+        revision: Option<Value>,
+        #[serde(default)]
+        depth: Option<String>,
+        #[serde(default)]
+        ignore_externals: Option<bool>,
+        #[serde(default)]
+        force: Option<bool>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnCleanup {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        #[serde(default)]
+        remove_unversioned: Option<bool>,
+        #[serde(default)]
+        remove_ignored: Option<bool>,
+        #[serde(default)]
+        fix_recorded_timestamps: Option<bool>,
+        #[serde(default)]
+        vacuum_pristines: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnLock {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        scope: Value,
+        #[serde(default)]
+        comment: Option<String>,
+        #[serde(default)]
+        steal: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    SvnUnlock {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        repository: String,
+        scope: Value,
+        #[serde(default)]
+        break_lock: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    VcsOperationStatus {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        after_event_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_events: Option<bool>,
+    },
+    VcsOperationCancel {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    PreviewInspect {
+        path: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mime_hint: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+        #[serde(default)]
+        max_text_chars: Option<u64>,
+        #[serde(default)]
+        max_image_width: Option<u64>,
+        #[serde(default)]
+        max_image_height: Option<u64>,
+        #[serde(default)]
+        include_image_data: Option<bool>,
+    },
+    DocumentOpen {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mime_hint: Option<String>,
+        #[serde(default)]
+        provider_hint: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+        #[serde(default)]
+        untitled: Option<UntitledDocumentRequest>,
+    },
+    DocumentSave {
+        document_id: String,
+        expected_revision: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        destination_path: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        content: String,
+        content_sha256: String,
+        #[serde(default)]
+        change_token: Option<String>,
+        #[serde(default)]
+        expected_target_disk_sha256: Option<String>,
+        #[serde(default)]
+        overwrite: Option<bool>,
+    },
+    DocumentStatus {
+        document_id: String,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        check_external: Option<bool>,
+    },
+    DocumentRecover {
+        document_id: String,
+        expected_revision: String,
+        action: String,
+        #[serde(default)]
+        change_token: Option<String>,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+    },
+    DocumentClose {
+        document_id: String,
+        expected_revision: String,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        dirty_policy: Option<String>,
+    },
+    UpdaterCheck {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        #[serde(default)]
+        channel: Option<String>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        include_release_notes: Option<bool>,
+    },
+    UpdaterDownload {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact: Value,
+        #[serde(default)]
+        resume_policy: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterVerify {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact_path: String,
+        expected: Value,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterInstall {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        artifact_path: String,
+        artifact: Value,
+        confirmed_version: String,
+        restart: bool,
+        #[serde(default)]
+        wait_for_handoff_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+    },
+    UpdaterStatus {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        after_event_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_events: Option<bool>,
+    },
+    UpdaterCancel {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        operation_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
     AppState,
 }
 
@@ -1082,6 +1588,557 @@ impl CoreRequest {
                 "window_state_update",
                 json!({ "expected_revision": expected_revision, "state": state }),
             ),
+            Self::GitStatus {
+                schema_version,
+                repository,
+                scope,
+                include_ignored,
+                include_untracked,
+                include_gitlinks,
+            } => (
+                "git_status",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "include_ignored": include_ignored, "include_untracked": include_untracked,
+                    "include_gitlinks": include_gitlinks}),
+            ),
+            Self::GitDiff {
+                schema_version,
+                repository,
+                scope,
+                compare,
+                context_lines,
+                ignore_whitespace,
+                include_word_ranges,
+                max_bytes,
+                max_lines,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_diff",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "compare": compare, "context_lines": context_lines,
+                    "ignore_whitespace": ignore_whitespace, "include_word_ranges": include_word_ranges,
+                    "max_bytes": max_bytes, "max_lines": max_lines, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitHistory {
+                schema_version,
+                repository,
+                scope,
+                filters,
+                include_graph,
+                limit,
+                cursor,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_history",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "filters": filters, "include_graph": include_graph, "limit": limit,
+                    "cursor": cursor, "wait_ms": wait_ms, "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitStage {
+                schema_version,
+                repository,
+                targets,
+                expected_state_revision,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_stage",
+                json!({"schema_version": schema_version, "repository": repository, "targets": targets,
+                    "expected_state_revision": expected_state_revision, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitUnstage {
+                schema_version,
+                repository,
+                targets,
+                expected_state_revision,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_unstage",
+                json!({"schema_version": schema_version, "repository": repository, "targets": targets,
+                    "expected_state_revision": expected_state_revision, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitCommit {
+                schema_version,
+                repository,
+                message,
+                amend,
+                signoff,
+                signing,
+                skip_hooks,
+                author,
+                expected_head_oid,
+                push_after,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_commit",
+                json!({"schema_version": schema_version, "repository": repository, "message": message,
+                    "amend": amend, "signoff": signoff, "signing": signing, "skip_hooks": skip_hooks,
+                    "author": author, "expected_head_oid": expected_head_oid, "push_after": push_after,
+                    "wait_ms": wait_ms, "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitFetch {
+                schema_version,
+                repository,
+                remote,
+                all_remotes,
+                prune,
+                include_tags,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_fetch",
+                json!({"schema_version": schema_version, "repository": repository, "remote": remote,
+                    "all_remotes": all_remotes, "prune": prune, "include_tags": include_tags,
+                    "wait_ms": wait_ms, "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitPull {
+                schema_version,
+                repository,
+                strategy,
+                auto_stash,
+                remote,
+                branch,
+                expected_head_oid,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_pull",
+                json!({"schema_version": schema_version, "repository": repository, "strategy": strategy,
+                    "auto_stash": auto_stash, "remote": remote, "branch": branch,
+                    "expected_head_oid": expected_head_oid, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitPush {
+                schema_version,
+                repository,
+                remote,
+                branch,
+                include_tags,
+                force_with_lease,
+                up_to_commit,
+                set_upstream,
+                expected_local_oid,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_push",
+                json!({"schema_version": schema_version, "repository": repository, "remote": remote,
+                    "branch": branch, "include_tags": include_tags, "force_with_lease": force_with_lease,
+                    "up_to_commit": up_to_commit, "set_upstream": set_upstream,
+                    "expected_local_oid": expected_local_oid, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::GitClean {
+                schema_version,
+                repository,
+                scope,
+                include_ignored,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "git_clean",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "include_ignored": include_ignored, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnStatus {
+                schema_version,
+                repository,
+                scope,
+                include_unversioned,
+                include_ignored,
+                include_externals,
+            } => (
+                "svn_status",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "include_unversioned": include_unversioned, "include_ignored": include_ignored,
+                    "include_externals": include_externals}),
+            ),
+            Self::SvnDiff {
+                schema_version,
+                repository,
+                scope,
+                compare,
+                ignore_whitespace,
+                include_properties,
+                max_bytes,
+                max_lines,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_diff",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "compare": compare, "ignore_whitespace": ignore_whitespace,
+                    "include_properties": include_properties, "max_bytes": max_bytes,
+                    "max_lines": max_lines, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnHistory {
+                schema_version,
+                repository,
+                scope,
+                revision_range,
+                author,
+                limit,
+                cursor,
+                include_changed_paths,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_history",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "revision_range": revision_range, "author": author, "limit": limit,
+                    "cursor": cursor, "include_changed_paths": include_changed_paths,
+                    "wait_ms": wait_ms, "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnAdd {
+                schema_version,
+                repository,
+                scope,
+                depth,
+                no_ignore,
+                force,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_add",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "depth": depth, "no_ignore": no_ignore, "force": force, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnRevert {
+                schema_version,
+                repository,
+                scope,
+                depth,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_revert",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "depth": depth, "wait_ms": wait_ms, "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnCommit {
+                schema_version,
+                repository,
+                scope,
+                message,
+                expected_working_copy_revision,
+                include_unversioned,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_commit",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "message": message, "expected_working_copy_revision": expected_working_copy_revision,
+                    "include_unversioned": include_unversioned, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnUpdate {
+                schema_version,
+                repository,
+                scope,
+                revision,
+                depth,
+                ignore_externals,
+                force,
+                conflict_policy,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_update",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "revision": revision, "depth": depth, "ignore_externals": ignore_externals,
+                    "force": force, "conflict_policy": conflict_policy, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnCleanup {
+                schema_version,
+                repository,
+                remove_unversioned,
+                remove_ignored,
+                fix_recorded_timestamps,
+                vacuum_pristines,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_cleanup",
+                json!({"schema_version": schema_version, "repository": repository,
+                    "remove_unversioned": remove_unversioned, "remove_ignored": remove_ignored,
+                    "fix_recorded_timestamps": fix_recorded_timestamps,
+                    "vacuum_pristines": vacuum_pristines, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnLock {
+                schema_version,
+                repository,
+                scope,
+                comment,
+                steal,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_lock",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "comment": comment, "steal": steal, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::SvnUnlock {
+                schema_version,
+                repository,
+                scope,
+                break_lock,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "svn_unlock",
+                json!({"schema_version": schema_version, "repository": repository, "scope": scope,
+                    "break_lock": break_lock, "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms}),
+            ),
+            Self::VcsOperationStatus {
+                schema_version,
+                operation_id,
+                after_event_seq,
+                wait_ms,
+                include_events,
+            } => (
+                "vcs_operation_status",
+                json!({"schema_version": schema_version, "operation_id": operation_id,
+                    "after_event_seq": after_event_seq, "wait_ms": wait_ms,
+                    "include_events": include_events}),
+            ),
+            Self::VcsOperationCancel {
+                schema_version,
+                operation_id,
+                reason,
+                wait_ms,
+            } => (
+                "vcs_operation_cancel",
+                json!({"schema_version": schema_version, "operation_id": operation_id,
+                    "reason": reason, "wait_ms": wait_ms}),
+            ),
+            Self::PreviewInspect {
+                path,
+                working_directory,
+                mime_hint,
+                include_content,
+                max_text_chars,
+                max_image_width,
+                max_image_height,
+                include_image_data,
+            } => (
+                "preview_inspect",
+                json!({
+                    "path": path,
+                    "working_directory": working_directory,
+                    "mime_hint": mime_hint,
+                    "include_content": include_content,
+                    "max_text_chars": max_text_chars,
+                    "max_image_width": max_image_width,
+                    "max_image_height": max_image_height,
+                    "include_image_data": include_image_data,
+                }),
+            ),
+            Self::DocumentOpen {
+                path,
+                mode,
+                working_directory,
+                mime_hint,
+                provider_hint,
+                include_content,
+                untitled,
+            } => (
+                "document_open",
+                json!({
+                    "path": path,
+                    "mode": mode,
+                    "working_directory": working_directory,
+                    "mime_hint": mime_hint,
+                    "provider_hint": provider_hint,
+                    "include_content": include_content,
+                    "untitled": untitled,
+                }),
+            ),
+            Self::DocumentSave {
+                document_id,
+                expected_revision,
+                mode,
+                destination_path,
+                working_directory,
+                content,
+                content_sha256,
+                change_token,
+                expected_target_disk_sha256,
+                overwrite,
+            } => (
+                "document_save",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "mode": mode,
+                    "destination_path": destination_path,
+                    "working_directory": working_directory,
+                    "content": content,
+                    "content_sha256": content_sha256,
+                    "change_token": change_token,
+                    "expected_target_disk_sha256": expected_target_disk_sha256,
+                    "overwrite": overwrite,
+                }),
+            ),
+            Self::DocumentStatus {
+                document_id,
+                working_copy_sha256,
+                check_external,
+            } => (
+                "document_status",
+                json!({
+                    "document_id": document_id,
+                    "working_copy_sha256": working_copy_sha256,
+                    "check_external": check_external,
+                }),
+            ),
+            Self::DocumentRecover {
+                document_id,
+                expected_revision,
+                action,
+                change_token,
+                working_copy_sha256,
+                path,
+                working_directory,
+                include_content,
+            } => (
+                "document_recover",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "action": action,
+                    "change_token": change_token,
+                    "working_copy_sha256": working_copy_sha256,
+                    "path": path,
+                    "working_directory": working_directory,
+                    "include_content": include_content,
+                }),
+            ),
+            Self::DocumentClose {
+                document_id,
+                expected_revision,
+                working_copy_sha256,
+                dirty_policy,
+            } => (
+                "document_close",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "working_copy_sha256": working_copy_sha256,
+                    "dirty_policy": dirty_policy,
+                }),
+            ),
+            Self::UpdaterCheck {
+                schema_version,
+                channel,
+                target,
+                timeout_ms,
+                include_release_notes,
+            } => (
+                "updater_check",
+                json!({
+                    "schema_version": schema_version,
+                    "channel": channel,
+                    "target": target,
+                    "timeout_ms": timeout_ms,
+                    "include_release_notes": include_release_notes,
+                }),
+            ),
+            Self::UpdaterDownload {
+                schema_version,
+                artifact,
+                resume_policy,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_download",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact": artifact,
+                    "resume_policy": resume_policy,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterVerify {
+                schema_version,
+                artifact_path,
+                expected,
+                wait_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_verify",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact_path": artifact_path,
+                    "expected": expected,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterInstall {
+                schema_version,
+                artifact_path,
+                artifact,
+                confirmed_version,
+                restart,
+                wait_for_handoff_ms,
+                operation_timeout_ms,
+            } => (
+                "updater_install",
+                json!({
+                    "schema_version": schema_version,
+                    "artifact_path": artifact_path,
+                    "artifact": artifact,
+                    "confirmed_version": confirmed_version,
+                    "restart": restart,
+                    "wait_for_handoff_ms": wait_for_handoff_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                }),
+            ),
+            Self::UpdaterStatus {
+                schema_version,
+                operation_id,
+                after_event_seq,
+                wait_ms,
+                include_events,
+            } => (
+                "updater_status",
+                json!({
+                    "schema_version": schema_version,
+                    "operation_id": operation_id,
+                    "after_event_seq": after_event_seq,
+                    "wait_ms": wait_ms,
+                    "include_events": include_events,
+                }),
+            ),
+            Self::UpdaterCancel {
+                schema_version,
+                operation_id,
+                reason,
+                wait_ms,
+            } => (
+                "updater_cancel",
+                json!({
+                    "schema_version": schema_version,
+                    "operation_id": operation_id,
+                    "reason": reason,
+                    "wait_ms": wait_ms,
+                }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -1110,7 +2167,10 @@ pub struct CoreApi {
     archive: Arc<ArchiveOperationRegistry>,
     files: Arc<FilesOperationRegistry>,
     search: Arc<SearchOperationRegistry>,
+    vcs: Arc<VcsOperationRegistry>,
     settings: SettingsCapability,
+    document: DocumentCapability,
+    updater: UpdaterCapability,
 }
 
 impl Default for CoreApi {
@@ -1128,7 +2188,10 @@ impl CoreApi {
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
             search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
         }
     }
 
@@ -1140,7 +2203,10 @@ impl CoreApi {
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
             search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
         }
     }
 
@@ -1152,7 +2218,25 @@ impl CoreApi {
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
             search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
             settings,
+            document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
+        }
+    }
+
+    pub fn with_updater_capability(updater: UpdaterCapability) -> Self {
+        Self {
+            profiles: AgentProfileStore::new(),
+            sessions: HashMap::new(),
+            idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
+            settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
+            updater,
         }
     }
     /// Compatibility entry point for in-process trusted callers.
@@ -1199,7 +2283,7 @@ impl CoreApi {
             )
             .with_recovery("Retry without read-only mode after obtaining write authorization."));
         }
-        if destructive && !context.confirmed {
+        if destructive && !matches!(tool, "git_commit" | "svn_unlock") && !context.confirmed {
             return Err(CoreError::forbidden(
                 "confirmation_required",
                 format!("{tool} requires explicit confirmation"),
@@ -1224,9 +2308,28 @@ impl CoreApi {
         }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
+        if requires_document_idempotency(tool, &arguments)
+            && context
+                .idempotency_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err(CoreError::new(
+                "idempotency_key_required",
+                "idempotency_key is required for this document write capability",
+            )
+            .with_kind(CoreErrorKind::InvalidInput)
+            .with_recovery(
+                "Provide a non-empty ExecutionContext.idempotency_key for this write capability.",
+            ));
+        }
         apply_context_timeout(tool, &mut arguments, &context)?;
         let registry_tool = tool.starts_with("archive_")
             || tool.starts_with("search_")
+            || tool.starts_with("updater_")
+            || tool.starts_with("git_")
+            || tool.starts_with("svn_")
+            || tool.starts_with("vcs_operation_")
             || matches!(
                 tool,
                 "files_copy"
@@ -1286,6 +2389,11 @@ impl CoreApi {
             })
             .or_else(|| {
                 data.get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("document_id")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             });
@@ -1430,6 +2538,65 @@ impl CoreApi {
                         idempotent_replay: false,
                     })
             }
+            "git_status"
+            | "git_diff"
+            | "git_history"
+            | "git_stage"
+            | "git_unstage"
+            | "git_commit"
+            | "git_fetch"
+            | "git_pull"
+            | "git_push"
+            | "git_clean"
+            | "svn_status"
+            | "svn_diff"
+            | "svn_history"
+            | "svn_add"
+            | "svn_revert"
+            | "svn_commit"
+            | "svn_update"
+            | "svn_cleanup"
+            | "svn_lock"
+            | "svn_unlock"
+            | "vcs_operation_status"
+            | "vcs_operation_cancel" => self
+                .vcs
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                    context.confirmed,
+                    context.deadline_unix_ms,
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "preview_inspect" | "document_open" | "document_save" | "document_status"
+            | "document_recover" | "document_close" => self
+                .document
+                .invoke(tool, arguments, context.confirmed)
+                .map(|(data, changed)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay: false,
+                }),
+            "updater_check" | "updater_download" | "updater_verify" | "updater_install"
+            | "updater_status" | "updater_cancel" => self
+                .updater
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
             "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
@@ -2435,6 +3602,111 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
         ),
         spec(
+            "updater_check",
+            "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "channel": { "type": "string", "enum": ["stable"], "default": "stable" },
+                    "target": { "type": "string", "enum": ["auto", "windows-x86_64", "macos-aarch64"], "default": "auto" },
+                    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 },
+                    "include_release_notes": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "updater_download",
+            "Download one Release-bound artifact into Kite's cache with Range resume, progress, cancellation, and SHA-256 verification.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact": updater_artifact_schema(true),
+                    "resume_policy": { "type": "string", "enum": ["auto", "restart"], "default": "auto" },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 21600000, "default": 1800000 }
+                }),
+                &["artifact"],
+            ),
+            false,
+            false,
+            true,
+            true,
+        ),
+        spec(
+            "updater_verify",
+            "Hash a local artifact and compare its size and SHA-256 with Release-bound or local expected identity.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact_path": { "type": "string", "minLength": 1 },
+                    "expected": updater_artifact_expected_schema(),
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 1800000, "default": 300000 }
+                }),
+                &["artifact_path", "expected"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "updater_install",
+            "Re-verify a Release-bound artifact, require version-bound confirmation, write a durable helper journal, and hand off installation.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "artifact_path": { "type": "string", "minLength": 1 },
+                    "artifact": updater_artifact_schema(true),
+                    "confirmed_version": { "type": "string", "minLength": 1 },
+                    "restart": { "type": "boolean", "const": true },
+                    "wait_for_handoff_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 10000 },
+                    "operation_timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 600000 }
+                }),
+                &["artifact_path", "artifact", "confirmed_version", "restart"],
+            ),
+            false,
+            true,
+            false,
+        ),
+        spec(
+            "updater_status",
+            "Read updater operation state, incremental events, progress, recovery data, or a durable install journal.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "after_event_seq": { "type": "integer", "minimum": 0, "default": 0 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 0 },
+                    "include_events": { "type": "boolean", "default": true }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "updater_cancel",
+            "Request cooperative cancellation of a download or verify operation, or report that a handed-off install is no longer cancellable.",
+            schema(
+                json!({
+                    "schema_version": { "type": "integer", "enum": [1], "default": 1 },
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "maxLength": 1024 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 30000, "default": 5000 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "search_status",
             "Read search index coverage, generations, active requests, or one request snapshot.",
             schema(
@@ -2532,6 +3804,127 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "request_id": { "type": "string", "minLength": 1 }
                 }),
                 &["request_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "preview_inspect",
+            "Inspect a file provider and return a bounded text, Markdown, or image preview without creating a document session.",
+            schema(
+                json!({
+                    "path": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": ["string", "null"] },
+                    "mime_hint": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true },
+                    "max_text_chars": { "type": "integer", "minimum": 1, "maximum": 65536, "default": 6000 },
+                    "max_image_width": { "type": "integer", "minimum": 1, "maximum": 8192, "default": 1920 },
+                    "max_image_height": { "type": "integer", "minimum": 1, "maximum": 8192, "default": 1440 },
+                    "include_image_data": { "type": "boolean", "default": false }
+                }),
+                &["path"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "document_open",
+            "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+            schema(
+                json!({
+                    "path": { "type": ["string", "null"], "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["preview", "edit", null], "default": "preview" },
+                    "working_directory": { "type": ["string", "null"] },
+                    "mime_hint": { "type": ["string", "null"] },
+                    "provider_hint": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true },
+                    "untitled": untitled_document_schema()
+                }),
+                &[],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "document_save",
+            "Atomically save, save-as, or explicitly overwrite an external change with revision, hash, and target conflict checks.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["save", "save_as", "overwrite_external", null], "default": "save" },
+                    "destination_path": { "type": ["string", "null"] },
+                    "working_directory": { "type": ["string", "null"] },
+                    "content": { "type": "string" },
+                    "content_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "change_token": { "type": ["string", "null"] },
+                    "expected_target_disk_sha256": { "type": ["string", "null"] },
+                    "overwrite": { "type": "boolean", "default": false }
+                }),
+                &[
+                    "document_id",
+                    "expected_revision",
+                    "content",
+                    "content_sha256",
+                ],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "document_status",
+            "Read the authoritative document revision, dirty state, disk fingerprint, external change, and recovery options.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "check_external": { "type": "boolean", "default": true }
+                }),
+                &["document_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "document_recover",
+            "Reload from disk, keep a working copy after external change, or rebind a missing document path.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "action": { "type": "string", "enum": ["reload_from_disk", "keep_working_copy", "rebind_path"] },
+                    "change_token": { "type": ["string", "null"] },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "path": { "type": ["string", "null"] },
+                    "working_directory": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true }
+                }),
+                &["document_id", "expected_revision", "action"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "document_close",
+            "Close a clean document session, or discard a dirty working copy with explicit confirmation.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "dirty_policy": { "type": ["string", "null"], "enum": ["error", "discard", null], "default": "error" }
+                }),
+                &["document_id", "expected_revision"],
             ),
             false,
             false,
@@ -2684,6 +4077,464 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             true,
         ),
+        spec_with_idempotent(
+            "git_status",
+            "Read Git repository, worktree, HEAD, upstream, index, worktree, conflict, and scoped status.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "include_ignored": {"type": ["boolean", "null"]},
+                    "include_untracked": {"type": ["boolean", "null"]},
+                    "include_gitlinks": {"type": ["boolean", "null"]}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_diff",
+            "Read a bounded, parsed Git diff between treeish, index, and worktree endpoints.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "compare": vcs_compare_schema(),
+                    "context_lines": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+                    "ignore_whitespace": {"type": ["boolean", "null"]},
+                    "include_word_ranges": {"type": ["boolean", "null"]},
+                    "max_bytes": {"type": ["integer", "null"], "minimum": 1},
+                    "max_lines": {"type": ["integer", "null"], "minimum": 1},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_history",
+            "Read paged Git history with graph topology, refs, paths, and stable stale-cursor checks.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "filters": vcs_history_filters_schema(),
+                    "include_graph": {"type": ["boolean", "null"]},
+                    "limit": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
+                    "cursor": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_stage",
+            "Stage whole paths through a cancellable Git operation; partial selections return explicit unsupported errors.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "targets": vcs_targets_schema(),
+                    "expected_state_revision": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 3600000}
+                }),
+                &["repository", "targets"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_unstage",
+            "Unstage whole paths through a cancellable Git operation without modifying worktree content.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "targets": vcs_targets_schema(),
+                    "expected_state_revision": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 3600000}
+                }),
+                &["repository", "targets"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_commit",
+            "Create or amend a Git commit, with explicit confirmation required for amend and push-after.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "message": {"type": "string", "minLength": 1},
+                    "amend": {"type": ["boolean", "null"]},
+                    "signoff": {"type": ["boolean", "null"]},
+                    "signing": {"type": ["string", "null"], "enum": ["git_config", "enabled", "disabled", null]},
+                    "skip_hooks": {"type": ["boolean", "null"]},
+                    "author": {"type": ["string", "null"]},
+                    "expected_head_oid": {"type": ["string", "null"]},
+                    "push_after": vcs_push_after_schema(),
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "message"],
+            ),
+            false,
+            true,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_fetch",
+            "Fetch Git refs and optionally prune or include tags using non-interactive credentials.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "remote": {"type": ["string", "null"]},
+                    "all_remotes": {"type": ["boolean", "null"]},
+                    "prune": {"type": ["boolean", "null"]},
+                    "include_tags": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            false,
+            true,
+            true,
+        ),
+        spec_with_idempotent(
+            "git_pull",
+            "Fetch and integrate upstream changes with merge, rebase, or fast-forward-only strategy.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "strategy": {"type": ["string", "null"], "enum": ["merge", "rebase", "fast_forward_only", null]},
+                    "auto_stash": {"type": ["boolean", "null"]},
+                    "remote": {"type": ["string", "null"]},
+                    "branch": {"type": ["string", "null"]},
+                    "expected_head_oid": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            false,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_push",
+            "Push Git refs after explicit confirmation, with protected-branch force checks.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "remote": {"type": ["string", "null"]},
+                    "branch": {"type": ["string", "null"]},
+                    "include_tags": {"type": ["boolean", "null"]},
+                    "force_with_lease": {"type": ["boolean", "null"]},
+                    "up_to_commit": {"type": ["string", "null"]},
+                    "set_upstream": {"type": ["boolean", "null"]},
+                    "expected_local_oid": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            true,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_clean",
+            "Permanently delete scoped untracked paths after a dry-run and explicit confirmation.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "include_ignored": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "svn_status",
+            "Read SVN working-copy URL, revision, item/property status, locks, and scope without network access.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "include_unversioned": {"type": ["boolean", "null"]},
+                    "include_ignored": {"type": ["boolean", "null"]},
+                    "include_externals": {"type": ["boolean", "null"]}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_diff",
+            "Read a bounded SVN diff between BASE, working copy, HEAD, or revision endpoints.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "compare": vcs_compare_schema(),
+                    "ignore_whitespace": {"type": ["boolean", "null"]},
+                    "include_properties": {"type": ["boolean", "null"]},
+                    "max_bytes": {"type": ["integer", "null"], "minimum": 1},
+                    "max_lines": {"type": ["integer", "null"], "minimum": 1},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            true,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_history",
+            "Read paged SVN revisions, authors, messages, and optional changed paths.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "revision_range": {"type": ["object", "null"]},
+                    "author": {"type": ["string", "null"]},
+                    "limit": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
+                    "cursor": {"type": ["string", "null"]},
+                    "include_changed_paths": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            true,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_add",
+            "Schedule unversioned paths for the next SVN commit.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": {"type": "object"},
+                    "depth": {"type": ["string", "null"], "enum": ["empty", "files", "immediates", "infinity", null]},
+                    "no_ignore": {"type": ["boolean", "null"]},
+                    "force": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "scope"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_revert",
+            "Revert selected SVN paths and cancel scheduled changes after explicit confirmation.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": {"type": "object"},
+                    "depth": {"type": ["string", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "scope"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_commit",
+            "Commit an exact SVN path set to the repository after explicit confirmation.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": {"type": "object"},
+                    "message": {"type": "string", "minLength": 1},
+                    "expected_working_copy_revision": {"type": ["integer", "null"], "minimum": 0},
+                    "include_unversioned": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "scope", "message"],
+            ),
+            false,
+            true,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "svn_update",
+            "Update an SVN working copy with postponed conflict handling and external control.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": vcs_scope_schema(),
+                    "revision": {"type": ["object", "null"]},
+                    "depth": {"type": ["string", "null"]},
+                    "ignore_externals": {"type": ["boolean", "null"]},
+                    "force": {"type": ["boolean", "null"]},
+                    "conflict_policy": {"type": ["string", "null"], "enum": ["postpone", null]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            false,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "svn_cleanup",
+            "Clean SVN working-copy locks and transactions without deleting user files.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "remove_unversioned": {"type": ["boolean", "null"], "enum": [false, null]},
+                    "remove_ignored": {"type": ["boolean", "null"], "enum": [false, null]},
+                    "fix_recorded_timestamps": {"type": ["boolean", "null"]},
+                    "vacuum_pristines": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_lock",
+            "Lock selected SVN paths using non-interactive credentials.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": {"type": "object"},
+                    "comment": {"type": ["string", "null"]},
+                    "steal": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "scope"],
+            ),
+            false,
+            false,
+            true,
+            true,
+        ),
+        spec_with_idempotent(
+            "svn_unlock",
+            "Unlock selected SVN paths; breaking another lock requires explicit confirmation.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "repository": {"type": "string", "minLength": 1},
+                    "scope": {"type": "object"},
+                    "break_lock": {"type": ["boolean", "null"]},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "operation_timeout_ms": {"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}
+                }),
+                &["repository", "scope"],
+            ),
+            false,
+            true,
+            true,
+            true,
+        ),
+        spec_with_idempotent(
+            "vcs_operation_status",
+            "Read the authoritative Git/SVN operation snapshot and incremental events.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "operation_id": {"type": "string", "minLength": 1},
+                    "after_event_seq": {"type": ["integer", "null"], "minimum": 0},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000},
+                    "include_events": {"type": ["boolean", "null"]}
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "vcs_operation_cancel",
+            "Request cooperative cancellation of a Git/SVN operation and return its snapshot.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "operation_id": {"type": "string", "minLength": 1},
+                    "reason": {"type": ["string", "null"], "maxLength": 1024},
+                    "wait_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 30000}
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
         spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
@@ -2745,6 +4596,17 @@ fn requires_settings_idempotency(tool: &str) -> bool {
         "settings_update" | "settings_reset" | "session_save" | "window_state_update"
     )
 }
+
+fn requires_document_idempotency(tool: &str, arguments: &Map<String, Value>) -> bool {
+    match tool {
+        "document_save" | "document_recover" | "document_close" => true,
+        "document_open" => arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.trim().is_empty()),
+        _ => false,
+    }
+}
 fn apply_context_timeout(
     tool: &str,
     arguments: &mut Map<String, Value>,
@@ -2756,6 +4618,8 @@ fn apply_context_timeout(
     let key = match tool {
         "agent_session_prompt" => "wait_ready_ms",
         "agent_session_wait" | "agent_run" => "timeout_ms",
+        "updater_check" => "timeout_ms",
+        "updater_install" => "wait_for_handoff_ms",
         "archive_list"
         | "archive_create"
         | "archive_extract"
@@ -2765,7 +4629,17 @@ fn apply_context_timeout(
         | "search_rebuild"
         | "search_names"
         | "search_content"
-        | "search_events" => "wait_ms",
+        | "search_events"
+        | "git_diff"
+        | "git_history"
+        | "svn_diff"
+        | "svn_history"
+        | "vcs_operation_status"
+        | "vcs_operation_cancel"
+        | "updater_download"
+        | "updater_verify"
+        | "updater_status"
+        | "updater_cancel" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
@@ -2911,6 +4785,57 @@ fn archive_limits_schema() -> Value {
             "max_compression_ratio": { "type": "integer", "minimum": 1 }
         },
         "additionalProperties": false
+    })
+}
+
+fn updater_artifact_schema(require_release_bound_true: bool) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "artifact_id": { "type": "string", "minLength": 1 },
+            "release_tag": { "type": "string", "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$" },
+            "version": { "type": "string", "minLength": 1 },
+            "channel": { "type": "string", "enum": ["stable"] },
+            "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
+            "asset_name": { "type": "string", "minLength": 1 },
+            "asset_url": { "type": "string", "minLength": 1 },
+            "size": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+            "release_bound": if require_release_bound_true { json!({ "type": "boolean", "const": true }) } else { json!({ "type": "boolean" }) }
+        },
+        "required": [
+            "artifact_id",
+            "release_tag",
+            "version",
+            "channel",
+            "target",
+            "asset_name",
+            "asset_url",
+            "size",
+            "sha256",
+            "release_bound"
+        ],
+        "additionalProperties": false,
+    })
+}
+
+fn updater_artifact_expected_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "artifact_id": { "type": ["string", "null"] },
+            "release_tag": { "type": ["string", "null"] },
+            "version": { "type": ["string", "null"] },
+            "channel": { "type": ["string", "null"], "enum": ["stable", null] },
+            "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
+            "asset_name": { "type": "string", "minLength": 1 },
+            "asset_url": { "type": ["string", "null"] },
+            "size": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+            "release_bound": { "type": "boolean" }
+        },
+        "required": ["asset_name", "size", "sha256", "release_bound"],
+        "additionalProperties": false,
     })
 }
 
@@ -3148,6 +5073,112 @@ fn window_state_entry_schema() -> Value {
         "additionalProperties": false
     })
 }
+fn vcs_scope_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["repository", "directory", "file", "paths"] },
+            "path": { "type": "string", "minLength": 1 },
+            "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    })
+}
+fn vcs_endpoint_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["treeish", "index", "worktree", "merge_base", "base", "head", "number"] },
+            "revision": { "type": "string", "minLength": 1 },
+            "left": { "type": "string", "minLength": 1 },
+            "right": { "type": "string", "minLength": 1 },
+            "value": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    })
+}
+fn vcs_compare_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "old": vcs_endpoint_schema(), "new": vcs_endpoint_schema() },
+        "required": ["old", "new"],
+        "additionalProperties": false
+    })
+}
+fn vcs_selection_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["all", "hunks", "lines"] },
+            "selection_token": { "type": "string" },
+            "hunks": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            "lines": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+    })
+}
+fn vcs_targets_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "old_path": { "type": ["string", "null"] },
+                "selection": vcs_selection_schema()
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    })
+}
+fn vcs_push_after_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "remote": { "type": ["string", "null"] },
+            "branch": { "type": ["string", "null"] },
+            "include_tags": { "type": ["boolean", "null"] },
+            "force_with_lease": { "type": ["boolean", "null"] },
+            "up_to_commit": { "type": ["string", "null"] },
+            "set_upstream": { "type": ["boolean", "null"] }
+        },
+        "additionalProperties": false
+    })
+}
+fn vcs_history_filters_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "branch": { "type": ["string", "null"] },
+            "author": { "type": ["string", "null"] },
+            "since": { "type": ["string", "null"] },
+            "until": { "type": ["string", "null"] },
+            "text": { "type": ["string", "null"] },
+            "regex": { "type": ["boolean", "null"] },
+            "hash": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+    })
+}
+fn untitled_document_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "display_name": { "type": "string", "minLength": 1 },
+            "content_class": { "type": "string", "enum": ["markdown", "code", "plain_text"] },
+            "language": { "type": "string", "minLength": 1 },
+            "initial_content": { "type": ["string", "null"] }
+        },
+        "required": ["display_name", "content_class", "language"],
+        "additionalProperties": false
+    })
+}
+
 fn spec(
     name: &str,
     description: &str,
@@ -3420,6 +5451,8 @@ mod tests {
         assert!(names.contains("files_read_text"));
         assert!(names.contains("files_copy"));
         assert!(names.contains("files_operation_status"));
+        assert!(names.contains("updater_check"));
+        assert!(names.contains("updater_install"));
         assert!(!resource_specs().is_empty());
     }
 

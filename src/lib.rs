@@ -14,6 +14,7 @@ pub mod core_api;
 pub mod devices;
 pub mod diff;
 pub mod document;
+pub mod document_capability;
 pub mod favorites;
 pub mod ffi;
 pub mod file_operation;
@@ -49,8 +50,10 @@ pub mod tool_registry;
 pub mod ui_preferences;
 pub mod update_notes;
 pub mod updater;
+pub mod updater_capability;
 #[cfg(windows)]
 pub mod usn_journal;
 pub mod vcs;
+pub mod vcs_capability;
 pub mod vcs_menu;
 pub mod workbench;
