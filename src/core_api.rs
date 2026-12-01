@@ -998,7 +998,7 @@ impl CoreApi {
             "files_stat" => self.files_stat(arguments),
             "files_read_text" => self.files_read_text(arguments),
             "capture.sources" => self.capture_sources(arguments),
-            "capture.image" => self.capture_image(arguments),
+            "capture.image" => self.capture_image(arguments, context),
             "annotation.apply" => self.annotation_apply(arguments),
             "annotation.edit" => self.annotation_edit(arguments),
             "ocr.recognize" => self.ocr_recognize(arguments),
@@ -1511,7 +1511,13 @@ impl CoreApi {
     }
 
     #[allow(clippy::needless_return)]
-    fn capture_image(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    fn capture_image(
+        &self,
+        arguments: &Map<String, Value>,
+        context: &ExecutionContext,
+    ) -> Result<Value, CoreError> {
+        #[cfg(not(target_os = "windows"))]
+        let _ = context;
         required_string(arguments, "sourceId")?;
         #[cfg(target_os = "macos")]
         {
@@ -1521,6 +1527,7 @@ impl CoreApi {
         #[cfg(target_os = "windows")]
         {
             let source_id = required_string(arguments, "sourceId")?;
+            let timeout_ms = context.remaining_ms(60_000)?;
             let region = arguments
                 .get("region")
                 .filter(|value| !value.is_null())
@@ -1538,10 +1545,11 @@ impl CoreApi {
                 .min(60_000);
             let result = crate::capture::windows::capture_image(
                 crate::capture::windows::CaptureImageRequest {
-                    source_id,
+                    source_id: source_id.to_string(),
                     region,
                     include_cursor,
                     delay_ms,
+                    timeout: Duration::from_millis(timeout_ms),
                 },
             )?;
             Ok(json!({
@@ -1787,7 +1795,7 @@ impl CoreApi {
                             "sourceId is required for live capture.long operations",
                         ));
                     }
-                    self.capture_long_live_frame(&engine, &operation)?
+                    self.capture_long_live_frame(&engine, &operation, context)?
                 } else {
                     operation
                 };
@@ -1868,13 +1876,14 @@ impl CoreApi {
                 thread::sleep(Duration::from_millis(wait_ms));
             }
         }
-        self.capture_long_live_frame(engine, &operation)
+        self.capture_long_live_frame(engine, &operation, context)
     }
 
     fn capture_long_live_frame(
         &self,
         engine: &LongCaptureEngine,
         operation: &crate::capture::LongCaptureOperation,
+        context: &ExecutionContext,
     ) -> Result<crate::capture::LongCaptureOperation, CoreError> {
         let source_id = operation
             .source_id
@@ -1889,7 +1898,7 @@ impl CoreApi {
             "includeCursor".to_string(),
             json!(operation.options.include_cursor),
         );
-        let captured = match self.capture_image(&arguments) {
+        let captured = match self.capture_image(&arguments, context) {
             Ok(value) => value,
             Err(error) => {
                 let capture_error = CaptureError::new(
