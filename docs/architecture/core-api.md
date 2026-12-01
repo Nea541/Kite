@@ -318,7 +318,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后当前版本为 `4`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后当前版本为 `5`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -362,6 +362,7 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
 - 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
 - 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
+- 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
@@ -369,7 +370,6 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
 - 搜索的 Windows/macOS UI 映射。
 - Git/SVN 完整操作面。
-- 设置、会话和导航状态。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
 - 预览和编辑器。
 - 更新器。
@@ -387,6 +387,7 @@ cargo test --locked --lib core_api::tests
 cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
+cargo test --locked --test core_api_settings
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

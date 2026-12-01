@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -1508,6 +1508,805 @@
       },
       "annotations": {
         "title": "search_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "settings_get",
+      "description": "Read normalized UI-independent settings, schema migration state, and revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_defaults": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "settings_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "settings_update",
+      "description": "Merge or replace normalized settings with revision, sensitive-value, and atomic-write protection.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "merge",
+              "replace",
+              null
+            ],
+            "default": "merge"
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "updated_at_unix_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "startup": {
+                "type": "object",
+                "properties": {
+                  "restore_session": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                },
+                "additionalProperties": false
+              },
+              "appearance": {
+                "type": "string",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ],
+                "default": "system"
+              },
+              "layout": {
+                "type": "object",
+                "properties": {
+                  "sidebar_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "preview_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "column_details_visible": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "date_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "kind_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "size_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "column_width": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 480,
+                    "default": 320
+                  }
+                },
+                "additionalProperties": false
+              },
+              "columns": {
+                "type": "object",
+                "properties": {
+                  "default_rule": {
+                    "type": "object",
+                    "properties": {
+                      "sort": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "enum": [
+                              "name",
+                              "vcs",
+                              "modified",
+                              "kind",
+                              "size"
+                            ]
+                          },
+                          "ascending": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "group": {
+                        "type": "string",
+                        "enum": [
+                          "none",
+                          "kind",
+                          "extension",
+                          "modified"
+                        ]
+                      },
+                      "collapsed_groups": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "rules": {
+                    "type": "object",
+                    "maxProperties": 512,
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "sort": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "enum": [
+                                "name",
+                                "vcs",
+                                "modified",
+                                "kind",
+                                "size"
+                              ]
+                            },
+                            "ascending": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "group": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "kind",
+                            "extension",
+                            "modified"
+                          ]
+                        },
+                        "collapsed_groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "git": {
+                "type": "object",
+                "properties": {
+                  "auto_fetch": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "auto_fetch_minutes": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 240,
+                    "default": 15
+                  },
+                  "branch_favorites": {
+                    "type": "object",
+                    "maxProperties": 128,
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "protected_patterns": {
+                    "type": "object",
+                    "maxProperties": 128,
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "tools": {
+                "type": "object",
+                "properties": {
+                  "pinned": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "hidden": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "order": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "recent": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "settings_update",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "settings_reset",
+      "description": "Reset selected settings groups to their normalized defaults after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "groups": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "startup",
+                "appearance",
+                "layout",
+                "columns",
+                "git",
+                "tools",
+                "all"
+              ]
+            }
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "settings_reset",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "session_get",
+      "description": "Read the persisted Workbench session envelope without repairing paths or rewriting the file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_git_client_windows": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "session_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "session_save",
+      "description": "Validate and atomically save a complete Workbench v2 session envelope.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "session": {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "workspaces": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "workspace_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "files",
+                        "git",
+                        "documents"
+                      ]
+                    },
+                    "project_root": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_tab_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tabs": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tab_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "files",
+                              "git",
+                              "documents"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "context": {
+                            "type": "object"
+                          },
+                          "state": {
+                            "type": "object",
+                            "properties": {
+                              "schema": {
+                                "type": "string",
+                                "enum": [
+                                  "kite.files.tab",
+                                  "kite.git.workspace",
+                                  "kite.documents.workspace",
+                                  "kite.document.tab",
+                                  "kite.workbench.tab"
+                                ]
+                              },
+                              "schema_version": {
+                                "type": "integer",
+                                "enum": [
+                                  1
+                                ]
+                              }
+                            },
+                            "required": [
+                              "schema",
+                              "schema_version"
+                            ],
+                            "additionalProperties": true
+                          }
+                        },
+                        "required": [
+                          "tab_id",
+                          "kind",
+                          "state"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "workspace_id",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "git_client_windows": {
+                "type": "array"
+              },
+              "active_workspace_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "schema_version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "session_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "session_restore",
+      "description": "Migrate, validate, and repair paths into an in-memory Workbench restore plan without saving it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "strict",
+              "repair",
+              null
+            ],
+            "default": "repair"
+          },
+          "missing_path_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "skip",
+              "parent",
+              "fallback",
+              "fail",
+              null
+            ],
+            "default": "parent"
+          },
+          "path_replacements": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "fallback_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "include_git_client_windows": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "session_restore",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "navigation_resolve",
+      "description": "Resolve a user path input into a normalized directory, file selection, fallback, or stable navigation error.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "intent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "open",
+              "path_input",
+              "back",
+              "forward",
+              "up",
+              "refresh",
+              "fallback",
+              null
+            ],
+            "default": "path_input"
+          },
+          "allow_file": {
+            "type": "boolean",
+            "default": true
+          },
+          "must_exist": {
+            "type": "boolean",
+            "default": true
+          },
+          "fallback_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allow_shell_namespace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "navigation_resolve",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "window_state_get",
+      "description": "Read a stable window key and return display-validated, clamped geometry without writing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "window_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "surface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "main",
+              "git_workspace",
+              "document",
+              "agent",
+              "preview",
+              "search",
+              "other",
+              null
+            ],
+            "default": "main"
+          },
+          "display_bounds": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "window_key"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "window_state_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "window_state_update",
+      "description": "Atomically persist one stable window geometry while preserving other window keys.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "state": {
+            "type": "object",
+            "properties": {
+              "window_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "surface": {
+                "type": "string",
+                "enum": [
+                  "main",
+                  "git_workspace",
+                  "document",
+                  "agent",
+                  "preview",
+                  "search",
+                  "other"
+                ],
+                "default": "main"
+              },
+              "geometry": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "maximized": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "fullscreen": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "display_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "window_key",
+              "geometry"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "window_state_update",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
