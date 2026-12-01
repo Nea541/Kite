@@ -237,6 +237,7 @@ pub struct CoreError {
 - Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 - Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
+- Git/SVN：`git_status`、`git_diff`、`git_history`、`git_stage`、`git_unstage`、`git_commit`、`git_fetch`、`git_pull`、`git_push`、`git_clean`、`svn_status`、`svn_diff`、`svn_history`、`svn_add`、`svn_revert`、`svn_commit`、`svn_update`、`svn_cleanup`、`svn_lock`、`svn_unlock`、`vcs_operation_status`、`vcs_operation_cancel`。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -320,7 +321,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；截图、标注、OCR、长截图、录屏与独立 Preview/Edit capability 加入后当前版本为 `6`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN 与截图、标注、OCR、长截图、录屏、输出及独立 Preview/Edit capability 加入后当前版本为 `7`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -366,13 +367,14 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
 - 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
 - 截图、标注、OCR、长截图、GIF、输出与 Preview/Edit 的 Core API、CLI 与 MCP 垂直切片；Windows/macOS capture UI 和独立多 Tab Preview/Edit 宿主已接入，macOS 原生后端仍待实机验收。
+- Git/SVN 的 `git_*`、`svn_*` 与 `vcs_operation_*` Core API、CLI 与 MCP 首片，包含非交互命令执行、封闭 Schema、确认、幂等、operation snapshot/events/cancel、Git 本地 bare remote 与 SVN 本地 repository fixture；双平台 UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
 
 - 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
 - 搜索的 Windows/macOS UI 映射。
-- Git/SVN 完整操作面。
+- Git/SVN 双平台 UI 对同一 capability 的映射与完整验收。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
 - 更新器。
 - 右键菜单的全部业务动作。
@@ -390,6 +392,7 @@ cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
 cargo test --locked --test core_api_settings
+cargo test --locked --test core_api_vcs
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

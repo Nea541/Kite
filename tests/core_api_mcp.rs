@@ -95,6 +95,8 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|action| action == "append")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "document.save"));
+    assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
+    assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(

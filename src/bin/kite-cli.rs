@@ -37,6 +37,9 @@ fn run() -> Result<(), CoreError> {
         Some("recording") => run_recording(&args[1..], context),
         Some("search") => run_search(&args[1..], context),
         Some("archive") => run_archive(&args[1..], context),
+        Some("git") => run_git(&args[1..], context),
+        Some("svn") => run_svn(&args[1..], context),
+        Some("vcs") => run_vcs(&args[1..], context),
         Some("state") => {
             let result = CoreApi::new().invoke("app_state", json!({}), context)?;
             emit_result(result, true)
@@ -1211,6 +1214,374 @@ fn finish_archive_result(result: CoreResult) -> Result<CoreResult, CoreError> {
     Ok(result)
 }
 
+fn run_git(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    run_vcs_family("git", args, context)
+}
+
+fn run_svn(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    run_vcs_family("svn", args, context)
+}
+
+fn run_vcs(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        Some("status") => run_vcs_operation_status(&args[1..], context),
+        Some("cancel") => run_vcs_operation_cancel(&args[1..], context),
+        _ => Err(CoreError::invalid_args(
+            "usage: kite-cli vcs <status OPERATION_ID|cancel OPERATION_ID> [--wait-ms N]",
+        )),
+    }
+}
+
+fn run_vcs_family(
+    family: &str,
+    args: &[String],
+    context: ExecutionContext,
+) -> Result<(), CoreError> {
+    let command = args.first().map(String::as_str).ok_or_else(|| {
+        CoreError::invalid_args(format!("usage: kite-cli {family} <command> ..."))
+    })?;
+    let repository = args
+        .get(1)
+        .filter(|value| !value.starts_with("--"))
+        .ok_or_else(|| {
+            CoreError::invalid_args(format!("{family} {command} requires REPOSITORY"))
+        })?;
+    let flags = &args[2..];
+    let tool = format!("{family}_{}", command.replace('-', "_"));
+    let mut arguments = Map::new();
+    arguments.insert("schema_version".to_string(), json!(1));
+    arguments.insert("repository".to_string(), json!(repository));
+    let read_only = matches!(command, "status" | "diff" | "history");
+    let mut no_wait = false;
+
+    match (family, command) {
+        ("git", "status") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if flags.iter().any(|arg| arg == "--include-ignored") {
+                arguments.insert("include_ignored".to_string(), json!(true));
+            }
+        }
+        ("git", "diff") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if flags.iter().any(|arg| arg == "--staged") {
+                arguments.insert(
+                    "compare".to_string(),
+                    json!({"old": {"kind": "treeish", "revision": "HEAD"}, "new": {"kind": "index"}}),
+                );
+            } else if flags.iter().any(|arg| arg == "--unstaged") {
+                arguments.insert(
+                    "compare".to_string(),
+                    json!({"old": {"kind": "index"}, "new": {"kind": "worktree"}}),
+                );
+            }
+        }
+        ("git", "history") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if let Some(limit) = flag_value(flags, "--limit")? {
+                arguments.insert(
+                    "limit".to_string(),
+                    json!(parse_u64_flag("--limit", &limit)?),
+                );
+            }
+            if let Some(cursor) = flag_value(flags, "--cursor")? {
+                arguments.insert("cursor".to_string(), json!(cursor));
+            }
+        }
+        ("git", "stage") | ("git", "unstage") => {
+            let paths = flag_values(flags, "--path")?;
+            if paths.is_empty() {
+                return Err(CoreError::invalid_args(format!(
+                    "git {command} requires --path PATH"
+                )));
+            }
+            let targets = paths
+                .into_iter()
+                .map(|path| json!({"path": path, "selection": {"kind": "all"}}))
+                .collect::<Vec<_>>();
+            arguments.insert("targets".to_string(), json!(targets));
+        }
+        ("git", "commit") => {
+            arguments.insert(
+                "message".to_string(),
+                json!(
+                    flag_value(flags, "--message")?.ok_or_else(|| CoreError::invalid_args(
+                        "git commit requires --message TEXT"
+                    ))?
+                ),
+            );
+            insert_true_flags(
+                &mut arguments,
+                flags,
+                &[("--amend", "amend"), ("--signoff", "signoff")],
+            );
+            if flags.iter().any(|arg| arg == "--no-hooks") {
+                arguments.insert("skip_hooks".to_string(), json!(true));
+            }
+        }
+        ("git", "fetch") => {
+            if let Some(remote) = flag_value(flags, "--remote")? {
+                arguments.insert("remote".to_string(), json!(remote));
+            }
+            insert_true_flags(
+                &mut arguments,
+                flags,
+                &[
+                    ("--all-remotes", "all_remotes"),
+                    ("--prune", "prune"),
+                    ("--tags", "include_tags"),
+                ],
+            );
+            no_wait = flags.iter().any(|arg| arg == "--no-wait");
+        }
+        ("git", "pull") => {
+            if let Some(strategy) = flag_value(flags, "--strategy")? {
+                arguments.insert("strategy".to_string(), json!(strategy.replace('-', "_")));
+            }
+            if flags.iter().any(|arg| arg == "--no-auto-stash") {
+                arguments.insert("auto_stash".to_string(), json!(false));
+            }
+            if let Some(remote) = flag_value(flags, "--remote")? {
+                arguments.insert("remote".to_string(), json!(remote));
+            }
+            if let Some(branch) = flag_value(flags, "--branch")? {
+                arguments.insert("branch".to_string(), json!(branch));
+            }
+            no_wait = flags.iter().any(|arg| arg == "--no-wait");
+        }
+        ("git", "push") => {
+            if let Some(remote) = flag_value(flags, "--remote")? {
+                arguments.insert("remote".to_string(), json!(remote));
+            }
+            if let Some(branch) = flag_value(flags, "--branch")? {
+                arguments.insert("branch".to_string(), json!(branch));
+            }
+            insert_true_flags(
+                &mut arguments,
+                flags,
+                &[
+                    ("--tags", "include_tags"),
+                    ("--force-with-lease", "force_with_lease"),
+                    ("--set-upstream", "set_upstream"),
+                ],
+            );
+            no_wait = flags.iter().any(|arg| arg == "--no-wait");
+        }
+        ("git", "clean") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if flags.iter().any(|arg| arg == "--include-ignored") {
+                arguments.insert("include_ignored".to_string(), json!(true));
+            }
+            no_wait = flags.iter().any(|arg| arg == "--no-wait");
+        }
+        ("svn", "status") => insert_vcs_scope(&mut arguments, flags)?,
+        ("svn", "diff") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if let Some(revision) = flag_value(flags, "--revision")? {
+                arguments.insert(
+                    "compare".to_string(),
+                    json!({"old": {"kind": "number", "value": parse_u64_flag("--revision", &revision)?},
+                        "new": {"kind": "worktree"}}),
+                );
+            }
+        }
+        ("svn", "history") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if let Some(limit) = flag_value(flags, "--limit")? {
+                arguments.insert(
+                    "limit".to_string(),
+                    json!(parse_u64_flag("--limit", &limit)?),
+                );
+            }
+        }
+        ("svn", "add") => insert_required_svn_scope(&mut arguments, flags, command)?,
+        ("svn", "revert") => insert_required_svn_scope(&mut arguments, flags, command)?,
+        ("svn", "commit") => {
+            insert_required_svn_scope(&mut arguments, flags, command)?;
+            arguments.insert(
+                "message".to_string(),
+                json!(
+                    flag_value(flags, "--message")?.ok_or_else(|| CoreError::invalid_args(
+                        "svn commit requires --message TEXT"
+                    ))?
+                ),
+            );
+        }
+        ("svn", "update") => {
+            insert_vcs_scope(&mut arguments, flags)?;
+            if let Some(revision) = flag_value(flags, "--revision")? {
+                arguments.insert(
+                    "revision".to_string(),
+                    json!({"kind": "number", "value": parse_u64_flag("--revision", &revision)?}),
+                );
+            }
+        }
+        ("svn", "cleanup") => {}
+        ("svn", "lock") => {
+            insert_required_svn_scope(&mut arguments, flags, command)?;
+            if let Some(comment) = flag_value(flags, "--comment")? {
+                arguments.insert("comment".to_string(), json!(comment));
+            }
+        }
+        ("svn", "unlock") => {
+            insert_required_svn_scope(&mut arguments, flags, command)?;
+            if flags.iter().any(|arg| arg == "--break-lock") {
+                arguments.insert("break_lock".to_string(), json!(true));
+            }
+        }
+        _ => {
+            return Err(CoreError::invalid_args(format!(
+                "unknown {family} command: {command}"
+            )));
+        }
+    }
+
+    let mut context = context;
+    let mut api = CoreApi::new();
+    if read_only {
+        let result = api.invoke(&tool, Value::Object(arguments), context)?;
+        return emit_result(result, true);
+    }
+    ensure_vcs_idempotency_key(&mut context);
+    let (value, terminal_error) =
+        run_vcs_to_terminal(&mut api, &tool, Value::Object(arguments), context, no_wait)?;
+    emit_value(value, true)?;
+    if let Some(error) = terminal_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn ensure_vcs_idempotency_key(context: &mut ExecutionContext) {
+    if context.idempotency_key.as_deref().is_none_or(str::is_empty) {
+        context.idempotency_key = Some(format!(
+            "kite-cli-vcs-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+    }
+}
+fn insert_vcs_scope(arguments: &mut Map<String, Value>, flags: &[String]) -> Result<(), CoreError> {
+    let paths = flag_values(flags, "--path")?;
+    if !paths.is_empty() {
+        arguments.insert(
+            "scope".to_string(),
+            json!({"kind": "paths", "paths": paths}),
+        );
+    }
+    Ok(())
+}
+
+fn insert_required_svn_scope(
+    arguments: &mut Map<String, Value>,
+    flags: &[String],
+    command: &str,
+) -> Result<(), CoreError> {
+    let paths = flag_values(flags, "--path")?;
+    if paths.is_empty() {
+        return Err(CoreError::invalid_args(format!(
+            "svn {command} requires at least one --path PATH"
+        )));
+    }
+    arguments.insert(
+        "scope".to_string(),
+        json!({"kind": "paths", "paths": paths}),
+    );
+    Ok(())
+}
+
+fn insert_true_flags(arguments: &mut Map<String, Value>, args: &[String], flags: &[(&str, &str)]) {
+    for (flag, key) in flags {
+        if args.iter().any(|arg| arg == flag) {
+            arguments.insert((*key).to_string(), json!(true));
+        }
+    }
+}
+
+fn run_vcs_to_terminal(
+    api: &mut CoreApi,
+    tool: &str,
+    arguments: Value,
+    context: ExecutionContext,
+    no_wait: bool,
+) -> Result<(Value, Option<CoreError>), CoreError> {
+    let started = api.invoke(tool, arguments, context.clone())?;
+    let operation_id = started.data["operation"]["operation_id"]
+        .as_str()
+        .ok_or_else(|| CoreError::new("vcs_internal_error", "operation id is missing"))?
+        .to_string();
+    if no_wait {
+        return Ok((started.data, None));
+    }
+    let mut value;
+    loop {
+        let status = api.invoke(
+            "vcs_operation_status",
+            json!({"operation_id": operation_id, "wait_ms": 30000, "include_events": true}),
+            ExecutionContext {
+                trace_id: context.trace_id.clone(),
+                ..ExecutionContext::default()
+            },
+        )?;
+        value = status.data;
+        let state = value["operation"]["state"].as_str().unwrap_or("failed");
+        if is_terminal_state(state) {
+            let terminal_error = if state == "succeeded" {
+                None
+            } else {
+                let error_value = value["operation"]["error"].clone();
+                if error_value.is_null() {
+                    Some(CoreError::new(
+                        "vcs_operation_failed",
+                        format!("VCS operation finished in state {state}"),
+                    ))
+                } else {
+                    serde_json::from_value(error_value).ok().or_else(|| {
+                        Some(CoreError::new(
+                            "vcs_operation_failed",
+                            format!("VCS operation finished in state {state}"),
+                        ))
+                    })
+                }
+            };
+            return Ok((value, terminal_error));
+        }
+    }
+}
+
+fn run_vcs_operation_status(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .ok_or_else(|| CoreError::invalid_args("vcs status requires OPERATION_ID"))?;
+    let wait_ms = flag_value(args, "--wait-ms")?
+        .map(|value| parse_u64_flag("--wait-ms", &value))
+        .transpose()?
+        .unwrap_or(0);
+    let result = CoreApi::new().invoke(
+        "vcs_operation_status",
+        json!({"operation_id": operation_id, "wait_ms": wait_ms, "include_events": true}),
+        context,
+    )?;
+    emit_result(result, true)
+}
+
+fn run_vcs_operation_cancel(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .ok_or_else(|| CoreError::invalid_args("vcs cancel requires OPERATION_ID"))?;
+    let wait_ms = flag_value(args, "--wait-ms")?
+        .map(|value| parse_u64_flag("--wait-ms", &value))
+        .transpose()?
+        .unwrap_or(5000);
+    let result = CoreApi::new().invoke(
+        "vcs_operation_cancel",
+        json!({"operation_id": operation_id, "wait_ms": wait_ms}),
+        context,
+    )?;
+    emit_result(result, true)
+}
 fn archive_state(data: &Value) -> Option<&str> {
     data.get("operation")
         .and_then(|operation| operation.get("state"))
@@ -1218,7 +1589,10 @@ fn archive_state(data: &Value) -> Option<&str> {
 }
 
 fn is_terminal_state(state: &str) -> bool {
-    matches!(state, "succeeded" | "failed" | "cancelled" | "timed_out")
+    matches!(
+        state,
+        "succeeded" | "partial" | "failed" | "cancelled" | "timed_out"
+    )
 }
 
 fn parse_u64_flag(flag: &str, value: &str) -> Result<u64, CoreError> {
@@ -1445,6 +1819,9 @@ fn print_help() {
            kite-cli archive extract SOURCE (--here | --destination DIR) [options]\n\
            kite-cli archive status OPERATION_ID [options]\n\
            kite-cli archive cancel OPERATION_ID [options]\n\
+           kite-cli git <status|diff|history|stage|unstage|commit|fetch|pull|push|clean> REPOSITORY [options]\n\
+           kite-cli svn <status|diff|history|add|revert|commit|update|cleanup|lock|unlock> REPOSITORY [options]\n\
+           kite-cli vcs status|cancel OPERATION_ID [--wait-ms N]\n\
            kite-cli state\n\n\
          Use '--prompt -' to read a prompt from stdin. Batch mode reads one JSON object per line\n\
          with shape {{\"tool\":\"...\",\"arguments\":{{...}},\"context\":{{...}}}}."

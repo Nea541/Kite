@@ -673,3 +673,70 @@ fn cli_runs_persistent_long_capture_fixture_stitching_without_ui() {
     assert_eq!((stitched.width(), stitched.height()), (16, 28));
     let _ = fs::remove_dir_all(root);
 }
+#[test]
+fn cli_git_friendly_commands_use_the_shared_vcs_registry() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!("kite-cli-vcs-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&repo).expect("create git fixture");
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Kite Fixture"]);
+    run_git(&["config", "user.email", "fixture@example.com"]);
+    fs::write(repo.join("tracked.txt"), b"one\n").expect("write fixture");
+    run_git(&["add", "tracked.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+    fs::write(repo.join("tracked.txt"), b"one\ntwo\n").expect("modify fixture");
+
+    let status = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "git",
+            "status",
+            repo.to_str().unwrap(),
+            "--path",
+            "tracked.txt",
+        ])
+        .output()
+        .expect("run git status CLI");
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let value: Value = serde_json::from_slice(&status.stdout).expect("status JSON");
+    assert_eq!(
+        value["data"]["changes"]["unstaged"][0]["path"],
+        "tracked.txt"
+    );
+
+    let clean = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "git",
+            "clean",
+            repo.to_str().unwrap(),
+            "--path",
+            "tracked.txt",
+        ])
+        .output()
+        .expect("run unconfirmed clean");
+    assert_eq!(clean.status.code(), Some(3));
+    let error: Value = serde_json::from_slice(&clean.stderr).expect("clean error JSON");
+    assert_eq!(error["code"], "confirmation_required");
+
+    let _ = fs::remove_dir_all(repo);
+}
