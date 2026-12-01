@@ -60,7 +60,12 @@ final class KiteCaptureCoordinator {
             if let windowSource = result.windowSource {
                 do {
                     let windowAsset = try await client.capture(sourceID: windowSource.id)
-                    KiteCaptureEditorWindowController.open(asset: windowAsset, client: client)
+                    let target = KiteCaptureOperationTarget(
+                        sourceID: windowSource.id,
+                        region: nil,
+                        displayName: windowSource.name
+                    )
+                    KiteCaptureEditorWindowController.open(asset: windowAsset, client: client, target: target)
                     return
                 } catch {
                     // The window may have moved or closed while the overlay was visible.
@@ -89,7 +94,12 @@ final class KiteCaptureCoordinator {
         Task { @MainActor in
             do {
                 let cropped = try await client.crop(asset: asset, rect: pixelRect)
-                KiteCaptureEditorWindowController.open(asset: cropped, client: client)
+                let target = KiteCaptureOperationTarget(
+                    sourceID: result.displaySource.id,
+                    region: KiteCaptureRect(result.localRect),
+                    displayName: result.displaySource.name
+                )
+                KiteCaptureEditorWindowController.open(asset: cropped, client: client, target: target)
             } catch {
                 present(error, core: KiteCore())
             }

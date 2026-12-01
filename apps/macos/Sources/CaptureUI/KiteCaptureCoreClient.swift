@@ -254,6 +254,71 @@ final class KiteCaptureCoreClient {
         return try decode(KiteCaptureSharePayload.self, from: data)
     }
 
+    func captureLong(
+        action: String,
+        operationID: String? = nil,
+        target: KiteCaptureOperationTarget? = nil,
+        direction: KiteLongCaptureDirection = .vertical,
+        mode: KiteLongCaptureMode = .manual,
+        frameIntervalMs: UInt64 = 500
+    ) async throws -> KiteLongCaptureOperation {
+        var arguments: [String: Any] = ["action": action]
+        if let operationID {
+            arguments["operationId"] = operationID
+        }
+        if action == "start" {
+            guard let target else {
+                throw KiteCaptureClientError.invalidResponse("当前窗口没有可复用的屏幕选区。")
+            }
+            arguments["sourceId"] = target.sourceID
+            if let region = target.region {
+                arguments["region"] = Self.captureRegionObject(region)
+            }
+            arguments["direction"] = direction.rawValue
+            arguments["mode"] = mode.rawValue
+            arguments["frameIntervalMs"] = frameIntervalMs
+        }
+        let data = try await invokeCapability("capture.long", arguments: arguments)
+        return try decode(KiteLongCaptureOperation.self, from: data)
+    }
+
+    func recordingGIF(
+        action: String,
+        operationID: String? = nil,
+        target: KiteCaptureOperationTarget? = nil,
+        fps: UInt32 = 15,
+        durationMs: UInt64 = 10_000,
+        includeCursor: Bool = false
+    ) async throws -> KiteGifRecordingOperation {
+        var arguments: [String: Any] = ["action": action]
+        if let operationID {
+            arguments["operationId"] = operationID
+        }
+        if action == "start" {
+            guard let target else {
+                throw KiteCaptureClientError.invalidResponse("当前窗口没有可复用的屏幕选区。")
+            }
+            arguments["sourceId"] = target.sourceID
+            if let region = target.region {
+                arguments["region"] = Self.captureRegionObject(region)
+            }
+            arguments["fps"] = fps
+            arguments["durationMs"] = durationMs
+            arguments["includeCursor"] = includeCursor
+        }
+        let data = try await invokeCapability("recording.gif", arguments: arguments)
+        return try decode(KiteGifRecordingOperation.self, from: data)
+    }
+
+    private static func captureRegionObject(_ region: KiteCaptureRect) -> [String: Int] {
+        [
+            "x": Int(region.x.rounded()),
+            "y": Int(region.y.rounded()),
+            "width": max(1, Int(region.width.rounded())),
+            "height": max(1, Int(region.height.rounded()))
+        ]
+    }
+
     private func invokeCapability(_ capability: String, arguments: [String: Any]) async throws -> Data {
         let argumentsData = try JSONSerialization.data(withJSONObject: arguments)
         guard let argumentsJSON = String(data: argumentsData, encoding: .utf8) else {
