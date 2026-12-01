@@ -107,6 +107,29 @@ final class TextEditorDocumentModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func saveAs(to destination: URL) -> Bool {
+        guard let textView else { return false }
+        do {
+            if !FileManager.default.fileExists(atPath: destination.path) {
+                FileManager.default.createFile(atPath: destination.path, contents: Data())
+            }
+            document = try core.saveTextDocument(
+                path: destination.path,
+                text: textView.string,
+                lineEnding: document.lineEnding,
+                hasBom: document.hasBom,
+                expectedSha256: ""
+            )
+            isDirty = false
+            message = "已另存为"
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
     func undo() {
         textView?.undoManager?.undo()
     }
@@ -151,8 +174,14 @@ final class TextEditorDocumentModel: ObservableObject {
 }
 
 @MainActor
-private struct KiteTextEditorSurface: NSViewRepresentable {
+struct KiteTextEditorSurface: NSViewRepresentable {
     @ObservedObject var model: TextEditorDocumentModel
+    let embedsInWorkbench: Bool
+
+    init(model: TextEditorDocumentModel, embedsInWorkbench: Bool = false) {
+        self.model = model
+        self.embedsInWorkbench = embedsInWorkbench
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -234,9 +263,15 @@ private struct KiteTextEditorSurface: NSViewRepresentable {
 }
 
 @MainActor
-private struct TextEditorWindowView: View {
+struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
+    let embedsInWorkbench: Bool
     @State private var showMarkdownPreview = true
+
+    init(model: TextEditorDocumentModel, embedsInWorkbench: Bool = false) {
+        self.model = model
+        self.embedsInWorkbench = embedsInWorkbench
+    }
 
     var body: some View {
         ZStack {
@@ -249,7 +284,7 @@ private struct TextEditorWindowView: View {
                         if model.isMarkdown && showMarkdownPreview {
                             paneHeading("Markdown 源码")
                         }
-                        KiteTextEditorSurface(model: model)
+                        KiteTextEditorSurface(model: model, embedsInWorkbench: embedsInWorkbench)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -269,7 +304,7 @@ private struct TextEditorWindowView: View {
             }
             .padding(10)
         }
-        .frame(minWidth: 720, minHeight: 520)
+        .frame(minWidth: embedsInWorkbench ? 0 : 720, minHeight: embedsInWorkbench ? 0 : 520)
     }
 
     private func paneHeading(_ title: String) -> some View {
