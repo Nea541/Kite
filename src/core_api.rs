@@ -27,6 +27,7 @@ use crate::agent::{
 use crate::archive_capability::ArchiveOperationRegistry;
 use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
+use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
 use crate::session::load_session;
 use crate::ui_preferences::load_ui_preferences;
 
@@ -37,7 +38,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 3;
+pub const CORE_API_CONTRACT_VERSION: u32 = 4;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -476,6 +477,71 @@ pub enum CoreRequest {
         #[serde(default)]
         reason: Option<String>,
     },
+    SearchStatus {
+        #[serde(default)]
+        roots: Option<Vec<String>>,
+        #[serde(default)]
+        indices: Option<Vec<String>>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        include_request_result: Option<bool>,
+    },
+    SearchRebuild {
+        roots: Vec<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        indices: Option<Vec<String>>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchNames {
+        #[serde(default)]
+        request_id: Option<String>,
+        scope: SearchScopeRequest,
+        query: String,
+        #[serde(default)]
+        query_mode: Option<String>,
+        #[serde(default)]
+        case_sensitive: Option<bool>,
+        #[serde(default)]
+        filters: Option<SearchFiltersRequest>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchContent {
+        #[serde(default)]
+        request_id: Option<String>,
+        scope: SearchScopeRequest,
+        query: String,
+        #[serde(default)]
+        query_mode: Option<String>,
+        #[serde(default)]
+        case_sensitive: Option<bool>,
+        #[serde(default)]
+        filters: Option<SearchFiltersRequest>,
+        #[serde(default)]
+        max_files: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchEvents {
+        request_id: String,
+        #[serde(default)]
+        after_sequence: Option<u64>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchCancel {
+        request_id: String,
+    },
     AppState,
 }
 
@@ -769,6 +835,97 @@ impl CoreRequest {
                 "files_operation_cancel",
                 json!({ "operation_id": operation_id, "reason": reason }),
             ),
+            Self::SearchStatus {
+                roots,
+                indices,
+                request_id,
+                include_request_result,
+            } => (
+                "search_status",
+                json!({
+                    "roots": roots,
+                    "indices": indices,
+                    "request_id": request_id,
+                    "include_request_result": include_request_result,
+                }),
+            ),
+            Self::SearchRebuild {
+                roots,
+                request_id,
+                indices,
+                mode,
+                wait_ms,
+            } => (
+                "search_rebuild",
+                json!({
+                    "roots": roots,
+                    "request_id": request_id,
+                    "indices": indices,
+                    "mode": mode,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchNames {
+                request_id,
+                scope,
+                query,
+                query_mode,
+                case_sensitive,
+                filters,
+                limit,
+                wait_ms,
+            } => (
+                "search_names",
+                json!({
+                    "request_id": request_id,
+                    "scope": scope,
+                    "query": query,
+                    "query_mode": query_mode,
+                    "case_sensitive": case_sensitive,
+                    "filters": filters,
+                    "limit": limit,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchContent {
+                request_id,
+                scope,
+                query,
+                query_mode,
+                case_sensitive,
+                filters,
+                max_files,
+                wait_ms,
+            } => (
+                "search_content",
+                json!({
+                    "request_id": request_id,
+                    "scope": scope,
+                    "query": query,
+                    "query_mode": query_mode,
+                    "case_sensitive": case_sensitive,
+                    "filters": filters,
+                    "max_files": max_files,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchEvents {
+                request_id,
+                after_sequence,
+                limit,
+                wait_ms,
+            } => (
+                "search_events",
+                json!({
+                    "request_id": request_id,
+                    "after_sequence": after_sequence,
+                    "limit": limit,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchCancel { request_id } => {
+                ("search_cancel", json!({ "request_id": request_id }))
+            }
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -795,6 +952,7 @@ pub struct CoreApi {
     idempotency: HashMap<String, IdempotentEntry>,
     archive: Arc<ArchiveOperationRegistry>,
     files: Arc<FilesOperationRegistry>,
+    search: Arc<SearchOperationRegistry>,
 }
 
 impl Default for CoreApi {
@@ -811,6 +969,7 @@ impl CoreApi {
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
         }
     }
 
@@ -821,6 +980,7 @@ impl CoreApi {
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
             files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
         }
     }
 
@@ -857,8 +1017,13 @@ impl CoreApi {
             .unwrap_or(false);
 
         if context.read_only && !read_only {
+            let code = if tool.starts_with("search_") {
+                "read_only_violation"
+            } else {
+                "read_only_mode"
+            };
             return Err(CoreError::forbidden(
-                "read_only_mode",
+                code,
                 format!("{tool} changes state and is unavailable in read-only mode"),
             )
             .with_recovery("Retry without read-only mode after obtaining write authorization."));
@@ -875,6 +1040,7 @@ impl CoreApi {
         let mut arguments = normalize_arguments(arguments)?;
         apply_context_timeout(tool, &mut arguments, &context)?;
         let registry_tool = tool.starts_with("archive_")
+            || tool.starts_with("search_")
             || matches!(
                 tool,
                 "files_copy"
@@ -919,6 +1085,11 @@ impl CoreApi {
             })
             .or_else(|| {
                 data.get("operation_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("request_id")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             });
@@ -1023,6 +1194,21 @@ impl CoreApi {
                     &context.trace_id,
                     context.idempotency_key.as_deref(),
                     context.confirmed,
+                    context.deadline_unix_ms,
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "search_status" | "search_rebuild" | "search_names" | "search_content"
+            | "search_events" | "search_cancel" => self
+                .search
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
                     context.deadline_unix_ms,
                 )
                 .map(|(data, changed, idempotent_replay)| DispatchOutcome {
@@ -2035,6 +2221,110 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
         ),
         spec(
+            "search_status",
+            "Read search index coverage, generations, active requests, or one request snapshot.",
+            schema(
+                json!({
+                    "roots": { "type": ["array", "null"], "items": { "type": "string", "minLength": 1 } },
+                    "indices": search_indices_schema(),
+                    "request_id": { "type": ["string", "null"] },
+                    "include_request_result": { "type": ["boolean", "null"] }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "search_rebuild",
+            "Build or calibrate the name/content derived indexes through a cancellable request.",
+            schema(
+                json!({
+                    "roots": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "request_id": { "type": ["string", "null"] },
+                    "indices": search_indices_schema(),
+                    "mode": { "type": ["string", "null"], "enum": ["incremental", "full", null], "default": "incremental" },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 0 }
+                }),
+                &["roots"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "search_names",
+            "Search file and folder names with deterministic ranking, filters, limits, and coverage.",
+            schema(
+                json!({
+                    "request_id": { "type": ["string", "null"] },
+                    "scope": search_scope_schema(),
+                    "query": { "type": "string", "minLength": 1 },
+                    "query_mode": { "type": ["string", "null"], "enum": ["literal", "regex", null], "default": "literal" },
+                    "case_sensitive": { "type": ["boolean", "null"], "default": false },
+                    "filters": search_filters_schema(),
+                    "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000, "default": 1000 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 30000 }
+                }),
+                &["scope", "query"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "search_content",
+            "Search UTF-8 and ASCII text content, returning verified file matches and snippets.",
+            schema(
+                json!({
+                    "request_id": { "type": ["string", "null"] },
+                    "scope": search_scope_schema(),
+                    "query": { "type": "string", "minLength": 1 },
+                    "query_mode": { "type": ["string", "null"], "enum": ["literal", "regex", null], "default": "literal" },
+                    "case_sensitive": { "type": ["boolean", "null"], "default": false },
+                    "filters": search_filters_schema(),
+                    "max_files": { "type": ["integer", "null"], "minimum": 1, "maximum": 50, "default": 50 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 30000 }
+                }),
+                &["scope", "query"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "search_events",
+            "Read ordered progress and terminal events for a search request, optionally long-polling.",
+            schema(
+                json!({
+                    "request_id": { "type": "string", "minLength": 1 },
+                    "after_sequence": { "type": ["integer", "null"], "minimum": 0, "default": 0 },
+                    "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1024, "default": 100 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 0 }
+                }),
+                &["request_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "search_cancel",
+            "Request cooperative cancellation of an active search or rebuild request.",
+            schema(
+                json!({
+                    "request_id": { "type": "string", "minLength": 1 }
+                }),
+                &["request_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
             schema(json!({}), &[]),
@@ -2105,14 +2395,25 @@ fn apply_context_timeout(
         | "archive_extract"
         | "archive_status"
         | "archive_cancel"
-        | "files_operation_status" => "wait_ms",
+        | "files_operation_status"
+        | "search_rebuild"
+        | "search_names"
+        | "search_content"
+        | "search_events" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
     if key == "wait_ms" {
-        if let Some(existing) = arguments.get(key).and_then(Value::as_u64) {
-            arguments.insert(key.to_string(), json!(existing.min(remaining)));
-        }
+        let default_wait = if matches!(tool, "search_names" | "search_content") {
+            MAX_WAIT_TIMEOUT_MS.min(30_000)
+        } else {
+            0
+        };
+        let existing = arguments
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(default_wait);
+        arguments.insert(key.to_string(), json!(existing.min(remaining)));
         return Ok(());
     }
     let existing = arguments
@@ -2192,6 +2493,47 @@ fn new_trace_id() -> String {
 
 pub type ControlPlane = CoreApi;
 pub type ControlError = CoreError;
+
+fn search_indices_schema() -> Value {
+    json!({
+        "type": ["array", "null"],
+        "items": { "type": "string", "enum": ["name", "content"] },
+        "minItems": 1
+    })
+}
+
+fn search_scope_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "roots": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+            }
+        },
+        "required": ["roots"],
+        "additionalProperties": false
+    })
+}
+
+fn search_filters_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["all", "folders", "documents", "source_code", "markdown", "images", "media"],
+                "default": "all"
+            },
+            "modified_within_seconds": {
+                "type": ["integer", "null"],
+                "minimum": 1
+            }
+        },
+        "additionalProperties": false
+    })
+}
 
 fn archive_limits_schema() -> Value {
     json!({

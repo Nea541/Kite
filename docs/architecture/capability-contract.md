@@ -194,7 +194,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | Agent profile/session | Core API、CLI、MCP 已形成垂直切片；Windows session 走 `CoreClient`，macOS 仍有 `AgentRuntime` 直连 | #275/#276 清理双端 UI 映射，P4 保持基线只减不增 |
 | 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
 | 文件复制/移动/删除/重命名 | Core API、CLI、MCP 已形成垂直切片（#279）；UI 迁移待 P4 | 按 [文件操作能力契约](file-operations-capability.md) 收缩 UI 直接 `fs`/FFI/Shell 文件操作路径 |
-| 搜索 | 契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [搜索能力契约](search-capability.md) | 实现 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
+| 搜索 | Core API、CLI、MCP 已形成垂直切片（#280）；UI 迁移待 P4；见 [搜索能力契约](search-capability.md) | 双平台 UI 改用 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
 | Git/SVN | P2.4 契约已定义（#290），Core API、CLI、MCP 与双平台 UI 迁移待实现；见 [Git/SVN 能力契约](git-svn-capability.md) | 按契约实现 `git_*` / `svn_*`，并移除 UI 直接命令/状态机 |
 | 设置与偏好 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
 | 页签、会话、导航 | P2.3 契约已定义（#287），Core API/CLI/MCP/UI 待迁移；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |

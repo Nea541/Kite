@@ -193,6 +193,7 @@ macOS 可与 Finder 共享文件剪贴板。
 - `kite-cli batch` 以 JSONL 保持长期 Agent session，适合脚本和回归测试。
 - `kite-cli archive list|create|extract|status|cancel` 可通过同一 Core API 完成 ZIP/TAR.GZ 的只读检查、创建、解压、进度查询和取消。
 - `kite-cli files copy|move|delete|rename|status|cancel` 通过同一 Core API 完成文件操作、冲突策略、进度查询、协作式取消和逐项恢复结果；Windows/macOS UI 迁移仍由 P4 跟踪。
+- `kite-cli search status|rebuild|names|content|events|cancel` 与 `kite-mcp` 共用同一注册表，提供确定性名称/内容搜索、索引重建、过滤、截断、事件和协作式取消；UI 迁移仍由 P4 跟踪。
 - `kite-mcp` 通过 stdio MCP 暴露 Tools、Resources 和 Prompts，并支持只读模式与高危操作确认。
 - 详细架构和命令见 [Core API 与多端外壳](docs/architecture/core-api.md)。
 
@@ -354,6 +355,7 @@ cargo fmt --all -- --check
 cargo test --locked --lib
 cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
+cargo test --locked --test core_api_search
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
