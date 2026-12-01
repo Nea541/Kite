@@ -17,3 +17,4 @@ cargo-check.log
 
 __pycache__/
 !docs/acceptance/mindmap/**/*.png
+!docs/images/acceptance/workbench-macos-20261201/*.jpg

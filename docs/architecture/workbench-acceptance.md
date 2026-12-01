@@ -1,193 +1,211 @@
 # Kite Workbench 双平台验收
 
 - 状态：#252 验收记录
-- 验收日期：2026-12-01
-- 集成基线：`e7bc89b`（Core）、`71f9ec9`（Windows）、`7ca6b3d`（macOS）、`33965d6`（合并）
+- 首轮验收日期：2026-12-01
+- macOS 复验基线：`aeca8af54dffa3e3d153ec44f95f30ea9a34c804`（PR #260 merge commit）
 - 权威规范：[Workbench 架构](workbench.md)
 - 范围：Files / Git / Documents 三模式、会话 v2、文档路由与生命周期
 
-本文记录当前集成分支的验收结论，不替代架构规范。状态定义如下：
+本文记录当前基线的验收结论，不替代架构规范。状态定义：
 
-- **PASS**：本轮 Windows 验收通过，且实现路径与本表一致。
-- **PENDING**：源码已合入，但尚未完成 macOS 26 / Xcode 工具链、CI 编译或运行时验收。
-- **ExternalOpen**：Kite 不接管内容，直接交给系统默认程序。
+- **PASS**：既有自动化与 macOS 真机行为均支持该结论。
+- **PARTIAL**：主路径可用，但存在明确验收缺口。
+- **FAIL**：源码或真机行为与验收条件直接冲突。
+- **UNVERIFIED**：本轮没有足够证据，不能签收。
 
 ## 总体结论
 
-**Windows 本轮验收通过。** 主窗口已收敛为固定三项 Workbench 模式；Files 保留既有目录页签；Git 内嵌工作区可弹出并共享 Changes/Diff 客户端状态；Documents 承载 Markdown、文本、图片和 XMind 文档页签；DOCX/XLSX 与未知格式降级到系统程序。会话 v1 到 v2 的迁移、去重、上限和损坏保护在 Core 中已有测试。
+**Windows 本轮维持 PASS。macOS 构建成功，但功能、视觉与生命周期验收未通过，因此 #252 不可关闭。**
 
-**macOS 状态为 PENDING。** 对应 Shell、Documents、Git 承载视图和文档路由源码已经合入，但当前集成环境没有 macOS 26 / Xcode 工具链，也没有本工作树对应的 macOS CI 或实机记录。因此本文不声称 macOS 编译通过、运行通过或视觉验收通过。
+macOS 侧已验证可构建、可启动，并完成 Files / Git / Documents 三模式、Markdown 编辑、dirty 标记、单文档关闭确认、Git 内嵌与弹出、外部修改保存保护的实机取证。当前仍存在发布阻断：
+
+1. 隐藏工作区会继续接收键盘输入。实测在 Git 模式键入字符，修改了隐藏的 Markdown 文档。
+2. Files 的文件打开入口绕过 Workbench Documents。实测双击 Markdown 启动了 GenOffice；从 Files 打开 XMind 启动了外部 Xmind。
+3. macOS Git 弹出窗口没有共享内嵌 Git 的 branch scope、提交选择或 Log/Graph 状态。
+4. 主窗口关闭与 `Command+Q` 没有全局 dirty 保护；单文档关闭保护不能替代窗口级保护。
+5. Markdown 保存冲突只显示状态文本，没有“重新加载 / 保留当前内容 / 另存为”恢复交互；内嵌 XMind 没有启动外部修改轮询。
+6. `apps/macos/verify.sh` 在当前稳定 Rust 上确定性 Clippy 失败，12 项 macOS smoke 和最终 release build 未由该脚本完成；`build.sh` 单独执行成功。
 
 ## 证据状态
 
 | 范围 | 状态 | 证据与边界 |
 |---|---|---|
-| Core Workbench 模型 | PASS | `src/workbench.rs`：稳定模式 ID、文档去重、活动页签、关闭相邻页签规则 |
-| EditorProvider 路由 | PASS | `src/document.rs`：扩展名、MIME、内容探测、未知格式兜底 |
-| 会话 v1 -> v2 | PASS | `src/session.rs` 单元测试覆盖迁移、活动页签重映射、Git 视图保留、重复路径和上限 |
-| Windows Workbench Shell | PASS | `src/tabs.rs`：三模式、上下文条、模式切换、窗口关闭持久化 |
-| Windows Documents | PASS | `src/documents_workspace.rs`：文档页签、脏状态关闭提示、保存事件 |
-| Windows Git 嵌入/弹出 | PASS | `src/git_workspace.rs`、`src/git_client_window.rs`：仓库实例复用、共享 Changes/Diff 实体 |
-| macOS Workbench 源码 | PENDING | `KiteWorkbenchShell.swift` 等已合入；未执行 `swiftc` 编译、CI 或实机生命周期验收 |
-| macOS Documents / Git | PENDING | 源码路径存在；共享模型、关闭窗口和外部修改行为尚未完成运行时确认 |
+| Core Workbench 模型 | PASS | `workbench::tests` 5/5；固定三模式、文档去重、活动文档和相邻关闭规则通过 |
+| EditorRegistry 内置路由 | PASS | `document::tests` 6/6；扩展名、MIME、内容探测和 ExternalOpen 通过 |
+| Provider 动态注册 | FAIL / GAP | `EditorRegistry` 只有 `builtin()` 和查询方法，没有公开运行时注册 API |
+| 会话 v1 -> v2 常规迁移 | PASS | `session::tests` 10/10；常规迁移、损坏备份和 v2 round-trip 通过 |
+| 会话边界 | FAIL | v1 重复活动页签会重映射到错误存活页签；另存为后 `document_id` 与路径身份冲突 |
+| macOS release app build | PASS | `bash apps/macos/build.sh` 成功生成 `apps/macos/build/Kite.app` |
+| `apps/macos/verify.sh` | FAIL | `cargo clippy -- -D warnings` 28 个 error，脚本在 smoke / release build 前退出 |
+| macOS Workbench 实机 | PARTIAL | 三模式、Documents、Git 内嵌与弹出均有截图；见下方阻断项 |
+| 窗口级 dirty 保护 | FAIL | 源码无 `windowShouldClose` / `applicationShouldTerminate` 的 Workbench dirty 汇总路径 |
+| 可访问性语义 | FAIL | 模式控件在 AX 中暴露为普通按钮，不是 tab/tablist；文档 tab 标签不含 dirty/readonly |
 
 ## 平台功能矩阵
 
-| 能力 | Windows | macOS | 验收要点 |
+| 能力 | Windows | macOS | 验收结论 |
 |---|---|---|---|
-| 固定三模式 | PASS | PENDING | Files / Git / Documents 顺序固定，模式页签不可关闭 |
-| 模式上下文条 | PASS | PENDING | 显示当前模式与路径/仓库/文档摘要 |
-| 模式切换保留状态 | PASS | PENDING | 切换只改变可见性；Files 目录页签、Documents 视图、Git scope 不重建 |
-| Files 工作区 | PASS | PENDING | 保留既有目录页签、分栏导航和预览入口；内部页签独立于模式页签 |
-| Git 内嵌工作区 | PASS | PENDING | Changes / Diff / Log / Graph 入口按仓库复用 |
-| Git 弹出窗口 | PASS（Changes/Diff） | PENDING | Windows 弹出宿主与内嵌宿主共享 `GitClientWindow` 实体；Log/Graph 状态保持在嵌入工作区 |
-| Documents 工作区 | PASS | PENDING | 文档页签常驻，提供空状态、脏标记和关闭入口 |
-| 文档恢复 | PASS | PENDING | v2 恢复模式、目录页签、文档页签和 Git 布局 |
-| 未识别格式 | PASS | PENDING | 不创建 Kite 文档页签，交给系统默认程序 |
-| 文档关闭保护 | PASS（单页签） | PENDING | 脏文档提示“继续编辑 / 放弃修改 / 保存并关闭” |
-| 工作区关闭保护 | PASS（Windows 流程） | PENDING | 窗口关闭时先处理脏文档；需完成 macOS 终止流程验收 |
+| 固定三模式 | PASS | PASS（视觉/AX） | Files / Git / Documents 固定显示且不可关闭 |
+| 模式上下文条 | PASS | FAIL | 实机上下文条位于窗口底部，规范要求位于模式页签下第一行 |
+| 模式切换保留状态 | PASS | PARTIAL | dirty 文档与 Git branch scope 可保留；隐藏工作区仍获得键盘焦点 |
+| Files 工作区 | PASS | PASS（视觉） | 分栏、侧栏、预览和路径导航正常；但文件打开绕过 Documents |
+| Git 内嵌工作区 | PASS | PASS（视觉） | Changes & Diff、Log/Graph、branch scope 和提交图可显示 |
+| Git 弹出窗口 | PASS（Changes/Diff） | FAIL | 弹出窗口存在，但不共享 branch scope、选中提交、Log/Graph 状态或布局 |
+| Documents 工作区 | PASS | PASS（基础） | Markdown / XMind 文档 tab、dirty 点和单 tab 关闭确认正常 |
+| 文档恢复 | PASS | PARTIAL | 模式、路径、Provider 和活动文档可恢复；Git scope、选中提交、diff 和 `view_state` 未持久化 |
+| Markdown Provider | PASS | PARTIAL | 编辑、实时预览、保存、dirty 与关闭确认可用；外部修改恢复交互与终止保护缺失 |
+| XMind Provider | PARTIAL | PARTIAL | Workbench 内可嵌入；但 Files/系统打开仍走旧独立窗口，内嵌外部修改轮询未启动 |
+| DOCX/XLSX | ExternalOpen | ExternalOpen（源码） | 路由表声明外部打开，本轮未启动 Word/Excel 做破坏性写回验证 |
+| 未知格式 | ExternalOpen | ExternalOpen（源码） | 不创建 Kite 文档 tab |
+| 窗口关闭保护 | PASS（Windows 流程） | FAIL | macOS 主窗口关闭与退出不枚举 dirty 文档 |
+| 可访问性 | PASS | FAIL | 缺少 tab/tablist 语义、稳定 identifier 和 dirty/readonly AX 标签 |
 
-Windows 的键盘入口当前为 `Ctrl+Shift+1/2/3` 切换模式；macOS 菜单为 `Command+1/2/3`。两者均复用文档级 `Ctrl+S` / `Command+S`、`Ctrl+W` / `Command+W` 等既有保存和页签命令。
+## macOS 真机证据
 
-## Markdown / Mindmap / DOCX / XLSX 路由
+验收环境：
 
-| Provider | 扩展名 | 核心能力 | Windows | macOS | 状态 |
-|---|---|---|---|---|---|
-| `markdown` | `.md` `.markdown` `.mdx` `.mk` | BasicEdit，8 MiB 上限 | `PreviewWindow` 内嵌编辑与实时预览 | `TextEditorWindowView` 内嵌编辑与实时预览 | Windows PASS；macOS PENDING |
-| `xmind` | `.xmind`（验收范围） | LosslessEdit | `MindmapWindow` 内嵌，写穿式保存 | `KiteMindmapEditorView` 内嵌，自动保存 | Windows PASS；macOS PENDING |
-| `docx` | `.docx` | ExternalOpen | 系统默认程序打开，不创建页签 | `NSWorkspace` 打开，不创建页签 | Windows PASS；macOS PENDING |
-| `xlsx` | `.xlsx` | ExternalOpen | 系统默认程序打开，不创建页签 | `NSWorkspace` 打开，不创建页签 | Windows PASS；macOS PENDING |
-| `external` | 未命中格式 | ExternalOpen | 系统默认程序打开 | 系统默认程序打开 | Windows PASS；macOS PENDING |
+| 项目 | 值 |
+|---|---|
+| macOS | 27.0.1（26A434） |
+| 架构 | arm64 |
+| Xcode | 27.2（27B52） |
+| Swift | 6.4.2 |
+| Rust | 1.99.1 |
+| 基线 | `aeca8af54dffa3e3d153ec44f95f30ea9a34c804` |
 
-路由规则：
+截图存放于 `docs/images/acceptance/workbench-macos-20261201/`。
 
-1. Core `EditorRegistry` 先按最长扩展名匹配，再尝试 MIME 和最多 4 KiB 的内容探测，最后回退到 `external`。
-2. Windows `DocumentsWorkspace` 只把 `markdown`、`text`、`image` 和 `xmind` 创建为页签；其余 Provider 直接外部打开。
-3. macOS `KiteWorkbenchDocumentRoute` 只把 `markdown`/`text` 映射到文本编辑器、`xmind` 映射到 Mindmap；其余格式外部打开。
-4. DOCX/XLSX 当前不承诺应用内编辑、完整渲染或 round-trip 保真。
-5. 同一路径重复打开只激活已有文档页签，不创建副本。
+实机启动边界：合并代码会在 `KiteContextMenuView.init` 中同步调用 `loadVcsMenuSnapshot`，即使菜单未打开也会触发 VCS 子进程。当前环境中原生 `git rev-parse` 在 LaunchServices 子进程里阻塞于 `getcwd`，导致主窗口迟迟无法出现；验收时使用固定工作目录的原生 git wrapper 才进入 UI。该同步初始化本身应视为启动性能缺陷，不能用验收 wrapper 掩盖。
 
-## Git 嵌入与弹出
+### Files
 
-### Windows
+![macOS Files 工作区](../images/acceptance/workbench-macos-20261201/files.jpg)
 
-- 每个窗口以规范化仓库根为键维护一个 `GitWorkspace`；重复进入同一仓库激活已有实例。
-- `GitWorkspace` 同时持有 Changes/Diff 客户端实体和 Log/Graph 历史实体；模式切换不重建。
-- “弹出”视图复用同一 `Entity<GitClientWindow>`，不复制变更列表、Diff 缓存或控制台状态。
-- 弹出窗口按仓库登记句柄，重复打开优先激活已有窗口。
-- Git 布局、控制台状态和最近视图通过 `GitClientWindowSessionDto` 写回会话。
+- 三模式、Files 内部 chrome、侧栏、分栏和预览正常。
+- 模式行视觉清楚，但底部 context bar 不能满足规范。
+- 实测从 Files 双击 `workbench-notes.md` 启动了 GenOffice，而不是 Workbench Documents。
+- 实测从 Files 打开 `.xmind` 启动了外部 Xmind，而不是 Workbench Documents。
 
-### macOS
+### Documents dirty 与关闭保护
 
-- `KiteGitWorkspace` 已内嵌 Changes/Diff 与 Git Log 两个承载视图。
-- 现有“打开 Git 客户端”菜单仍进入独立 `KiteGitClientWindowController` 路径。
-- Workbench 内嵌 Git 与独立 Git 客户端是否共享同一状态对象尚未完成编译和运行时确认，因此本项为 PENDING；不得据此宣称 macOS 弹出 Git 已完成模型共享验收。
-- 会话中的 `popped_out` / `popout_frame` 尚未成为当前 DTO 字段，弹出窗口 frame 恢复不在本轮已验证范围。
+![macOS Documents dirty 状态](../images/acceptance/workbench-macos-20261201/documents-dirty.jpg)
 
-## Workbench 会话 v1 -> v2
+![macOS 单文档关闭确认](../images/acceptance/workbench-macos-20261201/documents-close-dialog.jpg)
 
-当前 v2 文件使用 `schema_version = 2`，并保留：
+- Markdown 源码编辑与实时预览正常。
+- dirty 状态、文档 tab 圆点、状态栏“未保存”和窗口内 Close/Save/Don't Save/Cancel 正常。
+- 单文档关闭保护不代表窗口级保护；退出应用与关闭主窗口仍需独立验收。
 
-- `tabs` / `active_tab`：Files 工作区目录页签兼容字段。
-- `workbench_tabs` / `active_workbench_tab`：Files、Git、Documents 三模式及 Documents 文档页签。
-- `git_client_windows`：Git 布局、控制台状态和最近视图兼容字段。
+### 外部修改冲突
 
-迁移与校验行为：
+![macOS Markdown 外部修改保存保护](../images/acceptance/workbench-macos-20261201/documents-external-conflict.jpg)
 
-| 场景 | 行为 | 状态 |
-|---|---|---|
-| v1 读取 | 新建固定三模式；Files 页签原序迁移；活动模式回到 Files；Documents 为空 | PASS |
-| v1 Git 窗口 | 转为 Git 客户端布局；`details` 归一为 `log`，`diff` 保持 `diff` | PASS |
-| v1 活动页签 | 过滤无效路径后按新索引重映射 | PASS |
-| v2 恢复 | 恢复活动模式、Files 页签、Documents 页签和 Git 布局 | PASS（Windows） / PENDING（macOS） |
-| 重复路径 | 同一窗口内按规范化路径去重，保留第一个 | PASS |
-| 越界页签 | 活动页签夹取到有效范围 | PASS |
-| 未知版本 | 不加载、不覆盖原文件 | PASS |
-| 损坏 JSON | 尝试 `.json.bak`；仍失败时以默认工作区启动，不覆盖原文件 | PASS |
-| 保存 | 临时文件 + 原子替换，失败不破坏当前运行状态 | PASS |
+- 本地编辑后从终端改写同一文件，`Command+S` 被拒绝覆盖。
+- dirty 状态保留，状态栏显示“文件已在 Kite 外被修改。请重新打开后再保存。”
+- 但只有文本提示，没有规范要求的重新加载、保留当前内容或另存为操作，也没有可恢复的选择对话框。
 
-未纳入本轮已验证范围：
+### Git 内嵌与弹出
 
-- macOS 旧 `KiteMindmapOpenDocuments.v1` UserDefaults 文档并入 v2 的迁移步骤。
-- v2 弹出 Git 窗口的 `popped_out` 标记与 frame 恢复。
-- 多窗口 Workbench 的完整端到端恢复矩阵。
+![macOS Git 内嵌工作区](../images/acceptance/workbench-macos-20261201/git.jpg)
 
-## Dirty / Save / Close
+![macOS Git 弹出窗口](../images/acceptance/workbench-macos-20261201/git-popout.jpg)
 
-| 事件 | Windows | macOS | 状态 |
-|---|---|---|---|
-| dirty 来源 | Markdown/文本由 `PreviewWindow` 缓冲区判断；XMind 写穿式编辑后保持 clean | 文本由 `TextEditorDocumentModel.isDirty`；XMind `hasUnsavedChanges` 主要表示内联编辑 | Windows PASS；macOS PENDING |
-| 保存 | 文本调用 `TextDocument::save`，使用 `expected_sha256`；失败保留缓冲区和 dirty | 文本调用 `saveTextDocument` 并传 `expectedSha256`；XMind 调用原子保存 | Windows PASS；macOS PENDING |
-| dirty 页签标记 | Documents 页签和窗口标题显示 `●` | Documents 页签显示脏点，文本编辑区显示“未保存” | Windows PASS；macOS PENDING |
-| 另存为 | Documents 统一 `Ctrl+Shift+S`；保留当前 Provider/扩展名，拒绝覆盖已打开目标，文本与 XMind 均支持 | 文本与 XMind 有 Save As 路径 | Windows PASS；macOS PENDING |
-| 关闭单个 dirty 文档 | 弹窗提供继续编辑、放弃修改、保存并关闭；保存失败保持 dirty | Workbench 文档页签提供 Save / Don't Save / Cancel | Windows PASS；macOS PENDING |
-| 关闭窗口 | 先尝试关闭首个 dirty 文档；逐项处理后重新执行窗口关闭 | 尚未验证应用终止时是否覆盖全部 Workbench dirty 文档 | Windows PASS（流程存在）；macOS PENDING |
-| DOCX/XLSX 关闭 | 由外部应用负责 | 由外部应用负责 | PASS（路由边界） |
+- 使用真实仓库验证：内嵌 Git 显示 branch scope、提交图和 400 个提交历史。
+- Files / Git 切换后 `分支 · main` scope 保持。
+- 弹出窗口可打开，但只承载 Changes & Diff；没有 branch scope、选中提交、Log/Graph 状态。
+- 这证明弹出宿主和主 Workbench 没有共享完整 `GitWorkspaceModel`。
 
-## 外部修改
+## Core 与构建结果
 
-当前实现的共同安全线是：保存前重新计算文件内容哈希，与最近一次成功加载/保存的基线比较；不一致时拒绝覆盖。
+### Core 测试
 
-| Provider | Windows | macOS | 验收结论 |
-|---|---|---|---|
-| Markdown / 文本 | 保存时哈希冲突检测；冲突对话框支持重新加载、覆盖磁盘或保留当前修改；不承诺统一实时 watcher、自动重载或常驻横幅 | 保存时哈希冲突检测；未发现 Workbench 内统一实时重载路径 | Windows PASS（保存保护与冲突恢复）；实时监听为残留 |
-| XMind | 写穿式保存使用源 SHA-256；外部变化时拒绝覆盖 | 模型支持外部变化检测与“重新载入”横幅；但 Workbench 内嵌视图的定时检查仍需运行验证 | Windows PASS（保存保护）；macOS PENDING |
-| DOCX/XLSX | 不接管内容，不适用文档缓冲区外部修改检测 | 同左 | 路由层 PASS |
-| 删除/移动 | 现有文档视图加载失败时提示错误；统一 `Missing` 状态机尚未完整落地 | 恢复时跳过不存在文档；统一 `Missing` 状态机尚未完整落地 | 残留 |
-
-## 测试命令
-
-以下命令用于复验当前分支。2026-12-01 Windows 验证结果：`cargo fmt --check` 通过；Windows UI 单测 100 passed / 0 failed / 4 ignored；Core 聚焦测试 `document` 9、`session` 12、`workbench` 5 全部通过。macOS 结果仍以 CI 与 `verify.sh` 为准。
-
-### Core / Windows
-
-```powershell
-cargo fmt --all -- --check
+```bash
+export PATH=/Users/wyz/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 cargo test --locked --lib
-cargo test --locked --features windows-ui
-cargo clippy --locked --all-targets --features windows-ui -- -D warnings
 ```
 
-聚焦 Workbench 验收：
+- 第二轮完整结果：**487 passed / 0 failed / 8 ignored**。
+- 聚焦结果：
+  - `workbench::tests::`：5 passed。
+  - `document::tests::`：6 passed（排除同名前缀的 mindmap tests）。
+  - `session::tests::`：10 passed（排除 mindmap tests）。
+  - `text_editor::tests::`：9 passed。
+- 第一轮完整执行曾出现 5 个 Content Search 时序失败，状态停在 `Idle / indexed_files: 0`；单独复跑通过，需继续消除固定 8 秒等待的时序脆弱性。
+- 两个额外探针复现了：
+  - 另存为后仍保留旧 `document_id`，重新打开源文件会被错误去重。
+  - v1 session `[one, one, two]`、`active_tab=1` 时迁移为 `[one, two]`，活动 tab 错误落到 `two`。
 
-```powershell
-cargo test --locked --lib workbench
-cargo test --locked --lib document
-cargo test --locked --lib session
-```
-
-仓库完整的 Windows CI 入口还包括：
-
-```powershell
-cargo clippy --locked --all-targets --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings
-```
-
-### macOS
-
-需要 macOS 26 / Xcode 26 与 Xcode Command Line Tools：
+### macOS 构建
 
 ```bash
-bash apps/macos/verify.sh
-```
-
-只做应用构建：
-
-```bash
+export PATH=/Users/wyz/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 bash apps/macos/build.sh
 ```
 
-`verify.sh` 覆盖 Rust 格式与测试、macOS Swift smoke tests、Mindmap 生命周期 smoke 和最终 `Kite.app` 构建。其通过结果尚未在本工作树中取得。
+- release app 构建成功。
+- 构建期间出现 `rust-objcopy` 找不到 `libLLVM.dylib` 的 non-fatal warning；最终 app 生成并完成 ad-hoc codesign。
+- `verify.sh` 未能完成：
+  - `cargo fmt` 通过。
+  - Core tests 第二轮通过。
+  - Clippy 确定性失败 28 项，分布为 `result_large_err` 22、`needless_option_as_deref` 3、`chunks_exact_to_as_chunks` 1、`unnecessary_lazy_evaluations` 1、`if_same_then_else` 1。
+  - 由于 `set -euo pipefail`，12 项 macOS smoke 与脚本内 release build 未执行。
+  - 相关位置包括 `src/files_capability.rs`、`src/archive_capability.rs`、`src/core_api.rs`。
 
-### 文档检查
+当前 CI 未覆盖该本地 `verify.sh` 门禁，因此“合并前 CI 通过”不能替代 macOS 本地验收。
 
-```bash
-git diff --check
-```
+## 发布阻断项与 Issue 映射
 
-## 已知残留
+### #245 Core
 
-1. macOS Workbench Shell、Documents、Git 模型共享、窗口关闭和实机可访问性仍待 macOS 工具链/CI 验收。
-2. Windows Markdown/文本当前是保存时冲突保护与冲突恢复，不是统一的外部修改 watcher、自动重载或常驻横幅。
-3. 关闭多份 dirty 文档时需要逐项处理后再关闭窗口。
-4. macOS Workbench 内嵌 Git 与独立 Git 窗口的共享模型、以及旧 XMind 会话迁移尚未完成验证。
-5. 统一 `Missing`、只读叠加状态和保存失败可重试 UI 尚未覆盖所有 Provider；发布说明不得声称完整文档状态机已落地。
+- `EditorRegistry` 没有运行时 Provider 注册 API。
+- `WorkbenchTab` 没有显式项目上下文、仓库、scope 或图标模型。
+- 另存为后的 `document_id` 没有重算，路径身份与实例身份冲突。
+- v1 重复活动页签迁移存在错误重映射。
+
+### #246 / #248 Shell 与交互
+
+- 上下文条在底部，字段只有模式、`model.currentPath` 和 `Workbench v2`。
+- 模式控件 AX role 是按钮，不是 tab/tablist；文档 tab 不含 dirty/readonly AX 标签。
+- 模式与文档隐藏后没有显式 resign first responder。实测 Git 模式键入字符修改了隐藏 Markdown。
+- 顶层内容使用常驻 ZStack，所谓惰性加载会提前创建 Git/Documents。
+
+### #249 Git
+
+- 内嵌 Git 可显示真实 scope 和历史。
+- 弹出 Git 只承载 Changes/Diff，没有共享 branch scope、选中提交、Log/Graph 状态或布局。
+- v2 session DTO 没有 Git scope、selected commit 或 selected diff path。
+
+### #250 Markdown
+
+- Files、工具栏、预览和系统 Open with 仍走 `NSWorkspace.open`，不进入 Workbench Documents。
+- 主窗口关闭与 `Command+Q` 没有 dirty 汇总保护。
+- 外部修改能阻止覆盖并保留 dirty，但缺少三选一恢复交互。
+- Save As 不检查目标是否已被同窗口另一个 tab 打开，可产生重复路径实例。
+
+### #251 Mindmap / Office 边界
+
+- `.xmind` 可以由 Documents `+` 路径嵌入，但 Files 与系统打开仍进入旧独立窗口，形成双轨。
+- 内嵌 `MindmapEditorModel` 没有启动窗口控制器中的 1.25 秒外部修改轮询。
+- 内嵌 Mindmap 头部的“打开”和“另存为”仍调用旧窗口全局路由，可能 no-op 或作用到错误窗口。
+- DOCX/XLSX 的外部打开能力声明与 Core 路由一致，但未做真实 Office round-trip 验证。
+
+### #252 双平台验收
+
+在以下条件修复并有 macOS 留证前，不关闭 #244–#252：
+
+1. dirty Markdown 在主窗口关闭和 `Command+Q` 时被统一拦截。
+2. Files/系统打开 Markdown、XMind 进入 Workbench Documents。
+3. Git 弹出与内嵌共享同一 scope、selected commit、diff 和 Log/Graph 状态。
+4. Save As 阻止或合并同路径文档实例。
+5. Markdown 外部修改提供重新加载/保留/另存为；内嵌 Xmind 启动外部修改监控。
+6. 模式与文档切换显式管理 first responder。
+7. 模式 tab 和文档 tab 暴露正确的 AX role/label/dirty/readonly。
+8. 上下文条移到规范位置并显示项目、仓库、分支、scope 和当前文档。
+9. 旧 `KiteMindmapOpenDocuments.v1` 双轨完成迁移或隔离。
+10. `verify.sh` 在当前锁定工具链下通过，并接入 macOS CI。
+
+## 当前状态
+
+- Windows：PASS。
+- macOS：**FAIL**（基础能力可运行，发布验收未通过）。
+- #244–#252：继续 OPEN。
