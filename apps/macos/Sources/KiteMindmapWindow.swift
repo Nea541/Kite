@@ -138,6 +138,14 @@ private final class MindmapEditorModel: ObservableObject {
         self.sheetTitles = MindmapTreeCanonicalizer.sheetTitles(
             contentJSON: document.contentJson
         )
+        if let coreDocument = try? openMindmapCoreDocument(path: self.path) {
+            let coreTitles = coreDocument.sheets
+                .sorted { $0.index < $1.index }
+                .map(\.title)
+            if !coreTitles.isEmpty {
+                self.sheetTitles = coreTitles
+            }
+        }
         if let style = try? readMindmapDocumentStyle(path: self.path, sheetIndex: UInt32(sheetIndex)) {
             graphDraft = Self.graphDraft(from: style)
         }
@@ -796,6 +804,19 @@ private final class MindmapEditorModel: ObservableObject {
                 from: validatedSource,
                 to: normalized
             )
+            let journalURL = recoveryStore.journalURL(for: path)
+            if let recovery = try? readMindmapRecoveryJournal(journalPath: journalURL.path),
+               MindmapPathIdentity.canonicalPath(recovery.sourcePath)
+                   == MindmapPathIdentity.canonicalPath(path),
+               recovery.sourceSha256 == document.sourceSha256,
+               recovery.hasUnsavedChanges {
+                let destinationHash = try MindmapFileLifecycle.sha256(path: normalized.path)
+                _ = try saveMindmapContent(
+                    path: normalized.path,
+                    expectedSourceSha256: destinationHash,
+                    contentJson: recovery.contentJson
+                )
+            }
 
             path = normalized.path
             document = try openMindmapDocument(path: path)
@@ -803,6 +824,7 @@ private final class MindmapEditorModel: ObservableObject {
             refreshGraphDraft()
             rebuildFromDocument(initial: true)
             refreshRecoverySnapshot()
+            try? FileManager.default.removeItem(at: journalURL)
             externalChangeDetected = false
             if inlineEditSession.isEditing, !commitInlineEdit() {
                 status = "已从恢复快照另存为，但当前标题仍未保存"
@@ -1095,6 +1117,11 @@ private final class MindmapEditorModel: ObservableObject {
             return
         }
 
+        if let coreLayout = coreSceneLayout() {
+            layout = coreLayout
+            return
+        }
+
         func visibleChildren(_ id: String) -> [String] {
             guard !collapsedIDs.contains(id), let topic = topics[id] else { return [] }
             return topic.childIDs.filter { topics[$0] != nil }
@@ -1203,6 +1230,40 @@ private final class MindmapEditorModel: ObservableObject {
         let rects = nodes.values.map(\.rect)
         let bounds = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -80, dy: -80)
         layout = MindmapLayout(nodes: nodes, order: order, bounds: bounds)
+    }
+
+    private func coreSceneLayout() -> MindmapLayout? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        do {
+            let scene = try buildMindmapScene(
+                path: path,
+                sheetIndex: UInt32(sheetIndex),
+                collapsedTopicIds: Array(collapsedIDs),
+                structure: graphDraft.structure,
+                connectorKind: graphDraft.connectorKind,
+                zoom: 1.0
+            )
+            guard let parsed = MindmapCoreSceneLayout.parse(sceneJSON: scene.sceneJson) else {
+                return nil
+            }
+            let nodes = Dictionary(uniqueKeysWithValues: parsed.nodes.map { node in
+                (
+                    node.id,
+                    MindmapNodeLayout(
+                        id: node.id,
+                        rect: node.rect,
+                        parentID: node.parentID
+                    )
+                )
+            })
+            return MindmapLayout(
+                nodes: nodes,
+                order: parsed.order,
+                bounds: parsed.bounds
+            )
+        } catch {
+            return nil
+        }
     }
 
     private func layoutOrgChart(

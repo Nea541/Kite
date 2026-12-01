@@ -19,7 +19,7 @@
 | Drag to reparent | Blocked | Requires the Core contract below; do not implement a UI-only JSON tree mutation that can break relationship IDs. |
 | Multi-sheet switching | Partial | Sheets can be discovered, switched, rendered, and formatted. Structural topic edits on sheet 2+ are disabled because the Core edit DTO still targets sheet 0. |
 | Multi-line text | Implemented | `NSTextView` overlay supports Shift+Return line breaks and persists multi-line titles through the Rust edit command. |
-| Native IME / marked text | Implemented | A native AppKit `NSTextView` owns focus, selection, undo, marked text, and commit/cancel; SwiftUI only positions the overlay. |
+| Native IME / marked text | Implemented in smoke coverage | A native AppKit `NSTextView` owns focus, selection, undo, marked text, and commit/cancel; SwiftUI only positions the overlay. `MindmapEditorLifecycleSmoke` exercises marked-text commit/cancel; no screenshot claims a completed real IME composition. |
 | Basic rich text | Partial | Topic-level font family, size, weight, italic, underline, strike, color, alignment, line height, and letter spacing are editable. Per-run rich-text editing remains blocked on a Core rich-text command. |
 
 ## Slice 3 status
@@ -62,7 +62,7 @@ These are the exact contracts the Core owner should expose before the UI-side ga
 - `macos-mindmap-editor.png` — baseline editor.
 - `macos-mindmap-tabs.png` — two documents in native window tabs.
 - `macos-mindmap-sheets.png` — sheet switch to a generated two-sheet fixture.
-- `macos-mindmap-native-ime.png` — focused native `NSTextView` overlay.
+- `macos-mindmap-native-text-overlay.png` — focused native `NSTextView` overlay. Real marked-text lifecycle is covered by the editor lifecycle smoke, not claimed from pixels.
 - Existing conversion preview and low-confidence TXT preview captures.
 
 These captures are UI evidence only. They do not substitute for XMind 27.01 readback, hard-kill recovery, or the Core/P0 gates.

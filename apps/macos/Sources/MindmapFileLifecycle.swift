@@ -97,6 +97,10 @@ struct MindmapRecoveryStore {
         return baseDirectory.appendingPathComponent("\(digest).xmind")
     }
 
+    func journalURL(for documentPath: String) -> URL {
+        snapshotURL(for: documentPath).deletingPathExtension().appendingPathExtension("json")
+    }
+
     @discardableResult
     func writeSnapshot(from source: URL, for documentPath: String) throws -> URL {
         let destination = snapshotURL(for: documentPath)
@@ -106,5 +110,9 @@ struct MindmapRecoveryStore {
 
     func removeSnapshot(for documentPath: String) {
         try? FileManager.default.removeItem(at: snapshotURL(for: documentPath))
+    }
+
+    func removeJournal(for documentPath: String) {
+        try? FileManager.default.removeItem(at: journalURL(for: documentPath))
     }
 }

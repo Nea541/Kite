@@ -54,7 +54,7 @@ ALLOWED_IMAGES = {
     "docs/acceptance/mindmap/physical-mac/macos-text-preview.png",
     "docs/acceptance/mindmap/physical-mac/xmind27-clean-readback.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-editor.png",
-    "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-ime.png",
+    "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-text-overlay.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-sheets.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-tabs.png",
     "docs/images/agent-acceptance-v0.6.94/macos-agent-error.png",

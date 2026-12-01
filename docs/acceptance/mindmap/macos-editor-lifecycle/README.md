@@ -8,7 +8,7 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
 - Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB
 - OS: macOS 27.0.1 build `26A434`
 - Hypervisor marker: `kern.hv_vmm_present = 0` (physical Mac)
-- Source: working tree based on `c5cec33`
+- Source: working tree based on `3316152`
 
 ## Captures
 
@@ -19,8 +19,10 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
 - `macos-mindmap-sheets.png`: switched to sheet 2 of a generated two-sheet
   `.xmind`; the sheet picker shows `Delivery`. Structural tree controls are
   visibly disabled because the current Core edit DTO only targets sheet 0.
-- `macos-mindmap-native-ime.png`: focused native `NSTextView` overlay displaying
-  the existing multi-line-capable title input.
+- `macos-mindmap-native-text-overlay.png`: focused native `NSTextView`
+  overlay for multi-line title editing. Marked-text/IME commit/cancel behavior
+  is covered by `MindmapEditorLifecycleSmoke`; the screenshot itself is not
+  claimed as proof of a completed IME composition.
 
 `manifest.json` records the host, physical-Mac marker, app hash, image hashes and
 pixel dimensions.

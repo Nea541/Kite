@@ -46,6 +46,9 @@ bash apps/macos/Tests/run-mindmap-path-identity-smoke.sh
 echo "Testing Mindmap window session..."
 bash apps/macos/Tests/run-mindmap-window-session-smoke.sh
 
+echo "Testing Mindmap Core scene layout..."
+bash apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
+
 echo "Building release app..."
 bash apps/macos/build.sh
 
