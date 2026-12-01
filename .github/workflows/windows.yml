@@ -112,6 +112,12 @@ jobs:
           }
 
       - name: Run Mindmap native keyboard routing tests
+        env:
+          # The GPUI test macro expands into a very large main test binary on
+          # Windows. Keep codegen/debuginfo small and give rustc a larger stack.
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          RUST_MIN_STACK: "33554432"
         run: cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
 
       - name: Audit committed Mindmap release evidence
