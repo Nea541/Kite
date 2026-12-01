@@ -1,8 +1,16 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use image::RgbaImage;
@@ -12,11 +20,12 @@ use kite_core::capture::{
     CaptureSourceDescriptor, CaptureSourceKind,
 };
 use kite_core::core_api::{CoreClient, CoreError};
+use kite_core::fs::{EntryKind, FileEntry};
 use kite_core::preview::PreviewImageData;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::preview_window::preview_render_image;
+use crate::preview_window::{PreviewWindow, preview_render_image};
 
 const ERROR_TITLE: &str = "截图失败";
 const HANDLE_HIT_RADIUS: f32 = 8.0;
@@ -50,6 +59,13 @@ struct SourcesResult {
 #[derive(Deserialize)]
 struct CaptureImageResult {
     asset: CaptureAsset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CaptureOperationTarget {
+    pub(crate) source_id: String,
+    pub(crate) region: Option<CaptureRect>,
+    pub(crate) label: String,
 }
 
 pub(crate) fn open_capture_overlay(cx: &mut App) {
@@ -220,6 +236,634 @@ fn core_error_message(error: CoreError) -> String {
         Some(recovery) => format!("{:?}：{}。{recovery}", error.kind, error.message),
         None => format!("{:?}：{}", error.kind, error.message),
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CoreOperationError {
+    pub(crate) message: String,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) recovery_point: Option<String>,
+}
+
+pub(crate) fn core_operation_error(error: CoreError) -> CoreOperationError {
+    let operation_id = error
+        .details
+        .as_deref()
+        .and_then(|details| details.get("operationId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let recovery_point = error
+        .details
+        .as_deref()
+        .and_then(|details| details.get("recoveryPoint"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    CoreOperationError {
+        message: core_error_message(error),
+        operation_id,
+        recovery_point,
+    }
+}
+
+fn exclude_window_from_capture(window: &Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+
+    if let Ok(hwnd) = crate::file_clipboard::window_hwnd(window) {
+        let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LongCaptureStateUi {
+    #[default]
+    Running,
+    Paused,
+    Finished,
+    Cancelled,
+    Failed,
+}
+
+impl LongCaptureStateUi {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Paused)
+    }
+
+    fn is_terminal(self) -> bool {
+        matches!(self, Self::Finished | Self::Cancelled | Self::Failed)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "运行中",
+            Self::Paused => "已暂停",
+            Self::Finished => "已完成",
+            Self::Cancelled => "已取消",
+            Self::Failed => "失败",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LongDirectionUi {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+impl LongDirectionUi {
+    fn core(self) -> &'static str {
+        match self {
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Vertical => "纵向",
+            Self::Horizontal => "横向",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LongModeUi {
+    Automatic,
+    #[default]
+    Manual,
+}
+
+impl LongModeUi {
+    fn core(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Manual => "manual",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "自动",
+            Self::Manual => "手动",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LongCaptureProgressView {
+    captured_frames: u32,
+    unique_frames: u32,
+    duplicate_frames: u32,
+    breakpoint_count: u32,
+    captured_pixels: u64,
+    estimated_width: u32,
+    estimated_height: u32,
+    percent: Option<f64>,
+    at_end: bool,
+    message: String,
+    updated_at_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct LongCaptureFrameView {
+    pub(crate) index: u32,
+    width: u32,
+    height: u32,
+    overlap_pixels: u32,
+    duplicate: bool,
+    accepted: bool,
+    breakpoint: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LongCaptureBreakpointView {
+    frame_index: u32,
+    reason: String,
+    overlap_pixels: u32,
+    minimum_overlap_pixels: u32,
+    recovery: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LongCaptureFailureView {
+    code: String,
+    message: String,
+    retryable: bool,
+    recovery: String,
+    frame_index: Option<u32>,
+    occurred_at_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LongCaptureStatusView {
+    operation_id: String,
+    state: LongCaptureStateUi,
+    direction: LongDirectionUi,
+    mode: LongModeUi,
+    #[serde(default)]
+    progress: LongCaptureProgressView,
+    #[serde(default)]
+    cancellable: bool,
+    recovery_point: String,
+    #[serde(default)]
+    asset: Option<CaptureAsset>,
+    #[serde(default)]
+    pub(crate) frames: Vec<LongCaptureFrameView>,
+    #[serde(default)]
+    breakpoints: Vec<LongCaptureBreakpointView>,
+    #[serde(default)]
+    failure: Option<LongCaptureFailureView>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LongCaptureUiModel {
+    target: CaptureOperationTarget,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) recovery_point: Option<String>,
+    pub(crate) status: Option<LongCaptureStatusView>,
+    pub(crate) direction: LongDirectionUi,
+    pub(crate) mode: LongModeUi,
+    pub(crate) busy: bool,
+    pub(crate) auto_driving: bool,
+    error: Option<String>,
+    notice: Option<String>,
+}
+
+impl LongCaptureUiModel {
+    pub(crate) fn new(target: CaptureOperationTarget) -> Self {
+        Self {
+            target,
+            operation_id: None,
+            recovery_point: None,
+            status: None,
+            direction: LongDirectionUi::Vertical,
+            mode: LongModeUi::Manual,
+            busy: false,
+            auto_driving: false,
+            error: None,
+            notice: None,
+        }
+    }
+
+    pub(crate) fn begin_action(&mut self, message: impl Into<String>) {
+        self.busy = true;
+        self.error = None;
+        self.notice = Some(message.into());
+    }
+
+    pub(crate) fn finish_action(&mut self) {
+        self.busy = false;
+        self.notice = None;
+    }
+
+    pub(crate) fn finish_action_with_error(&mut self, error: impl Into<String>) {
+        self.busy = false;
+        self.notice = None;
+        self.error = Some(error.into());
+    }
+
+    pub(crate) fn apply_operation_error(&mut self, error: CoreOperationError) {
+        if error.operation_id.is_some() {
+            self.operation_id = error.operation_id;
+        }
+        if error.recovery_point.is_some() {
+            self.recovery_point = error.recovery_point;
+        }
+        self.finish_action_with_error(error.message);
+    }
+
+    pub(crate) fn apply_status_value(&mut self, value: Value) -> Result<(), String> {
+        let status: LongCaptureStatusView = serde_json::from_value(value)
+            .map_err(|error| format!("无法解析长截图状态：{error}"))?;
+        self.operation_id = Some(status.operation_id.clone());
+        self.recovery_point = Some(status.recovery_point.clone());
+        self.direction = status.direction;
+        self.mode = status.mode;
+        if status.state.is_terminal() || status.progress.at_end {
+            self.auto_driving = false;
+        }
+        self.status = Some(status);
+        self.error = None;
+        self.notice = None;
+        Ok(())
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.operation_id = None;
+        self.recovery_point = None;
+        self.status = None;
+        self.busy = false;
+        self.auto_driving = false;
+        self.error = None;
+        self.notice = Some("准备开始新的长截图".to_string());
+    }
+
+    pub(crate) fn state(&self) -> Option<LongCaptureStateUi> {
+        self.status.as_ref().map(|status| status.state)
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.state().is_some_and(LongCaptureStateUi::is_active)
+    }
+
+    pub(crate) fn can_configure(&self) -> bool {
+        self.operation_id.is_none() && !self.busy
+    }
+
+    pub(crate) fn can_start(&self) -> bool {
+        self.operation_id.is_none() && !self.busy
+    }
+
+    pub(crate) fn can_reset(&self) -> bool {
+        self.operation_id.is_some() && self.state().is_some_and(LongCaptureStateUi::is_terminal)
+    }
+
+    pub(crate) fn can_manual_append(&self) -> bool {
+        self.is_active()
+            && self.mode == LongModeUi::Manual
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|status| !status.progress.at_end)
+            && !self.busy
+    }
+
+    pub(crate) fn can_auto_drive(&self) -> bool {
+        self.is_active()
+            && self.mode == LongModeUi::Automatic
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|status| !status.progress.at_end)
+            && !self.busy
+            && !self.auto_driving
+    }
+
+    pub(crate) fn can_stop_auto_drive(&self) -> bool {
+        self.auto_driving
+    }
+
+    pub(crate) fn can_finish(&self) -> bool {
+        self.is_active() && !self.busy
+    }
+
+    pub(crate) fn can_cancel(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.cancellable && status.state.is_active())
+            && !self.busy
+    }
+
+    pub(crate) fn can_open_asset(&self) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|status| status.asset.as_ref())
+            .is_some()
+            && !self.busy
+    }
+
+    pub(crate) fn should_poll(&self) -> bool {
+        self.operation_id.is_some() && (self.status.is_none() || self.is_active())
+    }
+
+    pub(crate) fn message(&self) -> String {
+        self.error
+            .clone()
+            .or_else(|| self.notice.clone())
+            .or_else(|| {
+                self.status
+                    .as_ref()
+                    .and_then(|status| status.failure.as_ref())
+                    .map(|failure| {
+                        if failure.recovery.trim().is_empty() {
+                            failure.message.clone()
+                        } else {
+                            format!("{} · {}", failure.message, failure.recovery)
+                        }
+                    })
+            })
+            .or_else(|| {
+                self.status
+                    .as_ref()
+                    .map(|status| status.progress.message.clone())
+            })
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "准备开始".to_string())
+    }
+
+    pub(crate) fn percent(&self) -> Option<f64> {
+        self.status
+            .as_ref()
+            .and_then(|status| status.progress.percent)
+            .map(|percent| percent.clamp(0.0, 1.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GifCaptureStateUi {
+    #[default]
+    Pending,
+    Running,
+    Paused,
+    Finalizing,
+    Finished,
+    Cancelled,
+    Failed,
+}
+
+impl GifCaptureStateUi {
+    fn terminal(self) -> bool {
+        matches!(self, Self::Finished | Self::Cancelled | Self::Failed)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "准备中",
+            Self::Running => "录制中",
+            Self::Paused => "已暂停",
+            Self::Finalizing => "正在编码",
+            Self::Finished => "已完成",
+            Self::Cancelled => "已取消",
+            Self::Failed => "失败",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GifCaptureProgressView {
+    captured_frames: u64,
+    sampled_frames: u64,
+    encoded_frames: u64,
+    queued_frames: u64,
+    dropped_frames: u64,
+    missed_frame_intervals: u64,
+    encoded_bytes: u64,
+    elapsed_ms: u64,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GifCaptureConfigView {
+    #[serde(default)]
+    fps: u32,
+    #[serde(default)]
+    duration_ms: u64,
+    #[serde(default)]
+    include_cursor: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GifCaptureErrorView {
+    kind: String,
+    code: String,
+    message: String,
+    retryable: bool,
+    recovery: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GifCaptureStatusView {
+    operation_id: String,
+    state: GifCaptureStateUi,
+    #[serde(default)]
+    progress: GifCaptureProgressView,
+    #[serde(default)]
+    cancellable: bool,
+    recovery_point: String,
+    #[serde(default)]
+    config: GifCaptureConfigView,
+    #[serde(default)]
+    asset: Option<CaptureAsset>,
+    #[serde(default)]
+    error: Option<GifCaptureErrorView>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GifCaptureUiModel {
+    target: CaptureOperationTarget,
+    pub(crate) operation_id: Option<String>,
+    pub(crate) recovery_point: Option<String>,
+    pub(crate) status: Option<GifCaptureStatusView>,
+    pub(crate) busy: bool,
+    error: Option<String>,
+    notice: Option<String>,
+}
+
+impl GifCaptureUiModel {
+    pub(crate) fn new(target: CaptureOperationTarget) -> Self {
+        Self {
+            target,
+            operation_id: None,
+            recovery_point: None,
+            status: None,
+            busy: false,
+            error: None,
+            notice: Some("准备开始 GIF 录制".to_string()),
+        }
+    }
+
+    pub(crate) fn begin_action(&mut self, message: impl Into<String>) {
+        self.busy = true;
+        self.error = None;
+        self.notice = Some(message.into());
+    }
+
+    pub(crate) fn finish_action(&mut self) {
+        self.busy = false;
+        self.notice = None;
+    }
+
+    pub(crate) fn finish_action_with_error(&mut self, error: impl Into<String>) {
+        self.busy = false;
+        self.notice = None;
+        self.error = Some(error.into());
+    }
+
+    pub(crate) fn apply_operation_error(&mut self, error: CoreOperationError) {
+        if error.operation_id.is_some() {
+            self.operation_id = error.operation_id;
+        }
+        if error.recovery_point.is_some() {
+            self.recovery_point = error.recovery_point;
+        }
+        self.finish_action_with_error(error.message);
+    }
+
+    pub(crate) fn apply_status_value(&mut self, value: Value) -> Result<(), String> {
+        let status: GifCaptureStatusView = serde_json::from_value(value)
+            .map_err(|error| format!("无法解析 GIF 录制状态：{error}"))?;
+        self.operation_id = Some(status.operation_id.clone());
+        self.recovery_point = Some(status.recovery_point.clone());
+        self.status = Some(status);
+        self.error = None;
+        self.notice = None;
+        Ok(())
+    }
+
+    pub(crate) fn reset_for_new(&mut self) {
+        self.operation_id = None;
+        self.recovery_point = None;
+        self.status = None;
+        self.busy = false;
+        self.error = None;
+        self.notice = Some("准备开始新的 GIF 录制".to_string());
+    }
+
+    pub(crate) fn state(&self) -> Option<GifCaptureStateUi> {
+        self.status.as_ref().map(|status| status.state)
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.state().is_some_and(|state| !state.terminal())
+    }
+
+    pub(crate) fn can_start(&self) -> bool {
+        self.operation_id.is_none() && !self.busy
+    }
+
+    pub(crate) fn can_pause(&self) -> bool {
+        self.state() == Some(GifCaptureStateUi::Running) && !self.busy
+    }
+
+    pub(crate) fn can_resume(&self) -> bool {
+        self.state() == Some(GifCaptureStateUi::Paused) && !self.busy
+    }
+
+    pub(crate) fn can_stop(&self) -> bool {
+        matches!(
+            self.state(),
+            Some(GifCaptureStateUi::Running | GifCaptureStateUi::Paused)
+        ) && !self.busy
+    }
+
+    pub(crate) fn can_cancel(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.cancellable && !status.state.terminal())
+            && !self.busy
+    }
+
+    pub(crate) fn can_open_asset(&self) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|status| status.asset.as_ref())
+            .is_some()
+            && !self.busy
+    }
+
+    pub(crate) fn can_reset(&self) -> bool {
+        self.operation_id.is_some()
+            && self.state().is_some_and(GifCaptureStateUi::terminal)
+            && !self.busy
+    }
+
+    pub(crate) fn should_poll(&self) -> bool {
+        self.operation_id.is_some() && (self.status.is_none() || self.is_active())
+    }
+
+    pub(crate) fn message(&self) -> String {
+        self.error
+            .clone()
+            .or_else(|| self.notice.clone())
+            .or_else(|| {
+                self.status
+                    .as_ref()
+                    .and_then(|status| status.error.as_ref())
+                    .map(|error| match error.recovery.as_deref() {
+                        Some(recovery) if !recovery.trim().is_empty() => {
+                            format!("{} · {recovery}", error.message)
+                        }
+                        _ => error.message.clone(),
+                    })
+            })
+            .or_else(|| {
+                self.status
+                    .as_ref()
+                    .map(|status| status.progress.message.clone())
+            })
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "准备开始".to_string())
+    }
+
+    pub(crate) fn percent(&self) -> Option<f64> {
+        let status = self.status.as_ref()?;
+        let duration = status.config.duration_ms;
+        (duration > 0)
+            .then(|| (status.progress.elapsed_ms as f64 / duration as f64).clamp(0.0, 1.0))
+    }
+}
+
+pub(crate) fn parse_gif_settings(fps: &str, duration_ms: &str) -> Result<(u32, u64), String> {
+    let fps = fps
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "FPS 必须是 1 到 30 的整数".to_string())?;
+    if !(1..=30).contains(&fps) {
+        return Err("FPS 必须在 1 到 30 之间".to_string());
+    }
+    let duration_ms = duration_ms
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "时长必须是 1 到 30000 的整数毫秒".to_string())?;
+    if !(1..=30_000).contains(&duration_ms) {
+        return Err("时长必须在 1 到 30000 毫秒之间".to_string());
+    }
+    Ok((fps, duration_ms))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +1152,66 @@ impl CaptureOverlayWindow {
         cx.notify();
     }
 
+    fn operation_target(&self) -> CaptureOperationTarget {
+        if let Some(selection) = self
+            .selection
+            .filter(|rect| rect.width > 1 && rect.height > 1)
+        {
+            return CaptureOperationTarget {
+                source_id: self.display.source.id.clone(),
+                region: Some(selection),
+                label: format!("当前选区 · {} × {} 像素", selection.width, selection.height),
+            };
+        }
+        if let Some(source) = self
+            .highlighted_window
+            .and_then(|index| self.session.windows.get(index))
+        {
+            return CaptureOperationTarget {
+                source_id: source.id.clone(),
+                region: None,
+                label: format!("窗口 · {}", source.name),
+            };
+        }
+        CaptureOperationTarget {
+            source_id: self.display.source.id.clone(),
+            region: None,
+            label: format!("完整显示器 · {}", self.display.source.name),
+        }
+    }
+
+    fn open_long_capture(&mut self, cx: &mut Context<Self>) {
+        let target = self.operation_target();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                close_overlays(cx);
+                if let Err(error) = open_long_capture_window(target, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_gif_capture(&mut self, cx: &mut Context<Self>) {
+        let target = self.operation_target();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                close_overlays(cx);
+                if let Err(error) = open_gif_capture_window(target, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn commit(&mut self, copy_after_open: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -534,6 +1238,7 @@ impl CaptureOverlayWindow {
                 height: bounds.height,
             });
         let crop = selection.or(highlighted).unwrap_or(full);
+        let target = self.operation_target();
         self.busy = true;
         cx.notify();
         let core = self.core.clone();
@@ -545,7 +1250,9 @@ impl CaptureOverlayWindow {
             cx.update(|cx| match result {
                 Ok(asset) => {
                     close_overlays(cx);
-                    if let Err(error) = open_capture_editor(asset, copy_after_open, cx) {
+                    if let Err(error) =
+                        open_capture_editor(asset, copy_after_open, Some(target), cx)
+                    {
                         show_capture_error(cx, error);
                     }
                 }
@@ -817,6 +1524,26 @@ impl CaptureOverlayWindow {
                                 this.select_full_display(cx);
                                 this.commit(false, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("capture-long")
+                            .small()
+                            .outline()
+                            .label("长截图")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_long_capture(cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("capture-gif")
+                            .small()
+                            .outline()
+                            .label("GIF")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.open_gif_capture(cx)
+                                }),
+                            ),
                     )
                     .child(
                         Button::new("capture-cancel")
@@ -1117,6 +1844,7 @@ fn paint_magnifier(
 fn open_capture_editor(
     asset: CaptureAsset,
     copy_on_open: bool,
+    operation_target: Option<CaptureOperationTarget>,
     cx: &mut App,
 ) -> Result<(), String> {
     let options = WindowOptions {
@@ -1129,7 +1857,15 @@ fn open_capture_editor(
         ..Default::default()
     };
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| CaptureEditorWindow::new(asset.clone(), copy_on_open, window, cx))
+        cx.new(|cx| {
+            CaptureEditorWindow::new(
+                asset.clone(),
+                copy_on_open,
+                operation_target.clone(),
+                window,
+                cx,
+            )
+        })
     })
     .map_err(|error| format!("无法打开截图编辑器：{error}"))?;
     let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -1195,6 +1931,7 @@ struct CaptureEditorWindow {
     stroke_width: f64,
     busy: bool,
     message: Option<SharedString>,
+    operation_target: Option<CaptureOperationTarget>,
     focus_handle: FocusHandle,
     generation: u64,
     _task: Task<()>,
@@ -1204,9 +1941,11 @@ impl CaptureEditorWindow {
     fn new(
         asset: CaptureAsset,
         copy_on_open: bool,
+        operation_target: Option<CaptureOperationTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        exclude_window_from_capture(window);
         let image = image::open(asset.path())
             .map(|image| image.into_rgba8())
             .unwrap_or_else(|_| RgbaImage::new(asset.width, asset.height));
@@ -1242,6 +1981,7 @@ impl CaptureEditorWindow {
             stroke_width: 3.0,
             busy: false,
             message: None,
+            operation_target,
             focus_handle,
             generation: 0,
             _task: Task::ready(()),
@@ -1649,6 +2389,75 @@ impl CaptureEditorWindow {
         cx.notify();
     }
 
+    fn recording_target(&self) -> Option<CaptureOperationTarget> {
+        self.operation_target.clone().or_else(|| {
+            let source_id = self.asset.source.id.clone()?;
+            match self.asset.source.kind {
+                CaptureSourceKind::Display => Some(CaptureOperationTarget {
+                    source_id,
+                    region: None,
+                    label: self
+                        .asset
+                        .source
+                        .display_name
+                        .clone()
+                        .map(|name| format!("完整显示器 · {name}"))
+                        .unwrap_or_else(|| "完整显示器".to_string()),
+                }),
+                CaptureSourceKind::Window => Some(CaptureOperationTarget {
+                    source_id,
+                    region: None,
+                    label: self
+                        .asset
+                        .source
+                        .display_name
+                        .clone()
+                        .map(|name| format!("窗口 · {name}"))
+                        .unwrap_or_else(|| "当前窗口".to_string()),
+                }),
+                _ => None,
+            }
+        })
+    }
+
+    fn open_long_recording(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.recording_target() else {
+            self.message = Some("当前编辑资源没有可复用的截图来源".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                if let Err(error) = open_long_capture_window(target, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_gif_recording(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.recording_target() else {
+            self.message = Some("当前编辑资源没有可复用的截图来源".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                if let Err(error) = open_gif_capture_window(target, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut toolbar = h_flex()
             .h(px(EDITOR_TOOLBAR_HEIGHT))
@@ -1707,6 +2516,24 @@ impl CaptureEditorWindow {
                     ),
             )
             .child(div().flex_1())
+            .child(
+                Button::new("capture-editor-long")
+                    .small()
+                    .outline()
+                    .label("长截图")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.open_long_recording(cx)),
+                    ),
+            )
+            .child(
+                Button::new("capture-editor-gif")
+                    .small()
+                    .outline()
+                    .label("录制GIF")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.open_gif_recording(cx)),
+                    ),
+            )
             .child(
                 Button::new("capture-editor-ocr-copy")
                     .small()
@@ -1985,6 +2812,1269 @@ fn fitted_bounds(
             px((height - fitted_height) / 2.0),
         ),
         size: size(px(fitted_width), px(fitted_height)),
+    }
+}
+
+fn open_long_capture_window(target: CaptureOperationTarget, cx: &mut App) -> Result<(), String> {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kite 长截图".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(size(px(720.), px(680.)), cx)),
+        window_min_size: Some(size(px(620.), px(560.))),
+        ..Default::default()
+    };
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| LongCaptureWindow::new(target.clone(), window, cx))
+    })
+    .map_err(|error| format!("无法打开长截图控制窗口：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
+}
+
+fn open_gif_capture_window(target: CaptureOperationTarget, cx: &mut App) -> Result<(), String> {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kite GIF 录制".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(size(px(720.), px(760.)), cx)),
+        window_min_size: Some(size(px(620.), px(620.))),
+        ..Default::default()
+    };
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| GifCaptureWindow::new(target.clone(), window, cx))
+    })
+    .map_err(|error| format!("无法打开 GIF 录制控制窗口：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
+}
+
+pub(crate) fn long_start_arguments(model: &LongCaptureUiModel) -> Value {
+    let mut arguments = json!({
+        "action": "start",
+        "sourceId": model.target.source_id,
+        "direction": model.direction.core(),
+        "mode": model.mode.core(),
+        "includeCursor": false,
+    });
+    if let Some(region) = model.target.region {
+        arguments["region"] = json!(region);
+    }
+    arguments
+}
+
+pub(crate) fn long_operation_arguments(operation_id: &str, action: &str) -> Value {
+    json!({
+        "action": action,
+        "operationId": operation_id,
+    })
+}
+
+pub(crate) fn gif_start_arguments(
+    model: &GifCaptureUiModel,
+    fps: u32,
+    duration_ms: u64,
+    include_cursor: bool,
+) -> Value {
+    let mut arguments = json!({
+        "action": "start",
+        "sourceId": model.target.source_id,
+        "fps": fps,
+        "durationMs": duration_ms,
+        "includeCursor": include_cursor,
+    });
+    if let Some(region) = model.target.region {
+        arguments["region"] = json!(region);
+    }
+    arguments
+}
+
+pub(crate) fn gif_operation_arguments(operation_id: &str, action: &str) -> Value {
+    json!({
+        "action": action,
+        "operationId": operation_id,
+    })
+}
+
+fn open_capture_file_preview(path: PathBuf, cx: &mut App) -> Result<(), String> {
+    let metadata = std::fs::metadata(&path)
+        .map_err(|error| format!("无法读取录制结果 {}：{error}", path.display()))?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "GIF recording".to_string());
+    let extension = path
+        .extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let entry = FileEntry {
+        path,
+        name,
+        kind: EntryKind::File,
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+        extension,
+        git_status: None,
+        svn_status: None,
+    };
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kite GIF 预览".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(size(px(960.), px(720.)), cx)),
+        window_min_size: Some(size(px(640.), px(480.))),
+        ..Default::default()
+    };
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| PreviewWindow::new(entry.clone(), window, cx))
+    })
+    .map_err(|error| format!("无法打开 GIF 预览：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
+}
+
+struct LongCaptureWindow {
+    core: CoreClient,
+    model: LongCaptureUiModel,
+    _poll_task: Task<()>,
+    _action_task: Task<()>,
+    _auto_task: Task<()>,
+}
+
+impl LongCaptureWindow {
+    fn new(target: CaptureOperationTarget, window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        exclude_window_from_capture(window);
+        window.set_window_title("Kite 长截图");
+        Self {
+            core: CoreClient::new(),
+            model: LongCaptureUiModel::new(target),
+            _poll_task: Task::ready(()),
+            _action_task: Task::ready(()),
+            _auto_task: Task::ready(()),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_start() {
+            return;
+        }
+        self.model.begin_action("正在启动长截图…");
+        self.invoke_request("start", cx);
+    }
+
+    fn append_manual(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_manual_append() {
+            return;
+        }
+        self.model.begin_action("正在采集下一帧…");
+        self.invoke_request("append", cx);
+    }
+
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_finish() {
+            return;
+        }
+        self.model.auto_driving = false;
+        self.model.begin_action("正在拼接长截图…");
+        self.invoke_request("finish", cx);
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_cancel() {
+            return;
+        }
+        self.model.auto_driving = false;
+        self.model.begin_action("正在取消长截图…");
+        self.invoke_request("cancel", cx);
+    }
+
+    fn invoke_request(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        let arguments = if action == "start" {
+            long_start_arguments(&self.model)
+        } else if let Some(operation_id) = self.model.operation_id.as_deref() {
+            long_operation_arguments(operation_id, action)
+        } else {
+            self.model.finish_action_with_error("长截图操作 ID 丢失");
+            cx.notify();
+            return;
+        };
+        self._action_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    core.invoke("capture.long", arguments)
+                        .map_err(core_operation_error)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(result) => match this.model.apply_status_value(result.data) {
+                        Ok(()) => this.model.finish_action(),
+                        Err(error) => this.model.finish_action_with_error(error),
+                    },
+                    Err(error) => this.model.apply_operation_error(error),
+                }
+                if action == "start"
+                    && this.model.mode == LongModeUi::Automatic
+                    && this.model.can_auto_drive()
+                {
+                    this.start_auto_drive(cx);
+                }
+                if this.model.should_poll() {
+                    this.start_polling(cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.model.should_poll() {
+            return;
+        }
+        let core = self.core.clone();
+        self._poll_task = cx.spawn(async move |this, cx| {
+            let mut consecutive_errors = 0u8;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let Some(operation_id) = this
+                    .update(cx, |this, _| {
+                        this.model
+                            .should_poll()
+                            .then(|| this.model.operation_id.clone())
+                            .flatten()
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    break;
+                };
+                let core = core.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        core.invoke(
+                            "capture.long",
+                            long_operation_arguments(&operation_id, "status"),
+                        )
+                        .map_err(core_error_message)
+                    })
+                    .await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        match result {
+                            Ok(result) => {
+                                consecutive_errors = 0;
+                                if let Err(error) = this.model.apply_status_value(result.data) {
+                                    this.model.finish_action_with_error(error);
+                                }
+                            }
+                            Err(error) => {
+                                consecutive_errors = consecutive_errors.saturating_add(1);
+                                this.model.finish_action_with_error(error);
+                            }
+                        }
+                        cx.notify();
+                        this.model.should_poll() && consecutive_errors < 3
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn start_auto_drive(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_auto_drive() {
+            return;
+        }
+        let Some(operation_id) = self.model.operation_id.clone() else {
+            return;
+        };
+        self.model.auto_driving = true;
+        self.model.notice =
+            Some("3 秒后开始自动滚动；请在这段时间内将目标窗口切到前台".to_string());
+        let core = self.core.clone();
+        self._auto_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            loop {
+                let should_append = this
+                    .update(cx, |this, _| {
+                        let active = this.model.auto_driving
+                            && this.model.is_active()
+                            && this
+                                .model
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| !status.progress.at_end);
+                        if !active {
+                            this.model.auto_driving = false;
+                            return false;
+                        }
+                        this.model.busy = true;
+                        this.model.notice = Some("自动采样中…".to_string());
+                        true
+                    })
+                    .unwrap_or(false);
+                if !should_append {
+                    break;
+                }
+                let operation_id = operation_id.clone();
+                let core = core.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        core.invoke(
+                            "capture.long",
+                            long_operation_arguments(&operation_id, "append"),
+                        )
+                        .map_err(core_error_message)
+                    })
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        this.model.busy = false;
+                        match result {
+                            Ok(result) => match this.model.apply_status_value(result.data) {
+                                Ok(()) => this.model.finish_action(),
+                                Err(error) => this.model.finish_action_with_error(error),
+                            },
+                            Err(error) => this.model.finish_action_with_error(error),
+                        }
+                        let keep_going = this.model.auto_driving
+                            && this.model.is_active()
+                            && this
+                                .model
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| !status.progress.at_end);
+                        if !keep_going {
+                            this.model.auto_driving = false;
+                        }
+                        cx.notify();
+                        keep_going
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn stop_auto_drive(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_stop_auto_drive() {
+            return;
+        }
+        self.model.auto_driving = false;
+        self.model.notice = Some("已请求停止自动采样；当前帧结束后停止".to_string());
+        cx.notify();
+    }
+
+    fn open_asset(&mut self, cx: &mut Context<Self>) {
+        let Some(asset) = self
+            .model
+            .status
+            .as_ref()
+            .and_then(|status| status.asset.clone())
+        else {
+            return;
+        };
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                if let Err(error) = open_capture_editor(asset, false, None, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.model.can_reset() {
+            self.model.reset();
+            cx.notify();
+        }
+    }
+
+    fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("long-start")
+                    .small()
+                    .primary()
+                    .label("开始长截图")
+                    .disabled(!self.model.can_start())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(cx))),
+            )
+            .when(self.model.mode == LongModeUi::Manual, |row| {
+                row.child(
+                    Button::new("long-append")
+                        .small()
+                        .outline()
+                        .label("追加下一帧")
+                        .disabled(!self.model.can_manual_append())
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.append_manual(cx)),
+                        ),
+                )
+            })
+            .when(self.model.mode == LongModeUi::Automatic, |row| {
+                row.child(
+                    Button::new("long-auto-append")
+                        .small()
+                        .outline()
+                        .label(if self.model.auto_driving {
+                            "自动采集中"
+                        } else {
+                            "开始自动滚动"
+                        })
+                        .disabled(!self.model.can_auto_drive())
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.start_auto_drive(cx)),
+                        ),
+                )
+                .when(self.model.can_stop_auto_drive(), |row| {
+                    row.child(
+                        Button::new("long-auto-stop")
+                            .small()
+                            .ghost()
+                            .label("停止自动采样")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.stop_auto_drive(cx)),
+                            ),
+                    )
+                })
+            })
+            .child(
+                Button::new("long-finish")
+                    .small()
+                    .primary()
+                    .label("完成并拼接")
+                    .disabled(!self.model.can_finish())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish(cx))),
+            )
+            .child(
+                Button::new("long-cancel")
+                    .small()
+                    .ghost()
+                    .label("取消")
+                    .disabled(!self.model.can_cancel())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
+            )
+            .when(self.model.can_open_asset(), |row| {
+                row.child(
+                    Button::new("long-open-result")
+                        .small()
+                        .outline()
+                        .label("打开拼接结果")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_asset(cx))),
+                )
+            })
+            .when(self.model.can_reset(), |row| {
+                row.child(
+                    Button::new("long-reset")
+                        .small()
+                        .ghost()
+                        .label("新建")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for LongCaptureWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let status = self.model.status.clone();
+        let state = status.as_ref().map(|status| status.state);
+        let progress = status
+            .as_ref()
+            .map(|status| status.progress.clone())
+            .unwrap_or_default();
+        let percent = self.model.percent();
+        let latest_frame = status
+            .as_ref()
+            .and_then(|status| status.frames.last())
+            .cloned();
+        let breakpoints = status
+            .as_ref()
+            .map(|status| {
+                status
+                    .breakpoints
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let can_configure = self.model.can_configure();
+        let operation_id = self
+            .model
+            .operation_id
+            .clone()
+            .unwrap_or_else(|| "尚未开始".into());
+        let recovery_point = self
+            .model
+            .recovery_point
+            .clone()
+            .unwrap_or_else(|| "Core 返回后显示".into());
+        let target_region = self
+            .model
+            .target
+            .region
+            .map(|region| {
+                format!(
+                    "{} × {} @ ({}, {})，来源局部物理像素",
+                    region.width, region.height, region.x, region.y
+                )
+            })
+            .unwrap_or_else(|| "完整来源（省略 region）".to_string());
+
+        v_flex()
+            .size_full()
+            .px_6()
+            .py_5()
+            .gap_3()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_xl().font_semibold().child("长截图"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(state.map(LongCaptureStateUi::label).unwrap_or("准备")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(self.model.target.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("sourceId: {}", self.model.target.source_id)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(target_region),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} · {}",
+                                self.model.direction.label(),
+                                self.model.mode.label()
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("operationId: {operation_id}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("recoveryPoint: {recovery_point}")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child("方向"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("long-vertical")
+                                    .small()
+                                    .outline()
+                                    .label("纵向")
+                                    .selected(self.model.direction == LongDirectionUi::Vertical)
+                                    .disabled(!can_configure)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.model.direction = LongDirectionUi::Vertical;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("long-horizontal")
+                                    .small()
+                                    .outline()
+                                    .label("横向")
+                                    .selected(self.model.direction == LongDirectionUi::Horizontal)
+                                    .disabled(!can_configure)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.model.direction = LongDirectionUi::Horizontal;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(div().text_sm().font_semibold().child("模式"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("long-manual")
+                                    .small()
+                                    .outline()
+                                    .label("手动追加")
+                                    .selected(self.model.mode == LongModeUi::Manual)
+                                    .disabled(!can_configure)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.model.mode = LongModeUi::Manual;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("long-automatic")
+                                    .small()
+                                    .outline()
+                                    .label("自动滚动")
+                                    .selected(self.model.mode == LongModeUi::Automatic)
+                                    .disabled(!can_configure)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.model.mode = LongModeUi::Automatic;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Progress::new("long-capture-progress")
+                            .loading(
+                                state.is_some_and(LongCaptureStateUi::is_active)
+                                    && percent.is_none(),
+                            )
+                            .value((percent.unwrap_or(0.0) * 100.0) as f32)
+                            .accessibility_label("长截图进度"),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "帧 {} · 有效 {} · 重复 {} · 断点 {}",
+                                progress.captured_frames,
+                                progress.unique_frames,
+                                progress.duplicate_frames,
+                                progress.breakpoint_count
+                            ))
+                            .child(format!(
+                                "估算 {} × {}",
+                                progress.estimated_width, progress.estimated_height
+                            )),
+                    )
+                    .when_some(latest_frame, |this, frame| {
+                        this.child(div().text_xs().text_color(theme.muted_foreground).child(
+                            format!(
+                                "最近帧 #{} · {} × {} · 重叠 {}px · {}",
+                                frame.index,
+                                frame.width,
+                                frame.height,
+                                frame.overlap_pixels,
+                                if frame.duplicate {
+                                    "重复"
+                                } else if frame.breakpoint {
+                                    "断点"
+                                } else if frame.accepted {
+                                    "已接收"
+                                } else {
+                                    "未接收"
+                                }
+                            ),
+                        ))
+                    })
+                    .when(!breakpoints.is_empty(), |this| {
+                        let lines = breakpoints
+                            .into_iter()
+                            .map(|breakpoint| {
+                                format!(
+                                    "#{} {} · 重叠 {}/{}px · {}",
+                                    breakpoint.frame_index,
+                                    breakpoint.reason,
+                                    breakpoint.overlap_pixels,
+                                    breakpoint.minimum_overlap_pixels,
+                                    breakpoint.recovery
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        this.child(div().text_xs().text_color(theme.warning).child(lines))
+                    }),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .text_sm()
+                    .text_color(if self.model.error.is_some() {
+                        theme.danger
+                    } else {
+                        theme.foreground
+                    })
+                    .child(self.model.message()),
+            )
+            .child(self.render_actions(cx))
+    }
+}
+
+struct GifCaptureWindow {
+    core: CoreClient,
+    model: GifCaptureUiModel,
+    fps_input: Entity<InputState>,
+    duration_input: Entity<InputState>,
+    include_cursor: bool,
+    _poll_task: Task<()>,
+    _action_task: Task<()>,
+}
+
+impl GifCaptureWindow {
+    fn new(target: CaptureOperationTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        exclude_window_from_capture(window);
+        window.set_window_title("Kite GIF 录制");
+        let fps_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("15")
+                .clean_on_escape()
+        });
+        fps_input.update(cx, |input, cx| input.set_value("15", window, cx));
+        let duration_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("5000")
+                .clean_on_escape()
+        });
+        duration_input.update(cx, |input, cx| input.set_value("5000", window, cx));
+        Self {
+            core: CoreClient::new(),
+            model: GifCaptureUiModel::new(target),
+            fps_input,
+            duration_input,
+            include_cursor: false,
+            _poll_task: Task::ready(()),
+            _action_task: Task::ready(()),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_start() {
+            return;
+        }
+        let fps = self.fps_input.read(cx).value().to_string();
+        let duration_ms = self.duration_input.read(cx).value().to_string();
+        let (fps, duration_ms) = match parse_gif_settings(&fps, &duration_ms) {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.model.finish_action_with_error(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.model.begin_action("正在启动 GIF 录制…");
+        let core = self.core.clone();
+        let arguments = gif_start_arguments(&self.model, fps, duration_ms, self.include_cursor);
+        self.spawn_action(core, arguments, cx);
+    }
+
+    fn pause(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_pause() {
+            return;
+        }
+        self.model.begin_action("正在暂停 GIF 录制…");
+        self.invoke_control("pause", cx);
+    }
+
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_resume() {
+            return;
+        }
+        self.model.begin_action("正在恢复 GIF 录制…");
+        self.invoke_control("resume", cx);
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_stop() {
+            return;
+        }
+        self.model.begin_action("正在停止并编码 GIF…");
+        self.invoke_control("stop", cx);
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_cancel() {
+            return;
+        }
+        self.model.begin_action("正在取消 GIF 录制…");
+        self.invoke_control("cancel", cx);
+    }
+
+    fn invoke_control(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let Some(operation_id) = self.model.operation_id.clone() else {
+            self.model.finish_action_with_error("GIF 操作 ID 丢失");
+            cx.notify();
+            return;
+        };
+        let core = self.core.clone();
+        let arguments = gif_operation_arguments(&operation_id, action);
+        self.spawn_action(core, arguments, cx);
+    }
+
+    fn spawn_action(&mut self, core: CoreClient, arguments: Value, cx: &mut Context<Self>) {
+        self._action_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    core.invoke("recording.gif", arguments)
+                        .map_err(core_operation_error)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(result) => match this.model.apply_status_value(result.data) {
+                        Ok(()) => this.model.finish_action(),
+                        Err(error) => this.model.finish_action_with_error(error),
+                    },
+                    Err(error) => this.model.apply_operation_error(error),
+                }
+                if this.model.should_poll() {
+                    this.start_polling(cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.model.should_poll() {
+            return;
+        }
+        let core = self.core.clone();
+        self._poll_task = cx.spawn(async move |this, cx| {
+            let mut consecutive_errors = 0u8;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let Some(operation_id) = this
+                    .update(cx, |this, _| {
+                        this.model
+                            .should_poll()
+                            .then(|| this.model.operation_id.clone())
+                            .flatten()
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    break;
+                };
+                let core = core.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        core.invoke(
+                            "recording.gif",
+                            gif_operation_arguments(&operation_id, "status"),
+                        )
+                        .map_err(core_error_message)
+                    })
+                    .await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        match result {
+                            Ok(result) => {
+                                consecutive_errors = 0;
+                                if let Err(error) = this.model.apply_status_value(result.data) {
+                                    this.model.finish_action_with_error(error);
+                                }
+                            }
+                            Err(error) => {
+                                consecutive_errors = consecutive_errors.saturating_add(1);
+                                this.model.finish_action_with_error(error);
+                            }
+                        }
+                        cx.notify();
+                        this.model.should_poll() && consecutive_errors < 3
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.model.can_reset() {
+            self.model.reset_for_new();
+            cx.notify();
+        }
+    }
+
+    fn open_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .model
+            .status
+            .as_ref()
+            .and_then(|status| status.asset.as_ref())
+            .map(|asset| asset.path().to_path_buf())
+        else {
+            return;
+        };
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            cx.update(|cx| {
+                if let Err(error) = open_capture_file_preview(path, cx) {
+                    show_capture_error(cx, error);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_external(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .model
+            .status
+            .as_ref()
+            .and_then(|status| status.asset.as_ref())
+            .map(|asset| asset.path().to_path_buf())
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    open::that(&path).map_err(|error| format!("无法打开 GIF：{error}"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.model.finish_action_with_error(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("gif-start")
+                    .small()
+                    .primary()
+                    .label("开始录制")
+                    .disabled(!self.model.can_start())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(cx))),
+            )
+            .child(
+                Button::new("gif-pause")
+                    .small()
+                    .outline()
+                    .label("暂停")
+                    .disabled(!self.model.can_pause())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pause(cx))),
+            )
+            .child(
+                Button::new("gif-resume")
+                    .small()
+                    .outline()
+                    .label("继续")
+                    .disabled(!self.model.can_resume())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.resume(cx))),
+            )
+            .child(
+                Button::new("gif-stop")
+                    .small()
+                    .primary()
+                    .label("停止并编码")
+                    .disabled(!self.model.can_stop())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))),
+            )
+            .child(
+                Button::new("gif-cancel")
+                    .small()
+                    .ghost()
+                    .label("取消")
+                    .disabled(!self.model.can_cancel())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
+            )
+            .when(self.model.can_open_asset(), |row| {
+                row.child(
+                    Button::new("gif-preview")
+                        .small()
+                        .outline()
+                        .label("预览 GIF")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_preview(cx))),
+                )
+                .child(
+                    Button::new("gif-open-external")
+                        .small()
+                        .outline()
+                        .label("系统打开")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_external(cx)),
+                        ),
+                )
+            })
+            .when(self.model.can_reset(), |row| {
+                row.child(
+                    Button::new("gif-reset")
+                        .small()
+                        .ghost()
+                        .label("重新录制")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for GifCaptureWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let state = self.model.state();
+        let status = self.model.status.clone();
+        let progress = status
+            .as_ref()
+            .map(|status| status.progress.clone())
+            .unwrap_or_default();
+        let percent = self.model.percent();
+        let target_region = self
+            .model
+            .target
+            .region
+            .map(|region| {
+                format!(
+                    "{} × {} @ ({}, {})，来源局部物理像素",
+                    region.width, region.height, region.x, region.y
+                )
+            })
+            .unwrap_or_else(|| "完整来源（省略 region）".to_string());
+        let operation_id = self
+            .model
+            .operation_id
+            .clone()
+            .unwrap_or_else(|| "尚未开始".into());
+        let recovery_point = self
+            .model
+            .recovery_point
+            .clone()
+            .unwrap_or_else(|| "Core 返回后显示".into());
+        let config = status.as_ref().map(|status| &status.config);
+        let fps = config.map(|config| config.fps).unwrap_or(15);
+        let duration_ms = config.map(|config| config.duration_ms).unwrap_or(5000);
+        let include_cursor = config
+            .map(|config| config.include_cursor)
+            .unwrap_or(self.include_cursor);
+
+        v_flex()
+            .size_full()
+            .px_6()
+            .py_5()
+            .gap_3()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_xl().font_semibold().child("GIF 录制"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(state.map(GifCaptureStateUi::label).unwrap_or("准备")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(self.model.target.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("sourceId: {}", self.model.target.source_id)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(target_region),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("operationId: {operation_id}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("recoveryPoint: {recovery_point}")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_end()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child("FPS（1–30）"))
+                            .child(
+                                Input::new(&self.fps_input)
+                                    .aria_label("GIF FPS")
+                                    .w(px(120.)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child("时长 ms（1–30000）"))
+                            .child(
+                                Input::new(&self.duration_input)
+                                    .aria_label("GIF 时长毫秒")
+                                    .w(px(160.)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .pb_1()
+                            .child(
+                                Switch::new("gif-include-cursor")
+                                    .checked(self.include_cursor)
+                                    .small()
+                                    .accessibility_label("GIF 包含鼠标指针")
+                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                        if this.model.can_start() {
+                                            this.include_cursor = *checked;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(div().text_sm().child("包含鼠标指针")),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("实际参数：{fps} FPS · {duration_ms} ms")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Progress::new("gif-capture-progress")
+                            .loading(
+                                state.is_some_and(|state| !state.terminal()) && percent.is_none(),
+                            )
+                            .value((percent.unwrap_or(0.0) * 100.0) as f32)
+                            .accessibility_label("GIF 录制进度"),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "采样 {} · 编码 {} · 丢弃 {}",
+                                progress.sampled_frames,
+                                progress.encoded_frames,
+                                progress.dropped_frames
+                            ))
+                            .child(format!(
+                                "{:.1}s · {} B · 游标 {}",
+                                progress.elapsed_ms as f64 / 1000.0,
+                                progress.encoded_bytes,
+                                if include_cursor { "开" } else { "关" }
+                            )),
+                    )
+                    .child(format!(
+                        "错误帧间隔 {} · 排队 {}",
+                        progress.missed_frame_intervals, progress.queued_frames
+                    )),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .text_sm()
+                    .text_color(if self.model.error.is_some() {
+                        theme.danger
+                    } else {
+                        theme.foreground
+                    })
+                    .child(self.model.message()),
+            )
+            .when_some(
+                status.as_ref().and_then(|status| status.asset.as_ref()),
+                |this, asset| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("结果路径：{}", asset.path().display())),
+                    )
+                },
+            )
+            .child(self.render_actions(cx))
     }
 }
 
