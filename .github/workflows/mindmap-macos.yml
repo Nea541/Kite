@@ -15,6 +15,7 @@ on:
       - src/mindmap_import/**
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
+      - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
       - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
@@ -27,6 +28,7 @@ on:
       - apps/macos/build.sh
       - apps/macos/verify.sh
       - scripts/acceptance/**
+      - scripts/performance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -45,6 +47,7 @@ on:
       - src/mindmap_import/**
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
+      - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
       - apps/macos/Sources/KiteMacApp.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
@@ -57,6 +60,7 @@ on:
       - apps/macos/build.sh
       - apps/macos/verify.sh
       - scripts/acceptance/**
+      - scripts/performance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -95,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --lib mindmap -- --test-threads=1
-          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_windows_model             mindmap_xmind
+          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_ui_performance             mindmap_windows_model             mindmap_xmind
           do
             cargo test --locked --test "$test" -- --test-threads=1
           done

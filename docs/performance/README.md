@@ -11,6 +11,7 @@
 当前 Git 提交历史基准：[100,000 提交分页与提交图](git-log-v0.6.88.md)。
 当前 Git Graph scope 基准：[100,000 提交与 10,000 文件目录 scope](git-graph-v0.6.97.md)。
 当前 Agent ACP 基准：[启动、内存、吞吐与长输出](agent-v0.6.94.md)。
+当前 Mindmap 原生 UI 基准：[#297 大图虚拟化与交互帧](mindmap-ui-297.md)。
 
 ## 1. 目标
 

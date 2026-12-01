@@ -1,7 +1,10 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
 
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use chrono::Local;
@@ -20,17 +23,20 @@ use kite_core::mindmap_ffi::{
     MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto,
     MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
     MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
-    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
+    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkerDto, MindmapTopicMarkersDto,
+    MindmapTopicStyleDto,
 };
+use kite_core::mindmap_ui_perf::{MindmapFrameInteraction, MindmapRenderCounts, MindmapUiMetrics};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_ui_model::{
-    MindmapLayout, MindmapNavigationDirection, MindmapNodeLayout, MindmapOutlineRow, MindmapTopic,
-    MindmapTree, letter_spacing_preview, measurement_number, missing_font_family,
-    resolve_render_font, system_date_pattern, system_font_families, topic_json,
+    MINDMAP_CANVAS_OVERSCAN, MindmapLayout, MindmapNavigationDirection, MindmapNodeLayout,
+    MindmapOutlineRow, MindmapTopic, MindmapTree, MindmapViewport, letter_spacing_preview,
+    measurement_number, missing_font_family, resolve_render_font, system_date_pattern,
+    system_font_families, topic_json,
 };
 
 #[derive(Clone, Debug)]
@@ -98,8 +104,12 @@ struct EdgeRender {
     from_y: f32,
     to_x: f32,
     to_y: f32,
-    width: f32,
     color: Hsla,
+}
+
+#[derive(Clone, Debug)]
+struct EdgePaintStyle {
+    width: f32,
     connector: MindmapConnectorKindDto,
     corner_radius: f32,
     pattern: String,
@@ -129,8 +139,14 @@ pub struct MindmapWindow {
     panning: bool,
     last_pointer: Option<Point<Pixels>>,
     canvas_size: (f32, f32),
-    outline_scroll: ScrollHandle,
+    outline_rows: Vec<MindmapOutlineRow>,
+    outline_total_matches: usize,
+    outline_truncated: bool,
+    outline_scroll: UniformListScrollHandle,
     inspector_scroll: ScrollHandle,
+    opened_at: Instant,
+    pending_interaction: Option<(MindmapFrameInteraction, Instant)>,
+    metrics: Rc<RefCell<MindmapUiMetrics>>,
     show_inspector: bool,
     zen_mode: bool,
     copied_topic_json: Option<String>,
@@ -217,7 +233,7 @@ impl MindmapWindow {
             window,
             |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    this.rebuild_layout();
+                    this.refresh_outline(cx);
                     cx.notify();
                 }
             },
@@ -279,8 +295,14 @@ impl MindmapWindow {
             panning: false,
             last_pointer: None,
             canvas_size: (980.0, 680.0),
-            outline_scroll: ScrollHandle::new(),
+            outline_rows: Vec::new(),
+            outline_total_matches: 0,
+            outline_truncated: false,
+            outline_scroll: UniformListScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            opened_at: Instant::now(),
+            pending_interaction: None,
+            metrics: Rc::new(RefCell::new(MindmapUiMetrics::new())),
             show_inspector: true,
             zen_mode: false,
             copied_topic_json: None,
@@ -369,8 +391,9 @@ impl MindmapWindow {
         }
         self.document = document;
         self.tree = tree;
-        self.load_graph(cx);
-        self.load_inspector(cx);
+        self.load_graph_from_tree();
+        self.load_inspector_from_tree();
+        self.refresh_outline(cx);
         self.rebuild_layout();
         Ok(())
     }
@@ -400,52 +423,21 @@ impl MindmapWindow {
         self.status = "操作失败".into();
     }
 
-    fn load_graph(&mut self, _cx: &mut Context<Self>) {
-        match mindmap_ffi::read_mindmap_document_style(
-            self.path.display().to_string(),
-            self.sheet_index as u32,
-        ) {
-            Ok(style) => self.graph = graph_draft_from_style(style),
-            Err(error) => self.fail(error.to_string()),
-        }
+    fn load_graph_from_tree(&mut self) {
+        self.graph = graph_draft_from_tree(&self.tree);
+    }
+
+    fn refresh_outline(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self
+            .tree
+            .outline_snapshot(&self.search_input.read(cx).value(), &self.collapsed);
+        self.outline_rows = snapshot.rows;
+        self.outline_total_matches = snapshot.total_matches;
+        self.outline_truncated = snapshot.truncated;
     }
 
     fn load_inspector(&mut self, _cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
-            self.style_draft = MindmapTopicStyleDto::default();
-            self.markers = empty_markers();
-            return;
-        };
-        let path = self.path.display().to_string();
-        match mindmap_ffi::read_mindmap_topic_style(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            Ok(style) => self.style_draft = style,
-            Err(error) => self.fail(error.to_string()),
-        }
-        match mindmap_ffi::read_mindmap_topic_markers(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            Ok(markers) => self.markers = markers,
-            Err(error) => self.fail(error.to_string()),
-        }
-        match mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id) {
-            Ok(mut todo) => {
-                if let Some(topic) = self
-                    .tree
-                    .topics
-                    .get(&self.selected_id.clone().unwrap_or_default())
-                {
-                    merge_topic_task_fields(&mut todo, topic);
-                }
-                self.todo = todo;
-            }
-            Err(error) => self.fail(error.to_string()),
-        }
+        self.load_inspector_from_tree();
     }
 
     fn selected_topic(&self) -> Option<&MindmapTopic> {
@@ -515,7 +507,12 @@ impl MindmapWindow {
         }
     }
 
-    fn record_success(&mut self, previous: MindmapDocumentDto, next: MindmapDocumentDto) {
+    fn record_success(
+        &mut self,
+        previous: MindmapDocumentDto,
+        next: MindmapDocumentDto,
+        cx: &mut Context<Self>,
+    ) {
         self.undo_stack
             .push(MindmapSnapshot::from_document(&previous));
         if self.undo_stack.len() > 100 {
@@ -540,6 +537,7 @@ impl MindmapWindow {
                 {
                     self.selected_id = self.tree.root_id.clone();
                 }
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_detached();
                 self.dirty = false;
@@ -553,36 +551,24 @@ impl MindmapWindow {
     }
 
     fn load_inspector_detached(&mut self) {
-        let Some(topic_id) = self.selected_id.clone() else {
-            return;
-        };
-        let path = self.path.display().to_string();
-        if let Ok(style) = mindmap_ffi::read_mindmap_topic_style(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            self.style_draft = style;
-        }
-        if let Ok(markers) = mindmap_ffi::read_mindmap_topic_markers(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            self.markers = markers;
-        }
-        if let Ok(mut todo) =
-            mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id.clone())
-        {
-            if let Some(topic) = self.tree.topics.get(&topic_id) {
-                merge_topic_task_fields(&mut todo, topic);
-            }
-            self.todo = todo;
-        }
+        self.load_inspector_from_tree();
     }
 
     fn load_inspector_from_tree(&mut self) {
-        self.load_inspector_detached();
+        let Some((style, markers, todo)) = self.selected_topic().map(|topic| {
+            (
+                style_dto_from_topic(topic),
+                markers_dto_from_topic(topic),
+                todo_dto_from_topic(topic),
+            )
+        }) else {
+            self.style_draft = MindmapTopicStyleDto::default();
+            self.markers = empty_markers();
+            return;
+        };
+        self.style_draft = style;
+        self.markers = markers;
+        self.todo = todo;
     }
 
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,6 +636,7 @@ impl MindmapWindow {
                     self.selected_id = self.tree.root_id.clone();
                 }
                 self.dirty = true;
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -724,7 +711,7 @@ impl MindmapWindow {
         let previous = self.document.clone();
         let succeeded = match operation(previous.source_sha256.clone()) {
             Ok(next) => {
-                self.record_success(previous, next);
+                self.record_success(previous, next, cx);
                 true
             }
             Err(error) => {
@@ -746,6 +733,12 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    fn mark_interaction(&mut self, interaction: MindmapFrameInteraction) {
+        if self.pending_interaction.is_none() {
+            self.pending_interaction = Some((interaction, Instant::now()));
+        }
+    }
+
     fn fit_canvas(&mut self, cx: &mut Context<Self>) {
         self.rebuild_layout();
         if self.layout.width > 0.0 && self.layout.height > 0.0 {
@@ -760,6 +753,7 @@ impl MindmapWindow {
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.mark_interaction(MindmapFrameInteraction::Zoom);
         self.zoom = (self.zoom * factor).clamp(0.25, 2.5);
         self.rebuild_layout();
         cx.notify();
@@ -787,6 +781,7 @@ impl MindmapWindow {
         } else if !self.collapsed.remove(&selected) {
             self.collapsed.insert(selected);
         }
+        self.refresh_outline(cx);
         self.rebuild_layout();
         cx.notify();
     }
@@ -1178,7 +1173,7 @@ impl MindmapWindow {
             request,
         ) {
             Ok(result) => {
-                self.record_success(previous, result.document);
+                self.record_success(previous, result.document, cx);
                 self.status = if matches!(self.date.kind, MindmapDateKindDto::Due) {
                     format!("已插入截止文本：{}（未映射 XMind deadline）", result.text).into()
                 } else {
@@ -1255,6 +1250,7 @@ impl MindmapWindow {
                     self.selected_id = tree.root_id.clone();
                 }
                 self.tree = tree;
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -1384,6 +1380,7 @@ impl MindmapWindow {
             Ok(tree) => {
                 self.selected_id = tree.root_id.clone();
                 self.tree = tree;
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -1893,69 +1890,85 @@ impl MindmapWindow {
     }
 
     fn render_outline(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self
-            .tree
-            .outline_rows(&self.search_input.read(cx).value(), &self.collapsed);
-        let selected = self.selected_id.clone();
-        let row_elements = rows
-            .into_iter()
-            .map(|row| {
-                let is_selected = selected.as_deref() == Some(row.id.as_str());
-                let row = decorate_outline_row(row, &self.collapsed);
-                let id = row.id.clone();
-                h_flex()
-                    .id(SharedString::from(format!("outline-{}", row.id)))
-                    .h(px(28.))
-                    .w_full()
-                    .pl(px(8. + row.depth.min(12) as f32 * 12.))
-                    .pr_2()
-                    .gap_1()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(is_selected, |this| {
-                        this.bg(cx.theme().primary.opacity(0.18))
-                    })
-                    .hover(|style| style.bg(cx.theme().muted.opacity(0.28)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_with_focus(Some(id.clone()), window, cx)
-                    }))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if row.child_count == 0 {
-                                "·"
-                            } else if row.is_collapsed {
-                                "▸"
-                            } else {
-                                "▾"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .when(row.is_complete, |this| {
-                                this.line_through().text_color(cx.theme().muted_foreground)
-                            })
-                            .child(row.title),
-                    )
-                    .when(!row.marker_summary.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .font_family("monospace")
-                                .text_color(cx.theme().primary)
-                                .child(row.marker_summary),
+        let row_count = self.outline_rows.len();
+        let count_label = if self.outline_truncated {
+            format!("{}+", self.outline_total_matches)
+        } else {
+            self.outline_total_matches.to_string()
+        };
+        let rows = uniform_list(
+            "mindmap-outline-list",
+            row_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                range
+                    .filter_map(|index| {
+                        let row = this.outline_rows.get(index)?;
+                        let is_selected = this.selected_id.as_deref() == Some(row.id.as_str());
+                        let is_collapsed = this.collapsed.contains(&row.id);
+                        let id = row.id.clone();
+                        Some(
+                            h_flex()
+                                .id(SharedString::from(format!("outline-{}", row.id)))
+                                .h(px(28.))
+                                .w_full()
+                                .pl(px(8. + row.depth.min(12) as f32 * 12.))
+                                .pr_2()
+                                .gap_1()
+                                .items_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(is_selected, |this| {
+                                    this.bg(cx.theme().primary.opacity(0.18))
+                                })
+                                .hover(|style| style.bg(cx.theme().muted.opacity(0.28)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.select_with_focus(Some(id.clone()), window, cx)
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(14.))
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(if row.child_count == 0 {
+                                            "·"
+                                        } else if is_collapsed {
+                                            "▸"
+                                        } else {
+                                            "▾"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .when(row.is_complete, |this| {
+                                            this.line_through()
+                                                .text_color(cx.theme().muted_foreground)
+                                        })
+                                        .child(row.title.clone()),
+                                )
+                                .when(!row.marker_summary.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family("monospace")
+                                            .text_color(cx.theme().primary)
+                                            .child(row.marker_summary.clone()),
+                                    )
+                                })
+                                .into_any_element(),
                         )
                     })
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .track_scroll(&self.outline_scroll);
+
         v_flex()
             .h_full()
             .min_h_0()
@@ -1977,14 +1990,14 @@ impl MindmapWindow {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .child("OUTLINE"),
+                                    .child("OUTLINE · VIRTUAL"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .font_family("monospace")
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{}", self.tree.topics.len())),
+                                    .child(count_label),
                             ),
                     )
                     .child(
@@ -1993,17 +2006,7 @@ impl MindmapWindow {
                             .cleanable(true),
                     ),
             )
-            .child(
-                div()
-                    .id("mindmap-outline-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p_2()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.outline_scroll)
-                    .children(row_elements),
-            )
+            .child(v_flex().flex_1().min_h_0().w_full().p_2().child(rows))
             .into_any_element()
     }
 
@@ -2140,35 +2143,85 @@ impl MindmapWindow {
     }
 
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let interaction = self.pending_interaction.take();
         let viewport = window.viewport_size();
         self.canvas_size = (
             (viewport.width.as_f32() - 286.0 - if self.show_inspector { 310.0 } else { 0.0 })
                 .max(320.0),
             (viewport.height.as_f32() - 112.0).max(260.0),
         );
-        let layout = self.layout.clone();
-        let origin_x =
-            (self.canvas_size.0 - layout.width) / 2.0 - layout.min_x + self.pan.x.as_f32();
-        let origin_y =
-            (self.canvas_size.1 - layout.height) / 2.0 - layout.min_y + self.pan.y.as_f32();
-        let edges = self.render_edges(origin_x, origin_y, cx);
-        let node_topics = layout
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                self.tree
-                    .topics
-                    .get(&node.id)
-                    .cloned()
-                    .map(|topic| (node.clone(), topic))
-            })
-            .collect::<Vec<_>>();
-        let nodes = node_topics
-            .into_iter()
-            .map(|(node, topic)| self.render_node(&node, origin_x, origin_y, &topic, cx))
-            .collect::<Vec<_>>();
+        let viewport_rect = MindmapViewport::from_canvas(
+            self.canvas_size.0,
+            self.canvas_size.1,
+            &self.layout,
+            self.pan.x.as_f32(),
+            self.pan.y.as_f32(),
+            MINDMAP_CANVAS_OVERSCAN,
+        );
+        let origin_x = (self.canvas_size.0 - self.layout.width) / 2.0 - self.layout.min_x
+            + self.pan.x.as_f32();
+        let origin_y = (self.canvas_size.1 - self.layout.height) / 2.0 - self.layout.min_y
+            + self.pan.y.as_f32();
+        let edge_style = EdgePaintStyle {
+            width: measurement_number(Some(&self.graph.width))
+                .unwrap_or(2.0)
+                .clamp(0.5, 12.0) as f32
+                * self.zoom,
+            connector: self.graph.connector,
+            corner_radius: self.graph.corner_radius as f32 * self.zoom,
+            pattern: self.graph.pattern.clone(),
+        };
+        let edges = self.render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
+
+        let mut rendered_nodes = 0usize;
+        let mut nodes = Vec::new();
+        for node in &self.layout.nodes {
+            if !viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+            {
+                continue;
+            }
+            let Some(topic) = self.tree.topics.get(&node.id) else {
+                continue;
+            };
+            nodes.push(self.render_node(node, origin_x, origin_y, topic, cx));
+            rendered_nodes += 1;
+        }
+        let counts = MindmapRenderCounts {
+            total_nodes: self.tree.topics.len(),
+            unfolded_nodes: self.layout.nodes.len(),
+            rendered_nodes,
+            rendered_edges: edges.len(),
+        };
+        let shared_metrics = self.metrics.clone();
+        {
+            let mut metrics = shared_metrics.borrow_mut();
+            metrics.observe_static_frame(counts);
+            if counts.total_nodes > 0 && counts.unfolded_nodes > 0 && metrics.schedule_ready_probe()
+            {
+                let ready_metrics = shared_metrics.clone();
+                let opened_at = self.opened_at;
+                let total_nodes = counts.total_nodes;
+                window.on_next_frame(move |_, _| {
+                    ready_metrics
+                        .borrow_mut()
+                        .mark_ready(opened_at.elapsed().as_secs_f64() * 1_000.0, total_nodes);
+                });
+            }
+        }
+        if let Some((interaction, started)) = interaction {
+            let frame_metrics = shared_metrics.clone();
+            window.on_next_frame(move |_, _| {
+                frame_metrics.borrow_mut().record_frame(
+                    interaction,
+                    started.elapsed().as_secs_f64() * 1_000.0,
+                    counts,
+                );
+            });
+        }
+
         let has_visible = self.layout.nodes.len();
         let empty = has_visible == 0;
+        let paint_style = edge_style.clone();
         div()
             .id("mindmap-canvas")
             .relative()
@@ -2202,6 +2255,8 @@ impl MindmapWindow {
                     if let Some(last) = this.last_pointer {
                         this.pan.x += event.position.x - last.x;
                         this.pan.y += event.position.y - last.y;
+                        this.pending_interaction =
+                            Some((MindmapFrameInteraction::Pan, Instant::now()));
                     }
                     this.last_pointer = Some(event.position);
                     cx.notify();
@@ -2210,10 +2265,12 @@ impl MindmapWindow {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
                 if event.modifiers.secondary() {
+                    this.mark_interaction(MindmapFrameInteraction::Zoom);
                     this.zoom_by(if delta.y.as_f32() > 0.0 { 1.08 } else { 0.92 }, cx);
                 } else {
                     this.pan.x -= delta.x;
                     this.pan.y -= delta.y;
+                    this.pending_interaction = Some((MindmapFrameInteraction::Pan, Instant::now()));
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -2223,9 +2280,9 @@ impl MindmapWindow {
                     move |_, _, _| (),
                     move |bounds, _, window, _| {
                         for edge in &edges {
-                            let mut builder = PathBuilder::stroke(px(edge.width));
+                            let mut builder = PathBuilder::stroke(px(paint_style.width));
                             if let Some(dash_array) =
-                                connector_dash_array(&edge.pattern, edge.width)
+                                connector_dash_array(&paint_style.pattern, paint_style.width)
                             {
                                 builder = builder.dash_array(&dash_array);
                             }
@@ -2238,7 +2295,7 @@ impl MindmapWindow {
                                 px(bounds.origin.y.as_f32() + edge.to_y),
                             );
                             builder.move_to(start);
-                            match edge.connector {
+                            match paint_style.connector {
                                 MindmapConnectorKindDto::Straight => builder.line_to(end),
                                 MindmapConnectorKindDto::Curved => {
                                     let control = point(
@@ -2262,7 +2319,7 @@ impl MindmapWindow {
                                 MindmapConnectorKindDto::RoundedElbow
                                 | MindmapConnectorKindDto::Unknown => {
                                     let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
-                                    let r = edge
+                                    let r = paint_style
                                         .corner_radius
                                         .min((end.x.as_f32() - start.x.as_f32()).abs() / 2.0)
                                         .max(0.0);
@@ -2371,7 +2428,7 @@ impl MindmapWindow {
     }
 
     fn render_node(
-        &mut self,
+        &self,
         node: &MindmapNodeLayout,
         origin_x: f32,
         origin_y: f32,
@@ -2552,37 +2609,94 @@ impl MindmapWindow {
             .into_any_element()
     }
 
-    fn render_edges(&self, origin_x: f32, origin_y: f32, cx: &App) -> Vec<EdgeRender> {
-        self.layout
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                let parent_id = node.parent_id.as_ref()?;
-                let anchors =
-                    self.layout
-                        .edge_anchors(parent_id, &node.id, self.graph.structure)?;
-                let topic = self.tree.topics.get(&node.id)?;
-                let mut edge_color =
-                    parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
-                if topic.is_complete {
-                    edge_color = edge_color.opacity(0.38);
+    fn render_edges(
+        &self,
+        origin_x: f32,
+        origin_y: f32,
+        viewport: &MindmapViewport,
+        style: &EdgePaintStyle,
+        cx: &App,
+    ) -> Vec<EdgeRender> {
+        let base_color = parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
+        let cull_padding = style.width.max(1.0) * 2.0 + style.corner_radius.max(0.0);
+        let mut rendered = Vec::new();
+
+        let mut push_edge = |child_id: &str, start_x: f32, start_y: f32, end_x: f32, end_y: f32| {
+            if !viewport.intersects_segment(start_x, start_y, end_x, end_y, cull_padding) {
+                return;
+            }
+            let Some(topic) = self.tree.topics.get(child_id) else {
+                return;
+            };
+            let color = if topic.is_complete {
+                base_color.opacity(0.38)
+            } else {
+                base_color
+            };
+            rendered.push(EdgeRender {
+                from_x: start_x + origin_x,
+                from_y: start_y + origin_y,
+                to_x: end_x + origin_x,
+                to_y: end_y + origin_y,
+                color,
+            });
+        };
+
+        if !self.layout.edges.is_empty() {
+            for edge in &self.layout.edges {
+                push_edge(
+                    &edge.child_id,
+                    edge.anchors.start_x,
+                    edge.anchors.start_y,
+                    edge.anchors.end_x,
+                    edge.anchors.end_y,
+                );
+            }
+        } else {
+            // Fallback layouts used for unsaved edits do not carry a Core edge
+            // array. Index nodes once rather than doing two linear scans per
+            // child, which made a 3k-node repaint quadratic.
+            let nodes = self
+                .layout
+                .nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node))
+                .collect::<HashMap<_, _>>();
+            for child in &self.layout.nodes {
+                let Some(parent_id) = child.parent_id.as_deref() else {
+                    continue;
+                };
+                let Some(parent) = nodes.get(parent_id) else {
+                    continue;
+                };
+                if self.graph.structure == MindmapGraphStructureDto::OrgChart {
+                    push_edge(
+                        &child.id,
+                        parent.center_x,
+                        parent.center_y + parent.height / 2.0,
+                        child.center_x,
+                        child.center_y - child.height / 2.0,
+                    );
+                } else if child.center_x < parent.center_x {
+                    push_edge(
+                        &child.id,
+                        parent.center_x - parent.width / 2.0,
+                        parent.center_y,
+                        child.center_x + child.width / 2.0,
+                        child.center_y,
+                    );
+                } else {
+                    push_edge(
+                        &child.id,
+                        parent.center_x + parent.width / 2.0,
+                        parent.center_y,
+                        child.center_x - child.width / 2.0,
+                        child.center_y,
+                    );
                 }
-                let base_width = measurement_number(Some(&self.graph.width))
-                    .unwrap_or(2.0)
-                    .clamp(0.5, 12.0) as f32;
-                Some(EdgeRender {
-                    from_x: anchors.start_x + origin_x,
-                    from_y: anchors.start_y + origin_y,
-                    to_x: anchors.end_x + origin_x,
-                    to_y: anchors.end_y + origin_y,
-                    width: base_width * self.zoom,
-                    color: edge_color,
-                    connector: self.graph.connector,
-                    corner_radius: self.graph.corner_radius as f32 * self.zoom,
-                    pattern: self.graph.pattern.clone(),
-                })
-            })
-            .collect()
+            }
+        }
+        rendered
     }
 
     fn render_status(&self, cx: &App) -> AnyElement {
@@ -2608,10 +2722,9 @@ impl MindmapWindow {
                     })
                     .child(self.error.clone().unwrap_or_else(|| self.status.clone())),
             )
+            .child(self.metrics.borrow().status_text())
             .child(format!(
-                "{} 主题 · {} 可见 · 撤销 {} / 重做 {}",
-                self.tree.topics.len(),
-                self.layout.nodes.len(),
+                "撤销 {} / 重做 {}",
                 self.undo_stack.len(),
                 self.redo_stack.len()
             ))
@@ -2782,18 +2895,117 @@ impl MindmapWindow {
     }
 }
 
-fn graph_draft_from_style(style: MindmapDocumentStyleDto) -> GraphDraft {
+fn graph_draft_from_tree(tree: &MindmapTree) -> GraphDraft {
+    let defaults = GraphDraft::default();
     GraphDraft {
-        structure: style.structure,
-        connector: style.connector_kind,
-        corner_radius: style.connector_corner_radius.unwrap_or(12),
-        width: style.connector_width.unwrap_or_else(|| "2pt".to_string()),
-        color: style
-            .connector_color
-            .unwrap_or_else(|| "#8F9BA8".to_string()),
-        pattern: style
-            .connector_pattern
-            .unwrap_or_else(|| "solid".to_string()),
+        structure: match tree.structure.as_str() {
+            "mind-map" => MindmapGraphStructureDto::MindMap,
+            "logic-left" => MindmapGraphStructureDto::LogicLeft,
+            "org-chart" => MindmapGraphStructureDto::OrgChart,
+            "tree" => MindmapGraphStructureDto::Tree,
+            "logic-right" => MindmapGraphStructureDto::LogicRight,
+            _ => MindmapGraphStructureDto::Unknown,
+        },
+        connector: match tree.connector.kind.as_deref() {
+            Some("curved") => MindmapConnectorKindDto::Curved,
+            Some("straight") => MindmapConnectorKindDto::Straight,
+            Some("elbow") => MindmapConnectorKindDto::Elbow,
+            Some("rounded-elbow") => MindmapConnectorKindDto::RoundedElbow,
+            Some(_) => MindmapConnectorKindDto::Unknown,
+            None => defaults.connector,
+        },
+        corner_radius: measurement_number(tree.connector.corner_radius.as_deref())
+            .map(|value| value.round().clamp(0.0, u16::MAX as f64) as u16)
+            .unwrap_or(defaults.corner_radius),
+        width: tree.connector.width.clone().unwrap_or(defaults.width),
+        color: tree.connector.color.clone().unwrap_or(defaults.color),
+        pattern: tree.connector.pattern.clone().unwrap_or(defaults.pattern),
+    }
+}
+
+fn style_dto_from_topic(topic: &MindmapTopic) -> MindmapTopicStyleDto {
+    MindmapTopicStyleDto {
+        font_family: topic.style.font_family.clone(),
+        font_size: topic.style.font_size,
+        font_weight: topic.style.font_weight.clone(),
+        italic: Some(topic.style.italic),
+        underline: Some(topic.style.underline),
+        strike: Some(topic.style.strike),
+        text_color: topic.style.text_color.clone(),
+        alignment: topic.style.alignment.clone(),
+        line_height: topic.style.line_height.clone(),
+        letter_spacing: topic.style.letter_spacing.clone(),
+        node_fill: topic.style.fill_color.clone(),
+        border_color: topic.style.border_color.clone(),
+        border_width: topic.style.border_width,
+        border_pattern: topic.style.border_pattern.clone(),
+        corner_radius: topic.style.corner_radius,
+    }
+}
+
+fn markers_dto_from_topic(topic: &MindmapTopic) -> MindmapTopicMarkersDto {
+    let priority_marker_id = topic
+        .markers
+        .iter()
+        .find(|marker| marker.family == "priority")
+        .map(|marker| marker.marker_id.clone());
+    let task_progress_marker_id = topic
+        .markers
+        .iter()
+        .find(|marker| {
+            marker.marker_id.starts_with("task-")
+                && marker.marker_id != "task-pause"
+                && marker.marker_id != "task-done"
+        })
+        .map(|marker| marker.marker_id.clone());
+    MindmapTopicMarkersDto {
+        priority_marker_id,
+        task_progress_marker_id,
+        markers: topic
+            .markers
+            .iter()
+            .map(|marker| MindmapTopicMarkerDto {
+                marker_id: marker.marker_id.clone(),
+                family: marker.family.clone(),
+                label: marker.label.clone(),
+            })
+            .collect(),
+        opaque_count: u32::try_from(topic.opaque_marker_count).unwrap_or(u32::MAX),
+    }
+}
+
+fn todo_dto_from_topic(topic: &MindmapTopic) -> MindmapTodoDto {
+    let task = topic.task.as_ref();
+    let effective_status = task
+        .and_then(|task| task.effective_status.as_deref())
+        .or(topic.todo_status.as_deref());
+    let effective_progress = task
+        .and_then(|task| task.effective_progress)
+        .or(topic.todo_progress);
+    let is_complete = topic.is_complete
+        || effective_status.is_some_and(|status| status.eq_ignore_ascii_case("done"))
+        || effective_progress.is_some_and(|progress| progress >= 1.0);
+    let status = if is_complete {
+        MindmapTodoStatusDto::Done
+    } else if effective_status.is_some_and(|status| status.eq_ignore_ascii_case("paused")) {
+        MindmapTodoStatusDto::Paused
+    } else if effective_progress.is_some_and(|progress| progress > 0.0) {
+        MindmapTodoStatusDto::InProgress
+    } else {
+        MindmapTodoStatusDto::NotStarted
+    };
+    MindmapTodoDto {
+        status,
+        progress_eighths: effective_progress
+            .map(|progress| (progress.clamp(0.0, 1.0) * 8.0).round() as u32),
+        is_complete,
+        task_presentation: task.and_then(|task| task.task_presentation.clone()),
+        todo_status: task
+            .and_then(|task| task.todo_status.clone())
+            .or(topic.todo_status.clone()),
+        todo_progress: task
+            .and_then(|task| task.todo_progress)
+            .or(topic.todo_progress),
     }
 }
 
@@ -2803,25 +3015,6 @@ fn empty_markers() -> MindmapTopicMarkersDto {
         task_progress_marker_id: None,
         markers: Vec::new(),
         opaque_count: 0,
-    }
-}
-
-fn merge_topic_task_fields(todo: &mut MindmapTodoDto, topic: &MindmapTopic) {
-    if todo.task_presentation.is_none() {
-        todo.task_presentation = topic.task_presentation.clone();
-    }
-    if todo.todo_status.is_none() {
-        todo.todo_status = topic.todo_status.clone();
-    }
-    if todo.todo_progress.is_none() {
-        todo.todo_progress = topic.todo_progress;
-    }
-    if topic.is_complete {
-        todo.status = MindmapTodoStatusDto::Done;
-        todo.is_complete = true;
-        todo.progress_eighths = Some(8);
-        todo.todo_status = Some("done".to_string());
-        todo.todo_progress = Some(1.0);
     }
 }
 
@@ -3826,14 +4019,6 @@ fn connector_dash_array(pattern: &str, width: f32) -> Option<Vec<Pixels>> {
         ]),
         _ => None,
     }
-}
-
-fn decorate_outline_row(
-    mut row: MindmapOutlineRow,
-    collapsed: &BTreeSet<String>,
-) -> MindmapOutlineRow {
-    row.is_collapsed = collapsed.contains(&row.id);
-    row
 }
 
 fn recovery_journal_path(path: &Path) -> PathBuf {

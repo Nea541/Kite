@@ -16,6 +16,7 @@ on:
       - .github/workflows/windows.yml
       - .github/scripts/**
       - scripts/acceptance/**
+      - scripts/performance/**
   pull_request:
     branches:
       - main
@@ -36,6 +37,7 @@ on:
       - .github/workflows/windows.yml
       - .github/scripts/**
       - scripts/acceptance/**
+      - scripts/performance/**
   workflow_dispatch:
 
 permissions:
@@ -96,6 +98,7 @@ jobs:
             'mindmap_markers_todo',
             'mindmap_scene_geometry',
             'mindmap_topic_style_date',
+            'mindmap_ui_performance',
             'mindmap_windows_model',
             'mindmap_xmind'
           )
@@ -127,12 +130,30 @@ jobs:
             --output-dir target/mindmap-acceptance/windows `
             --skip-xmind
 
+      - name: Measure Mindmap GPUI performance
+        shell: pwsh
+        run: |
+          python scripts/performance/mindmap_ui_windows.py `
+            --repo-root "$PWD" `
+            --kite-exe target/debug/kite-explorer.exe `
+            --output-dir target/mindmap-performance/windows `
+            --frames 120
+
       - name: Upload Mindmap screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mindmap-windows-screenshots
           path: target/mindmap-acceptance/windows/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Mindmap performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mindmap-windows-performance
+          path: target/mindmap-performance/windows/
           if-no-files-found: warn
           retention-days: 14
 

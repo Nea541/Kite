@@ -19,6 +19,8 @@ const NODE_HEIGHT: f32 = 42.0;
 const HORIZONTAL_GAP: f32 = 74.0;
 const VERTICAL_GAP: f32 = 18.0;
 const VISIBLE_MARKER_LIMIT: usize = 8;
+pub const MINDMAP_OUTLINE_SEARCH_LIMIT: usize = 80;
+pub const MINDMAP_CANVAS_OVERSCAN: f32 = 80.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MindmapVisualStyle {
@@ -1074,37 +1076,76 @@ impl MindmapTree {
         id.and_then(|id| self.topics.get(id))
     }
 
+    /// Build the outline snapshot used by virtualized renderers.
+    ///
+    /// Search traverses the canonical pre-order rather than the `BTreeMap` key
+    /// order, caps materialized rows, and reports the complete match count so
+    /// the UI can disclose truncation without constructing every row view.
+    pub fn outline_snapshot(
+        &self,
+        query: &str,
+        collapsed: &std::collections::BTreeSet<String>,
+    ) -> MindmapOutlineSnapshot {
+        let query = query.trim().to_lowercase();
+        let Some(root_id) = self.root_id.as_ref() else {
+            return MindmapOutlineSnapshot::default();
+        };
+
+        if query.is_empty() {
+            let mut rows = Vec::new();
+            self.append_outline(root_id, collapsed, &mut rows);
+            for detached_id in &self.detached_root_ids {
+                if detached_id != root_id {
+                    self.append_outline(detached_id, collapsed, &mut rows);
+                }
+            }
+            let total_matches = rows.len();
+            return MindmapOutlineSnapshot {
+                rows,
+                total_matches,
+                truncated: false,
+            };
+        }
+
+        let mut rows = Vec::with_capacity(MINDMAP_OUTLINE_SEARCH_LIMIT);
+        let mut total_matches = 0usize;
+        self.visit_preorder(root_id, &mut |topic| {
+            if topic.title.to_lowercase().contains(&query)
+                || topic.id.to_lowercase().contains(&query)
+            {
+                total_matches += 1;
+                if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
+                    rows.push(MindmapOutlineRow::from_topic(topic));
+                }
+            }
+        });
+        for detached_id in &self.detached_root_ids {
+            if detached_id != root_id {
+                self.visit_preorder(detached_id, &mut |topic| {
+                    if topic.title.to_lowercase().contains(&query)
+                        || topic.id.to_lowercase().contains(&query)
+                    {
+                        total_matches += 1;
+                        if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
+                            rows.push(MindmapOutlineRow::from_topic(topic));
+                        }
+                    }
+                });
+            }
+        }
+        MindmapOutlineSnapshot {
+            truncated: total_matches > rows.len(),
+            rows,
+            total_matches,
+        }
+    }
+
     pub fn outline_rows(
         &self,
         query: &str,
         collapsed: &std::collections::BTreeSet<String>,
     ) -> Vec<MindmapOutlineRow> {
-        let query = query.trim().to_lowercase();
-        if !query.is_empty() {
-            return self
-                .preorder_topic_ids()
-                .into_iter()
-                .filter_map(|id| self.topics.get(&id))
-                .filter(|topic| {
-                    topic.title.to_lowercase().contains(&query)
-                        || topic.id.to_lowercase().contains(&query)
-                })
-                .take(80)
-                .map(MindmapOutlineRow::from_topic)
-                .collect();
-        }
-
-        let Some(root_id) = self.root_id.as_ref() else {
-            return Vec::new();
-        };
-        let mut rows = Vec::new();
-        self.append_outline(root_id, collapsed, &mut rows);
-        for detached_id in &self.detached_root_ids {
-            if detached_id != root_id {
-                self.append_outline(detached_id, collapsed, &mut rows);
-            }
-        }
-        rows
+        self.outline_snapshot(query, collapsed).rows
     }
 
     /// Stable document order used whenever the UI needs to choose a topic or
@@ -1186,6 +1227,16 @@ impl MindmapTree {
         }
         for child_id in &topic.child_ids {
             self.append_outline(child_id, collapsed, rows);
+        }
+    }
+
+    pub fn visit_preorder(&self, id: &str, visit: &mut impl FnMut(&MindmapTopic)) {
+        let Some(topic) = self.topics.get(id) else {
+            return;
+        };
+        visit(topic);
+        for child_id in &topic.child_ids {
+            self.visit_preorder(child_id, visit);
         }
     }
 
@@ -1271,6 +1322,13 @@ impl MindmapOutlineRow {
             is_complete: topic.is_complete,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MindmapOutlineSnapshot {
+    pub rows: Vec<MindmapOutlineRow>,
+    pub total_matches: usize,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1508,6 +1566,59 @@ impl MindmapLayout {
                 end_y: child.center_y,
             })
         }
+    }
+}
+
+/// Layout-space rectangle used to cull GPUI canvas nodes and connector paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MindmapViewport {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl MindmapViewport {
+    pub fn from_canvas(
+        canvas_width: f32,
+        canvas_height: f32,
+        layout: &MindmapLayout,
+        pan_x: f32,
+        pan_y: f32,
+        overscan: f32,
+    ) -> Self {
+        let origin_x = (canvas_width - layout.width) / 2.0 - layout.min_x + pan_x;
+        let origin_y = (canvas_height - layout.height) / 2.0 - layout.min_y + pan_y;
+        Self {
+            min_x: -overscan - origin_x,
+            min_y: -overscan - origin_y,
+            max_x: canvas_width + overscan - origin_x,
+            max_y: canvas_height + overscan - origin_y,
+        }
+    }
+
+    pub fn intersects_rect(&self, center_x: f32, center_y: f32, width: f32, height: f32) -> bool {
+        let half_width = width.max(0.0) / 2.0;
+        let half_height = height.max(0.0) / 2.0;
+        center_x + half_width >= self.min_x
+            && center_x - half_width <= self.max_x
+            && center_y + half_height >= self.min_y
+            && center_y - half_height <= self.max_y
+    }
+
+    pub fn intersects_segment(
+        &self,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+        padding: f32,
+    ) -> bool {
+        let min_x = start_x.min(end_x) - padding.max(0.0);
+        let max_x = start_x.max(end_x) + padding.max(0.0);
+        let min_y = start_y.min(end_y) - padding.max(0.0);
+        let max_y = start_y.max(end_y) + padding.max(0.0);
+        max_x >= self.min_x && min_x <= self.max_x && max_y >= self.min_y && min_y <= self.max_y
     }
 }
 
