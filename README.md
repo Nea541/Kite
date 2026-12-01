@@ -195,6 +195,7 @@ macOS 可与 Finder 共享文件剪贴板。
 - `kite-cli files copy|move|delete|rename|status|cancel` 通过同一 Core API 完成文件操作、冲突策略、进度查询、协作式取消和逐项恢复结果；Windows/macOS UI 迁移仍由 P4 跟踪。
 - `kite-cli search status|rebuild|names|content|events|cancel` 与 `kite-mcp` 共用同一注册表，提供确定性名称/内容搜索、索引重建、过滤、截断、事件和协作式取消；UI 迁移仍由 P4 跟踪
 - `kite-cli call settings_get|settings_update|settings_reset|session_get|session_save|session_restore|navigation_resolve|window_state_get|window_state_update` 通过同一 Core API 完成设置迁移、会话恢复、路径修复和窗口几何能力；Windows/macOS UI 迁移仍由 P4 跟踪。
+- `preview_inspect` 与 `document_open|document_save|document_status|document_recover|document_close` 通过同一 Core API 提供有界预览、revision、dirty、外部修改、原子保存和恢复；`kite-cli preview inspect` / `kite-cli document save` 与 MCP 共用注册表，双平台 UI 迁移仍由 P4 跟踪。
 - `kite-cli git|svn ...` 与 `kite-cli call git_*|svn_*|vcs_operation_*` 共用同一 Core API，提供仓库状态、diff/history、Git index/提交/同步、SVN 写操作、进度事件、确认、幂等和取消；双平台 UI 迁移仍由 P4 跟踪。
 - `kite-mcp` 通过 stdio MCP 暴露 Tools、Resources 和 Prompts，并支持只读模式与高危操作确认。
 - 详细架构和命令见 [Core API 与多端外壳](docs/architecture/core-api.md)。
@@ -411,6 +412,7 @@ Rust domain modules
 - [macOS 分栏搜索](docs/architecture/macos-column-search.md)
 - [搜索能力契约](docs/architecture/search-capability.md)
 - [设置、会话与导航能力契约](docs/architecture/settings-session-capability.md)
+- [预览与文档编辑能力契约](docs/architecture/preview-document-capability.md)
 - [全局文件内容搜索](docs/architecture/content-search.md)
 - [分栏自动刷新](docs/architecture/auto-refresh.md)
 - [图标系统](docs/design/icon-system.md)

@@ -202,7 +202,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更分别把契约版本推进到归档 capability 的 `2` 和文件操作 capability 的 `3`。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。当前 `CORE_API_CONTRACT_VERSION=7`，其中预览/文档能力 PR 将版本从 `6` 推进到 `7`。
 
 ## 错误契约
 
@@ -236,6 +236,7 @@ pub struct CoreError {
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 - Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
 - Git/SVN：`git_status`、`git_diff`、`git_history`、`git_stage`、`git_unstage`、`git_commit`、`git_fetch`、`git_pull`、`git_push`、`git_clean`、`svn_status`、`svn_diff`、`svn_history`、`svn_add`、`svn_revert`、`svn_commit`、`svn_update`、`svn_cleanup`、`svn_lock`、`svn_unlock`、`vcs_operation_status`、`vcs_operation_cancel`。
+- Preview/Document：`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`。文档会话为进程范围，支持 revision、逻辑/磁盘 hash、dirty、外部修改、原子保存、恢复和敏感正文输出边界。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -277,6 +278,11 @@ kite-cli files rename ./out/a.txt --name b.txt
 kite-cli --read-only search names needle --root . --kind markdown --limit 50
 kite-cli --read-only search content 'capability contract' --root . --max-files 20
 kite-cli search rebuild . --indices name,content --mode incremental --wait-ms 30000
+
+# 预览与文档能力：预览无会话；保存糖在同一 CLI 进程中 open/save/close
+kite-cli --read-only preview inspect ./README.md --max-text-chars 2000
+kite-cli --idempotency-key doc-save-1 document save ./README.md   --content-file ./.fixtures/README.next.md
+kite-cli --idempotency-key doc-save-as-1 document save ./README.md   --content-file ./.fixtures/README.next.md   --mode save-as --destination ./README-copy.md
 ```
 
 JSONL batch：

@@ -25,6 +25,7 @@ use crate::agent::{
     test_agent_connection,
 };
 use crate::archive_capability::ArchiveOperationRegistry;
+use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
 use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
@@ -40,7 +41,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 6;
+pub const CORE_API_CONTRACT_VERSION: u32 = 7;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -965,6 +966,87 @@ pub enum CoreRequest {
         #[serde(default)]
         wait_ms: Option<u64>,
     },
+    PreviewInspect {
+        path: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mime_hint: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+        #[serde(default)]
+        max_text_chars: Option<u64>,
+        #[serde(default)]
+        max_image_width: Option<u64>,
+        #[serde(default)]
+        max_image_height: Option<u64>,
+        #[serde(default)]
+        include_image_data: Option<bool>,
+    },
+    DocumentOpen {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mime_hint: Option<String>,
+        #[serde(default)]
+        provider_hint: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+        #[serde(default)]
+        untitled: Option<UntitledDocumentRequest>,
+    },
+    DocumentSave {
+        document_id: String,
+        expected_revision: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        destination_path: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        content: String,
+        content_sha256: String,
+        #[serde(default)]
+        change_token: Option<String>,
+        #[serde(default)]
+        expected_target_disk_sha256: Option<String>,
+        #[serde(default)]
+        overwrite: Option<bool>,
+    },
+    DocumentStatus {
+        document_id: String,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        check_external: Option<bool>,
+    },
+    DocumentRecover {
+        document_id: String,
+        expected_revision: String,
+        action: String,
+        #[serde(default)]
+        change_token: Option<String>,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        include_content: Option<bool>,
+    },
+    DocumentClose {
+        document_id: String,
+        expected_revision: String,
+        #[serde(default)]
+        working_copy_sha256: Option<String>,
+        #[serde(default)]
+        dirty_policy: Option<String>,
+    },
     AppState,
 }
 
@@ -1777,6 +1859,122 @@ impl CoreRequest {
                 json!({"schema_version": schema_version, "operation_id": operation_id,
                     "reason": reason, "wait_ms": wait_ms}),
             ),
+            Self::PreviewInspect {
+                path,
+                working_directory,
+                mime_hint,
+                include_content,
+                max_text_chars,
+                max_image_width,
+                max_image_height,
+                include_image_data,
+            } => (
+                "preview_inspect",
+                json!({
+                    "path": path,
+                    "working_directory": working_directory,
+                    "mime_hint": mime_hint,
+                    "include_content": include_content,
+                    "max_text_chars": max_text_chars,
+                    "max_image_width": max_image_width,
+                    "max_image_height": max_image_height,
+                    "include_image_data": include_image_data,
+                }),
+            ),
+            Self::DocumentOpen {
+                path,
+                mode,
+                working_directory,
+                mime_hint,
+                provider_hint,
+                include_content,
+                untitled,
+            } => (
+                "document_open",
+                json!({
+                    "path": path,
+                    "mode": mode,
+                    "working_directory": working_directory,
+                    "mime_hint": mime_hint,
+                    "provider_hint": provider_hint,
+                    "include_content": include_content,
+                    "untitled": untitled,
+                }),
+            ),
+            Self::DocumentSave {
+                document_id,
+                expected_revision,
+                mode,
+                destination_path,
+                working_directory,
+                content,
+                content_sha256,
+                change_token,
+                expected_target_disk_sha256,
+                overwrite,
+            } => (
+                "document_save",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "mode": mode,
+                    "destination_path": destination_path,
+                    "working_directory": working_directory,
+                    "content": content,
+                    "content_sha256": content_sha256,
+                    "change_token": change_token,
+                    "expected_target_disk_sha256": expected_target_disk_sha256,
+                    "overwrite": overwrite,
+                }),
+            ),
+            Self::DocumentStatus {
+                document_id,
+                working_copy_sha256,
+                check_external,
+            } => (
+                "document_status",
+                json!({
+                    "document_id": document_id,
+                    "working_copy_sha256": working_copy_sha256,
+                    "check_external": check_external,
+                }),
+            ),
+            Self::DocumentRecover {
+                document_id,
+                expected_revision,
+                action,
+                change_token,
+                working_copy_sha256,
+                path,
+                working_directory,
+                include_content,
+            } => (
+                "document_recover",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "action": action,
+                    "change_token": change_token,
+                    "working_copy_sha256": working_copy_sha256,
+                    "path": path,
+                    "working_directory": working_directory,
+                    "include_content": include_content,
+                }),
+            ),
+            Self::DocumentClose {
+                document_id,
+                expected_revision,
+                working_copy_sha256,
+                dirty_policy,
+            } => (
+                "document_close",
+                json!({
+                    "document_id": document_id,
+                    "expected_revision": expected_revision,
+                    "working_copy_sha256": working_copy_sha256,
+                    "dirty_policy": dirty_policy,
+                }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -1807,6 +2005,7 @@ pub struct CoreApi {
     search: Arc<SearchOperationRegistry>,
     vcs: Arc<VcsOperationRegistry>,
     settings: SettingsCapability,
+    document: DocumentCapability,
 }
 
 impl Default for CoreApi {
@@ -1826,6 +2025,7 @@ impl CoreApi {
             search: Arc::new(SearchOperationRegistry::new()),
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
         }
     }
 
@@ -1839,6 +2039,7 @@ impl CoreApi {
             search: Arc::new(SearchOperationRegistry::new()),
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
         }
     }
 
@@ -1852,6 +2053,7 @@ impl CoreApi {
             search: Arc::new(SearchOperationRegistry::new()),
             vcs: Arc::new(VcsOperationRegistry::new()),
             settings,
+            document: DocumentCapability::new(),
         }
     }
     /// Compatibility entry point for in-process trusted callers.
@@ -1923,6 +2125,21 @@ impl CoreApi {
         }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
+        if requires_document_idempotency(tool, &arguments)
+            && context
+                .idempotency_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err(CoreError::new(
+                "idempotency_key_required",
+                "idempotency_key is required for this document write capability",
+            )
+            .with_kind(CoreErrorKind::InvalidInput)
+            .with_recovery(
+                "Provide a non-empty ExecutionContext.idempotency_key for this write capability.",
+            ));
+        }
         apply_context_timeout(tool, &mut arguments, &context)?;
         let registry_tool = tool.starts_with("archive_")
             || tool.starts_with("search_")
@@ -1988,6 +2205,11 @@ impl CoreApi {
             })
             .or_else(|| {
                 data.get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("document_id")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             });
@@ -2167,6 +2389,15 @@ impl CoreApi {
                     data,
                     changed,
                     idempotent_replay,
+                }),
+            "preview_inspect" | "document_open" | "document_save" | "document_status"
+            | "document_recover" | "document_close" => self
+                .document
+                .invoke(tool, arguments, context.confirmed)
+                .map(|(data, changed)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay: false,
                 }),
             "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
@@ -3277,6 +3508,127 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
         ),
         spec(
+            "preview_inspect",
+            "Inspect a file provider and return a bounded text, Markdown, or image preview without creating a document session.",
+            schema(
+                json!({
+                    "path": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": ["string", "null"] },
+                    "mime_hint": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true },
+                    "max_text_chars": { "type": "integer", "minimum": 1, "maximum": 65536, "default": 6000 },
+                    "max_image_width": { "type": "integer", "minimum": 1, "maximum": 8192, "default": 1920 },
+                    "max_image_height": { "type": "integer", "minimum": 1, "maximum": 8192, "default": 1440 },
+                    "include_image_data": { "type": "boolean", "default": false }
+                }),
+                &["path"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "document_open",
+            "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+            schema(
+                json!({
+                    "path": { "type": ["string", "null"], "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["preview", "edit", null], "default": "preview" },
+                    "working_directory": { "type": ["string", "null"] },
+                    "mime_hint": { "type": ["string", "null"] },
+                    "provider_hint": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true },
+                    "untitled": untitled_document_schema()
+                }),
+                &[],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "document_save",
+            "Atomically save, save-as, or explicitly overwrite an external change with revision, hash, and target conflict checks.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["save", "save_as", "overwrite_external", null], "default": "save" },
+                    "destination_path": { "type": ["string", "null"] },
+                    "working_directory": { "type": ["string", "null"] },
+                    "content": { "type": "string" },
+                    "content_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "change_token": { "type": ["string", "null"] },
+                    "expected_target_disk_sha256": { "type": ["string", "null"] },
+                    "overwrite": { "type": "boolean", "default": false }
+                }),
+                &[
+                    "document_id",
+                    "expected_revision",
+                    "content",
+                    "content_sha256",
+                ],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "document_status",
+            "Read the authoritative document revision, dirty state, disk fingerprint, external change, and recovery options.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "check_external": { "type": "boolean", "default": true }
+                }),
+                &["document_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "document_recover",
+            "Reload from disk, keep a working copy after external change, or rebind a missing document path.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "action": { "type": "string", "enum": ["reload_from_disk", "keep_working_copy", "rebind_path"] },
+                    "change_token": { "type": ["string", "null"] },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "path": { "type": ["string", "null"] },
+                    "working_directory": { "type": ["string", "null"] },
+                    "include_content": { "type": "boolean", "default": true }
+                }),
+                &["document_id", "expected_revision", "action"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "document_close",
+            "Close a clean document session, or discard a dirty working copy with explicit confirmation.",
+            schema(
+                json!({
+                    "document_id": { "type": "string", "minLength": 1 },
+                    "expected_revision": { "type": "string", "minLength": 1 },
+                    "working_copy_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" },
+                    "dirty_policy": { "type": ["string", "null"], "enum": ["error", "discard", null], "default": "error" }
+                }),
+                &["document_id", "expected_revision"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "settings_get",
             "Read normalized UI-independent settings, schema migration state, and revision.",
             schema(
@@ -3941,6 +4293,17 @@ fn requires_settings_idempotency(tool: &str) -> bool {
         "settings_update" | "settings_reset" | "session_save" | "window_state_update"
     )
 }
+
+fn requires_document_idempotency(tool: &str, arguments: &Map<String, Value>) -> bool {
+    match tool {
+        "document_save" | "document_recover" | "document_close" => true,
+        "document_open" => arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.trim().is_empty()),
+        _ => false,
+    }
+}
 fn apply_context_timeout(
     tool: &str,
     arguments: &mut Map<String, Value>,
@@ -4444,6 +4807,20 @@ fn vcs_history_filters_schema() -> Value {
         "additionalProperties": false
     })
 }
+fn untitled_document_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "display_name": { "type": "string", "minLength": 1 },
+            "content_class": { "type": "string", "enum": ["markdown", "code", "plain_text"] },
+            "language": { "type": "string", "minLength": 1 },
+            "initial_content": { "type": ["string", "null"] }
+        },
+        "required": ["display_name", "content_class", "language"],
+        "additionalProperties": false
+    })
+}
+
 fn spec(
     name: &str,
     description: &str,
