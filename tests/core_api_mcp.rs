@@ -82,6 +82,18 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .is_some_and(|errors| !errors.is_empty())
     );
     assert!(tools.iter().any(|tool| tool["name"] == "capture.sources"));
+    let long_capture = tools
+        .iter()
+        .find(|tool| tool["name"] == "capture.long")
+        .expect("capture.long is discoverable");
+    assert_eq!(long_capture["effects"]["cancellable"], true);
+    assert!(
+        long_capture["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("capture.long actions")
+            .iter()
+            .any(|action| action == "append")
+    );
     assert!(tools.iter().any(|tool| tool["name"] == "document.save"));
 
     assert_eq!(responses[2]["result"]["isError"], false);

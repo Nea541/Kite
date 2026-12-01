@@ -11,7 +11,7 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 | `annotation.apply` | Implemented in Core | non-destructive render/export |
 | `annotation.edit` | Implemented in Core | non-destructive document mutation |
 | `ocr.recognize` | Contract only; local OS engine pending | read-only |
-| `capture.long` | Contract only; cancellable long-task shape | cancellable |
+| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable |
 | `recording.gif` | Contract only; recorder/encoder pending | cancellable |
 | `output.copy` | Implemented on Windows (CF_DIB + PNG) and macOS (NSPasteboard helper) | external side effect |
 | `output.save` | Implemented in Core | writes a new file, never overwrites |
@@ -32,7 +32,7 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 
 ## Execution semantics
 
-Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. `document.save` requires the current `expectedSha256` before writing.
+Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. Long capture stores an operation manifest and staged frames under `KITE_CAPTURE_LONG_STATE_DIR` (default: capture temp root), so CLI/MCP/UI can resume across independent calls. `document.save` requires the current `expectedSha256` before writing.
 
 ## macOS backend
 
@@ -50,6 +50,7 @@ kite-cli call annotation.edit --args-file document-edit.json --json
 kite-cli call annotation.apply --args-file request.json --json
 kite-cli call preview.inspect --args '{"path":"README.md"}' --json
 kite-cli call document.read --args '{"path":"README.md"}' --json
+kite-cli call capture.long --args-file long-capture.json --json
 ```
 
 `kite-cli` and `kite-mcp` consume the same registry and dispatch path as native UI clients. The CLI is the primary headless acceptance surface for this slice.
@@ -62,7 +63,7 @@ kite-cli call document.read --args '{"path":"README.md"}' --json
 - `GetWindowDisplayAffinity` is checked before window capture. Protected/DRM windows return `protected_content`; missing sources return `capture_source_not_found`.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
 - The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
-- The current Windows slice supports Ctrl+Alt+S and a tray menu entry. Long capture, GIF recording, and system sharing remain explicitly unsupported.
+- The Windows capture backend supplies frozen frames and `SendInput` wheel events for long capture. Core fixture stitching is verified; real application end-to-end automatic scrolling, dynamic pages, and protected surfaces still require manual verification. GIF recording and system sharing remain explicitly unsupported.
 
 ## Windows UI smoke test
 
@@ -73,3 +74,8 @@ Remove-Item Env:KITE_CAPTURE_ACCEPTANCE
 ```
 
 `KITE_CAPTURE_ACCEPTANCE=1` opens the capture overlay immediately after the main window starts. For the normal entry points, use `Ctrl+Alt+S`, the application menu `文件 → 截图…`, or the tray menu.
+
+
+## Long capture
+
+See [long-capture.md](long-capture.md) for the persistent operation, frame stitching, breakpoint, recovery, and platform permission contract.

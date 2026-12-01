@@ -247,19 +247,58 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
         ),
         capability_spec(
             "capture.long",
-            "Manage a long-capture operation with progress, cancellation, and a recovery point.",
+            "Manage a persistent long-capture operation with fixture/stream frame ingestion, overlap detection, breakpoints, progress, cancellation, recovery, and stitched output.",
             schema(
                 json!({
-                    "action": { "type": "string", "enum": ["start", "status", "cancel", "finish"] },
-                    "operationId": { "type": "string" },
+                    "action": { "type": "string", "enum": ["start", "append", "status", "cancel", "finish"] },
+                    "operationId": { "type": "string", "maxLength": 96 },
                     "sourceId": { "type": "string" },
-                    "region": { "type": "object" },
-                    "direction": { "type": "string", "enum": ["vertical", "horizontal"] },
-                    "mode": { "type": "string", "enum": ["automatic", "manual"] }
+                    "region": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" },
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "direction": { "type": "string", "enum": ["vertical", "horizontal"], "default": "vertical" },
+                    "mode": { "type": "string", "enum": ["automatic", "manual"], "default": "manual" },
+                    "frameIntervalMs": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 500 },
+                    "scrollAmount": { "type": "integer", "minimum": 1, "maximum": 100, "default": 3 },
+                    "maxFrames": { "type": "integer", "minimum": 2, "maximum": 10000, "default": 200 },
+                    "minOverlapPixels": { "type": "integer", "minimum": 1, "maximum": 32768, "default": 8 },
+                    "fixedLeadingPixels": { "type": "integer", "minimum": 0, "maximum": 32767, "default": 0 },
+                    "fixedTrailingPixels": { "type": "integer", "minimum": 0, "maximum": 32767, "default": 0 },
+                    "breakpointPolicy": { "type": "string", "enum": ["append", "fail"], "default": "append" },
+                    "stopAfterDuplicateFrames": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+                    "includeCursor": { "type": "boolean", "default": false },
+                    "fixture": {
+                        "type": "object",
+                        "properties": {
+                            "frames": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["path"],
+                                    "properties": {
+                                        "path": { "type": "string" },
+                                        "capturedAtUnixMs": { "type": "integer", "minimum": 0 },
+                                        "scaleFactor": { "type": "number", "exclusiveMinimum": 0 }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "failAtFrame": { "type": "integer", "minimum": 1 }
+                        },
+                        "additionalProperties": false
+                    }
                 }),
                 &["action"],
             ),
-            long_operation_output_schema(),
+            long_capture_output_schema(),
             false,
             false,
             false,
@@ -271,13 +310,13 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Scroll injection and stitch backend are pending.",
+                    "implemented_unverified",
+                    "Core fixture stitching is verified. Automatic append uses SendInput scrolling and Graphics Capture/fallback frame sampling through the same ingest path; real-app focus, dynamic pages, and mixed-DPI behavior still need manual verification.",
                 ),
                 platform_note(
                     "macos",
-                    "contract_only",
-                    "Accessibility scroll and stitch backend are pending.",
+                    "implemented_unverified",
+                    "Core fixture stitching is verified. Automatic append uses accessibility-gated helper scroll input and capture frames through the same ingest path; local Xcode/TCC/runtime verification is pending.",
                 ),
             ],
         ),
@@ -781,6 +820,88 @@ fn long_operation_output_schema() -> Value {
         }
     })
 }
+fn long_capture_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": [
+            "schemaVersion", "operationId", "state", "direction", "mode", "options",
+            "progress", "cancellable", "recoveryPoint", "frames", "breakpoints", "changed"
+        ],
+        "properties": {
+            "schemaVersion": { "type": "integer", "const": 1 },
+            "operationId": { "type": "string" },
+            "state": { "type": "string", "enum": ["running", "paused", "finished", "cancelled", "failed"] },
+            "direction": { "type": "string", "enum": ["vertical", "horizontal"] },
+            "mode": { "type": "string", "enum": ["automatic", "manual"] },
+            "sourceId": { "type": ["string", "null"] },
+            "region": { "type": ["object", "null"] },
+            "options": { "type": "object" },
+            "createdAtUnixMs": { "type": "integer", "minimum": 0 },
+            "updatedAtUnixMs": { "type": "integer", "minimum": 0 },
+            "progress": {
+                "type": "object",
+                "required": ["capturedFrames", "uniqueFrames", "duplicateFrames", "breakpointCount", "capturedPixels", "estimatedWidth", "estimatedHeight", "atEnd", "message", "updatedAtUnixMs"],
+                "properties": {
+                    "capturedFrames": { "type": "integer", "minimum": 0 },
+                    "uniqueFrames": { "type": "integer", "minimum": 0 },
+                    "duplicateFrames": { "type": "integer", "minimum": 0 },
+                    "breakpointCount": { "type": "integer", "minimum": 0 },
+                    "capturedPixels": { "type": "integer", "minimum": 0 },
+                    "estimatedWidth": { "type": "integer", "minimum": 0 },
+                    "estimatedHeight": { "type": "integer", "minimum": 0 },
+                    "percent": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                    "atEnd": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "updatedAtUnixMs": { "type": "integer", "minimum": 0 }
+                }
+            },
+            "cancellable": { "type": "boolean" },
+            "recoveryPoint": { "type": "string" },
+            "asset": { "type": ["object", "null"] },
+            "frames": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["index", "capturedAtUnixMs", "assetPath", "width", "height", "overlapPixels", "duplicate", "accepted", "breakpoint"],
+                    "properties": {
+                        "index": { "type": "integer", "minimum": 1 },
+                        "capturedAtUnixMs": { "type": "integer", "minimum": 0 },
+                        "sourcePath": { "type": "string" },
+                        "assetPath": { "type": "string" },
+                        "scaleFactor": { "type": "number", "exclusiveMinimum": 0 },
+                        "width": { "type": "integer", "minimum": 1 },
+                        "height": { "type": "integer", "minimum": 1 },
+                        "contentStart": { "type": "integer", "minimum": 0 },
+                        "contentLength": { "type": "integer", "minimum": 1 },
+                        "contentSha256": { "type": "string" },
+                        "overlapPixels": { "type": "integer", "minimum": 0 },
+                        "duplicate": { "type": "boolean" },
+                        "accepted": { "type": "boolean" },
+                        "breakpoint": { "type": "boolean" }
+                    }
+                }
+            },
+            "breakpoints": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["frameIndex", "reason", "overlapPixels", "minimumOverlapPixels", "recovery"],
+                    "properties": {
+                        "frameIndex": { "type": "integer", "minimum": 1 },
+                        "reason": { "type": "string" },
+                        "overlapPixels": { "type": "integer", "minimum": 0 },
+                        "minimumOverlapPixels": { "type": "integer", "minimum": 1 },
+                        "recovery": { "type": "string" }
+                    }
+                }
+            },
+            "failure": { "type": ["object", "null"] },
+            "duplicateStreak": { "type": "integer", "minimum": 0 },
+            "totalExpectedFrames": { "type": ["integer", "null"], "minimum": 0 },
+            "changed": { "type": "boolean" }
+        }
+    })
+}
 
 fn standard_errors() -> Vec<ToolErrorSpec> {
     vec![
@@ -859,10 +980,22 @@ fn document_errors() -> Vec<ToolErrorSpec> {
 
 fn long_task_errors() -> Vec<ToolErrorSpec> {
     let mut errors = capture_platform_errors();
-    errors.push(error_spec(
-        "invalid_operation_state",
-        CoreErrorKind::Conflict,
-        false,
-    ));
+    errors.extend([
+        error_spec("invalid_operation_state", CoreErrorKind::Conflict, false),
+        error_spec("long_operation_not_found", CoreErrorKind::NotFound, false),
+        error_spec("long_capture_breakpoint", CoreErrorKind::Conflict, false),
+        error_spec(
+            "capture_frame_dimensions_mismatch",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+        error_spec(
+            "accessibility_permission_denied",
+            CoreErrorKind::External,
+            false,
+        ),
+        error_spec("long_capture_scroll_failed", CoreErrorKind::External, true),
+        error_spec("fixture_capture_failed", CoreErrorKind::External, true),
+    ]);
     errors
 }

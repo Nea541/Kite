@@ -27,6 +27,7 @@ use crate::agent::{
 use crate::capture::{
     AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
     CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
+    LongCaptureArguments, LongCaptureEngine, LongCaptureFixture, LongCaptureStartInput,
     OutputConflictPolicy, OutputSaveInput, annotation_apply_with_optional_output,
     apply_annotation_document, inspect_preview, persist_temp_image, read_document, save_document,
     save_output,
@@ -459,9 +460,15 @@ pub enum CoreRequest {
         #[serde(default)]
         action: Option<String>,
         #[serde(default)]
+        source_id: Option<String>,
+        #[serde(default)]
         region: Option<Value>,
         #[serde(default)]
         direction: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        fixture: Option<LongCaptureFixture>,
     },
     #[serde(rename = "recording.gif")]
     RecordingGif {
@@ -686,15 +693,21 @@ impl CoreRequest {
             Self::CaptureLong {
                 operation_id,
                 action,
+                source_id,
                 region,
                 direction,
+                mode,
+                fixture,
             } => (
                 "capture.long",
                 json!({
                     "operationId": operation_id,
                     "action": action,
+                    "sourceId": source_id,
                     "region": region,
                     "direction": direction,
+                    "mode": mode,
+                    "fixture": fixture,
                 }),
             ),
             Self::RecordingGif {
@@ -929,7 +942,7 @@ impl CoreApi {
             "annotation.apply" => self.annotation_apply(arguments),
             "annotation.edit" => self.annotation_edit(arguments),
             "ocr.recognize" => self.ocr_recognize(arguments),
-            "capture.long" => self.capture_long(arguments),
+            "capture.long" => self.capture_long(arguments, context),
             "recording.gif" => self.recording_gif(arguments),
             "output.copy" => self.output_copy(arguments),
             "output.save" => self.output_save(arguments),
@@ -1581,9 +1594,201 @@ impl CoreApi {
         Err(unsupported_capture_capability("ocr.recognize"))
     }
 
-    fn capture_long(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        validate_operation_action(arguments, &["start", "status", "cancel", "finish"])?;
-        Err(unsupported_capture_capability("capture.long"))
+    fn capture_long(
+        &self,
+        arguments: &Map<String, Value>,
+        context: &ExecutionContext,
+    ) -> Result<Value, CoreError> {
+        let parsed: LongCaptureArguments = serde_json::from_value(Value::Object(arguments.clone()))
+            .map_err(|error| {
+                CoreError::invalid_args(format!("invalid capture.long input: {error}"))
+            })?;
+        let action = parsed.action.trim();
+        if !matches!(action, "start" | "append" | "status" | "cancel" | "finish") {
+            return Err(CoreError::invalid_args(
+                "action must be start, append, status, cancel, or finish",
+            ));
+        }
+        let engine = LongCaptureEngine::default();
+        match action {
+            "start" => {
+                let existing = parsed
+                    .operation_id
+                    .as_deref()
+                    .and_then(|operation_id| engine.status(operation_id).ok());
+                let options = existing
+                    .as_ref()
+                    .map(|operation| operation.options.clone())
+                    .map(Ok)
+                    .unwrap_or_else(|| parsed.options())?;
+                let operation = engine.start(LongCaptureStartInput {
+                    operation_id: parsed.operation_id.clone(),
+                    source_id: parsed
+                        .source_id
+                        .clone()
+                        .or_else(|| existing.as_ref().and_then(|value| value.source_id.clone())),
+                    region: parsed
+                        .region
+                        .or_else(|| existing.as_ref().and_then(|value| value.region)),
+                    options,
+                    fixture: parsed.fixture.clone(),
+                })?;
+                let operation = if let Some(fixture) = parsed.fixture.as_ref() {
+                    engine.ingest_fixture_frames(
+                        &operation.operation_id,
+                        fixture,
+                        context.deadline_unix_ms,
+                    )?
+                } else if operation.frames.is_empty() {
+                    if operation.source_id.is_none() {
+                        return Err(CoreError::invalid_args(
+                            "sourceId is required for live capture.long operations",
+                        ));
+                    }
+                    self.capture_long_live_frame(&engine, &operation)?
+                } else {
+                    operation
+                };
+                long_operation_value(operation)
+            }
+            "append" => {
+                let operation_id = required_long_operation_id(&parsed)?;
+                let operation = engine.status(operation_id)?;
+                if !operation.is_active() {
+                    return long_operation_value(operation);
+                }
+                let operation = if let Some(fixture) = parsed.fixture.as_ref() {
+                    engine.ingest_fixture_frames(operation_id, fixture, context.deadline_unix_ms)?
+                } else {
+                    self.capture_long_live_append(&engine, operation, context)?
+                };
+                long_operation_value(operation)
+            }
+            "status" => {
+                let operation_id = required_long_operation_id(&parsed)?;
+                long_operation_value(engine.status(operation_id)?)
+            }
+            "cancel" => {
+                let operation_id = required_long_operation_id(&parsed)?;
+                long_operation_value(engine.cancel(operation_id)?)
+            }
+            "finish" => {
+                let operation_id = required_long_operation_id(&parsed)?;
+                long_operation_value(engine.finish(operation_id)?)
+            }
+            _ => unreachable!("validated capture.long action"),
+        }
+    }
+
+    fn capture_long_live_append(
+        &self,
+        engine: &LongCaptureEngine,
+        operation: crate::capture::LongCaptureOperation,
+        context: &ExecutionContext,
+    ) -> Result<crate::capture::LongCaptureOperation, CoreError> {
+        if context
+            .deadline_unix_ms
+            .is_some_and(|deadline| deadline <= unix_ms())
+        {
+            let error = CaptureError::new(
+                CaptureErrorKind::Timeout,
+                "timeout",
+                "long-capture deadline expired before the next frame",
+            )
+            .retryable(true)
+            .with_recovery("Resume the same operationId with a later deadline.");
+            let failed = engine.mark_platform_failure(&operation.operation_id, error.clone())?;
+            return Err(CoreError::from(error).with_details(json!({
+                "operationId": failed.operation_id,
+                "recoveryPoint": failed.recovery_point,
+                "asset": failed.asset,
+            })));
+        }
+        if operation.mode == crate::capture::LongCaptureMode::Automatic {
+            if let Err(error) = crate::capture::long_platform::scroll(
+                operation.direction,
+                operation.options.scroll_amount,
+            ) {
+                let failed =
+                    engine.mark_platform_failure(&operation.operation_id, error.clone())?;
+                return Err(CoreError::from(error).with_details(json!({
+                    "operationId": failed.operation_id,
+                    "recoveryPoint": failed.recovery_point,
+                    "asset": failed.asset,
+                })));
+            }
+            let wait_ms = context
+                .deadline_unix_ms
+                .map(|deadline| deadline.saturating_sub(unix_ms()))
+                .map(|remaining| remaining.min(operation.options.frame_interval_ms))
+                .unwrap_or(operation.options.frame_interval_ms);
+            if wait_ms > 0 {
+                thread::sleep(Duration::from_millis(wait_ms));
+            }
+        }
+        self.capture_long_live_frame(engine, &operation)
+    }
+
+    fn capture_long_live_frame(
+        &self,
+        engine: &LongCaptureEngine,
+        operation: &crate::capture::LongCaptureOperation,
+    ) -> Result<crate::capture::LongCaptureOperation, CoreError> {
+        let source_id = operation
+            .source_id
+            .as_deref()
+            .ok_or_else(|| CoreError::invalid_args("long-capture operation has no sourceId"))?;
+        let mut arguments = Map::new();
+        arguments.insert("sourceId".to_string(), json!(source_id));
+        if let Some(region) = operation.region {
+            arguments.insert("region".to_string(), json!(region));
+        }
+        arguments.insert(
+            "includeCursor".to_string(),
+            json!(operation.options.include_cursor),
+        );
+        let captured = match self.capture_image(&arguments) {
+            Ok(value) => value,
+            Err(error) => {
+                let capture_error = CaptureError::new(
+                    CaptureErrorKind::External,
+                    error.code.clone(),
+                    error.message.clone(),
+                )
+                .retryable(error.retryable);
+                let failed =
+                    engine.mark_platform_failure(&operation.operation_id, capture_error)?;
+                return Err(error.with_details(json!({
+                    "operationId": failed.operation_id,
+                    "recoveryPoint": failed.recovery_point,
+                    "asset": failed.asset,
+                })));
+            }
+        };
+        let asset = captured.get("asset").cloned().ok_or_else(|| {
+            CoreError::new(
+                "invalid_capture_response",
+                "capture.image did not return an asset for long capture",
+            )
+        })?;
+        let path = asset
+            .get("tempPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                CoreError::new("invalid_capture_response", "capture asset has no path")
+            })?;
+        let scale_factor = asset
+            .get("scaleFactor")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0);
+        engine
+            .ingest_asset(
+                &operation.operation_id,
+                Path::new(path),
+                scale_factor,
+                unix_ms(),
+            )
+            .map_err(CoreError::from)
     }
 
     fn recording_gif(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -2267,6 +2472,21 @@ fn parse_conflict_policy(
     }
 }
 
+fn long_operation_value(
+    operation: crate::capture::LongCaptureOperation,
+) -> Result<Value, CoreError> {
+    serde_json::to_value(operation)
+        .map_err(|error| CoreError::new("serialization", error.to_string()))
+}
+
+fn required_long_operation_id(arguments: &LongCaptureArguments) -> Result<&str, CoreError> {
+    arguments
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CoreError::invalid_args("operationId is required for this action"))
+}
 fn validate_operation_action(
     arguments: &Map<String, Value>,
     allowed: &[&str],
@@ -2700,7 +2920,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "c9b260e0e0a15278b5b13e1020ab89ef715d73682cdc75b35bdb854d685b2636",
+            "15ab6ff5adf4cb9596cc50331fb4618c9aafe70a1b7b670d73523ee2f74d39e3",
         );
     }
 

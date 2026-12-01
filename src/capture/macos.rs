@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -110,6 +110,34 @@ pub(crate) fn capture_image(arguments: &Value) -> CaptureResult<Value> {
     }))
 }
 
+pub(crate) fn scroll(
+    direction: super::long::LongCaptureDirection,
+    amount: u32,
+) -> CaptureResult<()> {
+    let direction = match direction {
+        super::long::LongCaptureDirection::Vertical => "vertical",
+        super::long::LongCaptureDirection::Horizontal => "horizontal",
+    };
+    let data = invoke_helper(
+        "capture.long.scroll",
+        &serde_json::json!({
+            "direction": direction,
+            "amount": amount,
+        }),
+    )?;
+    if data.get("posted").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(CaptureError::new(
+            CaptureErrorKind::External,
+            "long_capture_scroll_failed",
+            "macOS capture helper did not post the long-capture scroll event",
+        )
+        .retryable(true)
+        .with_recovery("Grant Accessibility permission to Kite and retry automatic long capture."))
+    }
+}
+
 pub(crate) fn copy_image(path: &str, mime_type: &str) -> CaptureResult<Value> {
     let data = invoke_helper(
         "output.copy",
@@ -159,16 +187,28 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
                 )
             })?;
     }
+    let stdout_reader = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut stderr| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    });
     let timeout = match capability {
         "capture.sources" => Duration::from_secs(30),
-        "capture.image" => Duration::from_secs(60),
+        "capture.image" | "capture.long.scroll" => Duration::from_secs(60),
         "output.copy" => Duration::from_secs(60),
         _ => Duration::from_secs(60),
     };
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
@@ -190,16 +230,18 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
                 .retryable(true));
             }
         }
-    }
-    let output = child.wait_with_output().map_err(|error| {
-        CaptureError::new(
-            CaptureErrorKind::External,
-            "capture_helper_wait_failed",
-            format!("cannot wait for the macOS capture helper: {error}"),
-        )
-        .retryable(true)
-    })?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
+    let stdout = stdout_reader
+        .and_then(|reader| reader.join().ok())
+        .and_then(Result::ok)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .and_then(Result::ok)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+
     let envelope = serde_json::from_str::<HelperEnvelope>(stdout.trim()).ok();
     if let Some(envelope) = envelope {
         if !envelope.ok {
@@ -219,9 +261,9 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
             )
         });
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stderr = stderr.trim().to_string();
     let detail = if stderr.is_empty() {
-        format!("helper exited with status {}", output.status)
+        format!("helper exited with status {status}")
     } else {
         stderr
     };
@@ -232,7 +274,7 @@ fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
     )
     .with_details(serde_json::json!({
         "capability": capability,
-        "status": output.status.code(),
+        "status": status.code(),
         "stdout": stdout.chars().take(2_048).collect::<String>(),
     })))
 }
