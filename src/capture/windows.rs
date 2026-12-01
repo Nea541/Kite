@@ -1,0 +1,1031 @@
+//! Windows Graphics Capture backend with GDI compatibility fallbacks.
+
+use std::ffi::c_void;
+use std::io::Cursor;
+use std::mem::size_of;
+use std::sync::Once;
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+use image::{ImageFormat, RgbaImage};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+    HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, RGBQUAD, ROP_CODE, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::CF_DIB;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetDesktopWindow, GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, IsIconic,
+    PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR,
+};
+use windows::core::{PCWSTR, w};
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+    MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+};
+use windows_capture::window::Window;
+
+use super::asset::{CaptureAsset, CaptureSource, CaptureSourceKind, normalized_path};
+use super::model::{CaptureError, CaptureErrorKind, CaptureResult};
+use super::source::{CapturePermission, CaptureRect, CaptureSourceDescriptor};
+use super::temp::{create_unique_file, default_capture_temp_root, persist_temp_image};
+
+const WGC_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
+const THUMBNAIL_WIDTH: u32 = 320;
+const THUMBNAIL_HEIGHT: u32 = 180;
+
+static DPI_AWARENESS: Once = Once::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParsedSource {
+    Display,
+    Window(HWND),
+    VirtualDesktop,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaptureImageRequest<'a> {
+    pub source_id: &'a str,
+    pub region: Option<CaptureRect>,
+    pub include_cursor: bool,
+    pub delay_ms: u64,
+}
+
+pub(crate) struct CaptureImageResult {
+    pub asset: CaptureAsset,
+    pub permission: CapturePermission,
+}
+
+pub(crate) fn enumerate_sources(
+    include_thumbnails: bool,
+) -> CaptureResult<Vec<CaptureSourceDescriptor>> {
+    ensure_dpi_awareness();
+    let mut sources = Vec::new();
+    let monitors = Monitor::enumerate()
+        .map_err(|error| capture_failed("capture_source_enumeration_failed", error.to_string()))?;
+
+    for (index, monitor) in monitors.into_iter().enumerate() {
+        let device_name = monitor
+            .device_name()
+            .unwrap_or_else(|_| format!("DISPLAY{}", index + 1));
+        let bounds = monitor_bounds(monitor).ok_or_else(|| {
+            capture_failed(
+                "capture_source_enumeration_failed",
+                format!("failed to read bounds for {device_name}"),
+            )
+        })?;
+        let display_name = monitor
+            .name()
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("显示器 {}", index + 1));
+        let scale_factor = monitor_scale_factor(monitor);
+        let thumbnail_path = include_thumbnails
+            .then(|| thumbnail_for_monitor(monitor, scale_factor))
+            .flatten();
+        sources.push(CaptureSourceDescriptor {
+            id: format!("display:{device_name}"),
+            kind: CaptureSourceKind::Display,
+            name: display_name,
+            display_bounds: Some(bounds),
+            scale_factor,
+            thumbnail_path,
+            permission: CapturePermission::Unknown,
+            process_id: None,
+        });
+    }
+
+    for window in Window::enumerate()
+        .map_err(|error| capture_failed("capture_source_enumeration_failed", error.to_string()))?
+    {
+        let hwnd = HWND(window.as_raw_hwnd());
+        if unsafe { IsIconic(hwnd).as_bool() } || is_cloaked(hwnd) {
+            continue;
+        }
+        let title = window.title().unwrap_or_default();
+        if title.trim().is_empty() {
+            continue;
+        }
+        let Some(rect) = window_capture_rect(window) else {
+            continue;
+        };
+        if rect.width < 2 || rect.height < 2 {
+            continue;
+        }
+        let scale_factor = window.monitor().map(monitor_scale_factor).unwrap_or(1.0);
+        let process_id = window.process_id().ok();
+        let thumbnail_path = include_thumbnails
+            .then(|| thumbnail_for_window(window, rect))
+            .flatten();
+        sources.push(CaptureSourceDescriptor {
+            id: window_source_id(hwnd),
+            kind: CaptureSourceKind::Window,
+            name: title,
+            display_bounds: Some(rect),
+            scale_factor,
+            thumbnail_path,
+            permission: CapturePermission::Unknown,
+            process_id,
+        });
+    }
+
+    Ok(sources)
+}
+
+pub(crate) fn capture_image(request: CaptureImageRequest<'_>) -> CaptureResult<CaptureImageResult> {
+    ensure_dpi_awareness();
+    if request.delay_ms > 0 {
+        std::thread::sleep(Duration::from_millis(request.delay_ms.min(60_000)));
+    }
+    let parsed = parse_source_id(request.source_id)?;
+    let (mut image, source, scale_factor) = match parsed {
+        ParsedSource::Display => {
+            let monitor = find_monitor(request.source_id)?;
+            let scale_factor = monitor_scale_factor(monitor);
+            let image = capture_monitor(monitor, request.include_cursor)?;
+            (
+                image,
+                CaptureSource {
+                    kind: CaptureSourceKind::Display,
+                    id: Some(request.source_id.to_string()),
+                    display_name: monitor.name().ok(),
+                },
+                scale_factor,
+            )
+        }
+        ParsedSource::Window(hwnd) => {
+            let window = Window::from_raw_hwnd(hwnd.0);
+            let scale_factor = window.monitor().map(monitor_scale_factor).unwrap_or(1.0);
+            let image = capture_window(window, request.include_cursor)?;
+            (
+                image,
+                CaptureSource {
+                    kind: CaptureSourceKind::Window,
+                    id: Some(request.source_id.to_string()),
+                    display_name: window.title().ok(),
+                },
+                scale_factor,
+            )
+        }
+        ParsedSource::VirtualDesktop => {
+            let bounds = virtual_desktop_bounds()?;
+            let region = request.region.ok_or_else(|| {
+                CaptureError::invalid(
+                    "capture_region_required",
+                    "region:virtual-desktop requires a region",
+                )
+            })?;
+            let clipped = region.intersection(bounds).ok_or_else(|| {
+                CaptureError::invalid(
+                    "capture_region_out_of_bounds",
+                    "region does not intersect the virtual desktop",
+                )
+            })?;
+            (
+                capture_screen_rect(clipped)?,
+                CaptureSource {
+                    kind: CaptureSourceKind::Region,
+                    id: Some(request.source_id.to_string()),
+                    display_name: Some("Virtual desktop".to_string()),
+                },
+                1.0,
+            )
+        }
+    };
+
+    if parsed != ParsedSource::VirtualDesktop
+        && let Some(region) = request.region
+    {
+        image = crop_local_region(image, region)?;
+    }
+
+    if image.width() == 0 || image.height() == 0 {
+        return Err(capture_failed(
+            "capture_empty_frame",
+            "capture returned an empty frame",
+        ));
+    }
+    let bytes = encode_png(&image)?;
+    let asset = persist_temp_image(&bytes, "png", source, scale_factor)?;
+    Ok(CaptureImageResult {
+        asset,
+        permission: CapturePermission::Granted,
+    })
+}
+
+pub(crate) fn copy_image_to_clipboard(bytes: &[u8]) -> CaptureResult<()> {
+    let image = image::load_from_memory(bytes)
+        .map_err(CaptureError::from)?
+        .into_rgba8();
+    let dib = dib_bytes(&image)?;
+    let _clipboard = ClipboardGuard::open().ok_or_else(|| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "clipboard_unavailable",
+            "the Windows clipboard is busy or unavailable",
+        )
+        .retryable(true)
+        .with_recovery("Close the application holding the clipboard and retry.")
+    })?;
+    unsafe { EmptyClipboard() }.map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "clipboard_write_failed",
+            format!("failed to clear the Windows clipboard: {error}"),
+        )
+        .retryable(true)
+    })?;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && let Ok(png_format) = register_clipboard_format(w!("PNG"))
+    {
+        set_clipboard_bytes(bytes, png_format)?;
+    }
+    set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+    Ok(())
+}
+
+fn ensure_dpi_awareness() {
+    DPI_AWARENESS.call_once(|| unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    });
+}
+
+fn parse_source_id(source_id: &str) -> CaptureResult<ParsedSource> {
+    if source_id == "region:virtual-desktop" {
+        return Ok(ParsedSource::VirtualDesktop);
+    }
+    if source_id.starts_with("display:") {
+        return Ok(ParsedSource::Display);
+    }
+    if let Some(raw) = source_id.strip_prefix("window:") {
+        let value = usize::from_str_radix(raw, 16).map_err(|_| {
+            CaptureError::invalid(
+                "invalid_capture_source",
+                "window source id is not valid hex",
+            )
+        })?;
+        if value == 0 {
+            return Err(CaptureError::invalid(
+                "invalid_capture_source",
+                "window source id must not be zero",
+            ));
+        }
+        return Ok(ParsedSource::Window(HWND(value as *mut c_void)));
+    }
+    Err(CaptureError::invalid(
+        "invalid_capture_source",
+        format!("unsupported capture source id: {source_id}"),
+    ))
+}
+
+fn window_source_id(hwnd: HWND) -> String {
+    format!("window:{:x}", hwnd.0 as usize)
+}
+
+fn find_monitor(source_id: &str) -> CaptureResult<Monitor> {
+    let device = source_id.strip_prefix("display:").unwrap_or(source_id);
+    Monitor::enumerate()
+        .map_err(|error| capture_failed("capture_source_enumeration_failed", error.to_string()))?
+        .into_iter()
+        .find(|monitor| monitor.device_name().ok().as_deref() == Some(device))
+        .ok_or_else(|| {
+            CaptureError::new(
+                CaptureErrorKind::NotFound,
+                "capture_source_not_found",
+                format!("display source is no longer available: {source_id}"),
+            )
+            .retryable(true)
+            .with_recovery("Refresh capture sources and retry.")
+        })
+}
+
+fn monitor_bounds(monitor: Monitor) -> Option<CaptureRect> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe {
+        GetMonitorInfoW(
+            HMONITOR(monitor.as_raw_hmonitor()),
+            &mut info as *mut MONITORINFOEXW as *mut _,
+        )
+    }
+    .as_bool()
+    {
+        return None;
+    }
+    rect_to_capture_rect(info.monitorInfo.rcMonitor)
+}
+
+fn monitor_scale_factor(monitor: Monitor) -> f64 {
+    let mut dpi_x = 96u32;
+    let mut dpi_y = 96u32;
+    let result = unsafe {
+        GetDpiForMonitor(
+            HMONITOR(monitor.as_raw_hmonitor()),
+            MDT_EFFECTIVE_DPI,
+            &mut dpi_x,
+            &mut dpi_y,
+        )
+    };
+    if result.is_ok() && dpi_x > 0 {
+        dpi_x as f64 / 96.0
+    } else {
+        1.0
+    }
+}
+
+fn window_capture_rect(window: Window) -> Option<CaptureRect> {
+    let hwnd = HWND(window.as_raw_hwnd());
+    let mut rect = RECT::default();
+    let dwm_result = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut _,
+            size_of::<RECT>() as u32,
+        )
+    };
+    if dwm_result.is_err() {
+        unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    }
+    rect_to_capture_rect(rect)
+}
+
+fn rect_to_capture_rect(rect: RECT) -> Option<CaptureRect> {
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    (width > 0 && height > 0).then_some(CaptureRect {
+        x: rect.left,
+        y: rect.top,
+        width: width as u32,
+        height: height as u32,
+    })
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok()
+        && cloaked != 0
+}
+
+fn thumbnail_for_monitor(monitor: Monitor, _scale_factor: f64) -> Option<String> {
+    let image = capture_monitor(monitor, false).ok()?;
+    save_thumbnail(image)
+}
+
+fn thumbnail_for_window(window: Window, rect: CaptureRect) -> Option<String> {
+    let image = capture_window_gdi(HWND(window.as_raw_hwnd()), rect).ok()?;
+    save_thumbnail(image)
+}
+
+fn save_thumbnail(image: RgbaImage) -> Option<String> {
+    let thumbnail = image::imageops::thumbnail(&image, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+    let bytes = encode_png(&thumbnail).ok()?;
+    let path = create_unique_file(&default_capture_temp_root(), "thumbnail", "png", &bytes).ok()?;
+    Some(normalized_path(&path))
+}
+
+fn capture_monitor(monitor: Monitor, include_cursor: bool) -> CaptureResult<RgbaImage> {
+    match capture_monitor_wgc(monitor, include_cursor) {
+        Ok(image) => Ok(image),
+        Err(wgc_error) => {
+            let rect = monitor_bounds(monitor).ok_or_else(|| {
+                capture_failed(
+                    "capture_failed",
+                    format!("display bounds unavailable after WGC failed: {wgc_error}"),
+                )
+            })?;
+            capture_screen_rect(rect).map_err(|gdi_error| {
+                capture_failed(
+                    "capture_failed",
+                    format!("WGC failed ({wgc_error}); BitBlt fallback failed ({gdi_error})"),
+                )
+            })
+        }
+    }
+}
+
+fn capture_window(window: Window, include_cursor: bool) -> CaptureResult<RgbaImage> {
+    let hwnd = HWND(window.as_raw_hwnd());
+    if window_is_protected(hwnd) {
+        return Err(protected_content());
+    }
+    let rect = window_capture_rect(window).ok_or_else(|| {
+        CaptureError::new(
+            CaptureErrorKind::NotFound,
+            "capture_source_not_found",
+            "window bounds are no longer available",
+        )
+        .retryable(true)
+    })?;
+    match capture_window_wgc(window, include_cursor) {
+        Ok(image) => Ok(image),
+        Err(wgc_error) => capture_window_gdi(hwnd, rect).map_err(|gdi_error| {
+            capture_failed(
+                "capture_failed",
+                format!(
+                    "WGC failed ({wgc_error}); PrintWindow/BitBlt fallback failed ({gdi_error})"
+                ),
+            )
+        }),
+    }
+}
+
+fn capture_monitor_wgc(monitor: Monitor, include_cursor: bool) -> CaptureResult<RgbaImage> {
+    one_shot_wgc(
+        monitor,
+        include_cursor,
+        DrawBorderSettings::WithoutBorder,
+        "display",
+    )
+}
+
+fn capture_window_wgc(window: Window, include_cursor: bool) -> CaptureResult<RgbaImage> {
+    one_shot_wgc(
+        window,
+        include_cursor,
+        DrawBorderSettings::WithoutBorder,
+        "window",
+    )
+}
+
+fn one_shot_wgc<T>(
+    item: T,
+    include_cursor: bool,
+    draw_border: DrawBorderSettings,
+    source_kind: &str,
+) -> CaptureResult<RgbaImage>
+where
+    T: windows_capture::settings::TryIntoCaptureItemWithType + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel();
+    let settings = Settings::new(
+        item,
+        if include_cursor {
+            CursorCaptureSettings::WithCursor
+        } else {
+            CursorCaptureSettings::WithoutCursor
+        },
+        draw_border,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Default,
+        DirtyRegionSettings::Default,
+        ColorFormat::Rgba8,
+        OneShotFlags { sender },
+    );
+    let control = OneShotCapture::start_free_threaded(settings)
+        .map_err(|error| map_wgc_start_error(source_kind, error.to_string()))?;
+    match receiver.recv_timeout(WGC_WAIT_TIMEOUT) {
+        Ok(Ok(frame)) => {
+            let _ = control.stop();
+            frame.into_image()
+        }
+        Ok(Err(error)) => {
+            let _ = control.stop();
+            Err(capture_failed("capture_failed", error))
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = control.stop();
+            Err(CaptureError::new(
+                CaptureErrorKind::Timeout,
+                "timeout",
+                "Windows Graphics Capture did not deliver a frame before the deadline",
+            )
+            .retryable(true)
+            .with_recovery("Retry the capture or choose a different source."))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = control.stop();
+            Err(capture_failed(
+                "capture_failed",
+                "Windows Graphics Capture stopped before delivering a frame",
+            ))
+        }
+    }
+}
+
+fn map_wgc_start_error(source_kind: &str, message: String) -> CaptureError {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("access is denied") || lower.contains("0x80070005") {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "capture_permission_denied",
+            format!("Windows denied Graphics Capture access for {source_kind}: {message}"),
+        )
+        .with_recovery("Check capture policy or choose another source.")
+    } else {
+        capture_failed(
+            "wgc_capture_start_failed",
+            format!("Windows Graphics Capture failed for {source_kind}: {message}"),
+        )
+    }
+}
+
+struct OneShotFlags {
+    sender: Sender<Result<WgcFrame, String>>,
+}
+
+struct OneShotCapture {
+    sender: Option<Sender<Result<WgcFrame, String>>>,
+}
+
+struct WgcFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl WgcFrame {
+    fn into_image(self) -> CaptureResult<RgbaImage> {
+        RgbaImage::from_raw(self.width, self.height, self.rgba).ok_or_else(|| {
+            capture_failed(
+                "capture_failed",
+                "Windows Graphics Capture returned an invalid pixel buffer",
+            )
+        })
+    }
+}
+
+impl GraphicsCaptureApiHandler for OneShotCapture {
+    type Flags = OneShotFlags;
+    type Error = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            sender: Some(context.flags.sender),
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        capture_control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        let result = frame_to_rgba(frame);
+        if let Some(sender) = self.sender.take() {
+            let message = result.map_err(|error| error.to_string());
+            let _ = sender.send(message);
+        }
+        capture_control.stop();
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(Err("capture item closed".to_string()));
+        }
+        Ok(())
+    }
+}
+
+fn frame_to_rgba(frame: &mut Frame) -> CaptureResult<WgcFrame> {
+    let width = frame.width();
+    let height = frame.height();
+    if width == 0 || height == 0 {
+        return Err(capture_failed(
+            "capture_empty_frame",
+            "capture frame has zero dimensions",
+        ));
+    }
+    let color_format = frame.color_format();
+    let mut buffer = frame
+        .buffer()
+        .map_err(|error| capture_failed("capture_failed", error.to_string()))?;
+    let bytes = buffer
+        .as_nopadding_buffer()
+        .map_err(|error| capture_failed("capture_failed", error.to_string()))?;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    match color_format {
+        ColorFormat::Rgba8 => rgba.extend_from_slice(bytes),
+        ColorFormat::Bgra8 => {
+            rgba.reserve(bytes.len());
+            for pixel in bytes.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+            }
+        }
+        ColorFormat::Rgba16F => {
+            return Err(capture_failed(
+                "unsupported_capture_color_format",
+                "HDR RGBA16F frames are not supported by this screenshot path",
+            ));
+        }
+    }
+    if rgba.len() != width as usize * height as usize * 4 {
+        return Err(capture_failed(
+            "capture_failed",
+            "Windows Graphics Capture returned an unexpected row pitch",
+        ));
+    }
+    Ok(WgcFrame {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn capture_screen_rect(rect: CaptureRect) -> CaptureResult<RgbaImage> {
+    if rect.width == 0 || rect.height == 0 {
+        return Err(CaptureError::invalid(
+            "invalid_capture_region",
+            "capture region must have positive dimensions",
+        ));
+    }
+    let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return Err(capture_failed(
+            "capture_screen_dc_failed",
+            "failed to acquire the desktop device context",
+        ));
+    }
+    let memory = unsafe { CreateCompatibleDC(Some(screen)) };
+    if memory.is_invalid() {
+        unsafe { ReleaseDC(None, screen) };
+        return Err(capture_failed(
+            "capture_screen_dc_failed",
+            "failed to create a compatible capture device context",
+        ));
+    }
+    let bitmap = unsafe { CreateCompatibleBitmap(screen, rect.width as i32, rect.height as i32) };
+    if bitmap.is_invalid() {
+        unsafe {
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+        }
+        return Err(capture_failed(
+            "capture_screen_bitmap_failed",
+            "failed to create a compatible capture bitmap",
+        ));
+    }
+    let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
+    let copied = unsafe {
+        BitBlt(
+            memory,
+            0,
+            0,
+            rect.width as i32,
+            rect.height as i32,
+            Some(screen),
+            rect.x,
+            rect.y,
+            ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+        )
+    };
+    unsafe {
+        SelectObject(memory, previous);
+    }
+    let result = copied
+        .map_err(|error| capture_failed("bitblt_capture_failed", error.to_string()))
+        .and_then(|_| read_bitmap_rgba(memory, bitmap, rect.width, rect.height));
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+    }
+    result
+}
+
+fn capture_window_gdi(hwnd: HWND, rect: CaptureRect) -> CaptureResult<RgbaImage> {
+    let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return Err(capture_failed(
+            "capture_screen_dc_failed",
+            "failed to acquire the desktop device context",
+        ));
+    }
+    let memory = unsafe { CreateCompatibleDC(Some(screen)) };
+    if memory.is_invalid() {
+        unsafe { ReleaseDC(None, screen) };
+        return Err(capture_failed(
+            "capture_screen_dc_failed",
+            "failed to create a compatible capture device context",
+        ));
+    }
+    let bitmap = unsafe { CreateCompatibleBitmap(screen, rect.width as i32, rect.height as i32) };
+    if bitmap.is_invalid() {
+        unsafe {
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+        }
+        return Err(capture_failed(
+            "capture_screen_bitmap_failed",
+            "failed to create a compatible capture bitmap",
+        ));
+    }
+    let previous = unsafe { SelectObject(memory, HGDIOBJ(bitmap.0)) };
+    let printed = unsafe { PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
+    let copied = if printed.as_bool() {
+        Ok(())
+    } else {
+        unsafe {
+            BitBlt(
+                memory,
+                0,
+                0,
+                rect.width as i32,
+                rect.height as i32,
+                Some(screen),
+                rect.x,
+                rect.y,
+                ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+            )
+        }
+        .map_err(|error| capture_failed("window_capture_failed", error.to_string()))
+    };
+    unsafe {
+        SelectObject(memory, previous);
+    }
+    let result = copied.and_then(|_| read_bitmap_rgba(memory, bitmap, rect.width, rect.height));
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+    }
+    result
+}
+
+fn read_bitmap_rgba(
+    dc: HDC,
+    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
+    width: u32,
+    height: u32,
+) -> CaptureResult<RgbaImage> {
+    let stride = width.saturating_mul(4);
+    let mut bgra = vec![0u8; stride as usize * height as usize];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: stride.saturating_mul(height),
+            ..Default::default()
+        },
+        bmiColors: [RGBQUAD::default()],
+    };
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    if lines == 0 {
+        return Err(capture_failed(
+            "bitmap_read_failed",
+            "GetDIBits returned no scan lines",
+        ));
+    }
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        if pixel[3] == 0 {
+            pixel[3] = 255;
+        }
+    }
+    RgbaImage::from_raw(width, height, bgra).ok_or_else(|| {
+        capture_failed(
+            "capture_failed",
+            "failed to construct the captured RGBA image",
+        )
+    })
+}
+
+fn crop_local_region(image: RgbaImage, region: CaptureRect) -> CaptureResult<RgbaImage> {
+    if region.x < 0 || region.y < 0 {
+        return Err(CaptureError::invalid(
+            "invalid_capture_region",
+            "display/window region coordinates must not be negative",
+        ));
+    }
+    let x = region.x as u32;
+    let y = region.y as u32;
+    if x >= image.width()
+        || y >= image.height()
+        || region.width == 0
+        || region.height == 0
+        || x.saturating_add(region.width) > image.width()
+        || y.saturating_add(region.height) > image.height()
+    {
+        return Err(CaptureError::invalid(
+            "capture_region_out_of_bounds",
+            format!(
+                "region {}x{}+{},{} is outside the {}x{} capture",
+                region.width,
+                region.height,
+                region.x,
+                region.y,
+                image.width(),
+                image.height()
+            ),
+        ));
+    }
+    Ok(image::imageops::crop_imm(&image, x, y, region.width, region.height).to_image())
+}
+
+fn virtual_desktop_bounds() -> CaptureResult<CaptureRect> {
+    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    if width <= 0 || height <= 0 {
+        return Err(capture_failed(
+            "virtual_desktop_unavailable",
+            "Windows reported no virtual desktop bounds",
+        ));
+    }
+    Ok(CaptureRect {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+    })
+}
+
+fn encode_png(image: &RgbaImage) -> CaptureResult<Vec<u8>> {
+    let mut cursor = Cursor::new(Vec::new());
+    image
+        .write_to(&mut cursor, ImageFormat::Png)
+        .map_err(CaptureError::from)?;
+    Ok(cursor.into_inner())
+}
+
+fn window_is_protected(hwnd: HWND) -> bool {
+    let mut affinity = 0u32;
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok()
+        && matches!(affinity, value if value == WDA_MONITOR.0 || value == WDA_EXCLUDEFROMCAPTURE.0)
+}
+
+fn capture_failed(code: &str, message: impl Into<String>) -> CaptureError {
+    CaptureError::new(CaptureErrorKind::External, code, message).retryable(true)
+}
+
+fn protected_content() -> CaptureError {
+    CaptureError::new(
+        CaptureErrorKind::External,
+        "protected_content",
+        "Windows returned an empty or black frame for protected content",
+    )
+    .with_recovery("Close protected or DRM content, or choose another window and retry.")
+}
+
+fn dib_bytes(image: &RgbaImage) -> CaptureResult<Vec<u8>> {
+    let width = image.width();
+    let height = image.height();
+    let stride = width.saturating_mul(4);
+    let header_size = size_of::<BITMAPINFOHEADER>();
+    let pixel_bytes = stride as usize * height as usize;
+    let mut bytes = Vec::with_capacity(header_size + pixel_bytes);
+    let header = BITMAPINFOHEADER {
+        biSize: header_size as u32,
+        biWidth: width as i32,
+        biHeight: height as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: stride.saturating_mul(height),
+        ..Default::default()
+    };
+    let header_bytes = unsafe {
+        std::slice::from_raw_parts(
+            (&header as *const BITMAPINFOHEADER).cast::<u8>(),
+            header_size,
+        )
+    };
+    bytes.extend_from_slice(header_bytes);
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let pixel = image.get_pixel(x, y);
+            bytes.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+        }
+    }
+    Ok(bytes)
+}
+
+fn register_clipboard_format(name: PCWSTR) -> CaptureResult<u32> {
+    let format = unsafe { RegisterClipboardFormatW(name) };
+    (format != 0).then_some(format).ok_or_else(|| {
+        capture_failed(
+            "clipboard_write_failed",
+            "failed to register clipboard format",
+        )
+    })
+}
+
+fn set_clipboard_bytes(bytes: &[u8], format: u32) -> CaptureResult<()> {
+    let global = hglobal_from_bytes(bytes)?;
+    if let Err(error) = unsafe { SetClipboardData(format, Some(HANDLE(global.0))) } {
+        let _ = unsafe { GlobalFree(Some(global)) };
+        return Err(capture_failed(
+            "clipboard_write_failed",
+            format!("failed to write clipboard format {format}: {error}"),
+        ));
+    }
+    Ok(())
+}
+
+fn hglobal_from_bytes(data: &[u8]) -> CaptureResult<HGLOBAL> {
+    if data.is_empty() {
+        return Err(capture_failed(
+            "clipboard_allocation_failed",
+            "clipboard payload is empty",
+        ));
+    }
+    unsafe {
+        let global = GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|error| {
+            capture_failed(
+                "clipboard_allocation_failed",
+                format!("failed to allocate clipboard memory: {error}"),
+            )
+        })?;
+        let pointer = GlobalLock(global);
+        if pointer.is_null() {
+            let _ = GlobalFree(Some(global));
+            return Err(capture_failed(
+                "clipboard_allocation_failed",
+                "failed to lock clipboard memory",
+            ));
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), pointer.cast::<u8>(), data.len());
+        let _ = GlobalUnlock(global);
+        Ok(global)
+    }
+}
+
+struct ClipboardGuard;
+
+impl ClipboardGuard {
+    fn open() -> Option<Self> {
+        unsafe { OpenClipboard(Some(GetDesktopWindow())) }
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_source_ids_round_trip() {
+        let hwnd = HWND(0x1234 as *mut c_void);
+        assert_eq!(
+            parse_source_id(&window_source_id(hwnd)).unwrap(),
+            ParsedSource::Window(hwnd)
+        );
+        assert_eq!(
+            parse_source_id("display:\\\\\\\\.\\\\DISPLAY1").unwrap(),
+            ParsedSource::Display
+        );
+        assert_eq!(
+            parse_source_id("region:virtual-desktop").unwrap(),
+            ParsedSource::VirtualDesktop
+        );
+    }
+
+    #[test]
+    fn dib_header_is_top_down_bgra_without_alpha_loss() {
+        let image = RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 0]));
+        let bytes = dib_bytes(&image).unwrap();
+        assert_eq!(
+            &bytes[..4],
+            &(size_of::<BITMAPINFOHEADER>() as u32).to_le_bytes()
+        );
+        assert_eq!(&bytes[40..44], &[3, 2, 1, 255]);
+    }
+}

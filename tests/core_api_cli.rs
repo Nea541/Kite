@@ -271,6 +271,7 @@ fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
         "capture.sources",
         "capture.image",
         "annotation.apply",
+        "annotation.edit",
         "ocr.recognize",
         "capture.long",
         "recording.gif",

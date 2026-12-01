@@ -25,10 +25,11 @@ use crate::agent::{
     test_agent_connection,
 };
 use crate::capture::{
-    AnnotationApplyInput, AnnotationDocument, CaptureError, CaptureErrorKind, CaptureImageFormat,
-    CaptureSource, CaptureSourceKind, DocumentSaveInput, OutputConflictPolicy, OutputSaveInput,
-    annotation_apply_with_optional_output, inspect_preview, persist_temp_image, read_document,
-    save_document, save_output,
+    AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
+    CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
+    OutputConflictPolicy, OutputSaveInput, annotation_apply_with_optional_output,
+    apply_annotation_document, inspect_preview, persist_temp_image, read_document, save_document,
+    save_output,
 };
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
 use crate::session::load_session;
@@ -47,6 +48,7 @@ pub const CAPTURE_CAPABILITIES: &[&str] = &[
     "capture.sources",
     "capture.image",
     "annotation.apply",
+    "annotation.edit",
     "ocr.recognize",
     "capture.long",
     "recording.gif",
@@ -435,6 +437,13 @@ pub enum CoreRequest {
         #[serde(default)]
         conflict_policy: Option<String>,
     },
+    #[serde(rename = "annotation.edit")]
+    AnnotationEdit {
+        document: AnnotationDocument,
+        action: String,
+        #[serde(default)]
+        operation: Option<Value>,
+    },
     #[serde(rename = "ocr.recognize")]
     OcrRecognize {
         asset_path: String,
@@ -648,6 +657,18 @@ impl CoreRequest {
                     "format": format,
                     "outputPath": output_path,
                     "conflictPolicy": conflict_policy,
+                }),
+            ),
+            Self::AnnotationEdit {
+                document,
+                action,
+                operation,
+            } => (
+                "annotation.edit",
+                json!({
+                    "document": document,
+                    "action": action,
+                    "operation": operation,
                 }),
             ),
             Self::OcrRecognize {
@@ -906,6 +927,7 @@ impl CoreApi {
             "capture.sources" => self.capture_sources(arguments),
             "capture.image" => self.capture_image(arguments),
             "annotation.apply" => self.annotation_apply(arguments),
+            "annotation.edit" => self.annotation_edit(arguments),
             "ocr.recognize" => self.ocr_recognize(arguments),
             "capture.long" => self.capture_long(arguments),
             "recording.gif" => self.recording_gif(arguments),
@@ -1399,7 +1421,14 @@ impl CoreApi {
             return crate::capture::macos::capture_sources(&Value::Object(arguments.clone()))
                 .map_err(CoreError::from);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let include_thumbnails =
+                optional_bool(arguments, "includeThumbnails")?.unwrap_or(false);
+            let sources = crate::capture::windows::enumerate_sources(include_thumbnails)?;
+            return Ok(json!({ "sources": sources }));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = arguments;
             Err(unsupported_capture_capability("capture.sources"))
@@ -1413,13 +1442,43 @@ impl CoreApi {
             return crate::capture::macos::capture_image(&Value::Object(arguments.clone()))
                 .map_err(CoreError::from);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let source_id = required_string(arguments, "sourceId")?;
+            let region = arguments
+                .get("region")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    serde_json::from_value::<CaptureRect>(value.clone()).map_err(|error| {
+                        CoreError::invalid_args(format!("region is invalid: {error}"))
+                    })
+                })
+                .transpose()?;
+            let include_cursor = optional_bool(arguments, "includeCursor")?.unwrap_or(false);
+            let delay_ms = arguments
+                .get("delayMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(60_000);
+            let result = crate::capture::windows::capture_image(
+                crate::capture::windows::CaptureImageRequest {
+                    source_id,
+                    region,
+                    include_cursor,
+                    delay_ms,
+                },
+            )?;
+            return Ok(json!({
+                "asset": result.asset,
+                "permission": result.permission,
+            }));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = arguments;
             Err(unsupported_capture_capability("capture.image"))
         }
     }
-
     fn annotation_apply(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let asset_path = required_string(arguments, "assetPath")?.to_string();
         let document_value = arguments
@@ -1477,6 +1536,46 @@ impl CoreApi {
         }
     }
 
+    fn annotation_edit(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let document_value = arguments
+            .get("document")
+            .cloned()
+            .ok_or_else(|| CoreError::invalid_args("document is required for annotation.edit"))?;
+        let mut document: AnnotationDocument =
+            serde_json::from_value(document_value).map_err(|error| {
+                CoreError::invalid_args(format!("invalid annotation document: {error}"))
+            })?;
+        let action = required_string(arguments, "action")?;
+        match action {
+            "push" => {
+                let operation = arguments
+                    .get("operation")
+                    .cloned()
+                    .ok_or_else(|| CoreError::invalid_args("operation is required for push"))?;
+                let operation = serde_json::from_value(operation).map_err(|error| {
+                    CoreError::invalid_args(format!("invalid annotation operation: {error}"))
+                })?;
+                document.push(operation)?;
+            }
+            "undo" => {
+                document.undo()?;
+            }
+            "redo" => {
+                document.redo()?;
+            }
+            _ => {
+                return Err(CoreError::invalid_args(
+                    "action must be push, undo, or redo",
+                ));
+            }
+        }
+        document.validate()?;
+        Ok(json!({
+            "document": document,
+            "changed": true,
+        }))
+    }
+
     fn ocr_recognize(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         required_string(arguments, "assetPath")?;
         Err(unsupported_capture_capability("ocr.recognize"))
@@ -1497,38 +1596,39 @@ impl CoreApi {
 
     fn output_copy(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let asset_path = required_string(arguments, "assetPath")?.to_string();
-        #[cfg(not(target_os = "macos"))]
+        let format =
+            parse_optional_image_format(arguments, "format")?.unwrap_or(CaptureImageFormat::Png);
+        if !format.is_annotation_output() {
+            return Err(CoreError::invalid_args(
+                "format must be png, jpeg, or webp for output.copy",
+            ));
+        }
+        let asset =
+            CaptureAsset::from_path(Path::new(&asset_path), CaptureSource::file(), 1.0, None)?;
+        let document = match arguments.get("document") {
+            Some(value) if !value.is_null() => {
+                serde_json::from_value(value.clone()).map_err(|error| {
+                    CoreError::invalid_args(format!("invalid annotation document: {error}"))
+                })?
+            }
+            _ => AnnotationDocument::new(asset.asset_id.clone(), asset.width, asset.height),
+        };
+        let rendered = apply_annotation_document(AnnotationApplyInput {
+            asset_path,
+            document,
+            format,
+        })?;
+
+        #[cfg(target_os = "windows")]
         {
-            let _ = asset_path;
-            Err(unsupported_capture_capability("output.copy"))
+            crate::capture::windows::copy_image_to_clipboard(&rendered.bytes)?;
+            return Ok(json!({
+                "copied": true,
+                "mimeType": rendered.format.mime_type(),
+            }));
         }
         #[cfg(target_os = "macos")]
         {
-            let asset = crate::capture::CaptureAsset::from_path(
-                Path::new(&asset_path),
-                CaptureSource::file(),
-                1.0,
-                None,
-            )?;
-            let document = match arguments.get("document") {
-                Some(value) => serde_json::from_value::<AnnotationDocument>(value.clone())
-                    .map_err(|error| {
-                        CoreError::invalid_args(format!("invalid annotation document: {error}"))
-                    })?,
-                None => AnnotationDocument::new(asset.asset_id.clone(), asset.width, asset.height),
-            };
-            let format = parse_optional_image_format(arguments, "format")?
-                .unwrap_or(CaptureImageFormat::Png);
-            if !format.is_annotation_output() {
-                return Err(CoreError::invalid_args(
-                    "format must be png, jpeg, or webp for output.copy",
-                ));
-            }
-            let rendered = crate::capture::apply_annotation_document(AnnotationApplyInput {
-                asset_path,
-                document,
-                format,
-            })?;
             let temp_asset = persist_temp_image(
                 &rendered.bytes,
                 rendered.format.extension(),
@@ -1541,10 +1641,18 @@ impl CoreApi {
             )?;
             let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
             crate::capture::macos::copy_image(&temp_asset.temp_path, rendered.format.mime_type())
-                .map_err(CoreError::from)
+                .map_err(CoreError::from)?;
+            return Ok(json!({
+                "copied": true,
+                "mimeType": rendered.format.mime_type(),
+            }));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = rendered;
+            Err(unsupported_capture_capability("output.copy"))
         }
     }
-
     fn output_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let input: OutputSaveInput = parse_tool_input(arguments, "output.save")?;
         let artifact = save_output(input)?;
@@ -2592,29 +2700,29 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "16ca17e6ad155efddb5a1329e083ef15042c5b3b2da04dce5730318d590ea29c"
+            "c9b260e0e0a15278b5b13e1020ab89ef715d73682cdc75b35bdb854d685b2636",
         );
     }
 
     #[test]
-    fn unavailable_platform_capabilities_return_stable_unsupported_errors() {
+    fn unavailable_platform_side_effects_return_stable_unsupported_errors() {
         let mut api = CoreApi::new();
         let error = api
             .invoke(
-                "capture.sources",
-                json!({}),
+                "output.share",
+                json!({ "assetPath": "missing.png" }),
                 ExecutionContext {
                     confirmed: true,
                     ..ExecutionContext::default()
                 },
             )
-            .expect_err("capture backend is not available in this slice");
+            .expect_err("system share backend is not available in this slice");
         assert_eq!(error.kind, CoreErrorKind::Unsupported);
         assert_eq!(error.code, "unsupported_platform_backend");
         assert!(!error.retryable);
         assert_eq!(
             error.details.as_deref().expect("details")["capability"],
-            "capture.sources"
+            "output.share"
         );
     }
 
@@ -2692,6 +2800,69 @@ mod tests {
         let decoded = image::open(&output).expect("decode exported image");
         assert_eq!(decoded.dimensions(), (20, 12));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn annotation_edit_owns_push_undo_and_redo_mutations() {
+        use crate::capture::{AnnotationOperation, AnnotationOperationKind, AnnotationRect};
+
+        let mut api = CoreApi::new();
+        let document = AnnotationDocument::new("asset-edit", 100, 80);
+        let operation = AnnotationOperation::new("focus", AnnotationOperationKind::Rect).with_rect(
+            AnnotationRect {
+                x: 4.0,
+                y: 6.0,
+                width: 30.0,
+                height: 20.0,
+            },
+        );
+        let pushed = api
+            .invoke(
+                "annotation.edit",
+                json!({
+                    "document": document,
+                    "action": "push",
+                    "operation": operation
+                }),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("push annotation");
+        let document: AnnotationDocument =
+            serde_json::from_value(pushed.data["document"].clone()).expect("document");
+        assert_eq!(document.operations.len(), 1);
+
+        let undone = api
+            .invoke(
+                "annotation.edit",
+                json!({ "document": document, "action": "undo" }),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("undo annotation");
+        let document: AnnotationDocument =
+            serde_json::from_value(undone.data["document"].clone()).expect("document");
+        assert!(document.operations.is_empty());
+        assert_eq!(document.redo_operations.len(), 1);
+
+        let redone = api
+            .invoke(
+                "annotation.edit",
+                json!({ "document": document, "action": "redo" }),
+                ExecutionContext {
+                    confirmed: true,
+                    ..ExecutionContext::default()
+                },
+            )
+            .expect("redo annotation");
+        let document: AnnotationDocument =
+            serde_json::from_value(redone.data["document"].clone()).expect("document");
+        assert_eq!(document.operations.len(), 1);
+        assert!(document.redo_operations.is_empty());
     }
 
     #[test]

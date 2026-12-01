@@ -11,6 +11,7 @@ use crate::actions::*;
 use crate::agent_panel::AgentPanel;
 use crate::archive::{self, ArchiveFormat};
 use crate::archive_progress_window;
+use crate::capture_window;
 use crate::context_menu::{
     ContextMenuCapabilities, ContextMenuTarget, open_with, render_context_menu,
     request_open_with_dialog, request_system_menu, show_properties,
@@ -1947,6 +1948,7 @@ impl KiteApp {
             KeyBinding::new("secondary-l", FocusAddress, Some("Kite")),
             KeyBinding::new("secondary-f", FocusSearch, Some("Kite")),
             KeyBinding::new("secondary-shift-f", OpenGlobalSearch, Some("Kite")),
+            KeyBinding::new("secondary-alt-s", OpenCapture, Some("Kite")),
             KeyBinding::new("secondary-shift-g", OpenGitClient, Some("Kite")),
             KeyBinding::new("secondary-shift-a", OpenAgentReview, Some("Kite")),
             KeyBinding::new("tab", AgentPromptFocusNext, Some("AgentPrompt > Input")),
@@ -2056,6 +2058,8 @@ impl KiteApp {
                 MenuItem::separator(),
                 MenuItem::action("打开 Mindmap…", OpenMindmap),
                 MenuItem::action("转换文档为 Mindmap…", ConvertDocumentToMindmap),
+                MenuItem::separator(),
+                MenuItem::action("截图…", OpenCapture),
                 MenuItem::separator(),
                 MenuItem::action("下一个页签", NextTab),
                 MenuItem::action("上一个页签", PreviousTab),
@@ -11973,6 +11977,12 @@ impl Render for KiteApp {
             )
             .on_action(cx.listener(|this, action: &OpenGlobalSearch, window, cx| {
                 this.open_global_search(action, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenCapture, _window, cx| {
+                capture_window::open_capture_overlay(cx);
+                this.error = None;
+                this.notice = Some("正在准备截图…".into());
+                cx.notify();
             }))
             .on_action(cx.listener(|this, action: &OpenGitClient, window, cx| {
                 this.open_git_client_for_current(action, window, cx)

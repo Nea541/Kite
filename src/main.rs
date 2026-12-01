@@ -16,6 +16,10 @@ mod app;
 #[cfg(windows)]
 mod archive_progress_window;
 #[cfg(windows)]
+mod capture_integration;
+#[cfg(windows)]
+mod capture_window;
+#[cfg(windows)]
 mod context_menu;
 #[cfg(windows)]
 mod diff_viewer_window;
@@ -104,6 +108,10 @@ fn main() {
                 cx.new(|cx| KiteWindow::new(window, cx))
             })
             .expect("failed to open Kite window");
+            if let Err(error) = capture_integration::install(cx) {
+                eprintln!("Kite capture integration unavailable: {error}");
+            }
+            open_capture_acceptance(cx);
             open_mindmap_acceptance_window(cx);
             cx.activate(true);
         });
@@ -136,3 +144,13 @@ fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
 
 #[cfg(not(all(windows, feature = "mindmap-acceptance")))]
 fn open_mindmap_acceptance_window(_: &mut gpui_kit::App) {}
+
+#[cfg(windows)]
+fn open_capture_acceptance(cx: &mut gpui_kit::App) {
+    if std::env::var_os("KITE_CAPTURE_ACCEPTANCE").is_some() {
+        capture_window::open_capture_overlay(cx);
+    }
+}
+
+#[cfg(not(windows))]
+fn open_capture_acceptance(_: &mut gpui_kit::App) {}

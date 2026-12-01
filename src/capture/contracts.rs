@@ -54,8 +54,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Windows Graphics Capture source enumeration is pending.",
+                    "implemented",
+                    "Enumerates per-monitor DPI displays and top-level windows without translating pixels.",
                 ),
                 platform_note(
                     "macos",
@@ -104,8 +104,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "Windows Graphics Capture backend is pending.",
+                    "implemented",
+                    "Uses Windows Graphics Capture with BitBlt/PrintWindow compatibility fallbacks.",
                 ),
                 platform_note(
                     "macos",
@@ -164,6 +164,42 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                     "macos",
                     "implemented",
                     "Core compositor is platform-independent.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "annotation.edit",
+            "Apply one Core-owned annotation document mutation (push, undo, or redo).",
+            schema(
+                json!({
+                    "document": annotation_document_schema(),
+                    "action": { "type": "string", "enum": ["push", "undo", "redo"] },
+                    "operation": { "type": ["object", "null"] }
+                }),
+                &["document", "action"],
+            ),
+            schema(
+                json!({ "document": { "type": "object" }, "changed": { "type": "boolean" } }),
+                &["document", "changed"],
+            ),
+            false,
+            false,
+            false,
+            false,
+            false,
+            30_000,
+            None,
+            annotation_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Annotation undo/redo is Core-owned.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Annotation undo/redo is Core-owned.",
                 ),
             ],
         ),
@@ -308,8 +344,8 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             vec![
                 platform_note(
                     "windows",
-                    "contract_only",
-                    "System clipboard adapter is pending.",
+                    "implemented",
+                    "Writes CF_DIB and PNG clipboard formats.",
                 ),
                 platform_note(
                     "macos",
@@ -758,11 +794,18 @@ fn standard_errors() -> Vec<ToolErrorSpec> {
 
 fn capture_platform_errors() -> Vec<ToolErrorSpec> {
     let mut errors = standard_errors();
-    errors.push(error_spec(
-        "unsupported_platform_backend",
-        CoreErrorKind::Unsupported,
-        false,
-    ));
+    errors.extend([
+        error_spec(
+            "unsupported_platform_backend",
+            CoreErrorKind::Unsupported,
+            false,
+        ),
+        error_spec("capture_failed", CoreErrorKind::External, true),
+        error_spec("capture_permission_denied", CoreErrorKind::External, false),
+        error_spec("protected_content", CoreErrorKind::External, false),
+        error_spec("capture_source_not_found", CoreErrorKind::NotFound, true),
+        error_spec("invalid_capture_region", CoreErrorKind::InvalidInput, false),
+    ]);
     errors
 }
 

@@ -12,6 +12,7 @@ mod output;
 mod pinned;
 mod preview;
 mod render;
+mod source;
 mod temp;
 
 pub use annotation::{
@@ -31,4 +32,8 @@ pub use preview::{
     inspect_preview, read_document, save_document,
 };
 pub use render::{AnnotationApplyInput, RenderedImage, apply_annotation_document};
+pub use source::{CapturePermission, CaptureRect, CaptureSourceDescriptor};
 pub use temp::{cleanup_temp_assets, default_capture_temp_root, persist_temp_image};
+
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;

@@ -6,19 +6,19 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 
 | Capability | Core status | Effects |
 | --- | --- | --- |
-| `capture.sources` | macOS ScreenCaptureKit helper implemented; Windows pending | read-only |
-| `capture.image` | macOS ScreenCaptureKit helper implemented; Windows pending | creates a temporary asset |
+| `capture.sources` | Implemented on Windows and macOS | read-only |
+| `capture.image` | Implemented on Windows (WGC + BitBlt/PrintWindow fallback) and macOS (ScreenCaptureKit helper) | creates a temporary asset |
 | `annotation.apply` | Implemented in Core | non-destructive render/export |
+| `annotation.edit` | Implemented in Core | non-destructive document mutation |
 | `ocr.recognize` | Contract only; local OS engine pending | read-only |
 | `capture.long` | Contract only; cancellable long-task shape | cancellable |
 | `recording.gif` | Contract only; recorder/encoder pending | cancellable |
-| `output.copy` | macOS NSPasteboard helper implemented; Windows pending | external side effect |
+| `output.copy` | Implemented on Windows (CF_DIB + PNG) and macOS (NSPasteboard helper) | external side effect |
 | `output.save` | Implemented in Core | writes a new file, never overwrites |
 | `output.share` | Contract only; native share adapter pending | external side effect |
 | `preview.inspect` | Implemented in Core | read-only |
 | `document.read` | Implemented in Core | read-only |
 | `document.save` | Implemented in Core with SHA-256 guard | destructive, confirmed |
-
 Unavailable platform operations return `unsupported_platform_backend` with `CoreErrorKind::Unsupported`; they do not pretend to have completed capture, OCR, recording, clipboard, or share work.
 
 ## Models
@@ -45,9 +45,31 @@ The implementation is statically reviewed on Windows but still requires a local 
 ```text
 kite-cli list-tools --compact
 kite-cli call capture.sources --args '{"includeThumbnails":false}'
+kite-cli call capture.image --args '{"sourceId":"display:\\\\.\\DISPLAY1","region":{"x":0,"y":0,"width":640,"height":360}}' --json
+kite-cli call annotation.edit --args-file document-edit.json --json
 kite-cli call annotation.apply --args-file request.json --json
 kite-cli call preview.inspect --args '{"path":"README.md"}' --json
 kite-cli call document.read --args '{"path":"README.md"}' --json
 ```
 
 `kite-cli` and `kite-mcp` consume the same registry and dispatch path as native UI clients. The CLI is the primary headless acceptance surface for this slice.
+
+## Windows implementation notes
+
+- Source IDs are `display:<GDI device name>` and `window:<HWND hex>` for the current desktop topology. Window IDs are intentionally ephemeral and must be refreshed after focus/topology changes.
+- Display and window bounds are returned in physical virtual-desktop pixels. `scaleFactor` is the monitor effective DPI divided by 96.
+- Display capture prefers Windows Graphics Capture and falls back to `BitBlt`; window capture prefers WGC and falls back to `PrintWindow`/`BitBlt`.
+- `GetWindowDisplayAffinity` is checked before window capture. Protected/DRM windows return `protected_content`; missing sources return `capture_source_not_found`.
+- Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
+- The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
+- The current Windows slice supports Ctrl+Alt+S and a tray menu entry. Long capture, GIF recording, and system sharing remain explicitly unsupported.
+
+## Windows UI smoke test
+
+```powershell
+$env:KITE_CAPTURE_ACCEPTANCE = "1"
+cargo run --locked --features windows-ui --bin kite-explorer
+Remove-Item Env:KITE_CAPTURE_ACCEPTANCE
+```
+
+`KITE_CAPTURE_ACCEPTANCE=1` opens the capture overlay immediately after the main window starts. For the normal entry points, use `Ctrl+Alt+S`, the application menu `文件 → 截图…`, or the tray menu.

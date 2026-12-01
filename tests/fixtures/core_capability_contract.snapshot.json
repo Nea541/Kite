@@ -900,6 +900,31 @@
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
           "retryable": false
+        },
+        {
+          "code": "capture_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "capture_permission_denied",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "protected_content",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "capture_source_not_found",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -910,8 +935,8 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "Windows Graphics Capture source enumeration is pending."
+          "support": "implemented",
+          "note": "Enumerates per-monitor DPI displays and top-level windows without translating pixels."
         },
         {
           "platform": "macos",
@@ -1126,6 +1151,31 @@
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
           "retryable": false
+        },
+        {
+          "code": "capture_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "capture_permission_denied",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "protected_content",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "capture_source_not_found",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
+          "retryable": false
         }
       ],
       "execution": {
@@ -1136,8 +1186,8 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "Windows Graphics Capture backend is pending."
+          "support": "implemented",
+          "note": "Uses Windows Graphics Capture with BitBlt/PrintWindow compatibility fallbacks."
         },
         {
           "platform": "macos",
@@ -1589,6 +1639,305 @@
       ]
     },
     {
+      "name": "annotation.edit",
+      "capability": "annotation.edit",
+      "schemaVersion": 1,
+      "description": "Apply one Core-owned annotation document mutation (push, undo, or redo).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "baseWidth",
+              "baseHeight",
+              "operations"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "baseWidth": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "baseHeight": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "crop",
+                        "rect",
+                        "ellipse",
+                        "arrow",
+                        "line",
+                        "pen",
+                        "highlight",
+                        "text",
+                        "number",
+                        "mosaic",
+                        "blur"
+                      ]
+                    },
+                    "geometry": {
+                      "type": "object",
+                      "properties": {
+                        "rect": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "width": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            },
+                            "height": {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "style": {
+                      "type": "object",
+                      "properties": {
+                        "color": {
+                          "type": "object"
+                        },
+                        "strokeWidth": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "fill": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blockSize": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "blurRadius": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1
+                    },
+                    "fontSize": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "redoOperations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "nextNumber": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "push",
+              "undo",
+              "redo"
+            ]
+          },
+          "operation": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "document",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "object"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "document",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "annotation.edit",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "asset_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "image_decode_failed",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "invalid_annotation_geometry",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "asset_dimensions_mismatch",
+          "kind": "invalid_input",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Annotation undo/redo is Core-owned."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Annotation undo/redo is Core-owned."
+        }
+      ]
+    },
+    {
       "name": "ocr.recognize",
       "capability": "ocr.recognize",
       "schemaVersion": 1,
@@ -1692,6 +2041,31 @@
         {
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "capture_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "capture_permission_denied",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "protected_content",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "capture_source_not_found",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
           "retryable": false
         }
       ],
@@ -1855,6 +2229,31 @@
         {
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "capture_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "capture_permission_denied",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "protected_content",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "capture_source_not_found",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
           "retryable": false
         },
         {
@@ -2026,6 +2425,31 @@
         {
           "code": "unsupported_platform_backend",
           "kind": "unsupported",
+          "retryable": false
+        },
+        {
+          "code": "capture_failed",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "capture_permission_denied",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "protected_content",
+          "kind": "external",
+          "retryable": false
+        },
+        {
+          "code": "capture_source_not_found",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "invalid_capture_region",
+          "kind": "invalid_input",
           "retryable": false
         },
         {
@@ -2352,8 +2776,8 @@
       "platformNotes": [
         {
           "platform": "windows",
-          "support": "contract_only",
-          "note": "System clipboard adapter is pending."
+          "support": "implemented",
+          "note": "Writes CF_DIB and PNG clipboard formats."
         },
         {
           "platform": "macos",

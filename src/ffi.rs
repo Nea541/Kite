@@ -5534,14 +5534,14 @@ mod tests {
             .expect("serialize capability specs");
         let error = core
             .invoke_capability_json(
-                "capture.sources".to_string(),
-                "{}".to_string(),
+                "output.share".to_string(),
+                r#"{"assetPath":"missing.png"}"#.to_string(),
                 CapabilityInvocationContext {
                     confirmed: true,
                     ..CapabilityInvocationContext::default()
                 },
             )
-            .expect_err("capture backend is unavailable");
+            .expect_err("system share backend is unavailable");
         match error {
             KiteError::Capability { kind, code, .. } => {
                 assert_eq!(kind, "unsupported");
@@ -5553,6 +5553,7 @@ mod tests {
             "capture.sources",
             "capture.image",
             "annotation.apply",
+            "annotation.edit",
             "ocr.recognize",
             "capture.long",
             "recording.gif",
