@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -1508,6 +1508,392 @@
       },
       "annotations": {
         "title": "search_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "preview_inspect",
+      "description": "Inspect a file provider and return a bounded text, Markdown, or image preview without creating a document session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_text_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536,
+            "default": 6000
+          },
+          "max_image_width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 1920
+          },
+          "max_image_height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 1440
+          },
+          "include_image_data": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "preview_inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_open",
+      "description": "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "preview",
+              "edit",
+              null
+            ],
+            "default": "preview"
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          },
+          "untitled": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "display_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "content_class": {
+                "type": "string",
+                "enum": [
+                  "markdown",
+                  "code",
+                  "plain_text"
+                ]
+              },
+              "language": {
+                "type": "string",
+                "minLength": 1
+              },
+              "initial_content": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "display_name",
+              "content_class",
+              "language"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_open",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_save",
+      "description": "Atomically save, save-as, or explicitly overwrite an external change with revision, hash, and target conflict checks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "save",
+              "save_as",
+              "overwrite_external",
+              null
+            ],
+            "default": "save"
+          },
+          "destination_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "change_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_target_disk_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision",
+          "content",
+          "content_sha256"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_status",
+      "description": "Read the authoritative document revision, dirty state, disk fingerprint, external change, and recovery options.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "check_external": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "document_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_recover",
+      "description": "Reload from disk, keep a working copy after external change, or rebind a missing document path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "reload_from_disk",
+              "keep_working_copy",
+              "rebind_path"
+            ]
+          },
+          "change_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_content": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_recover",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_close",
+      "description": "Close a clean document session, or discard a dirty working copy with explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_copy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "dirty_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "error",
+              "discard",
+              null
+            ],
+            "default": "error"
+          }
+        },
+        "required": [
+          "document_id",
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_close",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,

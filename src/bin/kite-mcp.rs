@@ -2,7 +2,9 @@ use std::env;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use kite_core::core_api::{CoreApi, CoreError, ExecutionContext, resource_specs, tool_specs};
+use kite_core::core_api::{
+    CoreApi, CoreError, CoreResult, ExecutionContext, resource_specs, tool_specs,
+};
 use serde_json::{Value, json};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -140,9 +142,7 @@ fn handle_tool_call(
     };
     match api.invoke(name, arguments, context) {
         Ok(result) => {
-            let text = serde_json::to_string_pretty(&result.data).unwrap_or_else(|error| {
-                format!("{{\"code\":\"serialization\",\"message\":\"{error}\"}}")
-            });
+            let text = tool_result_text(name, &result);
             json!({
                 "jsonrpc": "2.0",
                 "id": id.unwrap_or(Value::Null),
@@ -154,6 +154,62 @@ fn handle_tool_call(
             })
         }
         Err(error) => tool_error(id, &error),
+    }
+}
+
+fn tool_result_text(name: &str, result: &CoreResult) -> String {
+    let data = &result.data;
+    match name {
+        "preview_inspect" => format!(
+            "Inspected {} as {} ({}), {} bytes.",
+            data["document"]["display_name"]
+                .as_str()
+                .unwrap_or("<document>"),
+            data["document"]["content_class"]
+                .as_str()
+                .unwrap_or("unknown"),
+            data["document"]["capabilities"]["level"]
+                .as_str()
+                .unwrap_or("unknown"),
+            data["file"]["byte_len"].as_u64().unwrap_or(0)
+        ),
+        "document_open" => format!(
+            "Document {} {} with revision {}.",
+            data["document"]["document_id"]
+                .as_str()
+                .unwrap_or("<unknown>"),
+            data["outcome"].as_str().unwrap_or("unknown"),
+            data["state"]["revision"].as_str().unwrap_or("<none>")
+        ),
+        "document_save" => format!(
+            "Document save {} at revision {} (saved={}).",
+            data["mode"].as_str().unwrap_or("unknown"),
+            data["revision"].as_str().unwrap_or("<none>"),
+            data["saved"].as_bool().unwrap_or(false)
+        ),
+        "document_status" => format!(
+            "Document {} revision {} dirty={} external_changed={}.",
+            data["document"]["document_id"]
+                .as_str()
+                .unwrap_or("<unknown>"),
+            data["state"]["revision"].as_str().unwrap_or("<none>"),
+            data["state"]["dirty"].as_bool().unwrap_or(false),
+            data["state"]["external_changed"].as_bool().unwrap_or(false)
+        ),
+        "document_recover" => format!(
+            "Document recovery {} completed at revision {}.",
+            data["action"].as_str().unwrap_or("unknown"),
+            data["state"]["revision"].as_str().unwrap_or("<none>")
+        ),
+        "document_close" => format!(
+            "Document {} closed={} discarded_dirty={}.",
+            data["document_id"].as_str().unwrap_or("<unknown>"),
+            data["closed"].as_bool().unwrap_or(false),
+            data["discarded_dirty"].as_bool().unwrap_or(false)
+        ),
+        _ => serde_json::to_string_pretty(&result.data).unwrap_or_else(|error| {
+            format!("{{\"code\":\"serialization\",\"message\":\"{error}\"}}")
+        }),
     }
 }
 

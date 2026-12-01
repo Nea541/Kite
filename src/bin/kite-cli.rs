@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kite_core::core_api::{CoreApi, CoreError, CoreResult, ExecutionContext, tool_specs};
+use kite_core::document_capability::logical_content_sha256;
 use serde_json::{Map, Value, json};
 
 fn main() -> ExitCode {
@@ -36,6 +37,8 @@ fn run() -> Result<(), CoreError> {
         Some("files") => run_files(&args[1..], context),
         Some("search") => run_search(&args[1..], context),
         Some("archive") => run_archive(&args[1..], context),
+        Some("preview") => run_preview(&args[1..], context),
+        Some("document") => run_document(&args[1..], context),
         Some("git") => run_git(&args[1..], context),
         Some("svn") => run_svn(&args[1..], context),
         Some("vcs") => run_vcs(&args[1..], context),
@@ -300,6 +303,177 @@ fn run_agent_run(args: &[String], context: ExecutionContext) -> Result<(), CoreE
     }
     let result = CoreApi::new().invoke("agent_run", Value::Object(arguments), context)?;
     emit_result(result, true)
+}
+
+fn run_preview(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            eprintln!(
+                "usage: kite-cli preview inspect PATH [--working-directory DIR] [--no-content] [--max-text-chars N] [--include-image-data]"
+            );
+            Ok(())
+        }
+        Some("inspect") => {
+            let path = args
+                .get(1)
+                .filter(|value| !value.starts_with("--"))
+                .ok_or_else(|| CoreError::invalid_args("preview inspect requires PATH"))?;
+            let flags = &args[2..];
+            let mut arguments = Map::new();
+            arguments.insert("path".to_string(), json!(path));
+            insert_working_directory_flag(&mut arguments, flags)?;
+            if args.iter().any(|arg| arg == "--no-content") {
+                arguments.insert("include_content".to_string(), json!(false));
+            }
+            if let Some(value) = flag_value(flags, "--max-text-chars")? {
+                arguments.insert(
+                    "max_text_chars".to_string(),
+                    json!(parse_u64_flag("--max-text-chars", &value)?),
+                );
+            }
+            if args.iter().any(|arg| arg == "--include-image-data") {
+                arguments.insert("include_image_data".to_string(), json!(true));
+            }
+            let result =
+                CoreApi::new().invoke("preview_inspect", Value::Object(arguments), context)?;
+            emit_result(result, true)
+        }
+        Some(command) => Err(CoreError::invalid_args(format!(
+            "unknown preview command: {command}"
+        ))),
+    }
+}
+
+fn run_document(args: &[String], mut context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            eprintln!(
+                "usage: kite-cli document save SOURCE --content-file PATH [--mode save|save-as] [--destination PATH] [--working-directory DIR] [--expected-disk-sha256 HASH] [--overwrite]"
+            );
+            Ok(())
+        }
+        Some("save") => {
+            let source = args
+                .get(1)
+                .filter(|value| !value.starts_with("--"))
+                .ok_or_else(|| CoreError::invalid_args("document save requires SOURCE"))?;
+            let flags = &args[2..];
+            let content_file = flag_value(flags, "--content-file")?
+                .ok_or_else(|| CoreError::invalid_args("document save requires --content-file"))?;
+            let mode = flag_value(flags, "--mode")?.unwrap_or_else(|| "save".to_string());
+            if !matches!(
+                mode.as_str(),
+                "save" | "save-as" | "save_as" | "overwrite-external"
+            ) {
+                return Err(CoreError::invalid_args(
+                    "document save --mode must be save, save-as, or overwrite-external",
+                ));
+            }
+            let mut open_arguments = Map::new();
+            open_arguments.insert("path".to_string(), json!(source));
+            open_arguments.insert("mode".to_string(), json!("edit"));
+            open_arguments.insert("include_content".to_string(), json!(false));
+            insert_working_directory_flag(&mut open_arguments, flags)?;
+            let mut open_context = context.clone();
+            open_context.idempotency_key = None;
+            let mut api = CoreApi::new();
+            let opened =
+                api.invoke("document_open", Value::Object(open_arguments), open_context)?;
+            let document_id = opened.data["document"]["document_id"]
+                .as_str()
+                .ok_or_else(|| {
+                    CoreError::new("document_internal_error", "open result has no document_id")
+                })?
+                .to_string();
+            let revision = opened.data["state"]["revision"]
+                .as_str()
+                .ok_or_else(|| {
+                    CoreError::new("document_internal_error", "open result has no revision")
+                })?
+                .to_string();
+            if let Some(expected) = flag_value(flags, "--expected-disk-sha256")? {
+                let actual = opened.data["state"]["baseline"]["disk_sha256"]
+                    .as_str()
+                    .unwrap_or_default();
+                if actual != expected {
+                    return Err(CoreError::conflict(
+                        "document_external_change_detected",
+                        "document disk hash does not match --expected-disk-sha256",
+                    )
+                    .with_recovery(
+                        "Run preview inspect or document_status to get the current disk hash.",
+                    ));
+                }
+            }
+            let content = fs::read_to_string(&content_file).map_err(|error| {
+                CoreError::new(
+                    "document_save_failed",
+                    format!("cannot read --content-file: {error}"),
+                )
+            })?;
+            let content_sha256 = logical_content_sha256(&content);
+            let mut save_arguments = Map::new();
+            save_arguments.insert("document_id".to_string(), json!(document_id));
+            save_arguments.insert("expected_revision".to_string(), json!(revision));
+            let save_mode = match mode.as_str() {
+                "save-as" | "save_as" => "save_as",
+                "overwrite-external" => "overwrite_external",
+                other => other,
+            };
+            save_arguments.insert("mode".to_string(), json!(save_mode));
+            if let Some(destination) = flag_value(flags, "--destination")? {
+                save_arguments.insert("destination_path".to_string(), json!(destination));
+            } else if save_mode == "save_as" {
+                return Err(CoreError::invalid_args(
+                    "document save --mode save-as requires --destination",
+                ));
+            }
+            insert_working_directory_flag(&mut save_arguments, flags)?;
+            save_arguments.insert("content".to_string(), json!(content));
+            save_arguments.insert("content_sha256".to_string(), json!(content_sha256));
+            if let Some(change_token) = flag_value(flags, "--change-token")? {
+                save_arguments.insert("change_token".to_string(), json!(change_token));
+            }
+            if let Some(hash) = flag_value(flags, "--expected-target-disk-sha256")? {
+                save_arguments.insert("expected_target_disk_sha256".to_string(), json!(hash));
+            }
+            if args.iter().any(|arg| arg == "--overwrite") {
+                save_arguments.insert("overwrite".to_string(), json!(true));
+            }
+            ensure_idempotency_key(&mut context);
+            let save_key = context
+                .idempotency_key
+                .clone()
+                .expect("document save idempotency key was ensured");
+            let saved = api.invoke("document_save", Value::Object(save_arguments), context)?;
+            let saved_revision = saved.data["revision"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let saved_sha256 = saved.data["content_sha256"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let close_context = ExecutionContext {
+                idempotency_key: Some(format!("{save_key}-close")),
+                ..ExecutionContext::default()
+            };
+            let _ = api.invoke(
+                "document_close",
+                json!({
+                    "document_id": saved.data["document"]["document_id"],
+                    "expected_revision": saved_revision,
+                    "working_copy_sha256": saved_sha256,
+                    "dirty_policy": "error"
+                }),
+                close_context,
+            )?;
+            emit_result(saved, true)
+        }
+        Some(command) => Err(CoreError::invalid_args(format!(
+            "unknown document command: {command}"
+        ))),
+    }
 }
 
 fn run_files(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
@@ -1681,6 +1855,8 @@ fn print_help() {
            kite-cli archive extract SOURCE (--here | --destination DIR) [options]\n\
            kite-cli archive status OPERATION_ID [options]\n\
            kite-cli archive cancel OPERATION_ID [options]\n\
+           kite-cli preview inspect PATH [options]\n\
+           kite-cli document save SOURCE --content-file PATH [options]\n\
            kite-cli git <status|diff|history|stage|unstage|commit|fetch|pull|push|clean> REPOSITORY [options]\n\
            kite-cli svn <status|diff|history|add|revert|commit|update|cleanup|lock|unlock> REPOSITORY [options]\n\
            kite-cli vcs status|cancel OPERATION_ID [--wait-ms N]\n\

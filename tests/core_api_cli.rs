@@ -336,3 +336,67 @@ fn cli_git_friendly_commands_use_the_shared_vcs_registry() {
 
     let _ = fs::remove_dir_all(repo);
 }
+
+#[test]
+fn cli_preview_and_document_save_use_shared_core_capabilities() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-cli-document-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("create document CLI fixture");
+    let document = root.join("README.md");
+    let content_file = root.join("README.next.md");
+    fs::write(&document, "# Before\n").expect("write document");
+    fs::write(&content_file, "# After\n").expect("write replacement");
+
+    let preview = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "preview",
+            "inspect",
+            document.to_str().unwrap(),
+            "--max-text-chars",
+            "4",
+        ])
+        .output()
+        .expect("run preview CLI");
+    assert!(
+        preview.status.success(),
+        "preview failed: {}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview_value: Value = serde_json::from_slice(&preview.stdout).expect("preview JSON");
+    assert_eq!(
+        preview_value["data"]["document"]["content_class"],
+        "markdown"
+    );
+    assert_eq!(preview_value["data"]["preview"]["content"]["text"], "# Be");
+
+    let save = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--idempotency-key",
+            "cli-document-save",
+            "document",
+            "save",
+            document.to_str().unwrap(),
+            "--content-file",
+            content_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run document save CLI");
+    assert!(
+        save.status.success(),
+        "save failed: {}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    let save_value: Value = serde_json::from_slice(&save.stdout).expect("save JSON");
+    assert_eq!(save_value["changed"], true);
+    assert_eq!(
+        fs::read_to_string(&document).expect("read saved document"),
+        "# After\n"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}

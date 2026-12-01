@@ -14,6 +14,7 @@ pub mod core_api;
 pub mod devices;
 pub mod diff;
 pub mod document;
+pub mod document_capability;
 pub mod favorites;
 pub mod ffi;
 pub mod file_operation;
