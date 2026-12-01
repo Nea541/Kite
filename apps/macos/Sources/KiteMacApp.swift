@@ -113,12 +113,28 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         NSApp.activate(ignoringOtherApps: true)
-        for url in urls where url.pathExtension.lowercased() == "xmind" {
-            KiteMindmapWindowController.open(path: url.path)
+
+        var directories: [URL] = []
+        var documents: [String] = []
+        for url in urls where url.isFileURL {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isDirectory {
+                directories.append(url)
+            } else {
+                documents.append(url.path)
+            }
         }
-        KiteOpenRequestRouter.shared.enqueue(
-            urls: urls.filter { $0.pathExtension.lowercased() != "xmind" }
-        )
+
+        if !directories.isEmpty {
+            KiteOpenRequestRouter.shared.enqueue(urls: directories)
+        }
+        _ = KiteWorkbenchCommandRouter.shared.openDocuments(documents)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        KiteWorkbenchCommandRouter.shared.confirmApplicationTermination()
+            ? .terminateNow
+            : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

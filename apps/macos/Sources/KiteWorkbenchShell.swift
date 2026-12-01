@@ -36,6 +36,7 @@ final class KiteWorkbenchShellModel: ObservableObject {
 
     func selectMode(_ mode: KiteWorkbenchMode) {
         guard self.mode != mode else { return }
+        KiteWorkbenchFocus.releaseSoon()
         self.mode = mode
         model?.setActiveWorkbenchTab(mode.rawValue)
     }
@@ -44,6 +45,7 @@ final class KiteWorkbenchShellModel: ObservableObject {
 @MainActor
 struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
     @ObservedObject private var model: KiteModel
+    @ObservedObject private var commandRouter = KiteWorkbenchCommandRouter.shared
     @StateObject private var shell: KiteWorkbenchShellModel
 
     private let files: Files
@@ -67,9 +69,9 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
         VStack(spacing: 0) {
             modeBar
             Divider()
-            workspaceStack
-            Divider()
             contextBar
+            Divider()
+            workspaceStack
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .background(KiteWorkbenchWindowBridge())
@@ -78,11 +80,21 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
                 model: model,
                 shellModel: shell
             )
+            if shell.mode != .documents {
+                KiteWorkbenchFocus.releaseSoon()
+            }
+        }
+        .onChange(of: shell.mode) { _ in
+            KiteWorkbenchFocus.releaseSoon()
         }
     }
 
     private var modeBar: some View {
         HStack(spacing: 4) {
+            Color.clear
+                .frame(width: KiteTheme.trafficLightInset, height: 1)
+                .contentShape(Rectangle())
+
             ForEach(KiteWorkbenchMode.allCases) { item in
                 Button {
                     shell.selectMode(item)
@@ -100,10 +112,15 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(shell.mode == item ? Color.accentColor : Color.primary)
+                .accessibilityIdentifier("workbench.mode.\(item.rawValue)")
+                .accessibilityLabel(item.title)
+                .accessibilityValue(shell.mode == item ? "selected" : "not selected")
                 .accessibilityAddTraits(shell.mode == item ? .isSelected : [])
             }
         }
         .padding(6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workbench modes")
     }
 
     private var workspaceStack: some View {
@@ -130,18 +147,35 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
         HStack(spacing: 8) {
             Text(shell.mode.title)
                 .font(.caption.weight(.semibold))
-            Text(model.currentPath)
+                .accessibilityIdentifier("workbench.context.mode")
+
+            Text(model.currentPath.isEmpty ? "No current path" : model.currentPath)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Spacer(minLength: 8)
-            Text("Workbench v2")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .layoutPriority(0)
+                .accessibilityIdentifier("workbench.context.path")
+
+            Divider()
+                .frame(height: 12)
+
+            Text(commandRouter.documentContextTitle ?? "No active document")
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(1)
+                .accessibilityIdentifier("workbench.context.document")
+
+            Text(commandRouter.documentContextIsDirty ? "Unsaved" : "Saved")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(commandRouter.documentContextIsDirty ? Color.orange : Color.secondary)
+                .accessibilityIdentifier("workbench.context.dirty")
         }
         .padding(.horizontal, 10)
         .frame(height: 26)
         .background(Color(nsColor: .controlBackgroundColor))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workbench context")
     }
 }
