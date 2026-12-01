@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Return whether two paths identify the same file.
 ///
@@ -31,6 +31,17 @@ pub fn ensure_distinct_path(source: &Path, candidate: &Path) -> io::Result<()> {
 }
 
 fn normalize_path(path: &Path) -> io::Result<PathBuf> {
+    // Fail closed on lexical parent traversal. Resolving `missing/../file`
+    // differs across Windows and Unix and can hide an alias to a protected path.
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains parent-directory traversal",
+        ));
+    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
