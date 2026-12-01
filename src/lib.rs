@@ -35,6 +35,7 @@ pub mod perf_trace;
 pub mod platform;
 pub mod plugins;
 pub mod preview;
+pub mod preview_client;
 #[cfg(windows)]
 pub mod recycle_bin;
 pub mod search_filters;

@@ -35,7 +35,10 @@ use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_import_window;
 use crate::mindmap_window;
 use crate::platform::{default_root_path, root_directory};
-use crate::preview_window::{PreviewWindow, preview_render_image};
+use crate::preview_window::{
+    open_preview_window as open_preview_window_host, preview_render_image,
+    should_open_in_preview_window,
+};
 use crate::settings_window;
 use crate::shell_fs;
 use crate::table::{
@@ -2040,6 +2043,7 @@ impl KiteApp {
             KeyBinding::new("secondary-k", MindmapInsertLink, Some("KiteMindmap")),
             KeyBinding::new("secondary-shift-m", OpenMindmap, Some("Kite")),
             KeyBinding::new("secondary-s", SaveEditor, Some("KiteEditor")),
+            KeyBinding::new("secondary-w", CloseTab, Some("KiteEditor")),
             KeyBinding::new("f7", DiffNextChange, Some("KiteDiff")),
             KeyBinding::new("shift-f7", DiffPreviousChange, Some("KiteDiff")),
         ]);
@@ -3348,6 +3352,10 @@ impl KiteApp {
             self.navigate_to(entry.path, NavigationIntent::Push, window, cx);
             return;
         }
+        if should_open_in_preview_window(&entry) {
+            self.open_preview_window(entry, window, cx);
+            return;
+        }
         self.open_path(entry.path, window, cx);
     }
 
@@ -3357,30 +3365,13 @@ impl KiteApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editor_target = is_editor_preview_entry(&entry);
-        let title = if editor_target {
-            format!("Kite 编辑器 — {}", entry.name)
-        } else {
-            format!("Kite 预览 — {}", entry.name)
-        };
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
-            window_bounds: Some(WindowBounds::centered(size(px(980.), px(760.)), cx)),
-            window_min_size: Some(size(px(640.), px(480.))),
-            ..Default::default()
-        };
-        match gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| PreviewWindow::new(entry, window, cx))
-        }) {
-            Ok(_) => {
+        match open_preview_window_host(entry, cx) {
+            Ok(()) => {
                 self.error = None;
             }
             Err(error) => {
                 self.notice = None;
-                self.error = Some(format!("无法打开预览窗口：{error}").into());
+                self.error = Some(error.into());
             }
         }
         cx.notify();
