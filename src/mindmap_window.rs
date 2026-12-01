@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use atomicwrites::{AllowOverwrite, AtomicFile};
+use atomicwrites::{AllowOverwrite, AtomicFile, DisallowOverwrite};
 use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -164,6 +164,7 @@ struct AdvancedOverlayRender {
 
 pub struct MindmapWindow {
     path: PathBuf,
+    embedded: bool,
     document: MindmapDocumentDto,
     core_document: MindmapCoreDocumentDto,
     sheet_index: usize,
@@ -224,6 +225,7 @@ pub struct MindmapWindow {
 
 #[derive(Clone, Debug)]
 pub(crate) enum MindmapDocumentEvent {
+    SaveAsRequested,
     SavedAs(Result<PathBuf, String>),
 }
 
@@ -346,6 +348,7 @@ impl MindmapWindow {
         let recovery_path = recovery_journal_path(&path);
         let mut this = Self {
             path: path.clone(),
+            embedded,
             document: MindmapDocumentDto {
                 path: path.display().to_string(),
                 content_json: "[]".to_string(),
@@ -608,7 +611,39 @@ impl MindmapWindow {
             self.focus_canvas(window, cx);
             return;
         };
-        self.select_with_focus(Some(target_id), window, cx);
+        self.select(Some(target_id.clone()), window, cx);
+        self.ensure_topic_visible(&target_id, window);
+        self.focus_canvas(window, cx);
+        cx.notify();
+    }
+
+    fn update_canvas_size(&mut self, window: &Window) {
+        let viewport = window.viewport_size();
+        let (outline_width, inspector_width, vertical_chrome) =
+            canvas_chrome_insets(self.zen_mode, self.show_inspector);
+        self.canvas_size = (
+            (viewport.width.as_f32() - outline_width - inspector_width).max(320.0),
+            (viewport.height.as_f32() - vertical_chrome).max(260.0),
+        );
+    }
+
+    fn ensure_topic_visible(&mut self, topic_id: &str, window: &Window) {
+        self.update_canvas_size(window);
+        let Some(node) = self.layout.node(topic_id) else {
+            return;
+        };
+        let (delta_x, delta_y) = reveal_pan_delta(
+            self.canvas_size.0,
+            self.canvas_size.1,
+            &self.layout,
+            self.pan.x.as_f32(),
+            self.pan.y.as_f32(),
+            node,
+        );
+        if delta_x.abs() > 0.5 || delta_y.abs() > 0.5 {
+            self.pan.x += px(delta_x);
+            self.pan.y += px(delta_y);
+        }
     }
 
     fn select_with_modifiers(
@@ -1342,25 +1377,31 @@ impl MindmapWindow {
             let scale = ((self.canvas_size.0 - 160.0) / self.layout.width)
                 .min((self.canvas_size.1 - 120.0) / self.layout.height)
                 .clamp(0.35, 1.6);
-            self.zoom = (self.zoom * scale).clamp(0.25, 2.2);
+            self.set_zoom_reusing_layout((self.zoom * scale).clamp(0.25, 2.2));
             self.pan = point(px(0.), px(0.));
-            self.rebuild_layout();
         }
         cx.notify();
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
         self.mark_interaction(MindmapFrameInteraction::Zoom);
-        self.zoom = (self.zoom * factor).clamp(0.25, 2.5);
-        self.rebuild_layout();
+        self.set_zoom_reusing_layout((self.zoom * factor).clamp(0.25, 2.5));
         cx.notify();
     }
 
     fn reset_zoom(&mut self, cx: &mut Context<Self>) {
-        self.zoom = 1.0;
+        self.set_zoom_reusing_layout(1.0);
         self.pan = point(px(0.), px(0.));
-        self.rebuild_layout();
         cx.notify();
+    }
+
+    fn set_zoom_reusing_layout(&mut self, next_zoom: f32) {
+        if !next_zoom.is_finite() || (next_zoom - self.zoom).abs() <= f32::EPSILON {
+            return;
+        }
+        let factor = next_zoom / self.zoom;
+        self.zoom = next_zoom;
+        self.layout = self.layout.scaled(factor);
     }
 
     fn toggle_branch(&mut self, expand_all: bool, cx: &mut Context<Self>) {
@@ -1975,7 +2016,7 @@ impl MindmapWindow {
         cx.notify();
     }
 
-    fn switch_sheet(&mut self, sheet_index: usize, cx: &mut Context<Self>) {
+    fn switch_sheet(&mut self, sheet_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if sheet_index == self.sheet_index || sheet_index >= self.core_document.sheets.len() {
             return;
         }
@@ -1984,9 +2025,13 @@ impl MindmapWindow {
         }
         self.sheet_index = sheet_index;
         self.collapsed.clear();
+        self.active_relationship_id = None;
+        self.active_boundary_id = None;
+        self.active_summary_id = None;
         let document = self.document.clone();
         match self.apply_loaded_document(document, true, cx) {
             Ok(()) => {
+                self.sync_advanced_inputs(window, cx);
                 self.error = None;
                 self.status = format!(
                     "已切换到 sheet {} · {}/{}",
@@ -2000,6 +2045,14 @@ impl MindmapWindow {
             Err(error) => self.fail(error),
         }
         cx.notify();
+    }
+
+    fn request_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.embedded {
+            cx.emit(MindmapDocumentEvent::SaveAsRequested);
+        } else {
+            self.choose_save_as(window, cx);
+        }
     }
 
     fn choose_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2026,24 +2079,93 @@ impl MindmapWindow {
             cx.notify();
             return;
         }
-        let parent = match path.parent() {
-            Some(parent) => parent,
-            None => {
-                self.fail("另存为目标没有父目录");
+        match path.try_exists() {
+            Ok(true) => {
+                self.confirm_save_as_overwrite(path, window, cx);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.fail(format!("无法确认另存为目标：{error}"));
                 cx.notify();
                 return;
             }
+        }
+        self.save_as_to_confirmed(path, false, window, cx);
+    }
+
+    fn confirm_save_as_overwrite(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let path = path.clone();
+            alert
+                .title("覆盖已有文件？")
+                .description(format!("{} 已存在。继续会替换该文件。", path.display()))
+                .confirm()
+                .ok_text("覆盖")
+                .cancel_text("取消")
+                .on_ok(move |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.save_as_to_confirmed(path.clone(), true, window, cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn save_as_to_confirmed(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.perform_save_as(&path, overwrite_confirmed);
+        match result {
+            Ok(document) => match self.install_saved_as_document(path.clone(), document, cx) {
+                Ok(()) => {
+                    self.status = format!("已另存为 {}", path.display()).into();
+                    window.set_window_title(&window_title_for_path(&path));
+                    cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+                }
+                Err(error) => {
+                    self.fail(error.clone());
+                    cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+                }
+            },
+            Err(error) => {
+                self.handle_operation_error(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+            }
+        }
+        cx.notify();
+    }
+
+    fn perform_save_as(
+        &self,
+        path: &Path,
+        overwrite_confirmed: bool,
+    ) -> Result<MindmapDocumentDto, String> {
+        let parent = match path.parent() {
+            Some(parent) => parent,
+            None => {
+                return Err("另存为目标没有父目录".to_string());
+            }
         };
         if let Err(error) = fs::create_dir_all(parent) {
-            self.fail(format!("无法创建目标目录：{error}"));
-            cx.notify();
-            return;
+            return Err(format!("无法创建目标目录：{error}"));
         }
-        let temp_path = unique_sibling_path(&path, "save-as");
+        let temp_path = unique_sibling_path(path, "save-as");
         if let Err(error) = fs::copy(&self.path, &temp_path) {
-            self.fail(format!("无法复制源 XMind 容器：{error}"));
-            cx.notify();
-            return;
+            return Err(format!("无法复制源 XMind 容器：{error}"));
         }
         let result = (|| -> Result<MindmapDocumentDto, String> {
             mindmap_ffi::save_mindmap_content(
@@ -2053,67 +2175,74 @@ impl MindmapWindow {
             )
             .map_err(|error| error.to_string())?;
             let bytes = fs::read(&temp_path).map_err(|error| error.to_string())?;
-            AtomicFile::new(&path, AllowOverwrite)
-                .write(|file| file.write_all(&bytes))
-                .map_err(|error| format!("写入另存为目标失败：{error}"))?;
+            write_save_as_bytes(path, &bytes, overwrite_confirmed)?;
             mindmap_ffi::open_mindmap_document(path.display().to_string())
                 .map_err(|error| error.to_string())
         })();
         let _ = fs::remove_file(&temp_path);
-        match result {
-            Ok(document) => {
-                let old_recovery = self.recovery_path.clone();
-                self.path = path.clone();
-                self.recovery_path = recovery_journal_path(&path);
-                self.core_document =
-                    match mindmap_ffi::open_mindmap_core_document(path.display().to_string()) {
-                        Ok(core) => core,
-                        Err(error) => {
-                            self.fail(error.to_string());
-                            cx.notify();
-                            return;
-                        }
-                    };
-                self.sheet_index = self
-                    .sheet_index
-                    .min(self.core_document.sheets.len().saturating_sub(1));
-                match self.apply_loaded_document(document, false, cx) {
-                    Ok(()) => {
-                        self.dirty = false;
-                        self.external_modified = false;
-                        self.pending_recovery = None;
-                        let _ = fs::remove_file(old_recovery);
-                        let _ = fs::remove_file(&self.recovery_path);
-                        self.error = None;
-                        self.status = format!("已另存为 {}", path.display()).into();
-                        window.set_window_title(&window_title_for_path(&path));
-                    }
-                    Err(error) => self.fail(error),
-                }
-            }
-            Err(error) => {
-                self.handle_operation_error(error);
-            }
-        }
-        cx.notify();
+        result
     }
 
-    pub(crate) fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if path == self.path {
+    fn install_saved_as_document(
+        &mut self,
+        path: PathBuf,
+        document: MindmapDocumentDto,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let core = mindmap_ffi::open_mindmap_core_document(path.display().to_string())
+            .map_err(|error| error.to_string())?;
+        let old_recovery = self.recovery_path.clone();
+        self.path = path.clone();
+        self.recovery_path = recovery_journal_path(&path);
+        self.core_document = core;
+        self.sheet_index = self
+            .sheet_index
+            .min(self.core_document.sheets.len().saturating_sub(1));
+        self.apply_loaded_document(document, false, cx)?;
+        self.dirty = false;
+        self.external_modified = false;
+        self.pending_recovery = None;
+        let _ = fs::remove_file(old_recovery);
+        let _ = fs::remove_file(&self.recovery_path);
+        self.error = None;
+        Ok(())
+    }
+
+    pub(crate) fn save_as(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let path = ensure_xmind_extension(path);
+        if paths_refer_to_same_file(&self.path, &path).unwrap_or(false) {
             self.save_now(cx);
-            cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            if self.error.is_none() && !self.dirty {
+                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            } else {
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(self
+                    .error
+                    .as_ref()
+                    .map_or_else(
+                        || "保存当前 Mindmap 失败".to_string(),
+                        ToString::to_string,
+                    ))));
+            }
             return;
         }
-        match std::fs::copy(&self.path, &path) {
-            Ok(_) => {
-                self.path = path.clone();
-                self.document.path = path.display().to_string();
-                self.error = None;
-                self.status = format!("已另存为 {}", path.display()).into();
-                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
-            }
+        let result = self.perform_save_as(&path, overwrite_confirmed);
+        match result {
+            Ok(document) => match self.install_saved_as_document(path.clone(), document, cx) {
+                Ok(()) => {
+                    self.status = format!("已另存为 {}", path.display()).into();
+                    cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+                }
+                Err(error) => {
+                    self.fail(error.clone());
+                    cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+                }
+            },
             Err(error) => {
-                let error = format!("无法另存为 XMind：{error}");
                 self.fail(error.clone());
                 cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
             }
@@ -2122,7 +2251,7 @@ impl MindmapWindow {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        false
+        self.dirty
     }
 
     pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2305,8 +2434,8 @@ impl MindmapWindow {
                                 index + 1,
                                 self.core_document.sheets.len()
                             ))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.switch_sheet(index, cx)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.switch_sheet(index, window, cx)
                             }))
                     }),
             )
@@ -2376,7 +2505,7 @@ impl MindmapWindow {
                     .label("另存为")
                     .tooltip("另存为 Ctrl+Shift+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.choose_save_as(window, cx)
+                        this.request_save_as(window, cx)
                     })),
             )
             .child(
@@ -2466,7 +2595,7 @@ impl MindmapWindow {
                         .compact()
                         .label("另存为")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.choose_save_as(window, cx)
+                            this.request_save_as(window, cx)
                         })),
                 )
             })
@@ -2731,13 +2860,8 @@ impl MindmapWindow {
 
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let interaction = self.pending_interaction.take();
-        let viewport = window.viewport_size();
+        self.update_canvas_size(window);
         let zoom = self.zoom;
-        self.canvas_size = (
-            (viewport.width.as_f32() - 286.0 - if self.show_inspector { 310.0 } else { 0.0 })
-                .max(320.0),
-            (viewport.height.as_f32() - 112.0).max(260.0),
-        );
         let viewport_rect = MindmapViewport::from_canvas(
             self.canvas_size.0,
             self.canvas_size.1,
@@ -3777,7 +3901,7 @@ impl Render for MindmapWindow {
                 this.choose_new_document(window, cx)
             }))
             .on_action(
-                cx.listener(|this, _: &MindmapSaveAs, window, cx| this.choose_save_as(window, cx)),
+                cx.listener(|this, _: &MindmapSaveAs, window, cx| this.request_save_as(window, cx)),
             )
             .on_action(cx.listener(|this, _: &MindmapSave, _, cx| this.save_now(cx)))
             .on_action(cx.listener(|this, _: &MindmapUndo, _, cx| this.undo(cx)))
@@ -5271,7 +5395,64 @@ fn recovery_journal_path(path: &Path) -> PathBuf {
         .join(format!(".{file_name}.recovery.json"))
 }
 
-fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
+fn canvas_chrome_insets(zen_mode: bool, show_inspector: bool) -> (f32, f32, f32) {
+    if zen_mode {
+        return (0.0, 0.0, 0.0);
+    }
+    (286.0, if show_inspector { 310.0 } else { 0.0 }, 112.0)
+}
+
+fn reveal_pan_delta(
+    canvas_width: f32,
+    canvas_height: f32,
+    layout: &MindmapLayout,
+    pan_x: f32,
+    pan_y: f32,
+    node: &MindmapNodeLayout,
+) -> (f32, f32) {
+    const MARGIN: f32 = 36.0;
+    let origin_x = (canvas_width - layout.width) / 2.0 - layout.min_x + pan_x;
+    let origin_y = (canvas_height - layout.height) / 2.0 - layout.min_y + pan_y;
+    let left = origin_x + node.center_x - node.width / 2.0;
+    let right = origin_x + node.center_x + node.width / 2.0;
+    let top = origin_y + node.center_y - node.height / 2.0;
+    let bottom = origin_y + node.center_y + node.height / 2.0;
+
+    let delta_x = if node.width + MARGIN * 2.0 > canvas_width {
+        canvas_width / 2.0 - (left + right) / 2.0
+    } else if left < MARGIN {
+        MARGIN - left
+    } else if right > canvas_width - MARGIN {
+        canvas_width - MARGIN - right
+    } else {
+        0.0
+    };
+    let delta_y = if node.height + MARGIN * 2.0 > canvas_height {
+        canvas_height / 2.0 - (top + bottom) / 2.0
+    } else if top < MARGIN {
+        MARGIN - top
+    } else if bottom > canvas_height - MARGIN {
+        canvas_height - MARGIN - bottom
+    } else {
+        0.0
+    };
+    (delta_x, delta_y)
+}
+
+fn write_save_as_bytes(path: &Path, bytes: &[u8], overwrite_confirmed: bool) -> Result<(), String> {
+    let write = |file: &mut fs::File| -> std::io::Result<()> { file.write_all(bytes) };
+    if overwrite_confirmed {
+        AtomicFile::new(path, AllowOverwrite)
+            .write(write)
+            .map_err(|error| format!("写入另存为目标失败：{error}"))
+    } else {
+        AtomicFile::new(path, DisallowOverwrite)
+            .write(write)
+            .map_err(|error| format!("目标文件已存在或无法安全写入：{error}"))
+    }
+}
+
+pub(crate) fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
@@ -5320,6 +5501,86 @@ fn window_title_for_path(path: &Path) -> String {
         .unwrap_or_else(|| "Kite Mindmap".to_string())
 }
 
+#[cfg(test)]
+mod save_as_and_viewport_tests {
+    use super::*;
+
+    fn temporary_directory(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let directory = std::env::temp_dir().join(format!(
+            "kite-mindmap-save-as-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create temp directory");
+        directory
+    }
+
+    #[test]
+    fn xmind_extension_is_normalized_before_overwrite_checks() {
+        assert_eq!(
+            ensure_xmind_extension(PathBuf::from("report.txt")),
+            PathBuf::from("report.xmind")
+        );
+        assert_eq!(
+            ensure_xmind_extension(PathBuf::from("report.XMIND")),
+            PathBuf::from("report.XMIND")
+        );
+    }
+
+    #[test]
+    fn save_as_writer_refuses_an_existing_target_without_confirmation() {
+        let directory = temporary_directory("overwrite");
+        let path = directory.join("report.xmind");
+        fs::write(&path, b"original").expect("seed target");
+
+        let error = write_save_as_bytes(&path, b"unconfirmed", false)
+            .expect_err("existing target must require confirmation");
+        assert!(error.contains("已存在") || error.contains("存在"));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+
+        write_save_as_bytes(&path, b"confirmed", true).expect("confirmed overwrite");
+        assert_eq!(fs::read(&path).unwrap(), b"confirmed");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn zen_mode_culling_uses_only_visible_chrome() {
+        assert_eq!(canvas_chrome_insets(false, true), (286.0, 310.0, 112.0));
+        assert_eq!(canvas_chrome_insets(false, false), (286.0, 0.0, 112.0));
+        assert_eq!(canvas_chrome_insets(true, true), (0.0, 0.0, 0.0));
+        assert_eq!(canvas_chrome_insets(true, false), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn keyboard_reveal_delta_brings_an_offscreen_node_into_view() {
+        let layout = MindmapLayout {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 800.0,
+            max_y: 600.0,
+            width: 800.0,
+            height: 600.0,
+            ..MindmapLayout::default()
+        };
+        let node = MindmapNodeLayout {
+            id: "offscreen".to_string(),
+            center_x: 2000.0,
+            center_y: 300.0,
+            width: 100.0,
+            height: 40.0,
+            ..MindmapNodeLayout::default()
+        };
+        let (delta_x, delta_y) = reveal_pan_delta(800.0, 600.0, &layout, 0.0, 0.0, &node);
+        assert!(delta_x < 0.0);
+        assert_eq!(delta_y, 0.0);
+        let screen_right = 2000.0 + 50.0 + delta_x;
+        assert!(screen_right <= 800.0 - 36.0 + 0.01);
+    }
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod keyboard_tests {
     use super::*;
@@ -5333,6 +5594,10 @@ mod keyboard_tests {
 
     impl FixtureCopy {
         fn new(label: &str) -> Self {
+            Self::from_fixture(label, "kite-rust-gpui-capability.xmind")
+        }
+
+        fn from_fixture(label: &str, fixture_name: &str) -> Self {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
@@ -5345,7 +5610,8 @@ mod keyboard_tests {
             let path = directory.join("keyboard.xmind");
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"),
+                    .join("tests/fixtures/mindmap")
+                    .join(fixture_name),
                 &path,
             )
             .expect("copy Mindmap fixture");
@@ -5432,6 +5698,61 @@ mod keyboard_tests {
             Some(second_id.as_str()),
             "collapsed Right must fall back to the next sibling"
         );
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_navigation_pans_an_offscreen_target_into_view(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("reveal-target");
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.pan = point(px(10_000.), px(10_000.));
+                cx.notify();
+            });
+        });
+
+        cx.simulate_keystrokes("right");
+        let visible = view.read_with(cx, |view, _| {
+            let viewport = MindmapViewport::from_canvas(
+                view.canvas_size.0,
+                view.canvas_size.1,
+                &view.layout,
+                view.pan.x.as_f32(),
+                view.pan.y.as_f32(),
+                0.0,
+            );
+            let selected = view.primary_id().expect("navigation selection");
+            let node = view.layout.node(&selected).expect("selected node layout");
+            viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+        });
+        assert!(visible, "keyboard selection must pan its target into view");
+    }
+
+    #[gpui_kit::test]
+    fn switching_sheets_clears_active_advanced_objects_and_inputs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_fixture("sheet-state", "xmind-zen-multisheet.xmind");
+        let (view, cx) = open_fixture(cx, &fixture);
+        assert!(view.read_with(cx, |view, _| view.core_document.sheets.len()) > 1);
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.active_relationship_id = Some("stale-relationship".into());
+                view.active_boundary_id = Some("stale-boundary".into());
+                view.active_summary_id = Some("stale-summary".into());
+                view.switch_sheet(1, window, cx);
+            });
+        });
+
+        view.read_with(cx, |view, cx| {
+            assert!(view.active_relationship_id.is_none());
+            assert!(view.active_boundary_id.is_none());
+            assert!(view.active_summary_id.is_none());
+            let primary = view.primary_id().expect("new sheet selection");
+            assert_eq!(
+                view.relationship_end1_input.read(cx).value().as_ref(),
+                primary
+            );
+        });
     }
 
     #[gpui_kit::test]

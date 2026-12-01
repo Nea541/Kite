@@ -1782,6 +1782,41 @@ pub fn overlay_rect_for_topic_ids(
 }
 
 impl MindmapLayout {
+    /// Scene layout geometry is linear in zoom. Reuse the current core or tree
+    /// layout while changing zoom instead of reopening and reparsing the XMind
+    /// package on every wheel or keyboard zoom step.
+    pub fn scaled(&self, factor: f32) -> Self {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= f32::EPSILON {
+            return self.clone();
+        }
+        let scale_point = |x: f32, y: f32| (x * factor, y * factor);
+        let mut nodes = self.nodes.clone();
+        for node in &mut nodes {
+            (node.center_x, node.center_y) = scale_point(node.center_x, node.center_y);
+            node.width = (node.width * factor).max(0.0);
+            node.height = (node.height * factor).max(0.0);
+        }
+        let mut edges = self.edges.clone();
+        for edge in &mut edges {
+            (edge.anchors.start_x, edge.anchors.start_y) =
+                scale_point(edge.anchors.start_x, edge.anchors.start_y);
+            (edge.anchors.end_x, edge.anchors.end_y) =
+                scale_point(edge.anchors.end_x, edge.anchors.end_y);
+        }
+        let (min_x, min_y) = scale_point(self.min_x, self.min_y);
+        let (max_x, max_y) = scale_point(self.max_x, self.max_y);
+        Self {
+            nodes,
+            edges,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            width: (self.width * factor).max(0.0),
+            height: (self.height * factor).max(0.0),
+        }
+    }
+
     /// Project the Core-owned scene JSON into the existing GPUI renderer types.
     /// Node positions, edge anchors, zoom, and detached groups are therefore
     /// shared with the macOS renderer rather than recomputed in the UI.
@@ -2501,5 +2536,25 @@ mod tests {
         let large = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.5);
         assert!(large.width > small.width);
         assert!(large.height > small.height);
+    }
+
+    #[test]
+    fn scaled_layout_matches_a_fresh_zoom_layout() {
+        let tree = MindmapTree::from_content_json(CONTENT).unwrap();
+        let collapsed = std::collections::BTreeSet::new();
+        let base = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.0);
+        let scaled = base.scaled(1.5);
+        let direct = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.5);
+
+        assert!((scaled.width - direct.width).abs() < 0.01);
+        assert!((scaled.height - direct.height).abs() < 0.01);
+        assert_eq!(scaled.nodes.len(), direct.nodes.len());
+        for (scaled_node, direct_node) in scaled.nodes.iter().zip(&direct.nodes) {
+            assert_eq!(scaled_node.id, direct_node.id);
+            assert!((scaled_node.center_x - direct_node.center_x).abs() < 0.01);
+            assert!((scaled_node.center_y - direct_node.center_y).abs() < 0.01);
+            assert!((scaled_node.width - direct_node.width).abs() < 0.01);
+            assert!((scaled_node.height - direct_node.height).abs() < 0.01);
+        }
     }
 }
