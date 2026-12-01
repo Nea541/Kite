@@ -51,9 +51,7 @@ pub fn default_root_path() -> PathBuf {
 }
 
 pub fn paths_equal(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
+    let identical = left == right;
     #[cfg(target_os = "windows")]
     {
         let normalize = |path: &Path| {
@@ -63,11 +61,11 @@ pub fn paths_equal(left: &Path, right: &Path) -> bool {
             }
             value
         };
-        normalize(left) == normalize(right)
+        identical || normalize(left) == normalize(right)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        identical
     }
 }
 
