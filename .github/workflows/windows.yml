@@ -84,6 +84,8 @@ jobs:
           cargo test --locked --lib mindmap -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tests = @(
+            'mindmap_advanced_objects',
+            'mindmap_core',
             'mindmap_ffi_format',
             'mindmap_graph_style',
             'mindmap_import',
@@ -92,6 +94,7 @@ jobs:
             'mindmap_import_docx_txt',
             'mindmap_import_service_ffi',
             'mindmap_markers_todo',
+            'mindmap_scene_geometry',
             'mindmap_topic_style_date',
             'mindmap_windows_model',
             'mindmap_xmind'
