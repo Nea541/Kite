@@ -128,7 +128,6 @@ pub struct MindmapWindow {
     panning: bool,
     last_pointer: Option<Point<Pixels>>,
     canvas_size: (f32, f32),
-    canvas_origin: (f32, f32),
     outline_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
     show_inspector: bool,
@@ -261,7 +260,6 @@ impl MindmapWindow {
             panning: false,
             last_pointer: None,
             canvas_size: (980.0, 680.0),
-            canvas_origin: (0.0, 0.0),
             outline_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
             show_inspector: true,
@@ -1570,6 +1568,27 @@ impl MindmapWindow {
                             .child("XMind · Rust Core · 原子保存"),
                     ),
             )
+            .children(
+                self.core_document
+                    .sheets
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sheet)| {
+                        Button::new(SharedString::from(format!("mindmap-sheet-{index}")))
+                            .ghost()
+                            .compact()
+                            .label(sheet.title.clone())
+                            .selected(index == self.sheet_index)
+                            .tooltip(format!(
+                                "切换到 sheet {} / {}",
+                                index + 1,
+                                self.core_document.sheets.len()
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.switch_sheet(index, cx)
+                            }))
+                    }),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("mindmap-undo")
@@ -1627,6 +1646,25 @@ impl MindmapWindow {
                     .tooltip("保存 Ctrl+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_now(cx))),
             )
+            .child(
+                Button::new("mindmap-save-as")
+                    .ghost()
+                    .compact()
+                    .label("另存为")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.choose_save_as(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("mindmap-check-external")
+                    .ghost()
+                    .compact()
+                    .label("校验")
+                    .tooltip("检查文件是否在 Kite 外被修改")
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.check_external_change(cx)),
+                    ),
+            )
             .child(div().w(px(1.)).h(px(22.)).bg(cx.theme().border))
             .child(
                 Button::new("mindmap-fit")
@@ -1647,6 +1685,67 @@ impl MindmapWindow {
                         cx.notify();
                     })),
             )
+            .into_any_element()
+    }
+
+    fn render_recovery_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .bg(rgb(0x3A2A18))
+            .border_b_1()
+            .border_color(rgb(0xB7791F))
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .child(if self.pending_recovery.is_some() {
+                        "发现上次会话的恢复日志。恢复后可继续编辑，丢弃会删除恢复日志。"
+                    } else {
+                        "源文件已在 Kite 外被修改。重新载入会丢弃当前内存改动，另存为会保留当前内容。"
+                    }),
+            )
+            .when(self.pending_recovery.is_some(), |this| {
+                this.child(
+                    Button::new("mindmap-restore-recovery")
+                        .compact()
+                        .label("恢复")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.restore_recovery(cx)
+                        })),
+                )
+                .child(
+                    Button::new("mindmap-discard-recovery")
+                        .ghost()
+                        .compact()
+                        .label("丢弃")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.discard_pending_changes(cx)
+                        })),
+                )
+            })
+            .when(self.external_modified, |this| {
+                this.child(
+                    Button::new("mindmap-reload-external")
+                        .compact()
+                        .label("重新载入")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.request_reload(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("mindmap-save-as-external")
+                        .ghost()
+                        .compact()
+                        .label("另存为")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.choose_save_as(window, cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -2389,6 +2488,8 @@ impl Render for MindmapWindow {
         let outline = (!self.zen_mode).then(|| self.render_outline(cx));
         let inspector = (self.show_inspector && !self.zen_mode).then(|| self.render_inspector(cx));
         let status = (!self.zen_mode).then(|| self.render_status(cx));
+        let recovery = (self.pending_recovery.is_some() || self.external_modified)
+            .then(|| self.render_recovery_banner(cx));
         let canvas = self.render_canvas(window, cx);
         v_flex()
             .id("kite-mindmap-root")
@@ -2486,6 +2587,7 @@ impl Render for MindmapWindow {
                 this.not_implemented("超链接编辑", cx)
             }))
             .when_some(header, |this, header| this.child(header))
+            .when_some(recovery, |this, recovery| this.child(recovery))
             .child(
                 h_flex()
                     .flex_1()
