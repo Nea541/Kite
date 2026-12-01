@@ -13,12 +13,13 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::document::{MindmapDocument, MindmapDocumentError};
+use super::editing::{self, MindmapObjectEdit};
 use super::path_identity::ensure_distinct_path;
 use super::{XmindError, XmindPackage, XmindSaveReport};
 
 pub const MAX_RECOVERY_JOURNAL_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MindmapCommand {
     RenameTopic {
         sheet_index: usize,
@@ -31,9 +32,47 @@ pub enum MindmapCommand {
         topic_id: String,
         title: String,
     },
+    AddSibling {
+        sheet_index: usize,
+        topic_id: String,
+        title: String,
+    },
+    InsertSiblingBefore {
+        sheet_index: usize,
+        topic_id: String,
+        title: String,
+    },
+    NewParent {
+        sheet_index: usize,
+        topic_id: String,
+        title: String,
+    },
+    MoveUp {
+        sheet_index: usize,
+        topic_id: String,
+    },
+    MoveDown {
+        sheet_index: usize,
+        topic_id: String,
+    },
+    Paste {
+        sheet_index: usize,
+        parent_id: String,
+        topic_json: String,
+    },
     DeleteTopic {
         sheet_index: usize,
         topic_id: String,
+    },
+    ReparentTopic {
+        sheet_index: usize,
+        topic_id: String,
+        new_parent_id: String,
+        index: usize,
+    },
+    ObjectEdit {
+        sheet_index: usize,
+        edit: MindmapObjectEdit,
     },
 }
 
@@ -55,6 +94,8 @@ pub enum MindmapSessionError {
     InvalidChildren,
     #[error("主题标题不能为空")]
     EmptyTitle,
+    #[error("Mindmap 文档无效：{0}")]
+    InvalidDocument(String),
     #[error("恢复日志无效：{0}")]
     InvalidRecovery(String),
     #[error("恢复源文件已被外部修改")]
@@ -139,17 +180,32 @@ impl MindmapSession {
     }
 
     pub fn execute(&mut self, command: MindmapCommand) -> Result<(), MindmapSessionError> {
+        self.execute_with_change(command).map(|_| ())
+    }
+
+    /// Execute a command and report whether it changed the package.
+    ///
+    /// Callers that write immediately can use this to skip `save()` for a
+    /// no-op, preserving the original package bytes exactly.
+    pub fn execute_with_change(
+        &mut self,
+        command: MindmapCommand,
+    ) -> Result<bool, MindmapSessionError> {
         let snapshot = self.snapshot();
         self.package.edit_content_json(|content| {
             apply_command(content, &command)
                 .map_err(|message| XmindError::Save(message.to_string()))
         })?;
         if self.package.content() == &snapshot.content {
-            return Ok(());
+            return Ok(false);
         }
         if let Err(error) = MindmapDocument::from_content_value(self.package.content()) {
             self.restore(snapshot);
             return Err(error.into());
+        }
+        if let Err(message) = editing::validate_global_topic_ids(self.package.content()) {
+            self.restore(snapshot);
+            return Err(MindmapSessionError::InvalidDocument(message));
         }
         self.undo.push(snapshot.content.clone());
         self.redo.clear();
@@ -159,7 +215,7 @@ impl MindmapSession {
             self.restore(snapshot);
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn undo(&mut self) -> Result<bool, MindmapSessionError> {
@@ -410,15 +466,26 @@ fn hash_json(value: &Value) -> Result<String, serde_json::Error> {
 }
 
 fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), String> {
-    let sheets = content
-        .as_array_mut()
-        .ok_or_else(|| "content.json 根节点必须是数组".to_string())?;
     let sheet_index = match command {
         MindmapCommand::RenameTopic { sheet_index, .. }
         | MindmapCommand::AddChild { sheet_index, .. }
-        | MindmapCommand::DeleteTopic { sheet_index, .. } => *sheet_index,
+        | MindmapCommand::AddSibling { sheet_index, .. }
+        | MindmapCommand::InsertSiblingBefore { sheet_index, .. }
+        | MindmapCommand::NewParent { sheet_index, .. }
+        | MindmapCommand::MoveUp { sheet_index, .. }
+        | MindmapCommand::MoveDown { sheet_index, .. }
+        | MindmapCommand::Paste { sheet_index, .. }
+        | MindmapCommand::DeleteTopic { sheet_index, .. }
+        | MindmapCommand::ReparentTopic { sheet_index, .. }
+        | MindmapCommand::ObjectEdit { sheet_index, .. } => *sheet_index,
     };
-    let root = sheets
+    if let MindmapCommand::ObjectEdit { edit, .. } = command {
+        return editing::apply_object_edit(content, sheet_index, edit);
+    }
+
+    let root = content
+        .as_array_mut()
+        .ok_or_else(|| "content.json 根节点必须是数组".to_string())?
         .get_mut(sheet_index)
         .and_then(|sheet| sheet.get_mut("rootTopic"))
         .ok_or_else(|| format!("找不到 sheet {sheet_index}"))?;
@@ -444,12 +511,52 @@ fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), St
             let title = normalized_title(title)?;
             let parent = find_topic_mut(root, parent_id)?
                 .ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
-            let children = attached_children_mut(parent)?;
-            children.push(json!({
-                "id": topic_id,
-                "class": "topic",
-                "title": title,
-            }));
+            attached_children_mut(parent)?.push(new_topic(topic_id, title));
+        }
+        MindmapCommand::AddSibling {
+            topic_id, title, ..
+        } => {
+            insert_sibling(
+                root,
+                topic_id,
+                new_topic(&new_topic_id(), normalized_title(title)?),
+                false,
+            )?;
+        }
+        MindmapCommand::InsertSiblingBefore {
+            topic_id, title, ..
+        } => {
+            insert_sibling(
+                root,
+                topic_id,
+                new_topic(&new_topic_id(), normalized_title(title)?),
+                true,
+            )?;
+        }
+        MindmapCommand::NewParent {
+            topic_id, title, ..
+        } => {
+            insert_parent(root, topic_id, normalized_title(title)?)?;
+        }
+        MindmapCommand::MoveUp { topic_id, .. } => {
+            move_sibling(root, topic_id, -1)?;
+        }
+        MindmapCommand::MoveDown { topic_id, .. } => {
+            move_sibling(root, topic_id, 1)?;
+        }
+        MindmapCommand::Paste {
+            parent_id,
+            topic_json,
+            ..
+        } => {
+            let pasted: Value = serde_json::from_str(topic_json)
+                .map_err(|error| format!("剪贴板主题不是有效 JSON：{error}"))?;
+            if !pasted.is_object() {
+                return Err("剪贴板主题必须是 JSON 对象".to_string());
+            }
+            let parent = find_topic_mut(root, parent_id)?
+                .ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
+            attached_children_mut(parent)?.push(assign_new_ids(pasted));
         }
         MindmapCommand::DeleteTopic { topic_id, .. } => {
             if root.get("id").and_then(Value::as_str) == Some(topic_id.as_str()) {
@@ -470,8 +577,194 @@ fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), St
             }
             children.remove(index);
         }
+        MindmapCommand::ReparentTopic {
+            topic_id,
+            new_parent_id,
+            index,
+            ..
+        } => {
+            reparent_topic(root, topic_id, new_parent_id, *index)?;
+        }
+        MindmapCommand::ObjectEdit { .. } => unreachable!("object edit handled before root borrow"),
     }
     Ok(())
+}
+
+fn new_topic(topic_id: &str, title: String) -> Value {
+    json!({
+        "id": topic_id,
+        "class": "topic",
+        "title": title,
+    })
+}
+
+fn insert_sibling(
+    root: &mut Value,
+    topic_id: &str,
+    topic: Value,
+    before: bool,
+) -> Result<(), String> {
+    if root.get("id").and_then(Value::as_str) == Some(topic_id) {
+        attached_children_mut(root)?.push(topic);
+        return Ok(());
+    }
+    let (parent_id, branch, index) = find_child_location(root, topic_id)
+        .ok_or_else(|| format!("找不到主题的父级 {topic_id}"))?;
+    let parent =
+        find_topic_mut(root, &parent_id)?.ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
+    let children = children_mut(parent, branch)?;
+    children.insert(if before { index } else { index + 1 }, topic);
+    Ok(())
+}
+
+fn insert_parent(root: &mut Value, topic_id: &str, title: String) -> Result<(), String> {
+    let (parent_id, branch, index) = find_child_location(root, topic_id)
+        .ok_or_else(|| "根主题不能直接添加父主题".to_string())?;
+    let parent =
+        find_topic_mut(root, &parent_id)?.ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
+    let children = children_mut(parent, branch)?;
+    let topic = children.remove(index);
+    let mut wrapper = new_topic(&new_topic_id(), title);
+    wrapper["children"] = json!({ "attached": [topic] });
+    children.insert(index, wrapper);
+    Ok(())
+}
+
+fn move_sibling(root: &mut Value, topic_id: &str, offset: isize) -> Result<(), String> {
+    let (parent_id, branch, index) =
+        find_child_location(root, topic_id).ok_or_else(|| "根主题不能调整同级顺序".to_string())?;
+    let parent =
+        find_topic_mut(root, &parent_id)?.ok_or_else(|| format!("找不到父主题 {parent_id}"))?;
+    let children = children_mut(parent, branch)?;
+    let target = index as isize + offset;
+    if target < 0 || target >= children.len() as isize {
+        return Ok(());
+    }
+    children.swap(index, target as usize);
+    Ok(())
+}
+
+fn reparent_topic(
+    root: &mut Value,
+    topic_id: &str,
+    new_parent_id: &str,
+    index: usize,
+) -> Result<(), String> {
+    if topic_id == new_parent_id {
+        return Err("主题不能成为自己的父主题".to_string());
+    }
+    if root.get("id").and_then(Value::as_str) == Some(topic_id) {
+        return Err("根主题不能重新挂载".to_string());
+    }
+    if !topic_exists(root, new_parent_id) {
+        return Err(format!("找不到新父主题 {new_parent_id}"));
+    }
+    if topic_contains_id(root, topic_id, new_parent_id)? {
+        return Err("新父主题位于待移动主题的子树中".to_string());
+    }
+
+    let (old_parent_id, old_branch, old_index) =
+        find_child_location(root, topic_id).ok_or_else(|| format!("找不到主题 {topic_id}"))?;
+    let old_parent = find_topic_mut(root, &old_parent_id)?
+        .ok_or_else(|| format!("找不到父主题 {old_parent_id}"))?;
+    let old_children = children_mut(old_parent, old_branch)?;
+    let topic = old_children.remove(old_index);
+
+    let new_parent = find_topic_mut(root, new_parent_id)?
+        .ok_or_else(|| format!("找不到新父主题 {new_parent_id}"))?;
+    let new_children = attached_children_mut(new_parent)?;
+    if index > new_children.len() {
+        return Err(format!(
+            "目标索引 {index} 超出范围（可用范围 0..={}）",
+            new_children.len()
+        ));
+    }
+    new_children.insert(index, topic);
+    Ok(())
+}
+
+fn topic_exists(topic: &Value, id: &str) -> bool {
+    if topic.get("id").and_then(Value::as_str) == Some(id) {
+        return true;
+    }
+    let Some(children) = topic.get("children").and_then(Value::as_object) else {
+        return false;
+    };
+    ["attached", "detached"]
+        .iter()
+        .filter_map(|branch| children.get(*branch).and_then(Value::as_array))
+        .flatten()
+        .any(|child| topic_exists(child, id))
+}
+
+fn topic_contains_id(topic: &Value, topic_id: &str, target_id: &str) -> Result<bool, String> {
+    if topic.get("id").and_then(Value::as_str) == Some(topic_id) {
+        return subtree_contains_id(topic, target_id);
+    }
+    let Some(children) = topic.get("children") else {
+        return Ok(false);
+    };
+    let children = children
+        .as_object()
+        .ok_or_else(|| "主题 children 字段格式无效".to_string())?;
+    for branch in ["attached", "detached"] {
+        let Some(values) = children.get(branch) else {
+            continue;
+        };
+        let values = values
+            .as_array()
+            .ok_or_else(|| format!("主题 children.{branch} 字段格式无效"))?;
+        for child in values {
+            if topic_contains_id(child, topic_id, target_id)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn subtree_contains_id(topic: &Value, target_id: &str) -> Result<bool, String> {
+    if topic.get("id").and_then(Value::as_str) == Some(target_id) {
+        return Ok(true);
+    }
+    let Some(children) = topic.get("children") else {
+        return Ok(false);
+    };
+    let children = children
+        .as_object()
+        .ok_or_else(|| "主题 children 字段格式无效".to_string())?;
+    for branch in ["attached", "detached"] {
+        let Some(values) = children.get(branch) else {
+            continue;
+        };
+        let values = values
+            .as_array()
+            .ok_or_else(|| format!("主题 children.{branch} 字段格式无效"))?;
+        for child in values {
+            if subtree_contains_id(child, target_id)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn assign_new_ids(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        if object.contains_key("id") {
+            object.insert("id".to_string(), Value::String(new_topic_id()));
+        }
+        if let Some(children) = object.get_mut("children").and_then(Value::as_object_mut) {
+            for branch in ["attached", "detached", "summary", "callout"] {
+                if let Some(values) = children.get_mut(branch).and_then(Value::as_array_mut) {
+                    for child in values {
+                        *child = assign_new_ids(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    value
 }
 
 fn normalized_title(title: &str) -> Result<String, String> {

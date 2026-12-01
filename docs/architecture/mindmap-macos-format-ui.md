@@ -60,3 +60,7 @@ KITE_BUILD_PROFILE=debug bash apps/macos/build.sh
 - XMind theme/style 继承解析与完全一致的字号、换行和富文本布局。
 - 多选样式、复制/粘贴样式、主题内 marker picker 的原生图标集。
 - 关系线、边界、摘要、富文本备注与超链接的完整编辑能力。
+- Core 的 sheet-aware 主题树编辑、稳定 reparent、rich-content 编辑和 per-run rich text 命令。
+
+编辑器窗口、tab、文件生命周期、多 sheet 切换、原生 IME 覆盖层、PNG/SVG 导出和打印/共享边界见
+[macOS Mindmap editor lifecycle and capability matrix](mindmap-macos-editor-acceptance.md)。

@@ -6,6 +6,7 @@
 
 pub mod date;
 pub mod document;
+pub mod editing;
 pub mod graph_style;
 pub mod legacy;
 pub mod path_identity;
@@ -23,6 +24,10 @@ pub use date::{
 };
 pub use document::{
     MindmapDocument, MindmapDocumentError, MindmapSearchResult, MindmapSheet, MindmapTopic,
+};
+pub use editing::{
+    AttachmentEdit, BoundaryEdit, ImageEdit, MindmapObjectEdit, NoteEdit, ObjectFieldPatch,
+    RelationshipEdit, SummaryEdit,
 };
 pub use graph_style::{
     ConnectorColor, ConnectorCornerRadius, ConnectorKind, ConnectorLinePattern, ConnectorStyle,

@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_EXE="${KITE_MINDMAP_ACCEPTANCE_APP:-$ROOT/apps/macos/build/Kite.app/Contents/MacOS/KiteMindmapDev}"
 SAMPLE="$ROOT/tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind"
+CAPABILITY="$ROOT/tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"
 MARKDOWN="$ROOT/tests/fixtures/mindmap/import/markdown-normal.md"
 TEXT="$ROOT/tests/fixtures/mindmap/acceptance/low-confidence.txt"
 OUT="${KITE_MINDMAP_ACCEPTANCE_OUT:-$ROOT/target/mindmap-acceptance/macos}"
@@ -59,6 +60,9 @@ capture_window() {
     local input="$2"
     local output="$3"
     local label="$4"
+    local secondary="${5:-}"
+    local sheet="${6:-}"
+    local edit="${7:-0}"
     local ready="$OUT/$label.ready.json"
     local cache="$OUT/$label.cache-display.png"
     local backend_file="$OUT/$(basename "$output" .png).backend"
@@ -68,6 +72,9 @@ capture_window() {
     rm -f "$ready" "$cache" "$backend_file" "$output" "$log"
     KITE_MINDMAP_ACCEPTANCE="$mode" \
     KITE_MINDMAP_ACCEPTANCE_PATH="$input" \
+    KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH="$secondary" \
+    KITE_MINDMAP_ACCEPTANCE_SHEET="$sheet" \
+    KITE_MINDMAP_ACCEPTANCE_EDIT="$edit" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready" \
     KITE_MINDMAP_ACCEPTANCE_SCREENSHOT="$cache" \
         "$APP_EXE" >"$log" 2>&1 &
@@ -78,6 +85,14 @@ capture_window() {
         return 1
     fi
     window_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["windowNumber"])' "$ready")"
+    if [[ "$mode" == "editor-tabs" ]]; then
+        local tab_count
+        tab_count="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("tabbedWindowCount", 1))' "$ready")"
+        if (( tab_count < 2 )); then
+            echo "editor-tabs acceptance did not create native window tabs (count=$tab_count)" >&2
+            return 1
+        fi
+    fi
     if /usr/sbin/screencapture -x -o -l "$window_id" "$output"; then
         backend="screencapture"
     elif [[ -s "$cache" ]]; then
@@ -107,11 +122,46 @@ capture_window() {
 
 require_file "$APP_EXE"
 require_file "$SAMPLE"
+require_file "$CAPABILITY"
 require_file "$MARKDOWN"
 require_file "$TEXT"
 mkdir -p "$OUT" "$LOG_DIR"
 
+MULTI_SHEET="$OUT/kite-mindmap-two-sheets.xmind"
+python3 - "$SAMPLE" "$MULTI_SHEET" <<'PY'
+import copy
+import json
+import pathlib
+import sys
+import zipfile
+
+source = pathlib.Path(sys.argv[1])
+destination = pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(source) as archive:
+    entries = {name: archive.read(name) for name in archive.namelist()}
+content = json.loads(entries["content.json"])
+second = copy.deepcopy(content[0])
+second["id"] = "kite-acceptance-sheet-2"
+second["title"] = "Delivery"
+second["rootTopic"]["title"] = "Delivery plan"
+second["rootTopic"]["structureClass"] = "org.xmind.ui.logic.right"
+def retag(topic, prefix):
+    topic["id"] = f"kite-acceptance-sheet-2-{prefix}"
+    topics = ((topic.get("children") or {}).get("attached") or [])
+    for index, child in enumerate(topics):
+        retag(child, f"{prefix}-{index}")
+retag(second["rootTopic"], "root")
+content.append(second)
+entries["content.json"] = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
+with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    for name, data in entries.items():
+        archive.writestr(name, data)
+PY
+
 capture_window editor "$SAMPLE" "$OUT/macos-mindmap-editor.png" "editor"
+capture_window editor-tabs "$SAMPLE" "$OUT/macos-mindmap-tabs.png" "tabs" "$CAPABILITY"
+capture_window editor-sheet "$MULTI_SHEET" "$OUT/macos-mindmap-sheets.png" "sheets" "" "1"
+capture_window editor-edit "$SAMPLE" "$OUT/macos-mindmap-native-text-overlay.png" "native-text-overlay" "" "" "1"
 capture_window import "$MARKDOWN" "$OUT/macos-conversion-preview.png" "preview"
 capture_window import "$TEXT" "$OUT/macos-text-preview.png" "text-preview"
 
@@ -125,6 +175,9 @@ out = pathlib.Path(sys.argv[1])
 rows = []
 for mode, name in (
     ("editor", "macos-mindmap-editor.png"),
+    ("editor-tabs", "macos-mindmap-tabs.png"),
+    ("editor-sheet", "macos-mindmap-sheets.png"),
+    ("editor-edit", "macos-mindmap-native-text-overlay.png"),
     ("import", "macos-conversion-preview.png"),
     ("import", "macos-text-preview.png"),
 ):

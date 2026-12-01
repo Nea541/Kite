@@ -21,6 +21,24 @@
       "entries": 15,
       "source": "https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_pro.xmind",
       "license": "MIT; see LICENSE-xmindparser.txt"
+    },
+    {
+      "path": "xmind-advanced-objects.xmind",
+      "sha256": "8afa1be5c593e961843aaa5f4934adcb8ff5ccfa5b064bd4cfa133c4438d7b9a",
+      "format": "modern-content-json",
+      "creator": "XMind 2026",
+      "sheets": 1,
+      "topics": 42,
+      "entries": 10,
+      "advancedObjects": [
+        "notes-plain-realHTML",
+        "topic-image",
+        "attachment-topic-href",
+        "relationships",
+        "summaries"
+      ],
+      "source": "https://github.com/tobyqin/xmindparser/blob/master/tests/xmind_2026.xmind",
+      "license": "MIT; see LICENSE-xmindparser.txt"
     }
   ]
 }

@@ -41,6 +41,28 @@ struct MindmapTaskSemantics: Equatable {
     var effectiveProgress: Double?
     var source: String?
     var hasConflict: Bool
+
+    var effectiveTaskMarkerID: String? {
+        switch effectiveStatus {
+        case "done": return "task-done"
+        case "paused": return "task-pause"
+        case "not-started": return "task-start"
+        case "in-progress":
+            guard let progress = effectiveProgress else { return "task-start" }
+            switch progress {
+            case ..<0.1875: return "task-oct"
+            case ..<0.3125: return "task-quarter"
+            case ..<0.4375: return "task-3oct"
+            case ..<0.5625: return "task-half"
+            case ..<0.6875: return "task-5oct"
+            case ..<0.8125: return "task-3quar"
+            case ..<0.9375: return "task-7oct"
+            default: return "task-done"
+            }
+        default:
+            return nil
+        }
+    }
 }
 
 struct MindmapTopic: Identifiable {
@@ -55,10 +77,18 @@ struct MindmapTopic: Identifiable {
     let opaqueMarkerCount: Int
     let isComplete: Bool
     let task: MindmapTaskSemantics?
+    let imageSource: String?
+    let attachmentCount: Int
+    let note: String?
+    let hyperlink: String?
+    let summaryCount: Int
 
     var hasChildren: Bool { !childIDs.isEmpty }
-    var hasTodo: Bool { markers.contains { $0.family == "task" } }
+    var hasTodo: Bool { task != nil || markers.contains { $0.family == "task" } }
     var headerMarkers: [MindmapMarkerChip] { markers }
+    var hasContentBadges: Bool {
+        imageSource != nil || attachmentCount > 0 || note != nil || hyperlink != nil || summaryCount > 0
+    }
 }
 
 struct MindmapCanonicalConnector: Equatable {
@@ -75,6 +105,12 @@ struct MindmapTreeParseResult {
     let structure: String
     let structureClass: String?
     let connector: MindmapCanonicalConnector
+    let sheetIndex: Int
+    let sheetTitle: String
+    let sheetCount: Int
+    let relationshipCount: Int
+    let boundaryCount: Int
+    let summaryCount: Int
 
     func canonicalObject() -> [String: Any] {
         var canonicalTopics: [Any] = []
@@ -122,6 +158,7 @@ enum MindmapTreeCanonicalizationError: Error, Equatable, LocalizedError {
     case invalidTopic(String)
     case missingTopicID(String)
     case duplicateTopicID(String)
+    case sheetOutOfRange(Int)
 
     var code: String {
         switch self {
@@ -131,6 +168,7 @@ enum MindmapTreeCanonicalizationError: Error, Equatable, LocalizedError {
         case .invalidTopic: return "invalid_topic"
         case .missingTopicID: return "missing_topic_id"
         case .duplicateTopicID: return "duplicate_topic_id"
+        case .sheetOutOfRange: return "sheet_out_of_range"
         }
     }
 
@@ -142,12 +180,24 @@ enum MindmapTreeCanonicalizationError: Error, Equatable, LocalizedError {
         case .invalidTopic(let path): return "invalid_topic: topic 必须是对象（\(path)）"
         case .missingTopicID(let path): return "missing_topic_id: topic 缺少 id（\(path)）"
         case .duplicateTopicID(let id): return "duplicate_topic_id: topic id 重复（\(id)）"
+        case .sheetOutOfRange(let index): return "sheet_out_of_range: sheet \(index) 不存在"
         }
     }
 }
 
 enum MindmapTreeCanonicalizer {
-    static func parse(contentJSON: String) throws -> MindmapTreeParseResult {
+    static func sheetTitles(contentJSON: String) -> [String] {
+        guard let data = contentJSON.data(using: .utf8),
+              let sheets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return sheets.enumerated().map { index, sheet in
+            let title = (sheet["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.flatMap { $0.isEmpty ? nil : $0 } ?? "Sheet \(index + 1)"
+        }
+    }
+
+    static func parse(contentJSON: String, sheetIndex: Int = 0) throws -> MindmapTreeParseResult {
         let data = Data(contentJSON.utf8)
         let rootObject: Any
         do {
@@ -158,8 +208,11 @@ enum MindmapTreeCanonicalizer {
         guard let sheets = rootObject as? [[String: Any]] else {
             throw MindmapTreeCanonicalizationError.invalidRootShape
         }
-        guard let sheet = sheets.first,
-              let rootTopic = sheet["rootTopic"] as? [String: Any] else {
+        guard sheets.indices.contains(sheetIndex) else {
+            throw MindmapTreeCanonicalizationError.sheetOutOfRange(sheetIndex)
+        }
+        let sheet = sheets[sheetIndex]
+        guard let rootTopic = sheet["rootTopic"] as? [String: Any] else {
             throw MindmapTreeCanonicalizationError.missingRootTopic
         }
 
@@ -185,7 +238,8 @@ enum MindmapTreeCanonicalizer {
             let markers = markerObjects.compactMap(parseMarker)
             let opaqueMarkerCount = markerObjects.count - markers.count
             let task = parseTask(object, markers: markers)
-            let isComplete = markers.contains { $0.id == "task-done" }
+            let isComplete = task?.effectiveStatus == "done"
+                || markers.contains { $0.id == "task-done" }
             let childObjects = ((object["children"] as? [String: Any])?["attached"] as? [Any]) ?? []
             var childObjectsByID: [(String, [String: Any])] = []
             for (index, value) in childObjects.enumerated() {
@@ -209,7 +263,12 @@ enum MindmapTreeCanonicalizer {
                 markers: markers,
                 opaqueMarkerCount: opaqueMarkerCount,
                 isComplete: isComplete,
-                task: task
+                task: task,
+                imageSource: parseImageSource(object),
+                attachmentCount: parseAttachmentCount(object),
+                note: parseNote(object),
+                hyperlink: parseHyperlink(object),
+                summaryCount: collectionCount(object["summaries"])
             )
             for (childID, child) in childObjectsByID {
                 try walk(child, parentID: id, depth: depth + 1, path: "\(path).children.attached[\(childID)]")
@@ -218,14 +277,91 @@ enum MindmapTreeCanonicalizer {
 
         try walk(rootTopic, parentID: nil, depth: 0, path: "rootTopic")
         let structureClass = rootTopic["structureClass"] as? String
+        let sheetTitle = (sheet["title"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSheetTitle = sheetTitle.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Sheet \(sheetIndex + 1)"
         return MindmapTreeParseResult(
             topics: topics,
             rootID: rootID,
             structure: structureName(structureClass),
             structureClass: structureClass,
-            connector: parseConnector(sheet: sheet, rootTopic: rootTopic)
+            connector: parseConnector(sheet: sheet, rootTopic: rootTopic),
+            sheetIndex: sheetIndex,
+            sheetTitle: normalizedSheetTitle,
+            sheetCount: sheets.count,
+            relationshipCount: collectionCount(sheet["relationships"]),
+            boundaryCount: collectionCount(sheet["boundaries"]),
+            summaryCount: collectionCount(sheet["summaries"])
         )
     }
+}
+
+enum MindmapTopicClipboard {
+    static func topicJSON(contentJSON: String, sheetIndex: Int, topicID: String) -> String? {
+        guard let data = contentJSON.data(using: .utf8),
+              let sheets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              sheets.indices.contains(sheetIndex),
+              let root = sheets[sheetIndex]["rootTopic"] as? [String: Any] else {
+            return nil
+        }
+
+        func find(_ value: Any) -> [String: Any]? {
+            if let object = value as? [String: Any] {
+                if object["id"] as? String == topicID { return object }
+                if let children = (object["children"] as? [String: Any])?["attached"] as? [Any] {
+                    for child in children {
+                        if let found = find(child) { return found }
+                    }
+                }
+            }
+            if let array = value as? [Any] {
+                for child in array {
+                    if let found = find(child) { return found }
+                }
+            }
+            return nil
+        }
+
+        guard let topic = find(root),
+              let topicData = try? JSONSerialization.data(withJSONObject: topic),
+              let json = String(data: topicData, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
+}
+
+private func collectionCount(_ value: Any?) -> Int {
+    if let array = value as? [Any] { return array.count }
+    if let dictionary = value as? [String: Any] { return dictionary.count }
+    return 0
+}
+
+private func parseImageSource(_ object: [String: Any]) -> String? {
+    guard let image = object["image"] as? [String: Any] else { return nil }
+    return nonEmptyString(image["src"])
+        ?? nonEmptyString(image["path"])
+        ?? nonEmptyString(image["url"])
+}
+
+private func parseAttachmentCount(_ object: [String: Any]) -> Int {
+    collectionCount(object["attachments"]) + collectionCount(object["attachment"])
+}
+
+private func parseNote(_ object: [String: Any]) -> String? {
+    guard let notes = object["notes"] as? [String: Any] else { return nil }
+    if let plain = notes["plain"] as? [String: Any],
+       let content = nonEmptyString(plain["content"]) {
+        return content
+    }
+    return nonEmptyString(notes["content"]) ?? nonEmptyString(notes["text"])
+}
+
+private func parseHyperlink(_ object: [String: Any]) -> String? {
+    nonEmptyString(object["href"])
+        ?? nonEmptyString(object["hyperlink"])
+        ?? nonEmptyString((object["link"] as? [String: Any])?["href"])
 }
 
 private func parseVisualStyle(_ properties: [String: Any]?) -> MindmapTopicVisualStyle {
