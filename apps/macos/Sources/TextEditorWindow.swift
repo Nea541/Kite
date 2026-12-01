@@ -1,16 +1,20 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
 final class TextEditorDocumentModel: ObservableObject {
     private let core: KiteCore
     private(set) var document: TextDocumentDto
+    private var acknowledgedExternalSHA256: String?
     weak var textView: NSTextView?
 
     @Published private(set) var isDirty = false
     @Published private(set) var message = ""
+    @Published private(set) var externalChange: KiteDocumentExternalChangeState?
+    @Published private(set) var saveFailure: String?
     @Published private(set) var line = 1
     @Published private(set) var column = 1
     @Published private(set) var lineCount = 1
@@ -77,6 +81,13 @@ final class TextEditorDocumentModel: ObservableObject {
     func markChanged() {
         isDirty = true
         message = "未保存"
+        if let externalChange {
+            self.externalChange = KiteDocumentExternalChangeState(
+                observation: externalChange.observation,
+                hasUnsavedChanges: true,
+                acknowledgedSHA256: externalChange.acknowledgedSHA256
+            )
+        }
         if isMarkdown, let textView {
             markdownSource = textView.string
         }
@@ -89,7 +100,11 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func save() -> Bool {
-        guard let textView else { return false }
+        guard let textView else {
+            saveFailure = "编辑器尚未连接，无法保存。"
+            message = saveFailure ?? "保存失败"
+            return false
+        }
         do {
             document = try core.saveTextDocument(
                 path: document.path,
@@ -100,34 +115,162 @@ final class TextEditorDocumentModel: ObservableObject {
             )
             isDirty = false
             message = "已保存"
+            saveFailure = nil
+            clearExternalChange()
             return true
         } catch {
-            message = error.localizedDescription
+            let failure = error.localizedDescription
+            isDirty = true
+            saveFailure = failure
+            message = "保存失败：\(failure)"
+            checkForExternalModification()
             return false
         }
     }
 
     @discardableResult
     func saveAs(to destination: URL) -> Bool {
-        guard let textView else { return false }
+        guard let textView else {
+            saveFailure = "编辑器尚未连接，无法另存为。"
+            message = saveFailure ?? "另存为失败"
+            return false
+        }
+        let destinationURL = URL(fileURLWithPath: destination.path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let currentURL = URL(fileURLWithPath: document.path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let expectedSHA256 = destinationURL.path == currentURL.path
+            ? document.contentSha256
+            : ""
         do {
-            if !FileManager.default.fileExists(atPath: destination.path) {
-                FileManager.default.createFile(atPath: destination.path, contents: Data())
-            }
             document = try core.saveTextDocument(
-                path: destination.path,
+                path: destinationURL.path,
                 text: textView.string,
                 lineEnding: document.lineEnding,
                 hasBom: document.hasBom,
-                expectedSha256: ""
+                expectedSha256: expectedSHA256
             )
             isDirty = false
             message = "已另存为"
+            saveFailure = nil
+            clearExternalChange()
             return true
         } catch {
-            message = error.localizedDescription
+            let failure = error.localizedDescription
+            isDirty = true
+            saveFailure = failure
+            message = "另存为失败：\(failure)"
             return false
         }
+    }
+
+    func chooseSaveAs() -> Bool {
+        let panel = NSSavePanel()
+        panel.title = "另存为"
+        panel.prompt = "存储"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = fileName
+        if let type = UTType(filenameExtension: URL(fileURLWithPath: document.path).pathExtension) {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let destination = panel.url else { return false }
+        return saveAs(to: destination)
+    }
+
+    func checkForExternalModification() {
+        let url = URL(fileURLWithPath: document.path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            updateExternalChange(.missing)
+            return
+        }
+        do {
+            let diskDocument = try core.openTextDocument(path: url.path)
+            updateExternalChange(
+                KiteDocumentExternalChangePolicy.observe(
+                    expectedSHA256: document.contentSha256,
+                    diskExists: true,
+                    diskSHA256: diskContentSHA256(diskDocument)
+                )
+            )
+        } catch {
+            updateExternalChange(.modified(sha256: nil))
+        }
+    }
+
+    func keepCurrentContent() {
+        guard let externalChange else { return }
+        if case let .modified(sha256) = externalChange.observation {
+            acknowledgedExternalSHA256 = sha256
+        }
+        self.externalChange = KiteDocumentExternalChangeState(
+            observation: externalChange.observation,
+            hasUnsavedChanges: isDirty,
+            acknowledgedSHA256: acknowledgedExternalSHA256
+        )
+        message = "已保留当前内容；为避免覆盖外部修改，请另存为。"
+    }
+
+    @discardableResult
+    func reloadFromDisk() -> Bool {
+        guard let textView else {
+            saveFailure = "编辑器尚未连接，无法重新载入。"
+            message = saveFailure ?? "重新载入失败"
+            return false
+        }
+        do {
+            let reloaded = try core.openTextDocument(path: document.path)
+            textView.string = reloaded.text
+            textView.undoManager?.removeAllActions()
+            document = reloaded
+            isDirty = false
+            saveFailure = nil
+            updateExternalChange(.unchanged)
+            markdownSource = isMarkdown ? reloaded.text : ""
+            updateStatistics()
+            textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+            message = "已从磁盘重新载入"
+            return true
+        } catch {
+            let failure = error.localizedDescription
+            saveFailure = failure
+            message = "重新载入失败：\(failure)"
+            return false
+        }
+    }
+
+    func clearSaveFailure() {
+        saveFailure = nil
+    }
+
+    private func diskContentSHA256(_ diskDocument: TextDocumentDto) -> String {
+        diskDocument.contentSha256
+    }
+
+    private func updateExternalChange(_ observation: KiteDocumentDiskObservation) {
+        guard observation != .unchanged else {
+            clearExternalChange()
+            return
+        }
+        var acknowledgedSHA256: String?
+        if case let .modified(sha256) = observation {
+            acknowledgedSHA256 = sha256 == acknowledgedExternalSHA256 ? sha256 : nil
+        }
+        acknowledgedExternalSHA256 = acknowledgedSHA256
+        let nextState = KiteDocumentExternalChangeState(
+            observation: observation,
+            hasUnsavedChanges: isDirty,
+            acknowledgedSHA256: acknowledgedSHA256
+        )
+        if externalChange != nextState {
+            externalChange = nextState
+        }
+    }
+
+    private func clearExternalChange() {
+        externalChange = nil
+        acknowledgedExternalSHA256 = nil
     }
 
     func undo() {
@@ -267,6 +410,7 @@ struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
     @State private var showMarkdownPreview = true
+    @State private var confirmReload = false
 
     init(model: TextEditorDocumentModel, embedsInWorkbench: Bool = false) {
         self.model = model
@@ -279,6 +423,12 @@ struct TextEditorWindowView: View {
 
             VStack(spacing: 0) {
                 toolbar
+                if let externalChange = model.externalChange {
+                    externalChangeBanner(externalChange)
+                }
+                if let saveFailure = model.saveFailure {
+                    saveFailureBanner(saveFailure)
+                }
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         if model.isMarkdown && showMarkdownPreview {
@@ -305,6 +455,21 @@ struct TextEditorWindowView: View {
             .padding(10)
         }
         .frame(minWidth: embedsInWorkbench ? 0 : 720, minHeight: embedsInWorkbench ? 0 : 520)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_250_000_000)
+                guard !Task.isCancelled else { break }
+                model.checkForExternalModification()
+            }
+        }
+        .alert("重新载入文档？", isPresented: $confirmReload) {
+            Button("取消", role: .cancel) {}
+            Button("放弃当前内容并重新载入", role: .destructive) {
+                _ = model.reloadFromDisk()
+            }
+        } message: {
+            Text("磁盘上的文件已经更改。重新载入会丢弃当前未保存的编辑内容。")
+        }
     }
 
     private func paneHeading(_ title: String) -> some View {
@@ -374,9 +539,122 @@ struct TextEditorWindowView: View {
         .kiteGlassGroup(cornerRadius: 12)
     }
 
+    private func externalChangeBanner(_ state: KiteDocumentExternalChangeState) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(externalChangeTitle(state))
+                    .font(.caption.weight(.semibold))
+                Text(externalChangeDetail(state))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            ForEach(state.recoveryActions, id: \.rawValue) { action in
+                if action == .reload {
+                    Button(action.title) {
+                        performRecoveryAction(action, state: state)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                } else {
+                    Button(action.title) {
+                        performRecoveryAction(action, state: state)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.13))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("外部修改提示")
+    }
+
+    private func saveFailureBanner(_ failure: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+            Text("保存失败：\(failure)")
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            Button("另存为…") { _ = model.chooseSaveAs() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button {
+                model.clearSaveFailure()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭保存失败提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.red.opacity(0.12))
+    }
+
+    private func externalChangeTitle(_ state: KiteDocumentExternalChangeState) -> String {
+        if case .missing = state.observation {
+            return "磁盘文件已不存在"
+        }
+        if state.isAcknowledged {
+            return "正在保留当前编辑内容"
+        }
+        return state.hasUnsavedChanges ? "外部修改与未保存内容冲突" : "文件已在 Kite 外被修改"
+    }
+
+    private func externalChangeDetail(_ state: KiteDocumentExternalChangeState) -> String {
+        switch state.observation {
+        case .unchanged:
+            return ""
+        case .missing:
+            return state.hasUnsavedChanges
+                ? "重新载入不可用。当前内容仍保留，请另存为。"
+                : "可选择新路径另存为。"
+        case .modified:
+            if state.isAcknowledged {
+                return "写入仍会被拒绝；请重新载入或另存为。"
+            }
+            return state.hasUnsavedChanges
+                ? "重新载入会丢弃当前编辑；保留当前内容后仍须另存为。"
+                : "重新载入以显示磁盘上的最新内容。"
+        }
+    }
+
+    private func performRecoveryAction(
+        _ action: KiteDocumentRecoveryAction,
+        state: KiteDocumentExternalChangeState
+    ) {
+        switch KiteDocumentExternalChangePolicy.decision(
+            for: action,
+            observation: state.observation,
+            hasUnsavedChanges: state.hasUnsavedChanges,
+            acknowledgedSHA256: state.acknowledgedSHA256
+        ) {
+        case .reloadFromDisk:
+            if state.hasUnsavedChanges {
+                confirmReload = true
+            } else {
+                _ = model.reloadFromDisk()
+            }
+        case .keepCurrentContent:
+            model.keepCurrentContent()
+        case .chooseSaveAs:
+            _ = model.chooseSaveAs()
+        case .unavailable:
+            break
+        }
+    }
+
     private var statusBar: some View {
         HStack(spacing: 12) {
             Text(model.isDirty ? "● 未保存" : "已保存")
+                .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
             Text("第 \(model.line) 行，第 \(model.column) 列")
             Text("\(model.lineCount) 行")
             Spacer()

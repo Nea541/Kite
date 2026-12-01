@@ -135,6 +135,7 @@ final class MindmapEditorModel: ObservableObject {
     @Published var summaryTitleDraft = "概要"
     @Published var dateDraft = MindmapDateDraft()
     @Published var externalChangeDetected = false
+    @Published private(set) var externalChange: KiteDocumentExternalChangeState?
     @Published var exportProgress: Double?
 
     private var viewportSize = CGSize(width: 1_000, height: 700)
@@ -781,7 +782,7 @@ final class MindmapEditorModel: ObservableObject {
                 : "已保存 \(result.bytesWritten) 字节"
             document = try openMindmapDocument(path: path)
             refreshRecoverySnapshot()
-            externalChangeDetected = false
+            clearExternalChange()
         } catch {
             errorMessage = error.localizedDescription
             status = "保存失败"
@@ -838,7 +839,7 @@ final class MindmapEditorModel: ObservableObject {
             rebuildFromDocument(initial: true)
             refreshRecoverySnapshot()
             try? FileManager.default.removeItem(at: journalURL)
-            externalChangeDetected = false
+            clearExternalChange()
             if inlineEditSession.isEditing, !commitInlineEdit() {
                 status = "已从恢复快照另存为，但当前标题仍未保存"
             } else {
@@ -854,18 +855,35 @@ final class MindmapEditorModel: ObservableObject {
 
     func checkForExternalModification() {
         guard !isWorking else { return }
+        let url = URL(fileURLWithPath: path)
         switch MindmapFileLifecycle.sourceState(
-            path: URL(fileURLWithPath: path),
+            path: url,
             expectedSourceSHA256: document.sourceSha256
         ) {
         case .unchanged:
-            externalChangeDetected = false
+            clearExternalChange()
         case .changed:
+            let diskSHA256 = try? MindmapFileLifecycle.sha256(path: path)
             externalChangeDetected = true
+            externalChange = KiteDocumentExternalChangeState(
+                observation: .modified(sha256: diskSHA256),
+                hasUnsavedChanges: hasUnsavedChanges,
+                acknowledgedSHA256: nil
+            )
         case .missing:
             externalChangeDetected = true
+            externalChange = KiteDocumentExternalChangeState(
+                observation: .missing,
+                hasUnsavedChanges: hasUnsavedChanges,
+                acknowledgedSHA256: nil
+            )
             status = "原文件已被删除；可从恢复快照另存为"
         }
+    }
+
+    private func clearExternalChange() {
+        externalChangeDetected = false
+        externalChange = nil
     }
 
     func reloadFromDisk() {
@@ -879,7 +897,7 @@ final class MindmapEditorModel: ObservableObject {
             rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
             refreshGraphDraft()
             refreshRecoverySnapshot()
-            externalChangeDetected = false
+            clearExternalChange()
             errorMessage = nil
             status = "已从磁盘重新载入"
         } catch {
@@ -932,7 +950,7 @@ final class MindmapEditorModel: ObservableObject {
                 selectionRule: .keep(selectedID ?? rootID ?? "")
             )
             refreshRecoverySnapshot()
-            externalChangeDetected = false
+            clearExternalChange()
             if fitAfter { fit() }
             status = "\(successStatus) · 已保存"
             errorMessage = nil
@@ -1079,7 +1097,7 @@ final class MindmapEditorModel: ObservableObject {
             redoStack.removeAll()
             rebuildFromDocument(initial: false, previousIDs: previousIDs, selectionRule: rule)
             refreshRecoverySnapshot()
-            externalChangeDetected = false
+            clearExternalChange()
             errorMessage = nil
             status = "已应用到 sheet \(sheetIndex + 1) 并保存"
             return true
@@ -1252,7 +1270,7 @@ final class MindmapEditorModel: ObservableObject {
                 selectionRule: .keep(selectedID ?? rootID ?? "")
             )
             refreshRecoverySnapshot()
-            externalChangeDetected = false
+            clearExternalChange()
             if previousGraphDraft != graphDraft { fit() }
             status = "已恢复历史版本"
             errorMessage = nil
@@ -1536,15 +1554,24 @@ final class MindmapEditorModel: ObservableObject {
 struct KiteMindmapEditorView: View {
     @ObservedObject var model: MindmapEditorModel
     let embedsInWorkbench: Bool
+    private let onOpenDocument: ((URL) -> Void)?
+    private let onSaveAs: ((URL) -> Bool)?
     @State private var dragOrigin: CGSize?
     @State private var magnificationOrigin: CGFloat?
     @FocusState private var inlineEditorFocused: Bool
     @FocusState private var searchFocused: Bool
     @FocusState private var inspectorTitleFocused: Bool
 
-    init(model: MindmapEditorModel, embedsInWorkbench: Bool = false) {
+    init(
+        model: MindmapEditorModel,
+        embedsInWorkbench: Bool = false,
+        onOpenDocument: ((URL) -> Void)? = nil,
+        onSaveAs: ((URL) -> Bool)? = nil
+    ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.onOpenDocument = onOpenDocument
+        self.onSaveAs = onSaveAs
     }
 
     var body: some View {
@@ -1587,6 +1614,14 @@ struct KiteMindmapEditorView: View {
             inspectorTitleFocused = false
             inlineEditorFocused = false
             model.textInputFocused = false
+        }
+        .task {
+            guard embedsInWorkbench else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_250_000_000)
+                guard !Task.isCancelled else { break }
+                model.checkForExternalModification()
+            }
         }
         .onChange(of: model.editingID) { id in
             if id != nil {
@@ -1667,14 +1702,14 @@ struct KiteMindmapEditorView: View {
                 headerButton("arrow.uturn.forward", "重做 (Command+Shift+Z)", enabled: model.canRedo) {
                     model.redo()
                 }
-                headerButton("folder", "打开") { KiteMindmapWindowController.chooseAndOpen() }
+                headerButton("folder", "打开") { performDocumentAction(.open) }
                 headerButton("arrow.clockwise", "重新载入") { model.reloadFromDisk() }
                 headerButton("minus.magnifyingglass", "缩小") { model.zoomOut() }
                 headerButton("plus.magnifyingglass", "放大") { model.zoomIn() }
                 headerButton("arrow.up.left.and.arrow.down.right", "适应画布") { model.fit() }
                 Menu {
                     Button("保存") { model.saveCurrentContent() }
-                    Button("另存为…") { KiteMindmapWindowController.saveAsKeyWindow() }
+                    Button("另存为…") { performDocumentAction(.saveAs) }
                     Divider()
                     Button("导出 PNG…") { KiteMindmapWindowController.exportKeyWindow(.png) }
                     Button("导出 SVG…") { KiteMindmapWindowController.exportKeyWindow(.svg) }
@@ -1711,6 +1746,63 @@ struct KiteMindmapEditorView: View {
         .padding(.horizontal, 14)
         .frame(height: 54)
         .background(.black.opacity(0.32))
+    }
+
+    private func performDocumentAction(_ action: KiteMindmapDocumentAction) {
+        switch KiteMindmapDocumentActionRouter.target(
+            for: action,
+            embedsInWorkbench: embedsInWorkbench
+        ) {
+        case .currentDocument:
+            switch action {
+            case .open:
+                chooseEmbeddedDocument()
+            case .saveAs:
+                chooseEmbeddedSaveAs()
+            }
+        case .legacyWindowController:
+            switch action {
+            case .open:
+                KiteMindmapWindowController.chooseAndOpen()
+            case .saveAs:
+                KiteMindmapWindowController.saveAsKeyWindow()
+            }
+        }
+    }
+
+    private func chooseEmbeddedDocument() {
+        let panel = NSOpenPanel()
+        panel.title = "打开 XMind"
+        panel.prompt = "打开"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let type = UTType(filenameExtension: "xmind") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let onOpenDocument else {
+            model.errorMessage = "Documents 容器尚未配置文档打开处理器。"
+            return
+        }
+        onOpenDocument(url)
+    }
+
+    private func chooseEmbeddedSaveAs() {
+        let panel = NSSavePanel()
+        panel.title = "另存为 XMind"
+        panel.prompt = "存储"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = model.documentName
+        if let type = UTType(filenameExtension: "xmind") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        if let onSaveAs {
+            _ = onSaveAs(destination)
+        } else {
+            _ = model.saveAs(to: destination)
+        }
     }
 
     private var externalChangeBanner: some View {
