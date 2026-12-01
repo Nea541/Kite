@@ -1,0 +1,339 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::fs;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::asset::{CaptureSource, CaptureSourceKind};
+use super::model::{CaptureError, CaptureErrorKind, CaptureResult};
+use super::temp::persist_temp_image;
+
+const HELPER_ENV: &str = "KITE_MACOS_CAPTURE_HELPER";
+const HELPER_NAME: &str = "kite-capture-macos";
+
+#[derive(Debug, Deserialize)]
+struct HelperEnvelope {
+    ok: bool,
+    #[serde(default)]
+    data: Option<Value>,
+    #[serde(default)]
+    error: Option<HelperError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperError {
+    kind: String,
+    code: String,
+    message: String,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    recovery: Option<String>,
+    #[serde(default)]
+    details: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelperCaptureImage {
+    png_path: String,
+    scale_factor: f64,
+    source_kind: String,
+    #[serde(default)]
+    source_id: Option<String>,
+    #[serde(default)]
+    source_name: Option<String>,
+}
+
+pub(crate) fn capture_sources(arguments: &Value) -> CaptureResult<Value> {
+    let data = invoke_helper("capture.sources", arguments)?;
+    if !data.get("sources").is_some_and(Value::is_array) {
+        return Err(CaptureError::new(
+            CaptureErrorKind::Internal,
+            "invalid_capture_helper_response",
+            "macOS capture helper returned an invalid sources payload",
+        ));
+    }
+    Ok(data)
+}
+
+pub(crate) fn capture_image(arguments: &Value) -> CaptureResult<Value> {
+    let data = invoke_helper("capture.image", arguments)?;
+    let image: HelperCaptureImage = serde_json::from_value(data).map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::Internal,
+            "invalid_capture_helper_response",
+            format!("macOS capture helper returned an invalid image payload: {error}"),
+        )
+    })?;
+    let _guard = HelperFileGuard::new(PathBuf::from(&image.png_path));
+    let bytes = fs::read(&image.png_path).map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "capture_helper_temp_missing",
+            format!("cannot read the macOS capture helper image: {error}"),
+        )
+    })?;
+    let source_kind = match image.source_kind.as_str() {
+        "display" => CaptureSourceKind::Display,
+        "window" => CaptureSourceKind::Window,
+        "region" => CaptureSourceKind::Region,
+        other => {
+            return Err(CaptureError::new(
+                CaptureErrorKind::Internal,
+                "invalid_capture_source_kind",
+                format!("macOS capture helper returned an unsupported source kind: {other}"),
+            ));
+        }
+    };
+    let asset = persist_temp_image(
+        &bytes,
+        "png",
+        CaptureSource {
+            kind: source_kind,
+            id: image.source_id,
+            display_name: image.source_name,
+        },
+        image.scale_factor,
+    )?;
+    Ok(serde_json::json!({
+        "asset": asset,
+        "permission": "granted",
+        "changed": false,
+    }))
+}
+
+pub(crate) fn copy_image(path: &str, mime_type: &str) -> CaptureResult<Value> {
+    let data = invoke_helper(
+        "output.copy",
+        &serde_json::json!({
+            "path": path,
+            "mimeType": mime_type,
+        }),
+    )?;
+    let mut payload = data.as_object().cloned().unwrap_or_default();
+    payload.insert("changed".to_string(), Value::Bool(false));
+    Ok(Value::Object(payload))
+}
+
+fn invoke_helper(capability: &str, arguments: &Value) -> CaptureResult<Value> {
+    let helper = helper_path().ok_or_else(|| {
+        CaptureError::unsupported(capability, "macOS ScreenCaptureKit helper")
+            .with_recovery(format!(
+                "Build apps/macos/build.sh so {HELPER_NAME} is installed next to the Kite executable, or set {HELPER_ENV}."
+            ))
+    })?;
+    let mut child = Command::new(&helper)
+        .arg(capability)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            CaptureError::new(
+                CaptureErrorKind::External,
+                "capture_helper_spawn_failed",
+                format!(
+                    "cannot start macOS capture helper {}: {error}",
+                    helper.display()
+                ),
+            )
+            .retryable(true)
+            .with_recovery("Rebuild the macOS app and verify the helper executable exists.")
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(arguments.to_string().as_bytes())
+            .map_err(|error| {
+                CaptureError::new(
+                    CaptureErrorKind::External,
+                    "capture_helper_write_failed",
+                    format!("cannot send a request to the macOS capture helper: {error}"),
+                )
+            })?;
+    }
+    let timeout = match capability {
+        "capture.sources" => Duration::from_secs(30),
+        "capture.image" => Duration::from_secs(60),
+        "output.copy" => Duration::from_secs(60),
+        _ => Duration::from_secs(60),
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CaptureError::new(
+                    CaptureErrorKind::Timeout,
+                    "capture_helper_timeout",
+                    format!("macOS capture helper timed out after {} seconds", timeout.as_secs()),
+                )
+                .retryable(true)
+                .with_recovery("Retry the capture after checking Screen Recording permission and the helper executable."));
+            }
+            Err(error) => {
+                return Err(CaptureError::new(
+                    CaptureErrorKind::External,
+                    "capture_helper_wait_failed",
+                    format!("cannot wait for the macOS capture helper: {error}"),
+                )
+                .retryable(true));
+            }
+        }
+    }
+    let output = child.wait_with_output().map_err(|error| {
+        CaptureError::new(
+            CaptureErrorKind::External,
+            "capture_helper_wait_failed",
+            format!("cannot wait for the macOS capture helper: {error}"),
+        )
+        .retryable(true)
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope = serde_json::from_str::<HelperEnvelope>(stdout.trim()).ok();
+    if let Some(envelope) = envelope {
+        if !envelope.ok {
+            return Err(envelope.error.map(helper_error).unwrap_or_else(|| {
+                CaptureError::new(
+                    CaptureErrorKind::External,
+                    "capture_helper_failed",
+                    "macOS capture helper reported an unspecified failure",
+                )
+            }));
+        }
+        return envelope.data.ok_or_else(|| {
+            CaptureError::new(
+                CaptureErrorKind::Internal,
+                "invalid_capture_helper_response",
+                "macOS capture helper succeeded without a data payload",
+            )
+        });
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if stderr.is_empty() {
+        format!("helper exited with status {}", output.status)
+    } else {
+        stderr
+    };
+    Err(CaptureError::new(
+        CaptureErrorKind::External,
+        "capture_helper_protocol_error",
+        format!("macOS capture helper returned no valid JSON: {detail}"),
+    )
+    .with_details(serde_json::json!({
+        "capability": capability,
+        "status": output.status.code(),
+        "stdout": stdout.chars().take(2_048).collect::<String>(),
+    })))
+}
+
+fn helper_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(HELPER_ENV) {
+        let path = PathBuf::from(path);
+        if !path.as_os_str().is_empty() {
+            return Some(path);
+        }
+    }
+    let executable = std::env::current_exe().ok()?;
+    let candidate = executable.parent()?.join(HELPER_NAME);
+    candidate.is_file().then_some(candidate)
+}
+
+fn helper_error(error: HelperError) -> CaptureError {
+    let kind = match error.kind.as_str() {
+        "invalid_input" | "invalidInput" => CaptureErrorKind::InvalidInput,
+        "not_found" | "notFound" => CaptureErrorKind::NotFound,
+        "conflict" => CaptureErrorKind::Conflict,
+        "unsupported" => CaptureErrorKind::Unsupported,
+        "cancelled" => CaptureErrorKind::Cancelled,
+        "timeout" => CaptureErrorKind::Timeout,
+        "internal" => CaptureErrorKind::Internal,
+        _ => CaptureErrorKind::External,
+    };
+    let mut mapped = CaptureError::new(kind, error.code, error.message).retryable(error.retryable);
+    if let Some(recovery) = error.recovery {
+        mapped = mapped.with_recovery(recovery);
+    }
+    if let Some(details) = error.details {
+        mapped = mapped.with_details(details);
+    }
+    mapped
+}
+
+struct HelperFileGuard {
+    path: PathBuf,
+}
+
+impl HelperFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Drop for HelperFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_errors_map_to_stable_capture_kinds() {
+        let permission = helper_error(HelperError {
+            kind: "external".to_string(),
+            code: "screen_capture_permission_denied".to_string(),
+            message: "permission denied".to_string(),
+            retryable: false,
+            recovery: Some("Open System Settings".to_string()),
+            details: None,
+        });
+        assert_eq!(permission.kind, CaptureErrorKind::External);
+        assert_eq!(permission.code, "screen_capture_permission_denied");
+        assert_eq!(permission.recovery.as_deref(), Some("Open System Settings"));
+    }
+
+    #[test]
+    fn image_payload_parser_keeps_source_identity() {
+        let payload = serde_json::json!({
+            "pngPath": "/tmp/kite-capture.png",
+            "scaleFactor": 2.0,
+            "sourceKind": "window",
+            "sourceId": "window:42",
+            "sourceName": "Notes"
+        });
+        let parsed: HelperCaptureImage = serde_json::from_value(payload).expect("image payload");
+        assert_eq!(parsed.source_kind, "window");
+        assert_eq!(parsed.source_id.as_deref(), Some("window:42"));
+        assert_eq!(parsed.scale_factor, 2.0);
+    }
+
+    #[test]
+    fn helper_temp_guard_removes_the_file() {
+        let path = std::env::temp_dir().join(format!(
+            "kite-helper-guard-{}-{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::write(&path, b"png").expect("temp image");
+        {
+            let _guard = HelperFileGuard::new(path.clone());
+        }
+        assert!(!path.exists());
+    }
+}

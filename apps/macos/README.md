@@ -73,6 +73,10 @@ The build script creates `apps/macos/build/Kite.app`.
 - Cancellable full and shallow Git clone with incomplete-directory cleanup confirmation.
 - Git repository initialization and optional 15-minute background Fetch.
 - UniFFI-generated Swift bindings.
+- ScreenCaptureKit-backed display/window capture through the Core capability bridge.
+- System-level frozen-frame capture overlay with window highlighting, display switching, magnifier, coordinates, and eight-direction selection.
+- Dedicated Kite capture editor with Core-backed annotations, undo/redo, clipboard, save, and share routing.
+- Menu bar capture entry and a minimal Carbon global shortcut.
 
 ## Default file viewer
 
@@ -89,6 +93,8 @@ Kite handles `misc/mvis` and `FNDR/show` Apple Events for reveal requests.
 - `KiteGlobalSearchWindow.swift`: separate global search window.
 - `KiteMindmapWindow.swift`: industrial canvas, topic inspector, and Rust-backed XMind edits.
 - `KiteGitClientWindow.swift`: repository-scoped Git client shell, session, and shortcuts.
+- `Sources/CaptureUI`: Capture Core client, overlay, editor, menu-bar entry, and global shortcut.
+- `Sources/CaptureBackend` + `CaptureCLI`: headless ScreenCaptureKit helper used by the Rust Core.
 - `KitePreviewPane.swift`: Quick Look preview, actions, and metadata.
 - `KitePreviewWindow.swift`: shared independent preview/editor window, document tabs, Markdown modes, image zoom, and dirty-close handling.
 - `GlassSurface.swift`: Liquid Glass components, fallback materials, and the Kite backdrop.

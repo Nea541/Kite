@@ -19,11 +19,11 @@ use crate::agent_review::{
 };
 use crate::archive::{self, ArchiveFormat, ArchivePhase, ArchiveProgress};
 use crate::capture::{
-    AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureHistory,
-    CaptureImageFormat, CaptureSource, CaptureSourceKind, DocumentReadResult, DocumentSaveInput,
-    OutputArtifact, OutputSaveInput, PinnedImageSessionState, PreviewDocument, RenderedImage,
-    apply_annotation_document, cleanup_temp_assets, default_capture_temp_root, inspect_preview,
-    persist_temp_image, read_document, save_document, save_output,
+    AnnotationApplyInput, AnnotationDocument, AnnotationOperation, CaptureAsset, CaptureError,
+    CaptureHistory, CaptureImageFormat, CaptureSource, CaptureSourceKind, DocumentReadResult,
+    DocumentSaveInput, OutputArtifact, OutputSaveInput, PinnedImageSessionState, PreviewDocument,
+    RenderedImage, apply_annotation_document, cleanup_temp_assets, default_capture_temp_root,
+    inspect_preview, persist_temp_image, read_document, save_document, save_output,
 };
 use crate::content_search::{self, ContentFileMatch, ContentLineMatch, ContentSearchSnapshot};
 use crate::core_api::{CoreApi, CoreError, ExecutionContext, tool_specs};
@@ -1850,6 +1850,68 @@ impl KiteCore {
         height: u32,
     ) -> AnnotationDocument {
         AnnotationDocument::new(asset_id, width, height)
+    }
+
+    pub fn annotation_document_new_json(
+        &self,
+        asset_id: String,
+        width: u32,
+        height: u32,
+    ) -> Result<String, KiteError> {
+        AnnotationDocument::new(asset_id, width, height)
+            .to_json()
+            .map_err(KiteError::from_capture)
+    }
+
+    pub fn annotation_document_push_json(
+        &self,
+        document_json: String,
+        operation_json: String,
+    ) -> Result<String, KiteError> {
+        let mut document =
+            AnnotationDocument::from_json(&document_json).map_err(KiteError::from_capture)?;
+        let operation: AnnotationOperation =
+            serde_json::from_str(&operation_json).map_err(|error| {
+                KiteError::operation(format!("invalid annotation operation JSON: {error}"))
+            })?;
+        document.push(operation).map_err(KiteError::from_capture)?;
+        document.to_json().map_err(KiteError::from_capture)
+    }
+
+    pub fn annotation_document_undo_json(
+        &self,
+        document_json: String,
+    ) -> Result<String, KiteError> {
+        let mut document =
+            AnnotationDocument::from_json(&document_json).map_err(KiteError::from_capture)?;
+        document.undo().map_err(KiteError::from_capture)?;
+        document.to_json().map_err(KiteError::from_capture)
+    }
+
+    pub fn annotation_document_redo_json(
+        &self,
+        document_json: String,
+    ) -> Result<String, KiteError> {
+        let mut document =
+            AnnotationDocument::from_json(&document_json).map_err(KiteError::from_capture)?;
+        document.redo().map_err(KiteError::from_capture)?;
+        document.to_json().map_err(KiteError::from_capture)
+    }
+
+    pub fn annotation_preview_png(
+        &self,
+        asset_path: String,
+        document_json: String,
+    ) -> Result<Vec<u8>, KiteError> {
+        let document =
+            AnnotationDocument::from_json(&document_json).map_err(KiteError::from_capture)?;
+        apply_annotation_document(AnnotationApplyInput {
+            asset_path,
+            document,
+            format: CaptureImageFormat::Png,
+        })
+        .map(|rendered| rendered.bytes)
+        .map_err(KiteError::from_capture)
     }
 
     pub fn annotation_apply(
@@ -5964,6 +6026,56 @@ mod agent_review_ffi_tests {
         assert!(audit.contains("ffi-review"));
         assert!(!audit.contains("hello"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn annotation_json_helpers_own_numbering_and_undo_redo() {
+        let core = KiteCore::new();
+        let document = core
+            .annotation_document_new_json("asset-1".into(), 120, 80)
+            .expect("new annotation document");
+        let operation = serde_json::json!({
+            "id": "number-1",
+            "type": "number",
+            "geometry": {
+                "rect": null,
+                "points": [{ "x": 12.0, "y": 18.0 }]
+            },
+            "style": {
+                "color": { "r": 239, "g": 68, "b": 68, "a": 255 },
+                "strokeWidth": 3.0,
+                "fill": false,
+                "opacity": 1.0
+            },
+            "text": null,
+            "number": null,
+            "blockSize": null,
+            "blurRadius": null,
+            "fontSize": 18.0
+        });
+        let pushed = core
+            .annotation_document_push_json(document, operation.to_string())
+            .expect("push annotation");
+        let value: serde_json::Value = serde_json::from_str(&pushed).expect("annotation JSON");
+        assert_eq!(value["operations"][0]["number"], 1);
+        assert_eq!(value["nextNumber"], 2);
+        assert_eq!(value["revision"], 1);
+
+        let undone = core
+            .annotation_document_undo_json(pushed)
+            .expect("undo annotation");
+        let value: serde_json::Value = serde_json::from_str(&undone).expect("undo JSON");
+        assert_eq!(value["operations"].as_array().unwrap().len(), 0);
+        assert_eq!(value["redoOperations"].as_array().unwrap().len(), 1);
+        assert_eq!(value["revision"], 2);
+
+        let redone = core
+            .annotation_document_redo_json(undone)
+            .expect("redo annotation");
+        let value: serde_json::Value = serde_json::from_str(&redone).expect("redo JSON");
+        assert_eq!(value["operations"].as_array().unwrap().len(), 1);
+        assert_eq!(value["redoOperations"].as_array().unwrap().len(), 0);
+        assert_eq!(value["revision"], 3);
     }
 
     #[test]

@@ -875,6 +875,10 @@ final class KiteModel: ObservableObject {
         scheduleGitAutoFetch()
     }
 
+    func beginCapture() {
+        KiteCaptureCoordinator.shared.start(core: core)
+    }
+
     func updateGitOperationStatus(_ message: String) {
         errorMessage = nil
         gitStatusMessage = message

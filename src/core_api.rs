@@ -1393,13 +1393,31 @@ impl CoreApi {
         }))
     }
 
-    fn capture_sources(&self, _arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        Err(unsupported_capture_capability("capture.sources"))
+    fn capture_sources(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        #[cfg(target_os = "macos")]
+        {
+            return crate::capture::macos::capture_sources(&Value::Object(arguments.clone()))
+                .map_err(CoreError::from);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = arguments;
+            Err(unsupported_capture_capability("capture.sources"))
+        }
     }
 
     fn capture_image(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         required_string(arguments, "sourceId")?;
-        Err(unsupported_capture_capability("capture.image"))
+        #[cfg(target_os = "macos")]
+        {
+            return crate::capture::macos::capture_image(&Value::Object(arguments.clone()))
+                .map_err(CoreError::from);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = arguments;
+            Err(unsupported_capture_capability("capture.image"))
+        }
     }
 
     fn annotation_apply(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -1478,8 +1496,53 @@ impl CoreApi {
     }
 
     fn output_copy(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        required_string(arguments, "assetPath")?;
-        Err(unsupported_capture_capability("output.copy"))
+        let asset_path = required_string(arguments, "assetPath")?.to_string();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = asset_path;
+            Err(unsupported_capture_capability("output.copy"))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let asset = crate::capture::CaptureAsset::from_path(
+                Path::new(&asset_path),
+                CaptureSource::file(),
+                1.0,
+                None,
+            )?;
+            let document = match arguments.get("document") {
+                Some(value) => serde_json::from_value::<AnnotationDocument>(value.clone())
+                    .map_err(|error| {
+                        CoreError::invalid_args(format!("invalid annotation document: {error}"))
+                    })?,
+                None => AnnotationDocument::new(asset.asset_id.clone(), asset.width, asset.height),
+            };
+            let format = parse_optional_image_format(arguments, "format")?
+                .unwrap_or(CaptureImageFormat::Png);
+            if !format.is_annotation_output() {
+                return Err(CoreError::invalid_args(
+                    "format must be png, jpeg, or webp for output.copy",
+                ));
+            }
+            let rendered = crate::capture::apply_annotation_document(AnnotationApplyInput {
+                asset_path,
+                document,
+                format,
+            })?;
+            let temp_asset = persist_temp_image(
+                &rendered.bytes,
+                rendered.format.extension(),
+                CaptureSource {
+                    kind: CaptureSourceKind::Derived,
+                    id: None,
+                    display_name: Some("Kite clipboard image".to_string()),
+                },
+                1.0,
+            )?;
+            let _guard = TempCapturePathGuard::new(temp_asset.temp_path.clone());
+            crate::capture::macos::copy_image(&temp_asset.temp_path, rendered.format.mime_type())
+                .map_err(CoreError::from)
+        }
     }
 
     fn output_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -2343,6 +2406,27 @@ fn unix_ms() -> u64 {
         .as_millis() as u64
 }
 
+#[cfg(target_os = "macos")]
+struct TempCapturePathGuard {
+    path: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl TempCapturePathGuard {
+    fn new(path: String) -> Self {
+        Self {
+            path: PathBuf::from(path),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TempCapturePathGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2508,7 +2592,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "a80b5634130f49343a0eb327e61f741e7a0c45f2818f3091120aad5a3f23f3d5"
+            "16ca17e6ad155efddb5a1329e083ef15042c5b3b2da04dce5730318d590ea29c"
         );
     }
 

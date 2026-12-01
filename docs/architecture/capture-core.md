@@ -6,13 +6,13 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 
 | Capability | Core status | Effects |
 | --- | --- | --- |
-| `capture.sources` | Contract only; platform backend pending | read-only |
-| `capture.image` | Contract only; platform backend pending | creates a temporary asset |
+| `capture.sources` | macOS ScreenCaptureKit helper implemented; Windows pending | read-only |
+| `capture.image` | macOS ScreenCaptureKit helper implemented; Windows pending | creates a temporary asset |
 | `annotation.apply` | Implemented in Core | non-destructive render/export |
 | `ocr.recognize` | Contract only; local OS engine pending | read-only |
 | `capture.long` | Contract only; cancellable long-task shape | cancellable |
 | `recording.gif` | Contract only; recorder/encoder pending | cancellable |
-| `output.copy` | Contract only; clipboard adapter pending | external side effect |
+| `output.copy` | macOS NSPasteboard helper implemented; Windows pending | external side effect |
 | `output.save` | Implemented in Core | writes a new file, never overwrites |
 | `output.share` | Contract only; native share adapter pending | external side effect |
 | `preview.inspect` | Implemented in Core | read-only |
@@ -33,6 +33,12 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 ## Execution semantics
 
 Every capture capability has an input schema, output schema, read-only/destructive/idempotent/cancellable effects, stable error codes, trace support, timeout, and recovery-point metadata. `capture.long` and `recording.gif` declare `operationId` recovery points. `document.save` requires the current `expectedSha256` before writing.
+
+## macOS backend
+
+The macOS helper and SwiftUI slice are documented in [macos-capture.md](macos-capture.md). The Rust Core remains the capability owner: `src/capture/macos.rs` launches `kite-capture-macos`, converts returned images into `CaptureAsset`, and removes helper temporary files. The SwiftUI target does not import ScreenCaptureKit.
+
+The implementation is statically reviewed on Windows but still requires a local macOS/Xcode build and TCC/runtime verification.
 
 ## CLI baseline
 

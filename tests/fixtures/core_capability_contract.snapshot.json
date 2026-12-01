@@ -915,8 +915,8 @@
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "ScreenCaptureKit source enumeration is pending."
+          "support": "implemented_unverified",
+          "note": "ScreenCaptureKit source enumeration is implemented in the macOS helper; local TCC/runtime verification is pending."
         }
       ]
     },
@@ -1141,8 +1141,8 @@
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "ScreenCaptureKit backend is pending."
+          "support": "implemented_unverified",
+          "note": "ScreenCaptureKit display, window, and region capture is implemented in the macOS helper; local runtime verification is pending."
         }
       ]
     },
@@ -2357,8 +2357,8 @@
         },
         {
           "platform": "macos",
-          "support": "contract_only",
-          "note": "NSPasteboard adapter is pending."
+          "support": "implemented_unverified",
+          "note": "NSPasteboard copy is implemented through the macOS helper; local runtime verification is pending."
         }
       ]
     },
