@@ -223,7 +223,7 @@ pub struct CoreError {
 - MCP 将错误放入 `structuredContent.error` 和 `isError: true`。
 - UI 将 `kind/code` 映射为字段错误、确认框、重试入口或不可恢复提示。
 
-## 已迁移的 Agent 闭环
+## 已迁移能力
 
 当前 Core API 已注册：
 
@@ -234,6 +234,7 @@ pub struct CoreError {
 - Data：`files_list`、`files_stat`、`files_read_text`、`app_state`。
 - Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
+- Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -270,6 +271,11 @@ kite-cli --confirm archive extract ./sample.zip --here --overwrite unique
 kite-cli files copy ./src/a.txt --destination ./out --conflict-policy error
 kite-cli --confirm files delete ./tmp --permanent
 kite-cli files rename ./out/a.txt --name b.txt
+
+# 搜索能力：同一注册表驱动 CLI、MCP 与后续 UI
+kite-cli --read-only search names needle --root . --kind markdown --limit 50
+kite-cli --read-only search content 'capability contract' --root . --max-files 20
+kite-cli search rebuild . --indices name,content --mode incremental --wait-ms 30000
 ```
 
 JSONL batch：
@@ -312,7 +318,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability registry 加入后当前版本为 `3`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后当前版本为 `4`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -355,12 +361,13 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - 文件 list、stat 和文本读取。
 - 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
 - 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
+- 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
 - app state 快照。
 
 仍在迁移中的业务域：
 
 - 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
-- 搜索。
+- 搜索的 Windows/macOS UI 映射。
 - Git/SVN 完整操作面。
 - 设置、会话和导航状态。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
@@ -379,6 +386,7 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 cargo test --locked --lib core_api::tests
 cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
+cargo test --locked --test core_api_search
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

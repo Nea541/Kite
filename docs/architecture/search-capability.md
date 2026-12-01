@@ -1,6 +1,6 @@
 # 搜索能力契约
 
-- 状态：契约已定义，Core API、CLI、MCP 与双平台 UI 迁移待实现
+- 状态：契约已定义；Core API、CLI 与 MCP 已形成垂直切片，双平台 UI 迁移待实现
 - Issue：[#280](https://github.com/wyz541/Kite/issues/280)
 - 父 Issue：[#275](https://github.com/wyz541/Kite/issues/275)
 - 上位约束：[能力契约与 CLI 验收](capability-contract.md)
@@ -799,6 +799,15 @@ fixture 固定规则：
 - 测试不得要求网络、Kensaku 安装、Everything、Spotlight 或系统索引可用。
 - provider 可用性测试必须使用可控 fake 或依赖注入，不访问真实全盘。
 
+## 当前实现状态（Core API/CLI/MCP）
+
+本实现新增 `src/search_capability.rs`，由 Core API 统一分发六个能力：
+
+- 名称与内容查询使用确定性 live walk，并复用现有 `fs`/过滤/排序基础能力；Kensaku CLI 不是公共入口。
+- `search_rebuild` 建立进程内名称和内容候选目录，完整重建后查询标记为 `name_index` / `content_index`。
+- 活跃请求、事件游标、索引 generation 和取消状态都是进程级；跨进程持久索引接入仍属于后续运行时工作。
+- Windows/macOS UI 尚未迁移到这些能力，P4 基线不得因此放宽。
+
 ## Definition of Done
 
 ### 本契约 PR
@@ -814,16 +823,16 @@ fixture 固定规则：
 
 ### 后续实现 Issue/PR
 
-- [ ] `search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel` 进入 Core API registry。
-- [ ] Core API 的输入 Schema、注解和契约快照与本文一致。
-- [ ] `kite-cli list-tools --compact` 和 `kite-mcp tools/list` 自动暴露六个能力。
-- [ ] CLI 无 UI 成功、空结果、错误、只读、事件和取消路径全部通过。
-- [ ] MCP `tools/call` 返回相同 `structuredContent`，错误映射稳定。
+- [x] `search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel` 进入 Core API registry。
+- [x] Core API 的输入 Schema、注解和契约快照与本文一致。
+- [x] `kite-cli list-tools --compact` 和 `kite-mcp tools/list` 自动暴露六个能力。
+- [x] CLI 无 UI 成功、空结果、错误、只读、事件和取消路径全部通过。
+- [x] MCP `tools/call` 返回相同 `structuredContent`，错误映射稳定。
 - [ ] Windows 和 macOS 全局搜索及分栏搜索都通过同一 capability。
 - [ ] UI 不再直接调用 `global_name_search`、`content_search`、`indexed_search` 或 Kensaku。
 - [ ] fixture 矩阵在 Windows 与 macOS 上可重复通过。
 - [ ] P4 UI 边界基线只减不增，并移除搜索域的直接依赖指纹。
-- [ ] `capability-contract.md` 迁移矩阵从“契约已定义”更新为“已迁移”。
+- [x] `capability-contract.md` 迁移矩阵从“契约已定义”更新为“Core API/CLI/MCP 垂直切片已实现，UI 迁移待完成”。
 
 ## 非目标
 

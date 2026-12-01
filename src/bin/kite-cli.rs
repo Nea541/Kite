@@ -34,6 +34,7 @@ fn run() -> Result<(), CoreError> {
         Some("batch") => run_batch(context),
         Some("agent") => run_agent(&args[1..], context),
         Some("files") => run_files(&args[1..], context),
+        Some("search") => run_search(&args[1..], context),
         Some("archive") => run_archive(&args[1..], context),
         Some("state") => {
             let result = CoreApi::new().invoke("app_state", json!({}), context)?;
@@ -127,6 +128,7 @@ fn run_call(args: &[String], context: ExecutionContext) -> Result<(), CoreError>
         _ => return Err(CoreError::invalid_args("tool arguments must be an object")),
     };
     let mut context = context;
+    prepare_search_arguments(tool, &mut arguments)?;
     prepare_files_arguments(tool, &mut arguments)?;
     if is_files_start_tool(tool) {
         ensure_idempotency_key(&mut context);
@@ -688,6 +690,257 @@ fn is_files_terminal_state(state: &str) -> bool {
     matches!(state, "completed" | "partial" | "failed" | "cancelled")
 }
 
+fn run_search(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            eprintln!(
+                "usage: kite-cli search <status|rebuild|names|content|events|cancel> [options]\n\
+                 \n  status [ROOT]... [--indices name,content] [--request-id ID] [--include-result]\n\
+                 \n  rebuild ROOT... [--indices name,content] [--mode incremental|full] [--request-id ID] [--wait-ms N]\n\
+                 \n  names QUERY --root PATH... [--regex] [--case-sensitive] [--kind KIND] [--modified-within-seconds N] [--limit N] [--wait-ms N]\n\
+                 \n  content QUERY --root PATH... [--regex] [--case-sensitive] [--kind KIND] [--modified-within-seconds N] [--max-files N] [--wait-ms N]\n\
+                 \n  events REQUEST_ID [--after-sequence N] [--limit N] [--wait-ms N]\n\
+                 \n  cancel REQUEST_ID"
+            );
+            Ok(())
+        }
+        Some("status") => {
+            let mut arguments = Map::new();
+            let roots = positional_values(&args[1..]);
+            if !roots.is_empty() {
+                arguments.insert("roots".to_string(), json!(roots));
+            }
+            insert_search_indices(&mut arguments, &args[1..])?;
+            if let Some(request_id) = flag_value(&args[1..], "--request-id")? {
+                arguments.insert("request_id".to_string(), json!(request_id));
+            }
+            if args.iter().any(|arg| arg == "--include-result") {
+                arguments.insert("include_request_result".to_string(), json!(true));
+            }
+            let result =
+                CoreApi::new().invoke("search_status", Value::Object(arguments), context)?;
+            emit_result(result, true)
+        }
+        Some("rebuild") => {
+            let roots = positional_values(&args[1..]);
+            if roots.is_empty() {
+                return Err(CoreError::invalid_args(
+                    "search rebuild requires ROOT paths",
+                ));
+            }
+            let mut arguments = Map::new();
+            arguments.insert("roots".to_string(), json!(roots));
+            insert_search_indices(&mut arguments, &args[1..])?;
+            if let Some(mode) = flag_value(&args[1..], "--mode")? {
+                arguments.insert("mode".to_string(), json!(mode));
+            }
+            if let Some(request_id) = flag_value(&args[1..], "--request-id")? {
+                arguments.insert("request_id".to_string(), json!(request_id));
+            }
+            if let Some(value) = flag_value(&args[1..], "--wait-ms")? {
+                arguments.insert(
+                    "wait_ms".to_string(),
+                    json!(parse_u64_flag("--wait-ms", &value)?),
+                );
+            }
+            let result =
+                CoreApi::new().invoke("search_rebuild", Value::Object(arguments), context)?;
+            emit_result(result, true)
+        }
+        Some(command @ ("names" | "content")) => run_search_query(command, &args[1..], context),
+        Some("events") => {
+            let request_id = args
+                .get(1)
+                .filter(|arg| !arg.starts_with("--"))
+                .ok_or_else(|| CoreError::invalid_args("search events requires REQUEST_ID"))?;
+            let mut arguments = Map::new();
+            arguments.insert("request_id".to_string(), json!(request_id));
+            if let Some(value) = flag_value(&args[2..], "--after-sequence")? {
+                arguments.insert(
+                    "after_sequence".to_string(),
+                    json!(parse_u64_flag("--after-sequence", &value)?),
+                );
+            }
+            if let Some(value) = flag_value(&args[2..], "--limit")? {
+                arguments.insert(
+                    "limit".to_string(),
+                    json!(parse_u64_flag("--limit", &value)?),
+                );
+            }
+            if let Some(value) = flag_value(&args[2..], "--wait-ms")? {
+                arguments.insert(
+                    "wait_ms".to_string(),
+                    json!(parse_u64_flag("--wait-ms", &value)?),
+                );
+            }
+            let result =
+                CoreApi::new().invoke("search_events", Value::Object(arguments), context)?;
+            emit_result(result, true)
+        }
+        Some("cancel") => {
+            let request_id = args
+                .get(1)
+                .filter(|arg| !arg.starts_with("--"))
+                .ok_or_else(|| CoreError::invalid_args("search cancel requires REQUEST_ID"))?;
+            let result = CoreApi::new().invoke(
+                "search_cancel",
+                json!({ "request_id": request_id }),
+                context,
+            )?;
+            emit_result(result, true)
+        }
+        Some(command) => Err(CoreError::invalid_args(format!(
+            "unknown search command: {command}"
+        ))),
+    }
+}
+
+fn run_search_query(
+    command: &str,
+    args: &[String],
+    context: ExecutionContext,
+) -> Result<(), CoreError> {
+    let query = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args(format!("search {command} requires QUERY")))?;
+    let roots = flag_values(&args[1..], "--root")?;
+    if roots.is_empty() {
+        return Err(CoreError::invalid_args(format!(
+            "search {command} requires at least one --root PATH"
+        )));
+    }
+    let tool = if command == "names" {
+        "search_names"
+    } else {
+        "search_content"
+    };
+    let mut arguments = Map::new();
+    arguments.insert("scope".to_string(), json!({ "roots": roots }));
+    arguments.insert("query".to_string(), json!(query));
+    if args.iter().any(|arg| arg == "--regex") {
+        arguments.insert("query_mode".to_string(), json!("regex"));
+    }
+    if args.iter().any(|arg| arg == "--case-sensitive") {
+        arguments.insert("case_sensitive".to_string(), json!(true));
+    }
+    let mut filters = Map::new();
+    if let Some(kind) = flag_value(&args[1..], "--kind")? {
+        filters.insert("kind".to_string(), json!(kind));
+    }
+    if let Some(value) = flag_value(&args[1..], "--modified-within-seconds")? {
+        filters.insert(
+            "modified_within_seconds".to_string(),
+            json!(parse_u64_flag("--modified-within-seconds", &value)?),
+        );
+    }
+    if !filters.is_empty() {
+        arguments.insert("filters".to_string(), Value::Object(filters));
+    }
+    if command == "names" {
+        if let Some(value) = flag_value(&args[1..], "--limit")? {
+            arguments.insert(
+                "limit".to_string(),
+                json!(parse_u64_flag("--limit", &value)?),
+            );
+        }
+    } else if let Some(value) = flag_value(&args[1..], "--max-files")? {
+        arguments.insert(
+            "max_files".to_string(),
+            json!(parse_u64_flag("--max-files", &value)?),
+        );
+    }
+    if let Some(value) = flag_value(&args[1..], "--request-id")? {
+        arguments.insert("request_id".to_string(), json!(value));
+    }
+    if let Some(value) = flag_value(&args[1..], "--wait-ms")? {
+        arguments.insert(
+            "wait_ms".to_string(),
+            json!(parse_u64_flag("--wait-ms", &value)?),
+        );
+    }
+    prepare_search_arguments(tool, &mut arguments)?;
+    let result = CoreApi::new().invoke(tool, Value::Object(arguments), context)?;
+    emit_result(result, true)
+}
+
+fn insert_search_indices(
+    arguments: &mut Map<String, Value>,
+    args: &[String],
+) -> Result<(), CoreError> {
+    if let Some(value) = flag_value(args, "--indices")? {
+        let indices = value
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        arguments.insert("indices".to_string(), json!(indices));
+    }
+    Ok(())
+}
+
+fn positional_values(args: &[String]) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let value = &args[index];
+        if value.starts_with("--") {
+            if !matches!(value.as_str(), "--include-result") {
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        values.push(value.clone());
+        index += 1;
+    }
+    values
+}
+
+fn prepare_search_arguments(
+    tool: &str,
+    arguments: &mut Map<String, Value>,
+) -> Result<(), CoreError> {
+    let cwd = std::env::current_dir().map_err(|error| {
+        CoreError::invalid_args(format!("cannot resolve current directory: {error}"))
+    })?;
+    match tool {
+        "search_names" | "search_content" => {
+            let Some(scope) = arguments.get_mut("scope").and_then(Value::as_object_mut) else {
+                return Ok(());
+            };
+            resolve_relative_roots(scope.get_mut("roots"), &cwd)?;
+        }
+        "search_rebuild" | "search_status" => {
+            resolve_relative_roots(arguments.get_mut("roots"), &cwd)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn resolve_relative_roots(
+    value: Option<&mut Value>,
+    cwd: &std::path::Path,
+) -> Result<(), CoreError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let Some(values) = value.as_array_mut() else {
+        return Ok(());
+    };
+    for value in values {
+        let Some(text) = value.as_str() else {
+            continue;
+        };
+        let path = std::path::Path::new(text);
+        if !path.is_absolute() {
+            *value = json!(cwd.join(path).to_string_lossy());
+        }
+    }
+    Ok(())
+}
+
 fn run_archive(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
     match args.first().map(String::as_str) {
         None | Some("help") | Some("--help") | Some("-h") => {
@@ -970,6 +1223,22 @@ fn parse_u64_flag(flag: &str, value: &str) -> Result<u64, CoreError> {
     value
         .parse::<u64>()
         .map_err(|error| CoreError::invalid_args(format!("invalid {flag}: {error}")))
+}
+
+fn flag_values(args: &[String], flag: &str) -> Result<Vec<String>, CoreError> {
+    let mut values = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == flag {
+            index += 1;
+            let value = args
+                .get(index)
+                .ok_or_else(|| CoreError::invalid_args(format!("{flag} requires a value")))?;
+            values.push(value.clone());
+        }
+        index += 1;
+    }
+    Ok(values)
 }
 
 fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, CoreError> {
