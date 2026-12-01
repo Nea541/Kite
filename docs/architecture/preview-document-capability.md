@@ -1,8 +1,6 @@
 # Kite 预览与文档编辑能力契约
 
-> **当前实现状态（2026-12-01）**：本文描述的是 #276/#304 规划的进程内文档会话契约，不是当前已合入的 #271 Capture/Preview 切片。当前唯一注册表实际提供 `preview.inspect`、`document.read`、`document.save`，没有 `preview_inspect`、`document_open/status/recover/close` 这些公共 capability id。不要把本文的未来设计当作已实现能力或已通过的验收结果。当前状态见 [Capture / Preview Core Contract](capture-core.md) 与 [Capture / Preview 双平台验收](capture-acceptance.md)。
-
-- 状态：P3.2 契约已定义；Core API、CLI、MCP 与 Windows/macOS UI 实现待后续 PR
+- 状态：P3.2 Core API、CLI、MCP 已实现；Windows/macOS UI 迁移待 P4
 - 父任务：[Issue #276](https://github.com/wyz541/Kite/issues/276)
 - 能力任务：[Issue #304](https://github.com/wyz541/Kite/issues/304)
 - Preview/Edit 宿主：[Issue #271](https://github.com/wyz541/Kite/issues/271)
@@ -18,6 +16,8 @@
 ## 结论
 
 图片、纯文本、代码和 Markdown 的预览、打开、保存、关闭、外部修改检测与恢复必须收敛为同一组 UI 无关的 Core API 能力。
+
+当前实现见 `src/document_capability.rs`、`tests/core_api_document.rs` 和 Core API 契约快照。双平台 UI 仍直接使用旧 preview/text-editor 路径，迁移由 #275/#276 的 P4 波次跟踪；本 PR 不改变 Windows/macOS UI 源文件。
 
 `kite-cli`、`kite-mcp`、Windows GPUI 和 macOS SwiftUI 只能把用户或自动化意图转换为能力请求，并展示同一份文档描述、provider 能力、revision、dirty 状态、外部修改结果、冲突和恢复选项。UI 不得继续自行判断格式、自行实现保存冲突规则、自行保留第二份 dirty 状态机或绕过 Core 直接写文档。
 
@@ -1731,19 +1731,19 @@ fixture 固定规则：
 
 ### 后续实现 Issue/PR
 
-- [ ] `preview_inspect`、`document_open/save/close/status/recover` 进入 Core API registry。
-- [ ] 输入 Schema、annotations、描述和 closed schema 进入契约快照；提升 `CORE_API_CONTRACT_VERSION`。
-- [ ] `kite-cli list-tools`、`kite-cli batch` 与 `kite-mcp tools/list` 自动暴露同一注册表。
-- [ ] CLI 友好命令只编排 Core API，可在无 UI 环境完成 preview 和 save 主路径。
-- [ ] Core 测试覆盖文本、代码、Markdown、图片、BOM/CRLF、dirty、revision、外部修改、missing、save failure、幂等和确认。
-- [ ] MCP 测试覆盖 Schema 漂移、read-only、`_meta`、结构化错误和正文摘要脱敏。
+- [x] `preview_inspect`、`document_open/save/close/status/recover` 进入 Core API registry。
+- [x] 输入 Schema、annotations、描述和 closed schema 进入契约快照；提升 `CORE_API_CONTRACT_VERSION`。
+- [x] `kite-cli list-tools`、`kite-cli batch` 与 `kite-mcp tools/list` 自动暴露同一注册表。
+- [x] CLI 友好命令只编排 Core API，可在无 UI 环境完成 preview 和 save 主路径。
+- [x] Core 测试覆盖文本、代码、Markdown、图片、BOM/CRLF、dirty、revision、外部修改、missing、rebind/reload、冲突、内容限制、幂等和确认。
+- [x] MCP 测试覆盖 Schema 漂移、read-only、`_meta`、结构化错误和正文摘要脱敏。
 - [ ] Windows Files 预览、独立 Preview/Editor 和 Documents 工作区调用同一能力。
 - [ ] macOS Quick Preview、TextEditorWindow 和 Workbench Documents 调用同一能力。
 - [ ] UI 删除重复格式断言、dirty 状态机、直接 `text_editor` / preview FFI 保存路径。
 - [ ] UI 边界基线收缩 preview/text_editor/TextEditorWindow/KitePreviewPane 指纹。
 - [ ] #245 完成 DocumentTab、Provider 恢复和同路径共享 `document_id` 的双平台验收。
 - [ ] #250 完成 Markdown 源码/预览/保存/外部修改的 Workbench 验收。
-- [ ] 能力迁移矩阵更新为 Core API/CLI/MCP 已实现，并附实现测试证据。
+- [x] 能力迁移矩阵更新为 Core API/CLI/MCP 已实现，并附实现测试证据。
 - [ ] #304 在契约、实现、CLI/MCP 和双平台迁移全部完成后关闭。
 
 ## 非目标
@@ -1805,3 +1805,5 @@ git diff --check
 ```
 
 平台实现还需要 Windows/macOS 临时 fixture 证据；截图、录屏和 UI 自动化不能替代 Core API、CLI、MCP 和跨平台映射验收。
+
+实现 PR 的已知限制：文档会话与幂等缓存均为进程范围；保存失败分支使用稳定错误和旧文件保留语义，但权限、磁盘满和锁竞争的平台差异仍由后续平台 fixture 补充；Windows/macOS UI 尚未迁移到这六个 capability。

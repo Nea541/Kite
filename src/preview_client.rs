@@ -96,9 +96,11 @@ impl PreviewClient {
         max_image_width: u32,
         max_image_height: u32,
     ) -> Result<LoadedPreview, PreviewClientError> {
-        let result = self.core.invoke_request(CoreRequest::PreviewInspect {
-            path: path.to_string_lossy().into_owned(),
-        })?;
+        let result = self
+            .core
+            .invoke_request(CoreRequest::CapturePreviewInspect {
+                path: path.to_string_lossy().into_owned(),
+            })?;
         let preview: PreviewDocument = extract_field(&result, "preview")?;
         let document = if preview.capabilities.preview
             && matches!(
@@ -185,7 +187,7 @@ impl PreviewClient {
         line_ending: Option<String>,
         has_bom: Option<bool>,
     ) -> Result<DocumentReadResult, PreviewClientError> {
-        let result = self.core.invoke_request(CoreRequest::DocumentSave {
+        let result = self.core.invoke_request(CoreRequest::CaptureDocumentSave {
             input: DocumentSaveInput {
                 path: path.to_string_lossy().into_owned(),
                 text,

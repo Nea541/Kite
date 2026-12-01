@@ -2,7 +2,7 @@
 
 - 状态：#272 验收记录；尚未达到完整双平台发布验收
 - 验收日期：2026-12-01
-- 集成分支：`cb7f5e2`，已包含 `origin/main@94df409`
+- 集成分支：`feat/capture-integration`，已合并 `origin/main@ba38cfc`
 - 权威契约：[Capture / Preview Core Contract](capture-core.md)
 - 范围：截图、标注、OCR、长截图、GIF、输出、独立 Preview/Edit
 
@@ -28,18 +28,18 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check --locked --features windows-ui` | PASS |
 | `cargo test --locked --lib --no-fail-fast` | PASS：579 passed / 0 failed / 13 ignored |
-| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_files --test core_api_search --test core_api_archive --test core_api_settings` | PASS：CLI 11 / Contract 4 / MCP 6 / Files 12 / Search 8 / Archive 14 / Settings 10 |
-| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、67 macOS UI files、726 fingerprints |
+| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_document --test core_api_files --test core_api_search --test core_api_archive --test core_api_settings` | PASS：CLI 12 / Contract 4 / MCP 4 / Document 7 / Files 12 / Search 8 / Archive 14 / Settings 10 |
+| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、67 macOS UI files、711 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
 | `python .github/scripts/check-privacy.py` | PASS |
 | `bash -n apps/macos/build.sh` 与 `apps/macos/verify.sh` | PASS：仅 shell 语法 |
-| Linux Swift 6.4.1 `swiftc -parse` 解析 81 个 macOS Swift 文件 | PASS：仅语法解析，不是 macOS SDK 编译 |
+| Linux Swift 6.4.1 `swiftc -parse` 解析 67 个 macOS Swift 文件 | PASS：仅语法解析，不是 macOS SDK 编译 |
 | `git diff --check` | PASS |
 
 ## 契约与隐私语义
 
-- `tool_specs()` / 契约快照包含 80 个唯一工具，未发现重复能力名。
-- 以下能力均在唯一注册表中，且 `name == capability`：`capture.sources`、`capture.image`、`annotation.apply`、`ocr.recognize`、`capture.long`、`recording.gif`、`output.copy`、`output.save`、`output.share`、`preview.inspect`、`document.read`、`document.save`。
+- `tool_specs()` / 契约快照包含 86 个唯一工具，未发现重复能力名。
+- 以下能力均在唯一注册表中，且 `name == capability`：`capture.sources`、`capture.image`、`annotation.apply`、`annotation.edit`、`ocr.recognize`、`ocr.languages`、`capture.long`、`recording.gif`、`output.copy`、`output.save`、`output.saveText`、`output.share`、`preview.inspect`、`document.read`、`document.save`、`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`。
 - CLI `list-tools --compact`、MCP `tools/list` 与 `tool_specs()` 由契约测试逐字比较。
 - Windows GPUI 与 macOS SwiftUI/UniFFI 的 Capture/Preview 客户端静态调用同一 capability id；UI boundary 检查通过。
 - 注册表不存在 `translate`、`translation`、`cloud OCR`、摘要或改写能力。

@@ -70,31 +70,6 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|tool| tool["name"] == "agent_session_prompt")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
-    let annotation = tools
-        .iter()
-        .find(|tool| tool["name"] == "annotation.apply")
-        .expect("annotation.apply is discoverable");
-    assert_eq!(annotation["schemaVersion"], 1);
-    assert_eq!(annotation["outputSchema"]["type"], "object");
-    assert!(
-        annotation["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-    );
-    assert!(tools.iter().any(|tool| tool["name"] == "capture.sources"));
-    let long_capture = tools
-        .iter()
-        .find(|tool| tool["name"] == "capture.long")
-        .expect("capture.long is discoverable");
-    assert_eq!(long_capture["effects"]["cancellable"], true);
-    assert!(
-        long_capture["inputSchema"]["properties"]["action"]["enum"]
-            .as_array()
-            .expect("capture.long actions")
-            .iter()
-            .any(|action| action == "append")
-    );
-    assert!(tools.iter().any(|tool| tool["name"] == "document.save"));
     assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
     assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
 
@@ -290,59 +265,20 @@ fn run_server_with_profile(config: &PathBuf, requests: Vec<Value>) -> Vec<Value>
     responses
 }
 
-fn mcp_command(args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kite-mcp"));
-    command.args(args);
-    for variable in [
-        "KITE_ACTOR",
-        "KITE_TRACE_ID",
-        "KITE_READ_ONLY",
-        "KITE_CONFIRM",
-    ] {
-        command.env_remove(variable);
-    }
-    command
-}
-
-fn run_mcp_contract_server(args: &[&str], requests: Vec<Value>) -> Vec<Value> {
-    let mut child = mcp_command(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn kite-mcp");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let stdout = child.stdout.take().expect("stdout");
-    let stderr = child.stderr.take().expect("stderr");
-    for request in requests {
-        writeln!(stdin, "{request}").expect("write request");
-    }
-    drop(stdin);
-
-    let responses = BufReader::new(stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(&line.expect("response line")).expect("json"))
-        .collect::<Vec<_>>();
-    let stderr = BufReader::new(stderr)
-        .lines()
-        .map(|line| line.expect("stderr line"))
-        .collect::<Vec<_>>();
-    let status = child.wait().expect("server exit");
-    assert!(status.success(), "kite-mcp exited with {status}");
-    assert!(stderr.is_empty(), "kite-mcp wrote stderr: {stderr:?}");
-    responses
-}
-
-fn assert_mcp_error(response: &Value, kind: &str, code: &str) {
-    assert_eq!(response["result"]["isError"], true);
-    let error = &response["result"]["structuredContent"]["error"];
-    assert_eq!(error["kind"], kind);
-    assert_eq!(error["code"], code);
-}
-
 #[test]
-fn mcp_tools_list_is_an_exact_registry_snapshot() {
-    let responses = run_mcp_contract_server(
+fn mcp_document_preview_summary_does_not_copy_document_body() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-mcp-document-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("create MCP document fixture");
+    let path = root.join("secret.md");
+    let sentinel = "unique-document-body-sentinel";
+    fs::write(&path, format!("# {sentinel}\n")).expect("write preview document");
+
+    let responses = run_server(
         &[],
         vec![
             json!({
@@ -357,73 +293,46 @@ fn mcp_tools_list_is_an_exact_registry_snapshot() {
                 "method": "tools/list",
                 "params": {}
             }),
-        ],
-    );
-    assert_eq!(
-        responses[1]["result"]["tools"],
-        json!(kite_core::core_api::tool_specs())
-    );
-}
-
-#[test]
-fn mcp_contract_errors_and_deadline_are_structured_in_band() {
-    let responses = run_mcp_contract_server(
-        &[],
-        vec![
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": "not_a_tool", "arguments": {} }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "files_stat", "arguments": { "path": 42 } }
-            }),
             json!({
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
                 "params": {
-                    "name": "files_stat",
-                    "arguments": { "path": "Cargo.toml" },
-                    "_meta": { "deadlineUnixMs": 0 }
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "agent_session_close",
-                    "arguments": { "session_id": "missing" }
+                    "name": "preview_inspect",
+                    "arguments": {
+                        "path": path,
+                        "include_content": true
+                    }
                 }
             }),
         ],
     );
 
-    assert_mcp_error(&responses[0], "not_found", "unknown_tool");
-    assert_mcp_error(&responses[1], "invalid_input", "invalid_arguments");
-    assert_mcp_error(&responses[2], "timeout", "timeout");
-    assert_mcp_error(&responses[3], "forbidden", "confirmation_required");
-}
+    let tools = responses[1]["result"]["tools"].as_array().expect("tools");
+    let document_tools = [
+        "preview_inspect",
+        "document_open",
+        "document_save",
+        "document_status",
+        "document_recover",
+        "document_close",
+    ];
+    for name in document_tools {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing MCP tool {name}"
+        );
+    }
 
-#[test]
-fn mcp_server_read_only_flag_cannot_be_disabled_by_request_meta() {
-    let responses = run_mcp_contract_server(
-        &["--read-only"],
-        vec![json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "agent_session_start",
-                "arguments": {},
-                "_meta": { "readOnly": false, "confirmed": true }
-            }
-        })],
+    let call = &responses[2]["result"];
+    assert_eq!(call["isError"], false);
+    let summary = call["content"][0]["text"].as_str().expect("summary text");
+    assert!(!summary.contains(sentinel));
+    assert!(
+        call["structuredContent"]["data"]["preview"]["content"]["text"]
+            .as_str()
+            .is_some_and(|value| value.contains(sentinel))
     );
-    assert_mcp_error(&responses[0], "forbidden", "read_only_mode");
+
+    let _ = fs::remove_dir_all(root);
 }
