@@ -78,6 +78,8 @@ The build script creates `apps/macos/build/Kite.app`.
 - Dedicated Kite capture editor with Core-backed annotations, OCR selection/copy/TXT export, clipboard, save, and `NSSharingServicePicker` routing.
 - Menu bar capture entry and a minimal Carbon global shortcut.
 
+Capture and Preview/Edit entries above are source coverage in this checkout. ScreenCaptureKit, Vision OCR, NSSharingServicePicker, Carbon shortcuts, Accessibility-driven long capture, and the independent Preview/Edit window still require a macOS 13+ / Xcode 26 build plus TCC and runtime acceptance. See [Capture / Preview 双平台验收](../../docs/architecture/capture-acceptance.md).
+
 ## Default file viewer
 
 macOS 13 through 15 can set Kite as the `public.folder` handler.

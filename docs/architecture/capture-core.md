@@ -6,21 +6,21 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 
 | Capability | Core status | Effects |
 | --- | --- | --- |
-| `capture.sources` | Implemented on Windows and macOS | read-only |
-| `capture.image` | Implemented on Windows (WGC + BitBlt/PrintWindow fallback) and macOS (ScreenCaptureKit helper) | creates a temporary asset |
-| `annotation.apply` | Implemented in Core | non-destructive render/export |
-| `annotation.edit` | Implemented in Core | non-destructive document mutation |
-| `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
+| `capture.sources` | Windows headless verified; macOS helper implemented but Xcode/TCC/runtime unverified | read-only |
+| `capture.image` | Windows WGC + BitBlt/PrintWindow verified headlessly; macOS ScreenCaptureKit helper source only | creates a temporary asset |
+| `annotation.apply` | Implemented and tested in Core | non-destructive render/export |
+| `annotation.edit` | Implemented and tested in Core | non-destructive document mutation |
+| `ocr.recognize` | Windows.Media.Ocr exercised locally; macOS Vision helper source only | read-only |
 | `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
-| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
-| `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
-| `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
-| `output.save` | Implemented in Core | writes a new file, never overwrites |
-| `output.saveText` | Implemented in Core | writes a new UTF-8 TXT file, never overwrites |
-| `output.share` | Implemented on Windows (DataTransferManager) and macOS (NSSharingServicePicker helper; runtime unverified) | external side effect |
-| `preview.inspect` | Implemented in Core | read-only |
-| `document.read` | Implemented in Core | read-only |
-| `document.save` | Implemented in Core with SHA-256 guard | destructive, confirmed |
+| `capture.long` | Core operations and fixture stitching verified; live Windows/macOS scroll is pending desktop/runtime validation | cancellable long task |
+| `recording.gif` | Core verified; Windows live WGC smoke passed in a long-lived MCP process; macOS helper/runtime pending | cancellable long task |
+| `output.copy` | Windows image/text clipboard backend covered by tests; cross-app paste matrix pending; macOS helper source only | external side effect |
+| `output.save` | Implemented and tested in Core | writes a new file, never overwrites |
+| `output.saveText` | Implemented and tested in Core | writes a new UTF-8 TXT file, never overwrites |
+| `output.share` | Windows editor path implemented; windowless CLI returns stable unsupported; macOS helper source only | external side effect |
+| `preview.inspect` | Implemented and tested in Core | read-only |
+| `document.read` | Implemented and tested in Core | read-only |
+| `document.save` | Implemented and tested in Core with SHA-256 guard | destructive, confirmed |
 Unavailable platform operations return `unsupported_platform_backend` with `CoreErrorKind::Unsupported`; they do not pretend to have completed capture, OCR, recording, clipboard, or share work.
 
 ## Models
@@ -45,17 +45,16 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 
 ## Execution semantics
 
-| `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
-| `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
-| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
-| `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
-| `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
+- `annotation.apply` always renders from the immutable source asset and the serialized operation list; the source pixels are never rewritten.
+- `capture.long` and `recording.gif` return operation ids, progress, cancellation, and `recovery_point`. Long-capture manifests and staged frames survive a process exit; a live GIF worker is process-bound and must run inside one long-lived CLI batch, MCP, or UI process.
+- Missing arguments are validated before platform backend availability. Unsupported platform work returns `unsupported_platform_backend` rather than a fabricated success.
+- `document.save` requires the expected SHA-256 and rejects an external modification instead of overwriting it. The UI does not maintain a second conflict rule.
 
 ## macOS backend
 
 The macOS helper and SwiftUI slice are documented in [macos-capture.md](macos-capture.md). The Rust Core remains the capability owner: `src/capture/macos.rs` launches `kite-capture-macos`, converts returned images into `CaptureAsset`, and removes helper temporary files. The SwiftUI target does not import ScreenCaptureKit.
 
-The implementation is statically reviewed on Windows but still requires a local macOS/Xcode build and TCC/runtime verification.
+Rust Core and the macOS Swift sources are statically checked, but the implementation still requires a local macOS/Xcode build plus ScreenCaptureKit, TCC, Vision, sharing, and Accessibility runtime verification.
 
 ## CLI baseline
 
@@ -77,6 +76,8 @@ kite-cli call capture.long --args-file long-capture.json --json
 
 `kite-cli` and `kite-mcp` consume the same registry and dispatch path as native UI clients. The CLI is the primary headless acceptance surface for this slice.
 
+See [Capture / Preview 双平台验收](capture-acceptance.md) for the current Windows evidence, macOS pending status, and release-blocking manual test matrix.
+
 ## Windows implementation notes
 
 - Source IDs are `display:<GDI device name>` and `window:<HWND hex>` for the current desktop topology. Window IDs are intentionally ephemeral and must be refreshed after focus/topology changes.
@@ -87,11 +88,6 @@ kite-cli call capture.long --args-file long-capture.json --json
 - Image clipboard copies always include `CF_DIB` plus a native format matching the encoded bytes: `PNG`, `JFIF`/`image/jpeg`, or `image/webp`. The owner is a real message-only HWND even in headless CLI use.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
 - The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
-| `ocr.recognize` | Implemented with Windows.Media.Ocr and macOS Vision helper | read-only |
-| `ocr.languages` | Implemented from local OS OCR language inventories | read-only |
-| `capture.long` | Implemented in Core with persistent operations; Windows/macOS live scroll/input requires runtime verification | cancellable long task |
-| `recording.gif` | Implemented in Core; Windows WGC smoke passed, macOS helper/runtime acceptance pending | cancellable long task |
-| `output.copy` | Implemented for image and text on Windows/macOS | external side effect |
 
 ## Windows UI smoke test
 
