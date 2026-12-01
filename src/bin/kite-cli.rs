@@ -33,6 +33,7 @@ fn run() -> Result<(), CoreError> {
         Some("batch") => run_batch(context),
         Some("agent") => run_agent(&args[1..], context),
         Some("files") => run_files(&args[1..], context),
+        Some("archive") => run_archive(&args[1..], context),
         Some("state") => {
             let result = CoreApi::new().invoke("app_state", json!({}), context)?;
             emit_result(result, true)
@@ -334,6 +335,290 @@ fn run_files(args: &[String], context: ExecutionContext) -> Result<(), CoreError
     }
 }
 
+fn run_archive(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    match args.first().map(String::as_str) {
+        None | Some("help") | Some("--help") | Some("-h") => {
+            eprintln!(
+                "usage: kite-cli archive <list|create|extract|status|cancel> [options]\n\
+                 \n  list SOURCE [--format zip|tar_gz] [--max-entries N] [--cursor CURSOR]\n\
+                 \n  create SOURCE... (--destination PATH | --auto-destination) --format zip|tar_gz [--overwrite fail|replace|unique] [--no-wait]\n\
+                 \n  extract SOURCE (--here | --destination DIR) [--format zip|tar_gz] [--overwrite fail|replace|unique] [--no-wait]\n\
+                 \n  status OPERATION_ID [--after-event-seq N] [--wait-ms N]\n\
+                 \n  cancel OPERATION_ID [--wait-ms N]"
+            );
+            Ok(())
+        }
+        Some("list") => run_archive_list(&args[1..], context),
+        Some("create") => run_archive_create(&args[1..], context),
+        Some("extract") => run_archive_extract(&args[1..], context),
+        Some("status") => run_archive_status(&args[1..], context),
+        Some("cancel") => run_archive_cancel(&args[1..], context),
+        Some(command) => Err(CoreError::invalid_args(format!(
+            "unknown archive command: {command}"
+        ))),
+    }
+}
+
+fn run_archive_list(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let source = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("archive list requires SOURCE"))?;
+    let mut arguments = Map::new();
+    arguments.insert("source".to_string(), json!(source));
+    insert_archive_common_flags(&mut arguments, args, true)?;
+    let result = start_and_wait_archive("archive_list", arguments, context, false)?;
+    emit_result(result, true)
+}
+
+fn run_archive_create(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let mut sources = Vec::new();
+    let mut index = 0;
+    while index < args.len() && !args[index].starts_with("--") {
+        sources.push(args[index].clone());
+        index += 1;
+    }
+    if sources.is_empty() {
+        return Err(CoreError::invalid_args(
+            "archive create requires one or more SOURCE paths",
+        ));
+    }
+    let flags = &args[index..];
+    let destination = flag_value(flags, "--destination")?;
+    let auto_destination = flags.iter().any(|arg| arg == "--auto-destination");
+    match (destination.as_deref(), auto_destination) {
+        (Some(_), false) => {}
+        (None, true) => {}
+        (Some(_), true) => {
+            return Err(CoreError::invalid_args(
+                "--destination and --auto-destination are mutually exclusive",
+            ));
+        }
+        (None, false) => {
+            return Err(CoreError::invalid_args(
+                "archive create requires --destination or --auto-destination",
+            ));
+        }
+    }
+    let format = flag_value(flags, "--format")?
+        .ok_or_else(|| CoreError::invalid_args("archive create requires --format"))?;
+    let mut arguments = Map::new();
+    arguments.insert("sources".to_string(), json!(sources));
+    arguments.insert("format".to_string(), json!(format));
+    if let Some(destination) = destination {
+        arguments.insert("destination_mode".to_string(), json!("exact"));
+        arguments.insert("destination".to_string(), json!(destination));
+    } else {
+        arguments.insert("destination_mode".to_string(), json!("auto"));
+    }
+    insert_archive_create_flags(&mut arguments, flags)?;
+    let no_wait = flags.iter().any(|arg| arg == "--no-wait");
+    let result = start_and_wait_archive("archive_create", arguments, context, no_wait)?;
+    emit_result(result, true)
+}
+
+fn run_archive_extract(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let source = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("archive extract requires SOURCE"))?;
+    let flags = &args[1..];
+    let here = flags.iter().any(|arg| arg == "--here");
+    let destination = flag_value(flags, "--destination")?;
+    let mut arguments = Map::new();
+    arguments.insert("source".to_string(), json!(source));
+    match (here, destination) {
+        (true, None) => {
+            arguments.insert("destination_mode".to_string(), json!("auto_folder"));
+        }
+        (false, Some(destination)) => {
+            arguments.insert("destination_mode".to_string(), json!("explicit_directory"));
+            arguments.insert("destination_directory".to_string(), json!(destination));
+        }
+        (true, Some(_)) => {
+            return Err(CoreError::invalid_args(
+                "--here and --destination are mutually exclusive",
+            ));
+        }
+        (false, None) => {
+            return Err(CoreError::invalid_args(
+                "archive extract requires --here or --destination",
+            ));
+        }
+    }
+    insert_archive_common_flags(&mut arguments, flags, false)?;
+    let no_wait = flags.iter().any(|arg| arg == "--no-wait");
+    let result = start_and_wait_archive("archive_extract", arguments, context, no_wait)?;
+    emit_result(result, true)
+}
+
+fn run_archive_status(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("archive status requires OPERATION_ID"))?;
+    let mut arguments = Map::new();
+    arguments.insert("operation_id".to_string(), json!(operation_id));
+    if let Some(value) = flag_value(&args[1..], "--after-event-seq")? {
+        arguments.insert(
+            "after_event_seq".to_string(),
+            json!(parse_u64_flag("--after-event-seq", &value)?),
+        );
+    }
+    if let Some(value) = flag_value(&args[1..], "--wait-ms")? {
+        arguments.insert(
+            "wait_ms".to_string(),
+            json!(parse_u64_flag("--wait-ms", &value)?),
+        );
+    }
+    let result = CoreApi::new().invoke("archive_status", Value::Object(arguments), context)?;
+    emit_result(result, true)
+}
+
+fn run_archive_cancel(args: &[String], context: ExecutionContext) -> Result<(), CoreError> {
+    let operation_id = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or_else(|| CoreError::invalid_args("archive cancel requires OPERATION_ID"))?;
+    let mut arguments = Map::new();
+    arguments.insert("operation_id".to_string(), json!(operation_id));
+    if let Some(value) = flag_value(&args[1..], "--wait-ms")? {
+        arguments.insert(
+            "wait_ms".to_string(),
+            json!(parse_u64_flag("--wait-ms", &value)?),
+        );
+    }
+    let result = CoreApi::new().invoke("archive_cancel", Value::Object(arguments), context)?;
+    emit_result(result, true)
+}
+
+fn insert_archive_common_flags(
+    arguments: &mut Map<String, Value>,
+    args: &[String],
+    list: bool,
+) -> Result<(), CoreError> {
+    if let Some(value) = flag_value(args, "--format")? {
+        arguments.insert("format".to_string(), json!(value));
+    }
+    if let Some(value) = flag_value(args, "--overwrite")? {
+        arguments.insert("overwrite".to_string(), json!(value));
+    }
+    if let Some(value) = flag_value(args, "--wait-ms")? {
+        arguments.insert(
+            "wait_ms".to_string(),
+            json!(parse_u64_flag("--wait-ms", &value)?),
+        );
+    }
+    if let Some(value) = flag_value(args, "--operation-timeout-ms")? {
+        arguments.insert(
+            "operation_timeout_ms".to_string(),
+            json!(parse_u64_flag("--operation-timeout-ms", &value)?),
+        );
+    }
+    if list {
+        if let Some(value) = flag_value(args, "--max-entries")? {
+            arguments.insert(
+                "max_entries".to_string(),
+                json!(parse_u64_flag("--max-entries", &value)?),
+            );
+        }
+        if let Some(value) = flag_value(args, "--cursor")? {
+            arguments.insert("cursor".to_string(), json!(value));
+        }
+        if let Some(value) = flag_value(args, "--entry-path-prefix")? {
+            arguments.insert("entry_path_prefix".to_string(), json!(value));
+        }
+    }
+    if args.iter().any(|arg| arg == "--exclude-hidden") {
+        arguments.insert("include_hidden".to_string(), json!(false));
+    }
+    if args.iter().any(|arg| arg == "--no-preserve-times") {
+        arguments.insert("preserve_times".to_string(), json!(false));
+    }
+    Ok(())
+}
+
+fn insert_archive_create_flags(
+    arguments: &mut Map<String, Value>,
+    args: &[String],
+) -> Result<(), CoreError> {
+    if let Some(value) = flag_value(args, "--path-mode")? {
+        arguments.insert("path_mode".to_string(), json!(value));
+    }
+    insert_archive_common_flags(arguments, args, false)
+}
+
+fn start_and_wait_archive(
+    tool: &str,
+    mut arguments: Map<String, Value>,
+    context: ExecutionContext,
+    no_wait: bool,
+) -> Result<CoreResult, CoreError> {
+    arguments.insert("wait_ms".to_string(), json!(0));
+    let mut api = CoreApi::new();
+    let mut result = api.invoke(tool, Value::Object(arguments), context.clone())?;
+    let operation_id = result
+        .data
+        .get("operation")
+        .and_then(|operation| operation.get("operation_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| CoreError::new("archive_internal_error", "missing operation_id"))?
+        .to_string();
+    if no_wait || archive_state(&result.data).is_some_and(is_terminal_state) {
+        return finish_archive_result(result);
+    }
+    loop {
+        result = api.invoke(
+            "archive_status",
+            json!({
+                "operation_id": operation_id,
+                "after_event_seq": 0,
+                "wait_ms": 30_000,
+            }),
+            context.clone(),
+        )?;
+        if archive_state(&result.data).is_some_and(is_terminal_state) {
+            return finish_archive_result(result);
+        }
+    }
+}
+
+fn finish_archive_result(result: CoreResult) -> Result<CoreResult, CoreError> {
+    let operation = result.data.get("operation").unwrap_or(&Value::Null);
+    let state = operation
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if matches!(state, "failed" | "cancelled" | "timed_out") {
+        let error = operation.get("error").cloned().ok_or_else(|| {
+            CoreError::new(
+                "archive_internal_error",
+                "terminal archive operation has no error",
+            )
+        })?;
+        let error = serde_json::from_value::<CoreError>(error)
+            .map_err(|error| CoreError::new("archive_internal_error", error.to_string()))?;
+        return Err(error);
+    }
+    Ok(result)
+}
+
+fn archive_state(data: &Value) -> Option<&str> {
+    data.get("operation")
+        .and_then(|operation| operation.get("state"))
+        .and_then(Value::as_str)
+}
+
+fn is_terminal_state(state: &str) -> bool {
+    matches!(state, "succeeded" | "failed" | "cancelled" | "timed_out")
+}
+
+fn parse_u64_flag(flag: &str, value: &str) -> Result<u64, CoreError> {
+    value
+        .parse::<u64>()
+        .map_err(|error| CoreError::invalid_args(format!("invalid {flag}: {error}")))
+}
+
 fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, CoreError> {
     let Some(index) = args.iter().position(|arg| arg == flag) else {
         return Ok(None);
@@ -395,6 +680,11 @@ fn print_help() {
            kite-cli files list [PATH]\n\
            kite-cli files stat PATH\n\
            kite-cli files read PATH [--max-bytes N] [--truncate]\n\
+           kite-cli archive list SOURCE [options]\n\
+           kite-cli archive create SOURCE... (--destination PATH | --auto-destination) --format zip|tar_gz [options]\n\
+           kite-cli archive extract SOURCE (--here | --destination DIR) [options]\n\
+           kite-cli archive status OPERATION_ID [options]\n\
+           kite-cli archive cancel OPERATION_ID [options]\n\
            kite-cli state\n\n\
          Use '--prompt -' to read a prompt from stdin. Batch mode reads one JSON object per line\n\
          with shape {{\"tool\":\"...\",\"arguments\":{{...}},\"context\":{{...}}}}."

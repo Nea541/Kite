@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -430,6 +430,411 @@
       "annotations": {
         "title": "files_read_text",
         "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "archive_list",
+      "description": "Inspect a ZIP or TAR.GZ archive after full path, link, collision, and limit validation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "zip",
+              "tar_gz",
+              null
+            ]
+          },
+          "entry_path_prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_entries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 5000
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "archive_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "archive_create",
+      "description": "Create a deterministic ZIP or TAR.GZ through a cancellable operation with staged publication.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "destination_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "auto",
+              "exact",
+              null
+            ]
+          },
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "zip",
+              "tar_gz"
+            ]
+          },
+          "path_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "basename",
+              "common_parent",
+              null
+            ]
+          },
+          "include_hidden": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "fail",
+              "replace",
+              "unique",
+              null
+            ]
+          },
+          "preserve_times": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "sources",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "archive_create",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "archive_extract",
+      "description": "Validate and extract a ZIP or TAR.GZ through a cancellable staged operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "zip",
+              "tar_gz",
+              null
+            ]
+          },
+          "destination_mode": {
+            "type": "string",
+            "enum": [
+              "auto_folder",
+              "explicit_directory"
+            ]
+          },
+          "destination_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "fail",
+              "replace",
+              "unique",
+              null
+            ]
+          },
+          "preserve_times": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "source",
+          "destination_mode"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "archive_extract",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "archive_status",
+      "description": "Read archive operation state, incremental events, partial results, and recovery information.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "after_event_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "include_events": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "archive_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "archive_cancel",
+      "description": "Request cancellation of an archive operation and wait for a safe checkpoint.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "archive_cancel",
+        "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false

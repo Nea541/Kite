@@ -81,6 +81,9 @@ jobs:
       - name: Run Core API contract tests
         run: cargo test --locked --test core_api_contract
 
+      - name: Run archive capability tests
+        run: cargo test --locked --test core_api_archive
+
       - name: Run Agent fixture contract tests
         run: cargo test --locked --test agent_fixture_protocol
 
