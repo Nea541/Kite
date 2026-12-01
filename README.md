@@ -344,6 +344,7 @@ bash apps/macos/build.sh
 ```powershell
 cargo fmt --all -- --check
 cargo test --locked --lib
+cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings

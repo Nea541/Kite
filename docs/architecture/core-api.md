@@ -290,6 +290,32 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 }
 ```
 
+## 契约快照
+
+`CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
+`contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
+
+`tests/core_api_contract.rs` 校验：
+
+- 快照与 `tool_specs()` 一致。
+- 每项能力有名称、描述、封闭输入 Schema 和布尔注解。
+- `kite-cli list-tools --compact` 与 `kite-mcp tools/list` 暴露同一注册表。
+
+能力名称、输入 Schema、注解或描述变化会触发漂移检查。
+显式变更时先评审差异，再更新 `CORE_API_CONTRACT_VERSION` 和快照：
+
+```bash
+# macOS / Linux
+UPDATE_CORE_API_SNAPSHOT=1 cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot
+```
+
+```powershell
+# Windows PowerShell
+$env:UPDATE_CORE_API_SNAPSHOT='1'
+cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot
+Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
+```
+
 ## 迁移规则
 
 1. 先按 `capability-contract.md` 声明能力标识、输入、输出、副作用、错误和恢复语义。
