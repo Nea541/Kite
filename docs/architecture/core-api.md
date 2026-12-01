@@ -1,8 +1,15 @@
 # Kite Core API 与多端外壳
 
+- 状态：全局架构约束已采纳
+- 决策：[Issue #259](https://github.com/wyz541/Kite/issues/259)
+- 来源：[Discussion #258](https://github.com/wyz541/Kite/discussions/258)
+- 完整规范：[能力契约与 CLI 验收](capability-contract.md)
+
 ## 结论
 
 Kite 的业务规则、状态机和副作用必须收敛到 UI 无关的 Core API。GUI、CLI 和 MCP 只负责输入适配、调用编排、输出渲染和协议错误映射。
+
+这是适用于所有已有和未来业务能力的全局约束，不是 Agent 专属方案。每项能力先定义契约，再同时接入 CLI、MCP 和 UI。UI 可用不等于能力完成；能力必须能由 `kite-cli` 在无 UI 环境执行并通过可重复回归测试。
 
 ```text
 业务核心
@@ -62,9 +69,11 @@ let result = core_api.invoke_request(
 )?;
 ```
 
-### 3. CLI shell
+### 3. CLI shell（强制契约面）
 
 入口：`kite-cli`。
+
+CLI 是能力契约的可执行验收面，不是 UI 的替代品，也不是第二套业务实现。
 
 职责：
 
@@ -117,7 +126,9 @@ let result = core_api.invoke_request(
 
 ### 5. UI shell
 
-Windows GPUI、macOS SwiftUI 和未来 Web/移动端只负责：
+Windows GPUI、macOS SwiftUI 和未来 Web/移动端是同一 Core API 能力的原生调用方。
+
+UI shell 只负责：
 
 - 点击、键盘、表单、拖拽和焦点。
 - 主题、布局、动画和无障碍。
@@ -138,6 +149,8 @@ let result = core_client.invoke_request(request)?;
 ```
 
 macOS 已通过 UniFFI/Core FFI 形成独立客户端边界。后续只允许扩展该边界，不再把业务逻辑复制进 SwiftUI。
+
+上述规则适用于所有业务能力。纯布局、动画、材质、焦点和输入法等 UI-only 能力可以保留在 shell 中，但不得拥有独立业务规则、持久状态或文件副作用。
 
 ## 执行上下文
 
@@ -279,18 +292,38 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 
 ## 迁移规则
 
-1. 新业务能力先进入领域模块和 Core API。
-2. 在 `tool_specs()` 声明工具、Schema、只读与 destructive 属性。
-3. 在 CLI/MCP 自动暴露，不写第二套业务逻辑。
-4. UI shell 接入同一个 Core API；UI 仅保留展示状态。
-5. 对长耗时能力提供状态查询、事件、取消和恢复点。
-6. 对写操作提供幂等标识、确认语义和结构化错误。
+1. 先按 `capability-contract.md` 声明能力标识、输入、输出、副作用、错误和恢复语义。
+2. 新业务能力进入 UI 无关的领域模块。
+3. 在 `tool_specs()` 注册工具、Schema、只读与 destructive 属性。
+4. 通过 `kite-cli` 完成无 UI 成功路径和临时 fixture 回归测试。
+5. 在 CLI/MCP 自动暴露，不写第二套业务逻辑。
+6. UI shell 接入同一个 Core API；UI 仅保留展示状态。
+7. 对长耗时能力提供状态查询、事件、取消和恢复点。
+8. 对写操作提供幂等标识、确认语义和结构化错误。
 
-## 当前边界
+## 迁移状态与边界
 
-本切片已经把 Agent 调试闭环、Agent Windows UI 调用和只读数据读取迁移到 Core API。文件修改、Git、搜索、设置和窗口状态等能力仍通过现有领域模块存在，尚未全部注册为 Core API 工具或 UI 客户端。
+已形成 Core API 垂直切片的能力：
 
-后续新增跨端能力必须遵守本文件的 seam，不允许在 CLI、MCP 或 UI 中复制 Agent 状态机或文件业务规则。
+- Agent profile、连接测试和 session 生命周期。
+- Agent 诊断和 one-shot 运行。
+- 文件 list、stat 和文本读取。
+- app state 快照。
+
+仍在迁移中的业务域：
+
+- 文件复制、移动、删除和重命名。
+- 搜索。
+- Git/SVN 完整操作面。
+- 设置、会话和导航状态。
+- 压缩和解压。
+- 预览和编辑器。
+- 更新器。
+- 右键菜单的全部业务动作。
+
+当前边界不改变全局目标。迁移完成前，现有 UI 直接依赖和领域模块调用不能被视为新功能的实现范例。
+
+后续新增或重构能力必须遵守本文件的 seam，不允许在 CLI、MCP 或 UI 中复制业务状态机或领域规则。迁移矩阵和 UI-only 例外见 [能力契约与 CLI 验收](capability-contract.md)。
 
 
 ## 验收

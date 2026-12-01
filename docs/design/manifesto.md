@@ -192,6 +192,7 @@ Kite 的约束包括目标、范围、空间和平台能力。
 | 可逆优先 | 探索后可以恢复控制 | 历史、废纸篓、会话恢复和确认 |
 | 原生是手 | 每端使用正确系统语言 | Windows GPUI，macOS SwiftUI + AppKit |
 | macOS 定义视觉基准 | 两端遵循同一套 Kite 视觉与交互规范 | Windows GPUI 向 macOS Kite UI 对齐 |
+| 能力契约先行 | 每项业务能力先进入 UI 无关的 Core API，再由 CLI、MCP 和 UI 共同调用 | 能力可由 `kite-cli` 无 UI 执行，并有临时 fixture 回归测试 |
 
 ## 5. 反模式
 
@@ -212,6 +213,10 @@ Kite 的约束包括目标、范围、空间和平台能力。
 - 以 Windows 界面反推 macOS 界面。
 - 用平台差异解释本可避免的结构和交互偏差。
 - 把空、损坏和加载状态混为一谈。
+- 让 UI 成为业务规则的唯一实现。
+- 让 CLI 或 MCP 直接调用领域模块，或维护独立工具清单。
+- 用 UI 截图、录屏替代可重复的能力契约测试。
+- 把纯 UI 例外扩展成业务能力例外。
 
 ## 6. 架构映射
 
@@ -247,6 +252,21 @@ Windows 是同一产品语言在 GPUI 中的实现。
 10. 仅 Windows 支持的能力沿用同一视觉语言，并补充明确规范。
 11. 有意偏离 macOS 基准时，设计评审必须记录原因和影响。
 12. Rust Core 不依赖 GPUI、SwiftUI 或 AppKit。
+
+### 能力契约边界
+
+所有业务查询、状态变更和外部副作用先定义 UI 无关的 Core API 契约。
+
+以下规则与 UI 权威边界同等重要：
+
+1. 业务规则、状态机和持久化副作用属于领域实现，经 Core API 分发。
+2. 每项可查询或可改变业务状态的能力必须有 `kite-cli` 无 UI 成功路径。
+3. `kite-mcp` 从同一能力注册表暴露工具，不维护第二套业务能力。
+4. Windows 与 macOS UI 只作为同一能力的原生调用方，不复制业务校验或状态机。
+5. UI 截图和平台 E2E 是补充证据，不能替代能力契约回归测试。
+6. 纯呈现能力可以保留为 UI-only 例外，但必须显式登记并有 shell 验收。
+
+详细规范见 `docs/architecture/capability-contract.md`。
 
 ### Rust Core
 
@@ -291,6 +311,10 @@ UI 渲染器不合并。
 8. 该平台使用正确的原生中介吗？
 9. Windows 是否对齐了 macOS Kite UI 的结构和交互？
 10. 任何平台差异是否仅来自系统能力？
+11. 该变更是否引入或修改业务能力；如果是，能力标识、输入、输出和副作用是否明确？
+12. 该能力是否能通过 `kite-cli` 在无 UI 环境完成成功路径？
+13. Windows 与 macOS 是否调用同一个 Core API 能力？
+14. 是否存在 UI-only 例外；例外是否不拥有业务规则并有独立验收？
 
 任一问题没有明确答案时，设计未完成。
 
@@ -314,5 +338,7 @@ Kite 牵的是风。<br>
 
 ## 相关文档
 
+- `docs/architecture/capability-contract.md`
+- `docs/architecture/core-api.md`
 - `docs/architecture/platforms.md`
 - `docs/architecture/context-menu.md`
