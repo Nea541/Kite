@@ -75,7 +75,7 @@ def synthetic_xmind(path: Path, node_count: int) -> None:
     if node_count < 1:
         raise ValueError("node_count must be positive")
     remaining = node_count - 1
-    chain_count = min(100, max(1, remaining))
+    chain_count = min(500, max(1, remaining))
     base_length, extra = divmod(remaining, chain_count)
     chains: list[dict[str, Any]] = []
     next_id = 1
@@ -85,6 +85,7 @@ def synthetic_xmind(path: Path, node_count: int) -> None:
             continue
         head: dict[str, Any] = {
             "id": f"perf-{next_id:05}",
+            "class": "topic",
             "title": f"Performance {chain_index:03}/{0:02}",
         }
         next_id += 1
@@ -92,6 +93,7 @@ def synthetic_xmind(path: Path, node_count: int) -> None:
         for depth in range(1, length):
             child = {
                 "id": f"perf-{next_id:05}",
+                "class": "topic",
                 "title": f"Performance {chain_index:03}/{depth:02}",
             }
             next_id += 1
@@ -106,6 +108,7 @@ def synthetic_xmind(path: Path, node_count: int) -> None:
             "title": f"{node_count} node native performance fixture",
             "rootTopic": {
                 "id": "perf-root",
+                "class": "topic",
                 "title": "Performance root",
                 "structureClass": "org.xmind.ui.logic.right",
                 "children": {"attached": chains},

@@ -158,12 +158,15 @@ jobs:
             --output-dir target/mindmap-acceptance/windows `
             --skip-xmind
 
+      - name: Build release acceptance binary
+        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
+
       - name: Measure Mindmap GPUI performance
         shell: pwsh
         run: |
           python scripts/performance/mindmap_ui_windows.py `
             --repo-root "$PWD" `
-            --kite-exe target/debug/kite-explorer.exe `
+            --kite-exe target/release/kite-explorer.exe `
             --output-dir target/mindmap-performance/windows `
             --frames 120
 

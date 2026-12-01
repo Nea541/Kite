@@ -66,10 +66,10 @@ def wait_for_editor(pid: int, timeout: float = 30.0) -> int:
     raise TimeoutError(f"Mindmap editor window for pid {pid} did not appear")
 
 
-def canvas_point(hwnd: int) -> tuple[int, int]:
+def canvas_point(hwnd: int, *, x_ratio: float = 0.55, y_ratio: float = 0.55) -> tuple[int, int]:
     left, top, right, bottom = win32gui.GetClientRect(hwnd)
-    x = int((right - left) * 0.55)
-    y = int((bottom - top) * 0.55)
+    x = int((right - left) * x_ratio)
+    y = int((bottom - top) * y_ratio)
     screen_x, screen_y = win32gui.ClientToScreen(hwnd, (x, y))
     return screen_x, screen_y
 
@@ -97,18 +97,24 @@ def drive_pan_and_zoom(hwnd: int, frames: int) -> None:
     win32api.SetCursorPos((center_x, center_y))
     _ctrl_scroll(max(MIN_ZOOM_SAMPLES + 40, frames // 2), -120)
 
-    # Three independent drags walk the viewport across the fixture. Each moved
-    # frame is a native GPUI pan sample.
+    # Start in the lower blank canvas area. Starting over a topic is consumed by
+    # the topic's own click handler and does not enter canvas-pan mode.
+    pan_x, pan_y = canvas_point(hwnd, x_ratio=0.32, y_ratio=0.78)
     pan_steps = max(MIN_PAN_SAMPLES + 20, frames // 2)
-    for _ in range(3):
-        win32api.SetCursorPos((center_x + 360, center_y))
+    for drag_index in range(3):
+        win32api.SetCursorPos((pan_x, pan_y))
+        time.sleep(0.05)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.08)
         for index in range(pan_steps):
-            offset = int(720 * index / max(1, pan_steps - 1))
-            win32api.SetCursorPos((center_x + 360 - offset, center_y))
+            # Relative MOVE events are delivered as native mouse-move input on
+            # GPUI/Windows; SetCursorPos movement alone does not produce them.
+            delta_x = 18 if drag_index % 2 == 0 else -18
+            delta_y = 2 if (index // 8) % 2 == 0 else -2
+            win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, delta_x, delta_y, 0, 0)
             time.sleep(0.012)
         win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        time.sleep(0.15)
+        time.sleep(0.18)
 
     # Separate zoom-in/out samples make sure the p95 gate covers both directions
     # and cannot pass from pan evidence alone.
