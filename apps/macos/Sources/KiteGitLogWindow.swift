@@ -493,13 +493,15 @@ final class KiteGitLogWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-private struct KiteGitLogWindowView: View {
-    @StateObject private var viewModel: KiteGitLogViewModel
+struct KiteGitLogWindowView: View {
+    @ObservedObject private var viewModel: KiteGitLogViewModel
+    let embedsInWorkbench: Bool
     @State private var sidebarCollapsed = false
     @FocusState private var searchFocused: Bool
 
-    init(viewModel: KiteGitLogViewModel) {
-        _viewModel = StateObject(wrappedValue: viewModel)
+    init(viewModel: KiteGitLogViewModel, embedsInWorkbench: Bool = false) {
+        _viewModel = ObservedObject(wrappedValue: viewModel)
+        self.embedsInWorkbench = embedsInWorkbench
     }
 
     var body: some View {
@@ -532,7 +534,7 @@ private struct KiteGitLogWindowView: View {
                 statusBar
             }
         }
-        .frame(minWidth: 900, minHeight: 640)
+        .frame(minWidth: embedsInWorkbench ? 0 : 900, minHeight: embedsInWorkbench ? 0 : 640)
         .task {
             await viewModel.reload()
         }

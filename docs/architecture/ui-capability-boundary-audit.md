@@ -1,0 +1,210 @@
+# UI 能力边界审计（P4 首片）
+
+- 状态：已建立基线门禁，迁移进行中
+- 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
+- 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
+- 基线提交：`079d472774349c7bbbad29210d2953404000fa5f`
+- 能力规范：[能力契约与 CLI 验收](capability-contract.md)
+- 平台边界：[跨平台架构](platforms.md)
+- 静态门禁：`.github/scripts/check-ui-boundary.py`
+- 例外清单：`.github/scripts/ui-boundary-baseline.json`
+
+## 结论
+
+Kite 的双端 UI 还没有完成统一能力客户端迁移。
+
+- Windows 有 31 个被审计的 UI 入口文件。
+  其中 26 个仍直接依赖至少一个 Rust 领域模块。
+  只有 `src/agent_panel.rs` 已通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
+- macOS 有 48 个被审计的 Swift 文件。
+  其中 15 个依赖当前 UniFFI 客户端面，合计 137 个“文件 + 方法”调用指纹和 25 个“文件 + 自由函数”调用指纹。
+  当前 UniFFI 面仍以 `git_*`、`search_*`、`agent_*` 等领域形状方法为主，不是统一的 Core API request/result 形状。
+- `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`。
+  `KiteArchiveProgressWindow.swift` 直接创建 `ArchiveProgressMonitor`。
+  这些是当前 P4 的最高风险例外，不能标记为已迁移。
+- 新增静态门禁已冻结当前 693 个直接依赖指纹。
+  此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
+
+本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## 审计范围与方法
+
+### Windows GPUI
+
+审计路径：
+
+- `src/main.rs`、`src/app.rs`、`src/actions.rs`
+- `src/agent_panel.rs`、`src/agent_window.rs`
+- `src/*_window.rs`
+- `src/context_menu/**/*.rs`
+- `src/table.rs`、`src/tabs.rs`
+- `src/control.rs`、`src/explorer_integration.rs`
+- `src/file_clipboard.rs`、`src/shell_fs.rs`
+
+领域模块集合从 `src/lib.rs` 自动派生。
+`core_api`、`control`、`perf_trace`、`agent_permission_ui`、`mindmap_ui_model` 作为 Core API 兼容层或纯呈现层排除。
+
+### macOS SwiftUI/AppKit
+
+审计 `apps/macos/Sources/**/*.swift`。
+
+识别：
+
+- `core.<method>(...)` 和 `KiteCore().<method>(...)` UniFFI 客户端调用；
+- 导出的全局 UniFFI 函数；
+- `AgentRuntime`、`AgentProfileStore`、`GitService`、进度 monitor 等有状态领域对象；
+- 直接领域调用与纯系统/呈现交互分开评估。
+
+### 为什么采用静态基线
+
+现有直接依赖数量很大，无法在一个 P4 PR 中安全清空。
+首个切片先建立“只减不增”的门禁：
+
+1. 指纹不包含行号或列号，代码移动和格式化不会造成基线漂移。
+2. 指纹包含文件、模块、导入项或调用名及精确次数。
+3. 新指纹失败；旧指纹消失但未更新基线也失败，防止豁免长期残留。
+4. `--write-baseline` 只用于完成迁移或明确接受新例外后的评审变更。
+
+## 风险分类
+
+| 等级 | 定义 | 典型证据 | 处理要求 |
+| --- | --- | --- | --- |
+| 高 | UI 直接推进状态机、运行时、持久化、文件写入、进程、网络或外部系统副作用 | macOS `AgentRuntime.start`；Windows `git_remote::*`、归档和文件操作 | 必须先进入 Core API；UI 删除直接路径 |
+| 中 | UI 直接读取领域数据或调用查询实现，但没有直接推进长期状态 | `fs` 列表、diff、preview、搜索过滤、上下文菜单模型 | 定义统一能力并按 #275/#276 迁移 |
+| 低 / UI-only | 布局、焦点、动画、材质、菜单呈现、系统对话框、输入法 | GPUI/SwiftUI 渲染和 AppKit 呈现适配 | 记录 shell 验收，不创建无意义 CLI 命令 |
+| 客户端边界 | UI 只调用进程内 `CoreClient` 或 UniFFI 能力客户端 | Windows `src/agent_panel.rs` 的 session 生命周期 | 仍需清理领域形状 FFI 和残留直接类型依赖 |
+
+## Windows 清单
+
+审计结果：31 个入口文件中 26 个存在直接领域指纹。
+`src/agent_window.rs`、`src/context_menu/windows.rs`、`src/control.rs`、`src/explorer_integration.rs`、`src/file_clipboard.rs` 当前没有命中直接领域模块指纹；其中 `control.rs` 是 `core_api` 兼容 re-export。
+
+| 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
+| --- | --- | --- | --- | --- | --- |
+| Agent session | `src/agent_panel.rs` | `agent` 类型、session restore/save | session 生命周期已走 `CoreClient`；恢复、持久化和展示类型仍直接导入 | 中 | #275 清理 session/profile 持久化；#277 保持门禁 |
+| 主壳与跨域编排 | `src/app.rs` | `archive`、`fs`、`file_operation`、`vcs`、`git`、`session`、`preview`、`updater` 等 22 个领域 | 最重的绕过点 | 高 | #275 / #276 分域拆除 |
+| 文件操作进度 | `src/file_operation_window.rs` | `file_operation`、`fs` | UI 直接消费操作实现和结果类型 | 高 | #275 |
+| 压缩/解压进度 | `src/archive_progress_window.rs` | `archive`、`fs` | UI 持有归档进度实现 | 高 | #276 |
+| 搜索 | `src/global_search_window.rs` | `global_name_search`、`indexed_search`、`content_search`、`search_filters`、`fs` | 双搜索实现直接进入 UI | 高 | #275 |
+| Git/SVN 窗口 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs` | `git`、`git_changes`、`git_ops`、`git_rebase`、`vcs`、`diff` | 多个窗口直接执行查询和变更 | 高 | #275 |
+| 设置与偏好 | `src/settings_window.rs` | `agent`、`tool_registry`、`ui_preferences`、`updater` | 配置持久化和 Agent 连接仍直接调用领域函数 | 高 | #275，更新器部分归 #276 |
+| 预览/编辑/Diff | `src/preview_window.rs`、`src/diff_viewer_window.rs`、`src/text_editor` 相关 UI | `preview`、`diff`、`text_editor`、`fs` | 内容处理和呈现混用 | 中 | #276 |
+| Agent 审核/写入 | `src/agent_review_window.rs` | `agent_review`、`fs` | UI 触发审核和文件写入路径 | 高 | #276 |
+| Mindmap | `src/mindmap_window.rs`、`src/mindmap_import_window.rs` | `mindmap_ffi`、`mindmap`、`ffi` | 通过独立 FFI 形状接口而非 Core API | 高 | #276 |
+| 右键菜单 | `src/context_menu/mod.rs`、`tool_registry_windows.rs`、`open_with_windows.rs` | `vcs_menu`、`tool_registry`、`archive`、`mindmap_import`、`context_menu_model` | 命令组装和业务探测混合 | 中 | #275，归档部分归 #276 |
+| 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`、`ui_preferences`、`fs` | UI 保存和恢复状态 | 中 | #275 |
+| Shell/设备 | `src/shell_fs.rs` | `devices`、`fs`、`platform` | Windows 系统集成，含业务文件语义 | 中 | #276 评估系统集成能力 |
+| 纯呈现 helper | `src/agent_permission_ui.rs`、`src/mindmap_ui_model.rs`、`src/control.rs` | 仅呈现/兼容层 | UI-only 或 Core API 兼容层 | 低 | 保持例外，补 shell 验收 |
+
+## macOS 清单
+
+审计结果：15 个 Swift 文件依赖当前 UniFFI 面。
+现有 Swift 调用没有统一进入 `CoreApi::invoke` 形状；`KiteCore` 是 UniFFI 客户端边界，但 API 仍按领域拆散。
+
+| 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
+| --- | --- | --- | --- | --- | --- |
+| 主模型与跨域编排 | `KiteModel.swift` | 85 个文件/方法指纹，覆盖 files、search、Git/SVN、session、favorites、updater | 大部分业务入口集中在单一 model | 高 | #275 / #276 分域拆 capability request |
+| Agent 会话 | `KiteAgentPanel.swift` | `AgentRuntime` 直接持有；`agentSessionState`、`saveAgentConversation`、profile 查询 | 并非已迁移；直接运行时生命周期仍在 Swift | 高 | #275 持久化；#276 长任务会话；#277 清理例外 |
+| Agent 设置 | `KiteAgentSettingsView.swift` | profile CRUD、连接测试、诊断、presets | 通过 UniFFI，但领域方法形状 | 中 | #275 |
+| Agent 审核/写入 | `KiteAgentReviewWindow.swift` | apply/reconfirm/materialize/audit/permission | 文件写入和审核路径直接调用 FFI | 高 | #276 |
+| 文件操作 | `KiteFileOperationWindow.swift` | copy/move/recycle progress | 通过 FFI，但 capability envelope 未统一 | 高 | #275 |
+| 归档 | `KiteArchiveProgressWindow.swift` | compress/extract + `ArchiveProgressMonitor` | 直接持有进度对象 | 高 | #276 |
+| Git/SVN | `KiteModel.swift`、`KiteGitService.swift`、`KiteGitRebaseWindow.swift`、`KiteGitClientWindow.swift`、`KiteGitBranches.swift`、`KiteGitLogWindow.swift`、`KiteGitToolsWindow.swift` | 大量 `git_*`、`runVcs*` 方法 | 查询、变更、取消和进度各自成方法 | 高 | #275 |
+| 搜索 | `KiteModel.swift`、`KiteGlobalSearchWindow.swift` | name/content/indexed search、cancel、pause | 搜索状态和取消直接散落在 UI model | 高 | #275 |
+| Diff/编辑器/预览 | `KiteDiffViewerWindow.swift`、`TextEditorWindow.swift`、`KitePreviewPane.swift` | `gitDiff`、`openTextDocument`、`saveTextDocument`、自由 FFI preview 函数 | 内容处理分歧 | 中 | #276 |
+| 更新器 | `KiteModel.swift` | check/download/progress | 更新状态机在 Swift model 编排 | 高 | #276 |
+| 右键菜单 | `KiteContextMenu.swift`、`KiteToolRegistry.swift` | 全局 `composeContextMenu`、VCS menu、tool definitions | 菜单组装与命令执行混合 | 中 | #275 |
+| Mindmap | `KiteMindmapWindow.swift`、`KiteMindmapImportWindow.swift` | 全局 mindmap FFI 函数 | 独立 FFI 业务入口 | 高 | #276 |
+| 平台系统集成 | `KitePlatform.swift`、`MindmapFileLifecycle.swift` | 全局 FFI 探测 + `FileManager` 原子替换/删除 | 系统交互和文件副作用交错 | 高 | #276 |
+| 纯呈现 | SwiftUI/AppKit 布局、材质、焦点、菜单呈现 | 无业务 FFI | UI-only | 低 | 保持 shell 验收 |
+
+## 迁移目标拆分
+
+### #275：高频业务域
+
+优先把以下 Windows 与 macOS 调用收口到统一 `CoreRequest` / 能力客户端：
+
+1. 文件 list/stat/read 与复制、移动、删除、重命名、冲突处理。
+2. 名称/内容/索引搜索、范围、结果分页和取消。
+3. Git/SVN 状态、查询、高频变更、进度和取消。
+4. 设置、偏好、页签、会话、导航状态。
+5. Workbench、Document、EditorProvider。
+
+验收时优先删除基线中的 `fs`、`file_operation`、`search_*`、`git_*`、`vcs`、`session`、`ui_preferences` 指纹。
+
+### #276：长任务和系统能力
+
+优先处理：
+
+1. ZIP/TAR.GZ 压缩和解压的 operation id、进度、取消和恢复。
+2. 图片、文本、代码和 Markdown 预览。
+3. 编辑器保存、冲突检测和恢复。
+4. 更新检查、下载、校验和安装编排。
+5. 会改变文件或平台状态的系统集成。
+6. macOS Agent runtime 长任务生命周期。
+
+验收时优先删除 `archive`、`preview`、`text_editor`、`updater`、`agent_review`、`mindmap_ffi` 以及 Swift `AgentRuntime` 指纹。
+
+### #277：边界门禁和例外清理
+
+- 保留并收紧 `.github/scripts/check-ui-boundary.py`。
+- 每完成一个能力迁移，只允许基线缩小。
+- 删除不再需要的 UI-only 例外说明。
+- 在平台架构和功能矩阵中记录“能力已迁移”，而不是只记录“UI 可用”。
+
+## 已保护的首批边界
+
+当前 checker 已把以下文件作为 P4 pilot surface：
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows | `src/agent_panel.rs` | session 生命周期已经使用 `CoreClient`；任何新增直接领域调用都会失败 |
+| macOS | `apps/macos/Sources/KiteAgentPanel.swift` | 先冻结直接 `AgentRuntime` 和领域形状 FFI 调用扩充，真实迁移仍在 #276/#277 |
+
+“已保护”不等于“已合规”。
+基线中的现有调用仍然是迁移债务。
+
+## 门禁行为
+
+默认检查：
+
+```bash
+python3 .github/scripts/check-ui-boundary.py
+```
+
+输出：
+
+- 新增直接依赖：失败并列出 `+ path: fingerprint`；
+- 直接依赖减少但基线未收缩：失败并列出 `- path: fingerprint`；
+- 基线完全一致：通过，并报告 Windows/macOS 文件数和指纹数。
+
+显式更新基线：
+
+```bash
+python3 .github/scripts/check-ui-boundary.py --write-baseline
+```
+
+只有以下情况可以更新：
+
+1. 完成一次真实能力迁移并删除旧调用；
+2. 新增了经过架构评审的 UI-only 例外；
+3. 基线指纹格式发生版本化变更。
+
+## 已知限制
+
+- 这是静态文本/路径级检查，不做 Rust 或 Swift 类型解析。
+- 通过已导入类型实例调用的新方法可能不在首个指纹中；需要 code review 和后续 AST/编译期约束补强。
+- UniFFI `KiteCore` 方法名仍按领域命名；门禁能阻止无评审扩张，但不能替代把接口改成统一 Core API 请求/结果。
+- 纯系统 UI、AppKit 呈现和 GPUI 交互仍按 UI-only 规则人工审查。
+- 本 PR 不清理 UI 源文件，也不关闭 #277。
+
+## 后续验收
+
+```bash
+python3 .github/scripts/check-ui-boundary.py
+cargo fmt --all -- --check
+bash .github/scripts/check-feature-matrix.sh
+git diff --check
+```
+
+能力迁移 PR 还应运行对应 CLI fixture、Core API contract 和平台构建/回归。

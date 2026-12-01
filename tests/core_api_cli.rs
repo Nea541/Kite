@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -120,6 +121,152 @@ fn cli_reports_unsupported_transport_for_connection_test_only_profile() {
             .as_str()
             .is_some_and(|value| value.contains("ACP / JSON-RPC stdio"))
     );
+}
+
+#[test]
+fn cli_distinguishes_business_changes_from_idempotent_replay() {
+    let mut batch = Batch::start();
+
+    let read_only = batch.request("files_stat", json!({ "path": "Cargo.toml" }));
+    assert_eq!(read_only["ok"], true, "read response: {read_only}");
+    assert_eq!(read_only["result"]["changed"], false);
+    assert_eq!(read_only["result"]["idempotent_replay"], false);
+
+    let context = json!({ "idempotencyKey": "p1-result-semantics-session-start" });
+    let started = batch.request_with_context(
+        "agent_session_start",
+        json!({
+            "profile_id": "fixture",
+            "working_directory": std::env::temp_dir()
+        }),
+        context.clone(),
+    );
+    assert_eq!(started["ok"], true, "start response: {started}");
+    assert_eq!(started["result"]["changed"], true);
+    assert_eq!(started["result"]["idempotent_replay"], false);
+    let session_id = started["result"]["data"]["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+
+    let replayed = batch.request_with_context(
+        "agent_session_start",
+        json!({
+            "profile_id": "fixture",
+            "working_directory": std::env::temp_dir()
+        }),
+        context,
+    );
+    assert_eq!(replayed["ok"], true, "replay response: {replayed}");
+    assert_eq!(replayed["result"]["changed"], false);
+    assert_eq!(replayed["result"]["idempotent_replay"], true);
+    assert_eq!(replayed["result"]["data"], started["result"]["data"]);
+    assert_eq!(
+        replayed["result"]["trace_id"],
+        started["result"]["trace_id"]
+    );
+
+    let closed = batch.request_with_context(
+        "agent_session_close",
+        json!({ "session_id": session_id }),
+        json!({ "confirmed": true }),
+    );
+    assert_eq!(closed["ok"], true, "close response: {closed}");
+    assert_eq!(closed["result"]["changed"], true);
+}
+
+struct Batch {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    directory: PathBuf,
+}
+
+impl Batch {
+    fn start() -> Self {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "kite-cli-result-semantics-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create temp directory");
+        let config = directory.join("agent.json");
+        fs::write(
+            &config,
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1,
+                "profiles": [{
+                    "id": "fixture",
+                    "name": "Fixture",
+                    "transport": "acp_stdio",
+                    "executable": env!("CARGO_BIN_EXE_kite-agent-fixture"),
+                    "arguments": ["--scenario", "markdown"],
+                    "environment": [],
+                    "working_directory": "selected_item",
+                    "permission": "read_only",
+                    "timeout_seconds": 10,
+                    "output_limit_bytes": 8388608,
+                    "capabilities": {
+                        "read_selection": true,
+                        "read_workspace": false,
+                        "write_files": false,
+                        "execute_commands": false,
+                        "network": false,
+                        "permission_requests": true
+                    }
+                }],
+                "default_profile_id": "fixture"
+            }))
+            .expect("serialize profile"),
+        )
+        .expect("write profile");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+            .arg("batch")
+            .env("KITE_AGENT_PROFILE_PATH", &config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn kite-cli batch");
+        let stdin = child.stdin.take().expect("batch stdin");
+        let stdout = child.stdout.take().expect("batch stdout");
+        Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            directory,
+        }
+    }
+
+    fn request(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request_with_context(tool, arguments, Value::Null)
+    }
+
+    fn request_with_context(&mut self, tool: &str, arguments: Value, context: Value) -> Value {
+        let mut request = json!({ "tool": tool, "arguments": arguments });
+        if !context.is_null() {
+            request["context"] = context;
+        }
+        writeln!(self.stdin, "{request}").expect("write batch request");
+        self.stdin.flush().expect("flush batch request");
+        let mut line = String::new();
+        self.stdout
+            .read_line(&mut line)
+            .expect("read batch response");
+        serde_json::from_str(&line).expect("parse batch response")
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.directory);
+    }
 }
 
 fn kite_cli_command() -> Command {

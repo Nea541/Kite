@@ -198,9 +198,13 @@ pub struct CoreResult {
 
 - `data`：领域结果，不包含 UI 文案。
 - `state`：最新业务状态（如 Agent runtime snapshot）。
-- `changed`：本次调用是否改变业务状态。
-- `idempotent_replay`：是否来自幂等缓存。
+- `changed`：本次成功调用是否改变了业务或可观察状态。它由能力分发结果显式返回，不从 `readOnlyHint` 推断；只读查询为 `false`，幂等 replay 也为 `false`。
+- `idempotent_replay`：是否来自幂等缓存。Replay 返回首次调用缓存的 `data`、`state`、`trace_id` 和恢复点，但不会再次执行副作用，因此不得再次声称 `changed=true`。
 - `recovery_point`：部分生效或长任务可恢复的位置，例如 Agent session id。
+
+`readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
+
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更分别把契约版本推进到归档 capability 的 `2` 和文件操作 capability 的 `3`。
 
 ## 错误契约
 
@@ -221,7 +225,7 @@ pub struct CoreError {
 - MCP 将错误放入 `structuredContent.error` 和 `isError: true`。
 - UI 将 `kind/code` 映射为字段错误、确认框、重试入口或不可恢复提示。
 
-## 已迁移的 Agent 闭环
+## 已迁移能力
 
 当前 Core API 已注册：
 
@@ -230,6 +234,9 @@ pub struct CoreError {
 - One-shot：`agent_run`。
 - Diagnostics：`agent_diagnostics`。
 - Data：`files_list`、`files_stat`、`files_read_text`、`app_state`。
+- Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
+- Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
+- Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -255,6 +262,22 @@ kite-cli --trace-id agent-42 \
 # 高危操作必须显式确认
 kite-cli --confirm call agent_session_close \
   --args '{"session_id":"..."}'
+
+# 归档能力：CLI 糖与 generic call 共用同一 Core API
+kite-cli --confirm archive create ./sample \
+  --destination ./sample.zip --format zip --overwrite fail
+kite-cli --read-only archive list ./sample.zip --format zip --max-entries 100
+kite-cli --confirm archive extract ./sample.zip --here --overwrite unique
+
+# 文件操作能力：CLI 糖与 generic call 共用同一 Core API
+kite-cli files copy ./src/a.txt --destination ./out --conflict-policy error
+kite-cli --confirm files delete ./tmp --permanent
+kite-cli files rename ./out/a.txt --name b.txt
+
+# 搜索能力：同一注册表驱动 CLI、MCP 与后续 UI
+kite-cli --read-only search names needle --root . --kind markdown --limit 50
+kite-cli --read-only search content 'capability contract' --root . --max-files 20
+kite-cli search rebuild . --indices name,content --mode incremental --wait-ms 30000
 ```
 
 JSONL batch：
@@ -292,6 +315,34 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 }
 ```
 
+## 契约快照
+
+`CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
+`contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
+
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；截图、标注、OCR、长截图、录屏与独立 Preview/Edit capability 加入后当前版本为 `6`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+
+`tests/core_api_contract.rs` 校验：
+
+- 快照与 `tool_specs()` 一致。
+- 每项能力有名称、描述、封闭输入 Schema 和布尔注解。
+- `kite-cli list-tools --compact` 与 `kite-mcp tools/list` 暴露同一注册表。
+
+能力名称、输入 Schema、注解或描述变化会触发漂移检查。
+显式变更时先评审差异，再更新 `CORE_API_CONTRACT_VERSION` 和快照：
+
+```bash
+# macOS / Linux
+KITE_UPDATE_CAPABILITY_SNAPSHOT=1 cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot
+```
+
+```powershell
+# Windows PowerShell
+$env:KITE_UPDATE_CAPABILITY_SNAPSHOT='1'
+cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot
+Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
+```
+
 ## 迁移规则
 
 1. 先按 `capability-contract.md` 声明能力标识、输入、输出、副作用、错误和恢复语义。
@@ -310,16 +361,19 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 - Agent profile、连接测试和 session 生命周期。
 - Agent 诊断和 one-shot 运行。
 - 文件 list、stat 和文本读取。
+- 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
+- 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
+- 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
+- 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
+- 截图、标注、OCR、长截图、GIF、输出与 Preview/Edit 的 Core API、CLI 与 MCP 垂直切片；Windows/macOS capture UI 和独立多 Tab Preview/Edit 宿主已接入，macOS 原生后端仍待实机验收。
 - app state 快照。
 
 仍在迁移中的业务域：
 
-- 文件复制、移动、删除和重命名。
-- 搜索。
+- 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
+- 搜索的 Windows/macOS UI 映射。
 - Git/SVN 完整操作面。
-- 设置、会话和导航状态。
-- 压缩和解压。
-- 预览和编辑器。
+- 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
 - 更新器。
 - 右键菜单的全部业务动作。
 
@@ -332,6 +386,10 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 
 ```bash
 cargo test --locked --lib core_api::tests
+cargo test --locked --test core_api_contract
+cargo test --locked --test core_api_files
+cargo test --locked --test core_api_search
+cargo test --locked --test core_api_settings
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
@@ -345,7 +403,7 @@ cargo fmt --all -- --check
 - `tests/core_api_contract.rs`：固化工具顺序、输入 Schema、readOnly/destructive 注解、错误退出码、deadline、取消和 recovery point 元数据。
 - `tests/core_api_cli.rs`：验证 `list-tools`、通用 `call`、友好命令参数糖、stdout/stderr 和退出码。
 - `tests/core_api_mcp.rs`：验证 MCP `tools/list` 与注册表一致，以及工具错误、只读和 deadline 的协议内错误映射。
-- `tests/fixtures/core_capability_contract.snapshot.json`：确定性快照。
+- `tests/fixtures/core_api_contract.json`：唯一确定性快照。
 
 CI 在 Linux、Windows 和 macOS 上运行同一组契约测试。有意变更注册表后，使用以下命令重新生成快照并提交：
 
@@ -353,7 +411,7 @@ PowerShell：
 
 ```powershell
 $env:KITE_UPDATE_CAPABILITY_SNAPSHOT = "1"
-cargo test --locked --test core_api_contract capability_contract_snapshot_is_current -- --exact
+cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot -- --exact
 Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 ```
 
@@ -361,7 +419,7 @@ POSIX shell：
 
 ```bash
 KITE_UPDATE_CAPABILITY_SNAPSHOT=1 \
-  cargo test --locked --test core_api_contract capability_contract_snapshot_is_current -- --exact
+  cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot -- --exact
 ```
 
 正常 CI 运行不得设置该环境变量；否则测试会更新快照而不是检查漂移。

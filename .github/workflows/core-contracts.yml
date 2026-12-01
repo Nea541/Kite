@@ -15,7 +15,7 @@ on:
       - tests/core_api_contract.rs
       - tests/core_api_cli.rs
       - tests/core_api_mcp.rs
-      - tests/fixtures/core_capability_contract.snapshot.json
+      - tests/fixtures/core_api_contract.json
       - .github/workflows/core-contracts.yml
   pull_request:
     branches:
@@ -31,7 +31,7 @@ on:
       - tests/core_api_contract.rs
       - tests/core_api_cli.rs
       - tests/core_api_mcp.rs
-      - tests/fixtures/core_capability_contract.snapshot.json
+      - tests/fixtures/core_api_contract.json
       - .github/workflows/core-contracts.yml
   workflow_dispatch:
 

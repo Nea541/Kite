@@ -25,6 +25,7 @@ use kite_core::session::{
 use kite_core::text_editor::TextDocument;
 use kite_core::updater;
 use kite_core::vcs;
+use kite_core::workbench::builtin_workbench_tabs;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -1239,6 +1240,8 @@ fn measure_tabs_and_session(
                 show_path_bar: true,
             })
             .collect(),
+        workbench_tabs: builtin_workbench_tabs(),
+        active_workbench_tab: Some("files".to_string()),
         git_client_windows: Vec::new(),
     };
     save_session_for_performance(&session_path, &state)?;

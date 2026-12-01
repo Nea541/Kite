@@ -24,6 +24,7 @@ use crate::agent::{
     resolve_profile_working_directory, resolve_working_directory_for_context,
     test_agent_connection,
 };
+use crate::archive_capability::ArchiveOperationRegistry;
 use crate::capture::{
     AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
     CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
@@ -32,8 +33,11 @@ use crate::capture::{
     annotation_apply_with_optional_output, apply_annotation_document, inspect_preview,
     persist_temp_image, read_document, save_document, save_output, save_text_output,
 };
+use crate::files_capability::FilesOperationRegistry;
 use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
+use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
 use crate::session::load_session;
+use crate::settings_capability::SettingsCapability;
 use crate::ui_preferences::load_ui_preferences;
 
 const DEFAULT_READY_TIMEOUT_MS: u64 = 20_000;
@@ -43,6 +47,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
+pub const CORE_API_CONTRACT_VERSION: u32 = 6;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -156,7 +161,7 @@ impl CoreErrorKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CoreError {
     pub kind: CoreErrorKind,
     pub code: String,
@@ -328,6 +333,42 @@ pub struct CoreResult {
     pub idempotent_replay: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_point: Option<String>,
+}
+
+struct DispatchOutcome {
+    data: Value,
+    changed: bool,
+    idempotent_replay: bool,
+}
+
+impl DispatchOutcome {
+    fn unchanged(data: Value) -> Self {
+        Self {
+            data,
+            changed: false,
+            idempotent_replay: false,
+        }
+    }
+
+    fn changed(data: Value) -> Self {
+        Self {
+            data,
+            changed: true,
+            idempotent_replay: false,
+        }
+    }
+
+    fn after_event_drain(data: Value) -> Self {
+        let changed = data
+            .get("events")
+            .and_then(Value::as_array)
+            .is_some_and(|events| !events.is_empty());
+        Self {
+            data,
+            changed,
+            idempotent_replay: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -550,6 +591,259 @@ pub enum CoreRequest {
     #[serde(rename = "document.save")]
     DocumentSave {
         input: DocumentSaveInput,
+    },
+    ArchiveList {
+        source: String,
+        #[serde(default)]
+        format: Option<String>,
+        #[serde(default)]
+        entry_path_prefix: Option<String>,
+        #[serde(default)]
+        max_entries: Option<u64>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveCreate {
+        sources: Vec<String>,
+        #[serde(default)]
+        destination_mode: Option<String>,
+        #[serde(default)]
+        destination: Option<String>,
+        format: String,
+        #[serde(default)]
+        path_mode: Option<String>,
+        #[serde(default)]
+        include_hidden: Option<bool>,
+        #[serde(default)]
+        overwrite: Option<String>,
+        #[serde(default)]
+        preserve_times: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveExtract {
+        source: String,
+        #[serde(default)]
+        format: Option<String>,
+        destination_mode: String,
+        #[serde(default)]
+        destination_directory: Option<String>,
+        #[serde(default)]
+        overwrite: Option<String>,
+        #[serde(default)]
+        preserve_times: Option<bool>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        operation_timeout_ms: Option<u64>,
+        #[serde(default)]
+        limits: Option<Value>,
+    },
+    ArchiveStatus {
+        operation_id: String,
+        #[serde(default)]
+        after_event_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_events: Option<bool>,
+    },
+    ArchiveCancel {
+        operation_id: String,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    FilesCopy {
+        sources: Vec<String>,
+        destination: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesMove {
+        sources: Vec<String>,
+        destination: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesDelete {
+        paths: Vec<String>,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        recursive: Option<bool>,
+    },
+    FilesRename {
+        source: String,
+        new_name: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        conflict_policy: Option<String>,
+    },
+    FilesOperationStatus {
+        operation_id: String,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
+        include_items: Option<bool>,
+        #[serde(default)]
+        item_offset: Option<u64>,
+        #[serde(default)]
+        item_limit: Option<u64>,
+    },
+    FilesOperationCancel {
+        operation_id: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    SearchStatus {
+        #[serde(default)]
+        roots: Option<Vec<String>>,
+        #[serde(default)]
+        indices: Option<Vec<String>>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        include_request_result: Option<bool>,
+    },
+    SearchRebuild {
+        roots: Vec<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+        #[serde(default)]
+        indices: Option<Vec<String>>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchNames {
+        #[serde(default)]
+        request_id: Option<String>,
+        scope: SearchScopeRequest,
+        query: String,
+        #[serde(default)]
+        query_mode: Option<String>,
+        #[serde(default)]
+        case_sensitive: Option<bool>,
+        #[serde(default)]
+        filters: Option<SearchFiltersRequest>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchContent {
+        #[serde(default)]
+        request_id: Option<String>,
+        scope: SearchScopeRequest,
+        query: String,
+        #[serde(default)]
+        query_mode: Option<String>,
+        #[serde(default)]
+        case_sensitive: Option<bool>,
+        #[serde(default)]
+        filters: Option<SearchFiltersRequest>,
+        #[serde(default)]
+        max_files: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchEvents {
+        request_id: String,
+        #[serde(default)]
+        after_sequence: Option<u64>,
+        #[serde(default)]
+        limit: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+    },
+    SearchCancel {
+        request_id: String,
+    },
+    SettingsGet {
+        #[serde(default)]
+        include_defaults: Option<bool>,
+    },
+    SettingsUpdate {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        settings: Value,
+    },
+    SettingsReset {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        groups: Vec<String>,
+    },
+    SessionGet {
+        #[serde(default)]
+        include_git_client_windows: Option<bool>,
+    },
+    SessionSave {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        session: Value,
+    },
+    SessionRestore {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        missing_path_policy: Option<String>,
+        #[serde(default)]
+        path_replacements: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        fallback_directory: Option<String>,
+        #[serde(default)]
+        include_git_client_windows: Option<bool>,
+    },
+    NavigationResolve {
+        input: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        intent: Option<String>,
+        #[serde(default)]
+        allow_file: Option<bool>,
+        #[serde(default)]
+        must_exist: Option<bool>,
+        #[serde(default)]
+        fallback_paths: Vec<String>,
+        #[serde(default)]
+        allow_shell_namespace: Option<bool>,
+    },
+    WindowStateGet {
+        window_key: String,
+        #[serde(default)]
+        surface: Option<String>,
+        #[serde(default)]
+        display_bounds: Option<Value>,
+    },
+    WindowStateUpdate {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        state: Value,
     },
     AppState,
 }
@@ -817,6 +1111,366 @@ impl CoreRequest {
                 json!({ "path": path, "maxBytes": max_bytes }),
             ),
             Self::DocumentSave { input } => ("document.save", typed_input_value(input)),
+            Self::ArchiveList {
+                source,
+                format,
+                entry_path_prefix,
+                max_entries,
+                cursor,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_list",
+                json!({
+                    "source": source,
+                    "format": format,
+                    "entry_path_prefix": entry_path_prefix,
+                    "max_entries": max_entries,
+                    "cursor": cursor,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveCreate {
+                sources,
+                destination_mode,
+                destination,
+                format,
+                path_mode,
+                include_hidden,
+                overwrite,
+                preserve_times,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_create",
+                json!({
+                    "sources": sources,
+                    "destination_mode": destination_mode,
+                    "destination": destination,
+                    "format": format,
+                    "path_mode": path_mode,
+                    "include_hidden": include_hidden,
+                    "overwrite": overwrite,
+                    "preserve_times": preserve_times,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveExtract {
+                source,
+                format,
+                destination_mode,
+                destination_directory,
+                overwrite,
+                preserve_times,
+                wait_ms,
+                operation_timeout_ms,
+                limits,
+            } => (
+                "archive_extract",
+                json!({
+                    "source": source,
+                    "format": format,
+                    "destination_mode": destination_mode,
+                    "destination_directory": destination_directory,
+                    "overwrite": overwrite,
+                    "preserve_times": preserve_times,
+                    "wait_ms": wait_ms,
+                    "operation_timeout_ms": operation_timeout_ms,
+                    "limits": limits,
+                }),
+            ),
+            Self::ArchiveStatus {
+                operation_id,
+                after_event_seq,
+                wait_ms,
+                include_events,
+            } => (
+                "archive_status",
+                json!({
+                    "operation_id": operation_id,
+                    "after_event_seq": after_event_seq,
+                    "wait_ms": wait_ms,
+                    "include_events": include_events,
+                }),
+            ),
+            Self::ArchiveCancel {
+                operation_id,
+                wait_ms,
+            } => (
+                "archive_cancel",
+                json!({ "operation_id": operation_id, "wait_ms": wait_ms }),
+            ),
+            Self::FilesCopy {
+                sources,
+                destination,
+                working_directory,
+                recursive,
+                conflict_policy,
+            } => (
+                "files_copy",
+                json!({
+                    "sources": sources,
+                    "destination": destination,
+                    "working_directory": working_directory,
+                    "recursive": recursive,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesMove {
+                sources,
+                destination,
+                working_directory,
+                recursive,
+                conflict_policy,
+            } => (
+                "files_move",
+                json!({
+                    "sources": sources,
+                    "destination": destination,
+                    "working_directory": working_directory,
+                    "recursive": recursive,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesDelete {
+                paths,
+                working_directory,
+                mode,
+                recursive,
+            } => (
+                "files_delete",
+                json!({
+                    "paths": paths,
+                    "working_directory": working_directory,
+                    "mode": mode,
+                    "recursive": recursive,
+                }),
+            ),
+            Self::FilesRename {
+                source,
+                new_name,
+                working_directory,
+                conflict_policy,
+            } => (
+                "files_rename",
+                json!({
+                    "source": source,
+                    "new_name": new_name,
+                    "working_directory": working_directory,
+                    "conflict_policy": conflict_policy,
+                }),
+            ),
+            Self::FilesOperationStatus {
+                operation_id,
+                wait_ms,
+                include_items,
+                item_offset,
+                item_limit,
+            } => (
+                "files_operation_status",
+                json!({
+                    "operation_id": operation_id,
+                    "wait_ms": wait_ms,
+                    "include_items": include_items,
+                    "item_offset": item_offset,
+                    "item_limit": item_limit,
+                }),
+            ),
+            Self::FilesOperationCancel {
+                operation_id,
+                reason,
+            } => (
+                "files_operation_cancel",
+                json!({ "operation_id": operation_id, "reason": reason }),
+            ),
+            Self::SearchStatus {
+                roots,
+                indices,
+                request_id,
+                include_request_result,
+            } => (
+                "search_status",
+                json!({
+                    "roots": roots,
+                    "indices": indices,
+                    "request_id": request_id,
+                    "include_request_result": include_request_result,
+                }),
+            ),
+            Self::SearchRebuild {
+                roots,
+                request_id,
+                indices,
+                mode,
+                wait_ms,
+            } => (
+                "search_rebuild",
+                json!({
+                    "roots": roots,
+                    "request_id": request_id,
+                    "indices": indices,
+                    "mode": mode,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchNames {
+                request_id,
+                scope,
+                query,
+                query_mode,
+                case_sensitive,
+                filters,
+                limit,
+                wait_ms,
+            } => (
+                "search_names",
+                json!({
+                    "request_id": request_id,
+                    "scope": scope,
+                    "query": query,
+                    "query_mode": query_mode,
+                    "case_sensitive": case_sensitive,
+                    "filters": filters,
+                    "limit": limit,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchContent {
+                request_id,
+                scope,
+                query,
+                query_mode,
+                case_sensitive,
+                filters,
+                max_files,
+                wait_ms,
+            } => (
+                "search_content",
+                json!({
+                    "request_id": request_id,
+                    "scope": scope,
+                    "query": query,
+                    "query_mode": query_mode,
+                    "case_sensitive": case_sensitive,
+                    "filters": filters,
+                    "max_files": max_files,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchEvents {
+                request_id,
+                after_sequence,
+                limit,
+                wait_ms,
+            } => (
+                "search_events",
+                json!({
+                    "request_id": request_id,
+                    "after_sequence": after_sequence,
+                    "limit": limit,
+                    "wait_ms": wait_ms,
+                }),
+            ),
+            Self::SearchCancel { request_id } => {
+                ("search_cancel", json!({ "request_id": request_id }))
+            }
+            Self::SettingsGet { include_defaults } => (
+                "settings_get",
+                json!({ "include_defaults": include_defaults }),
+            ),
+            Self::SettingsUpdate {
+                expected_revision,
+                mode,
+                settings,
+            } => (
+                "settings_update",
+                json!({
+                    "expected_revision": expected_revision,
+                    "mode": mode,
+                    "settings": settings,
+                }),
+            ),
+            Self::SettingsReset {
+                expected_revision,
+                groups,
+            } => (
+                "settings_reset",
+                json!({ "expected_revision": expected_revision, "groups": groups }),
+            ),
+            Self::SessionGet {
+                include_git_client_windows,
+            } => (
+                "session_get",
+                json!({ "include_git_client_windows": include_git_client_windows }),
+            ),
+            Self::SessionSave {
+                expected_revision,
+                session,
+            } => (
+                "session_save",
+                json!({ "expected_revision": expected_revision, "session": session }),
+            ),
+            Self::SessionRestore {
+                mode,
+                missing_path_policy,
+                path_replacements,
+                fallback_directory,
+                include_git_client_windows,
+            } => (
+                "session_restore",
+                json!({
+                    "mode": mode,
+                    "missing_path_policy": missing_path_policy,
+                    "path_replacements": path_replacements,
+                    "fallback_directory": fallback_directory,
+                    "include_git_client_windows": include_git_client_windows,
+                }),
+            ),
+            Self::NavigationResolve {
+                input,
+                working_directory,
+                intent,
+                allow_file,
+                must_exist,
+                fallback_paths,
+                allow_shell_namespace,
+            } => (
+                "navigation_resolve",
+                json!({
+                    "input": input,
+                    "working_directory": working_directory,
+                    "intent": intent,
+                    "allow_file": allow_file,
+                    "must_exist": must_exist,
+                    "fallback_paths": fallback_paths,
+                    "allow_shell_namespace": allow_shell_namespace,
+                }),
+            ),
+            Self::WindowStateGet {
+                window_key,
+                surface,
+                display_bounds,
+            } => (
+                "window_state_get",
+                json!({
+                    "window_key": window_key,
+                    "surface": surface,
+                    "display_bounds": display_bounds,
+                }),
+            ),
+            Self::WindowStateUpdate {
+                expected_revision,
+                state,
+            } => (
+                "window_state_update",
+                json!({ "expected_revision": expected_revision, "state": state }),
+            ),
             Self::AppState => ("app_state", json!({})),
         }
     }
@@ -834,6 +1488,7 @@ struct CoreSession {
 #[derive(Clone)]
 struct IdempotentEntry {
     tool: String,
+    fingerprint: String,
     result: CoreResult,
 }
 
@@ -841,6 +1496,10 @@ pub struct CoreApi {
     profiles: Arc<AgentProfileStore>,
     sessions: HashMap<String, CoreSession>,
     idempotency: HashMap<String, IdempotentEntry>,
+    archive: Arc<ArchiveOperationRegistry>,
+    files: Arc<FilesOperationRegistry>,
+    search: Arc<SearchOperationRegistry>,
+    settings: SettingsCapability,
 }
 
 impl Default for CoreApi {
@@ -855,6 +1514,10 @@ impl CoreApi {
             profiles: AgentProfileStore::new(),
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            settings: SettingsCapability::new(),
         }
     }
 
@@ -863,9 +1526,24 @@ impl CoreApi {
             profiles,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            settings: SettingsCapability::new(),
         }
     }
 
+    pub fn with_settings_capability(settings: SettingsCapability) -> Self {
+        Self {
+            profiles: AgentProfileStore::new(),
+            sessions: HashMap::new(),
+            idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            settings,
+        }
+    }
     /// Compatibility entry point for in-process trusted callers.
     pub fn execute(&mut self, tool: &str, arguments: Value) -> Result<Value, CoreError> {
         self.invoke(
@@ -899,8 +1577,13 @@ impl CoreApi {
             .unwrap_or(false);
 
         if context.read_only && !read_only {
+            let code = if tool.starts_with("search_") {
+                "read_only_violation"
+            } else {
+                "read_only_mode"
+            };
             return Err(CoreError::forbidden(
-                "read_only_mode",
+                code,
                 format!("{tool} changes state and is unavailable in read-only mode"),
             )
             .with_recovery("Retry without read-only mode after obtaining write authorization."));
@@ -913,51 +1596,112 @@ impl CoreApi {
             .with_recovery("Repeat the call with a confirmed execution context."));
         }
 
+        if requires_settings_idempotency(tool)
+            && context
+                .idempotency_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+        {
+            return Err(CoreError::new(
+                "idempotency_key_required",
+                "idempotency_key is required for this write capability",
+            )
+            .with_kind(CoreErrorKind::InvalidInput)
+            .with_recovery(
+                "Provide a non-empty ExecutionContext.idempotency_key for this write capability.",
+            ));
+        }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
-        if let Some(key) = context.idempotency_key.as_deref()
+        let mut arguments = normalize_arguments(arguments)?;
+        apply_context_timeout(tool, &mut arguments, &context)?;
+        let registry_tool = tool.starts_with("archive_")
+            || tool.starts_with("search_")
+            || matches!(
+                tool,
+                "files_copy"
+                    | "files_move"
+                    | "files_delete"
+                    | "files_rename"
+                    | "files_operation_status"
+                    | "files_operation_cancel"
+            );
+        let request_fingerprint = serde_json::to_string(&arguments)
+            .map_err(|error| CoreError::new("serialization", error.to_string()))?;
+        if !registry_tool
+            && let Some(key) = context.idempotency_key.as_deref()
             && let Some(entry) = self.idempotency.get(key)
         {
-            if entry.tool == tool {
+            if entry.tool == tool && entry.fingerprint == request_fingerprint {
                 let mut result = entry.result.clone();
                 result.idempotent_replay = true;
+                result.changed = false;
                 return Ok(result);
             }
             return Err(CoreError::conflict(
                 "idempotency_conflict",
-                format!("idempotency key {key} was already used by {}", entry.tool),
+                format!(
+                    "idempotency key {key} was already used by {} with different arguments",
+                    entry.tool
+                ),
             ));
         }
 
-        let mut arguments = normalize_arguments(arguments)?;
-        apply_context_timeout(tool, &mut arguments, &context)?;
-        let data = self.dispatch(tool, &arguments, &context)?;
+        let outcome = self.dispatch(tool, &arguments, &context)?;
+        let data = outcome.data;
         let state = data
             .get("snapshot")
             .cloned()
-            .or_else(|| data.get("state").cloned());
+            .or_else(|| data.get("state").cloned())
+            .or_else(|| data.get("operation").cloned());
         let recovery_point = data
-            .get("session_id")
-            .or_else(|| data.get("operationId"))
-            .or_else(|| data.get("recoveryPoint"))
+            .get("restore_token")
             .and_then(Value::as_str)
-            .map(str::to_string);
-        let changed = data
-            .get("changed")
-            .and_then(Value::as_bool)
-            .unwrap_or(!read_only);
+            .map(str::to_string)
+            .or_else(|| {
+                data.get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("operation")
+                    .and_then(|operation| operation.get("operation_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("operation_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("operationId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("recoveryPoint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                data.get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
         let result = CoreResult {
             trace_id: context.trace_id.clone(),
             data,
             state,
-            changed,
-            idempotent_replay: false,
+            changed: outcome.changed,
+            idempotent_replay: outcome.idempotent_replay,
             recovery_point,
         };
-        if let Some(key) = context.idempotency_key {
+        if !registry_tool && let Some(key) = context.idempotency_key {
             self.idempotency.insert(
                 key,
                 IdempotentEntry {
                     tool: tool.to_string(),
+                    fingerprint: request_fingerprint,
                     result: result.clone(),
                 },
             );
@@ -979,40 +1723,148 @@ impl CoreApi {
         tool: &str,
         arguments: &Map<String, Value>,
         context: &ExecutionContext,
-    ) -> Result<Value, CoreError> {
+    ) -> Result<DispatchOutcome, CoreError> {
         match tool {
-            "agent_profiles_list" => self.agent_profiles_list(),
-            "agent_connection_test" => self.agent_connection_test(arguments),
-            "agent_working_directory_resolve" => self.agent_working_directory_resolve(arguments),
-            "agent_session_start" => self.agent_session_start(arguments, context),
-            "agent_session_prompt" => self.agent_session_prompt(arguments),
-            "agent_session_status" => self.agent_session_status(arguments),
-            "agent_session_events" => self.agent_session_events(arguments),
-            "agent_session_wait" => self.agent_session_wait(arguments),
-            "agent_session_cancel" => self.agent_session_cancel(arguments),
-            "agent_session_permission" => self.agent_session_permission(arguments),
-            "agent_session_close" => self.agent_session_close(arguments),
-            "agent_run" => self.agent_run(arguments),
-            "agent_diagnostics" => self.agent_diagnostics(),
-            "files_list" => self.files_list(arguments),
-            "files_stat" => self.files_stat(arguments),
-            "files_read_text" => self.files_read_text(arguments),
-            "capture.sources" => self.capture_sources(arguments),
-            "capture.image" => self.capture_image(arguments, context),
-            "annotation.apply" => self.annotation_apply(arguments),
-            "annotation.edit" => self.annotation_edit(arguments),
-            "ocr.recognize" => self.ocr_recognize(arguments),
-            "ocr.languages" => self.ocr_languages(arguments),
-            "capture.long" => self.capture_long(arguments, context),
-            "recording.gif" => self.recording_gif(arguments),
-            "output.copy" => self.output_copy(arguments),
-            "output.save" => self.output_save(arguments),
-            "output.saveText" => self.output_save_text(arguments),
-            "output.share" => self.output_share(arguments),
-            "preview.inspect" => self.preview_inspect(arguments),
-            "document.read" => self.document_read(arguments),
-            "document.save" => self.document_save(arguments),
-            "app_state" => self.app_state(),
+            "agent_profiles_list" => self.agent_profiles_list().map(DispatchOutcome::unchanged),
+            "agent_connection_test" => self
+                .agent_connection_test(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_working_directory_resolve" => self
+                .agent_working_directory_resolve(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_session_start" => self
+                .agent_session_start(arguments, context)
+                .map(DispatchOutcome::changed),
+            "agent_session_prompt" => self
+                .agent_session_prompt(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_status" => self
+                .agent_session_status(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_session_events" => self
+                .agent_session_events(arguments)
+                .map(DispatchOutcome::after_event_drain),
+            "agent_session_wait" => self
+                .agent_session_wait(arguments)
+                .map(DispatchOutcome::after_event_drain),
+            "agent_session_cancel" => self
+                .agent_session_cancel(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_permission" => self
+                .agent_session_permission(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_session_close" => self
+                .agent_session_close(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_run" => self.agent_run(arguments).map(DispatchOutcome::changed),
+            "agent_diagnostics" => self.agent_diagnostics().map(DispatchOutcome::unchanged),
+            "files_list" => self.files_list(arguments).map(DispatchOutcome::unchanged),
+            "files_stat" => self.files_stat(arguments).map(DispatchOutcome::unchanged),
+            "files_read_text" => self
+                .files_read_text(arguments)
+                .map(DispatchOutcome::unchanged),
+            "archive_list" | "archive_create" | "archive_extract" | "archive_status"
+            | "archive_cancel" => self
+                .archive
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "files_copy"
+            | "files_move"
+            | "files_delete"
+            | "files_rename"
+            | "files_operation_status"
+            | "files_operation_cancel" => self
+                .files
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                    context.confirmed,
+                    context.deadline_unix_ms,
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "search_status" | "search_rebuild" | "search_names" | "search_content"
+            | "search_events" | "search_cancel" => self
+                .search
+                .invoke(
+                    tool,
+                    arguments,
+                    &context.trace_id,
+                    context.idempotency_key.as_deref(),
+                    context.deadline_unix_ms,
+                )
+                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay,
+                }),
+            "settings_get"
+            | "settings_update"
+            | "settings_reset"
+            | "session_get"
+            | "session_save"
+            | "session_restore"
+            | "navigation_resolve"
+            | "window_state_get"
+            | "window_state_update" => {
+                self.settings
+                    .invoke(tool, arguments)
+                    .map(|(data, changed)| DispatchOutcome {
+                        data,
+                        changed,
+                        idempotent_replay: false,
+                    })
+            }
+            "capture.sources" => self
+                .capture_sources(arguments)
+                .map(DispatchOutcome::unchanged),
+            "capture.image" => self
+                .capture_image(arguments, context)
+                .map(DispatchOutcome::unchanged),
+            "annotation.apply" => self
+                .annotation_apply(arguments)
+                .map(DispatchOutcome::changed),
+            "annotation.edit" => self
+                .annotation_edit(arguments)
+                .map(DispatchOutcome::changed),
+            "ocr.recognize" => self
+                .ocr_recognize(arguments)
+                .map(DispatchOutcome::unchanged),
+            "ocr.languages" => self
+                .ocr_languages(arguments)
+                .map(DispatchOutcome::unchanged),
+            "capture.long" => self
+                .capture_long(arguments, context)
+                .map(DispatchOutcome::changed),
+            "recording.gif" => self.recording_gif(arguments).map(DispatchOutcome::changed),
+            "output.copy" => self.output_copy(arguments).map(DispatchOutcome::changed),
+            "output.save" => self.output_save(arguments).map(DispatchOutcome::changed),
+            "output.saveText" => self
+                .output_save_text(arguments)
+                .map(DispatchOutcome::changed),
+            "output.share" => self.output_share(arguments).map(DispatchOutcome::changed),
+            "preview.inspect" => self
+                .preview_inspect(arguments)
+                .map(DispatchOutcome::unchanged),
+            "document.read" => self
+                .document_read(arguments)
+                .map(DispatchOutcome::unchanged),
+            "document.save" => self.document_save(arguments).map(DispatchOutcome::changed),
+            "app_state" => self.app_state().map(DispatchOutcome::unchanged),
             _ => Err(CoreError::not_found(
                 "unknown_tool",
                 format!("unknown control tool: {tool}"),
@@ -2255,6 +3107,18 @@ impl CoreClient {
     }
 }
 
+/// Return the versioned registry consumed by the CLI, MCP, and UI adapters.
+///
+/// The snapshot is intentionally independent of the package version so routine
+/// releases do not invalidate the contract. Capability or schema changes must
+/// update `CORE_API_CONTRACT_VERSION` and the committed snapshot.
+pub fn contract_snapshot() -> Value {
+    json!({
+        "schemaVersion": CORE_API_CONTRACT_VERSION,
+        "tools": tool_specs(),
+    })
+}
+
 pub fn tool_specs() -> Vec<ToolSpec> {
     let mut specs = vec![
         spec(
@@ -2461,6 +3325,455 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
         ),
         spec(
+            "archive_list",
+            "Inspect a ZIP or TAR.GZ archive after full path, link, collision, and limit validation.",
+            schema(
+                json!({
+                    "source": { "type": "string" },
+                    "format": { "type": ["string", "null"], "enum": ["zip", "tar_gz", null] },
+                    "entry_path_prefix": { "type": ["string", "null"] },
+                    "max_entries": { "type": ["integer", "null"], "minimum": 1, "maximum": 5000 },
+                    "cursor": { "type": ["string", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["source"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_create",
+            "Create a deterministic ZIP or TAR.GZ through a cancellable operation with staged publication.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "destination_mode": { "type": ["string", "null"], "enum": ["auto", "exact", null] },
+                    "destination": { "type": ["string", "null"] },
+                    "format": { "type": "string", "enum": ["zip", "tar_gz"] },
+                    "path_mode": { "type": ["string", "null"], "enum": ["basename", "common_parent", null] },
+                    "include_hidden": { "type": ["boolean", "null"] },
+                    "overwrite": { "type": ["string", "null"], "enum": ["fail", "replace", "unique", null] },
+                    "preserve_times": { "type": ["boolean", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["sources", "format"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_extract",
+            "Validate and extract a ZIP or TAR.GZ through a cancellable staged operation.",
+            schema(
+                json!({
+                    "source": { "type": "string" },
+                    "format": { "type": ["string", "null"], "enum": ["zip", "tar_gz", null] },
+                    "destination_mode": { "type": "string", "enum": ["auto_folder", "explicit_directory"] },
+                    "destination_directory": { "type": ["string", "null"] },
+                    "overwrite": { "type": ["string", "null"], "enum": ["fail", "replace", "unique", null] },
+                    "preserve_times": { "type": ["boolean", "null"] },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "operation_timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 604800000 },
+                    "limits": archive_limits_schema()
+                }),
+                &["source", "destination_mode"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "archive_status",
+            "Read archive operation state, incremental events, partial results, and recovery information.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string" },
+                    "after_event_seq": { "type": ["integer", "null"], "minimum": 0 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 },
+                    "include_events": { "type": ["boolean", "null"] }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "archive_cancel",
+            "Request cancellation of an archive operation and wait for a safe checkpoint.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string" },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_copy",
+            "Copy files or directories into an existing destination through a cancellable files operation.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "destination": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "recursive": { "type": "boolean", "default": true },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "unique" }
+                }),
+                &["sources", "destination"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_move",
+            "Move files or directories into an existing destination through a cancellable files operation.",
+            schema(
+                json!({
+                    "sources": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "destination": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "recursive": { "type": "boolean", "default": true },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "unique" }
+                }),
+                &["sources", "destination"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_delete",
+            "Delete files or directories to trash or permanently through a cancellable files operation.",
+            schema(
+                json!({
+                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "working_directory": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["trash", "permanent"], "default": "trash" },
+                    "recursive": { "type": "boolean", "default": true }
+                }),
+                &["paths"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_rename",
+            "Rename one item in its existing parent directory and return the shared operation snapshot.",
+            schema(
+                json!({
+                    "source": { "type": "string", "minLength": 1 },
+                    "new_name": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": "string" },
+                    "conflict_policy": { "type": "string", "enum": ["error", "unique", "replace"], "default": "error" }
+                }),
+                &["source", "new_name"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "files_operation_status",
+            "Read a files operation snapshot, optionally waiting for a terminal state and paging item results.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 300000, "default": 0 },
+                    "include_items": { "type": "boolean", "default": true },
+                    "item_offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "item_limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 100 }
+                }),
+                &["operation_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "files_operation_cancel",
+            "Request cooperative cancellation of a files operation and return its current snapshot.",
+            schema(
+                json!({
+                    "operation_id": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "maxLength": 1024 }
+                }),
+                &["operation_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "search_status",
+            "Read search index coverage, generations, active requests, or one request snapshot.",
+            schema(
+                json!({
+                    "roots": { "type": ["array", "null"], "items": { "type": "string", "minLength": 1 } },
+                    "indices": search_indices_schema(),
+                    "request_id": { "type": ["string", "null"] },
+                    "include_request_result": { "type": ["boolean", "null"] }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "search_rebuild",
+            "Build or calibrate the name/content derived indexes through a cancellable request.",
+            schema(
+                json!({
+                    "roots": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                    "request_id": { "type": ["string", "null"] },
+                    "indices": search_indices_schema(),
+                    "mode": { "type": ["string", "null"], "enum": ["incremental", "full", null], "default": "incremental" },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 0 }
+                }),
+                &["roots"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "search_names",
+            "Search file and folder names with deterministic ranking, filters, limits, and coverage.",
+            schema(
+                json!({
+                    "request_id": { "type": ["string", "null"] },
+                    "scope": search_scope_schema(),
+                    "query": { "type": "string", "minLength": 1 },
+                    "query_mode": { "type": ["string", "null"], "enum": ["literal", "regex", null], "default": "literal" },
+                    "case_sensitive": { "type": ["boolean", "null"], "default": false },
+                    "filters": search_filters_schema(),
+                    "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000, "default": 1000 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 30000 }
+                }),
+                &["scope", "query"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "search_content",
+            "Search UTF-8 and ASCII text content, returning verified file matches and snippets.",
+            schema(
+                json!({
+                    "request_id": { "type": ["string", "null"] },
+                    "scope": search_scope_schema(),
+                    "query": { "type": "string", "minLength": 1 },
+                    "query_mode": { "type": ["string", "null"], "enum": ["literal", "regex", null], "default": "literal" },
+                    "case_sensitive": { "type": ["boolean", "null"], "default": false },
+                    "filters": search_filters_schema(),
+                    "max_files": { "type": ["integer", "null"], "minimum": 1, "maximum": 50, "default": 50 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 30000 }
+                }),
+                &["scope", "query"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "search_events",
+            "Read ordered progress and terminal events for a search request, optionally long-polling.",
+            schema(
+                json!({
+                    "request_id": { "type": "string", "minLength": 1 },
+                    "after_sequence": { "type": ["integer", "null"], "minimum": 0, "default": 0 },
+                    "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1024, "default": 100 },
+                    "wait_ms": { "type": ["integer", "null"], "minimum": 0, "maximum": 30000, "default": 0 }
+                }),
+                &["request_id"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "search_cancel",
+            "Request cooperative cancellation of an active search or rebuild request.",
+            schema(
+                json!({
+                    "request_id": { "type": "string", "minLength": 1 }
+                }),
+                &["request_id"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "settings_get",
+            "Read normalized UI-independent settings, schema migration state, and revision.",
+            schema(
+                json!({
+                    "include_defaults": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "settings_update",
+            "Merge or replace normalized settings with revision, sensitive-value, and atomic-write protection.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["merge", "replace", null], "default": "merge" },
+                    "settings": settings_patch_schema()
+                }),
+                &["settings"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "settings_reset",
+            "Reset selected settings groups to their normalized defaults after explicit confirmation.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "groups": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "enum": ["startup", "appearance", "layout", "columns", "git", "tools", "all"] }
+                    }
+                }),
+                &["groups"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec(
+            "session_get",
+            "Read the persisted Workbench session envelope without repairing paths or rewriting the file.",
+            schema(
+                json!({
+                    "include_git_client_windows": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "session_save",
+            "Validate and atomically save a complete Workbench v2 session envelope.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "session": session_document_schema(false)
+                }),
+                &["session"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "session_restore",
+            "Migrate, validate, and repair paths into an in-memory Workbench restore plan without saving it.",
+            schema(
+                json!({
+                    "mode": { "type": ["string", "null"], "enum": ["strict", "repair", null], "default": "repair" },
+                    "missing_path_policy": { "type": ["string", "null"], "enum": ["skip", "parent", "fallback", "fail", null], "default": "parent" },
+                    "path_replacements": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "fallback_directory": { "type": ["string", "null"], "minLength": 1 },
+                    "include_git_client_windows": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "navigation_resolve",
+            "Resolve a user path input into a normalized directory, file selection, fallback, or stable navigation error.",
+            schema(
+                json!({
+                    "input": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": ["string", "null"], "minLength": 1 },
+                    "intent": { "type": ["string", "null"], "enum": ["open", "path_input", "back", "forward", "up", "refresh", "fallback", null], "default": "path_input" },
+                    "allow_file": { "type": "boolean", "default": true },
+                    "must_exist": { "type": "boolean", "default": true },
+                    "fallback_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                    "allow_shell_namespace": { "type": "boolean", "default": false }
+                }),
+                &["input"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "window_state_get",
+            "Read a stable window key and return display-validated, clamped geometry without writing it.",
+            schema(
+                json!({
+                    "window_key": { "type": "string", "minLength": 1 },
+                    "surface": { "type": ["string", "null"], "enum": ["main", "git_workspace", "document", "agent", "preview", "search", "other", null], "default": "main" },
+                    "display_bounds": window_display_bounds_schema()
+                }),
+                &["window_key"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "window_state_update",
+            "Atomically persist one stable window geometry while preserving other window keys.",
+            schema(
+                json!({
+                    "expected_revision": { "type": ["string", "null"], "minLength": 1 },
+                    "state": window_state_entry_schema()
+                }),
+                &["state"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
             "app_state",
             "Read persisted Kite tabs and UI preferences without opening a window.",
             schema(json!({}), &[]),
@@ -2517,6 +3830,12 @@ fn resource_tool(uri: &str) -> Option<&'static str> {
     }
 }
 
+fn requires_settings_idempotency(tool: &str) -> bool {
+    matches!(
+        tool,
+        "settings_update" | "settings_reset" | "session_save" | "window_state_update"
+    )
+}
 fn apply_context_timeout(
     tool: &str,
     arguments: &mut Map<String, Value>,
@@ -2528,13 +3847,36 @@ fn apply_context_timeout(
     let key = match tool {
         "agent_session_prompt" => "wait_ready_ms",
         "agent_session_wait" | "agent_run" => "timeout_ms",
+        "archive_list"
+        | "archive_create"
+        | "archive_extract"
+        | "archive_status"
+        | "archive_cancel"
+        | "files_operation_status"
+        | "search_rebuild"
+        | "search_names"
+        | "search_content"
+        | "search_events" => "wait_ms",
         _ => return Ok(()),
     };
     let remaining = context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
+    if key == "wait_ms" {
+        let default_wait = if matches!(tool, "search_names" | "search_content") {
+            MAX_WAIT_TIMEOUT_MS.min(30_000)
+        } else {
+            0
+        };
+        let existing = arguments
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(default_wait);
+        arguments.insert(key.to_string(), json!(existing.min(remaining)));
+        return Ok(());
+    }
     let existing = arguments
         .get(key)
         .and_then(Value::as_u64)
-        .unwrap_or(remaining);
+        .unwrap_or_else(|| remaining);
     arguments.insert(key.to_string(), json!(existing.min(remaining)));
     Ok(())
 }
@@ -2611,6 +3953,296 @@ fn new_trace_id() -> String {
 pub type ControlPlane = CoreApi;
 pub type ControlError = CoreError;
 
+fn search_indices_schema() -> Value {
+    json!({
+        "type": ["array", "null"],
+        "items": { "type": "string", "enum": ["name", "content"] },
+        "minItems": 1
+    })
+}
+
+fn search_scope_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "roots": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+            }
+        },
+        "required": ["roots"],
+        "additionalProperties": false
+    })
+}
+
+fn search_filters_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": ["all", "folders", "documents", "source_code", "markdown", "images", "media"],
+                "default": "all"
+            },
+            "modified_within_seconds": {
+                "type": ["integer", "null"],
+                "minimum": 1
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn archive_limits_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "max_entries": { "type": "integer", "minimum": 1 },
+            "max_uncompressed_bytes": { "type": "integer", "minimum": 1 },
+            "max_path_bytes": { "type": "integer", "minimum": 1 },
+            "max_compression_ratio": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_document_properties() -> Value {
+    json!({
+        "schema_version": { "type": "integer", "enum": [1] },
+        "revision": { "type": "string", "minLength": 1 },
+        "updated_at_unix_ms": { "type": "integer", "minimum": 0 },
+        "startup": settings_startup_schema(),
+        "appearance": { "type": "string", "enum": ["system", "light", "dark"], "default": "system" },
+        "layout": settings_layout_schema(),
+        "columns": settings_columns_schema(),
+        "git": settings_git_schema(),
+        "tools": settings_tools_schema()
+    })
+}
+
+fn settings_patch_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": settings_document_properties(),
+        "additionalProperties": false
+    })
+}
+
+fn settings_startup_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "restore_session": { "type": "boolean", "default": true }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_layout_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sidebar_visible": { "type": "boolean", "default": true },
+            "preview_visible": { "type": "boolean", "default": true },
+            "column_details_visible": { "type": "boolean", "default": false },
+            "date_column_visible": { "type": "boolean", "default": true },
+            "kind_column_visible": { "type": "boolean", "default": true },
+            "size_column_visible": { "type": "boolean", "default": true },
+            "column_width": { "type": "integer", "minimum": 240, "maximum": 480, "default": 320 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_columns_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "default_rule": column_view_rule_schema(),
+            "rules": {
+                "type": "object",
+                "maxProperties": 512,
+                "additionalProperties": column_view_rule_schema()
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn column_view_rule_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sort": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "enum": ["name", "vcs", "modified", "kind", "size"] },
+                    "ascending": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            },
+            "group": { "type": "string", "enum": ["none", "kind", "extension", "modified"] },
+            "collapsed_groups": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_git_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "auto_fetch": { "type": "boolean", "default": false },
+            "auto_fetch_minutes": { "type": "integer", "minimum": 5, "maximum": 240, "default": 15 },
+            "branch_favorites": {
+                "type": "object",
+                "maxProperties": 128,
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            },
+            "protected_patterns": {
+                "type": "object",
+                "maxProperties": 128,
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn settings_tools_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "pinned": { "type": "array", "items": { "type": "string" } },
+            "hidden": { "type": "array", "items": { "type": "string" } },
+            "order": { "type": "array", "items": { "type": "string" } },
+            "recent": { "type": "array", "maxItems": 5, "items": { "type": "string" } }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn session_document_schema(include_legacy: bool) -> Value {
+    let mut properties = json!({
+        "schema_version": { "type": "integer", "enum": [1, 2] },
+        "revision": { "type": ["string", "null"] },
+        "saved_at_unix_ms": { "type": "integer", "minimum": 0 },
+        "active_workspace_id": { "type": "string", "minLength": 1 },
+        "workspaces": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": session_workspace_schema()
+        },
+        "git_client_windows": { "type": "array" },
+        "active_tab": { "type": "integer", "minimum": 0 },
+        "tabs": { "type": "array" },
+        "workbench_tabs": { "type": "array" },
+        "active_workbench_tab": { "type": ["string", "null"] }
+    });
+    if !include_legacy {
+        if let Some(object) = properties.as_object_mut() {
+            object.remove("revision");
+            object.remove("saved_at_unix_ms");
+            object.remove("active_tab");
+            object.remove("tabs");
+            object.remove("workbench_tabs");
+            object.remove("active_workbench_tab");
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["schema_version"],
+        "additionalProperties": false
+    })
+}
+
+fn session_workspace_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "workspace_id": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["files", "git", "documents"] },
+            "project_root": { "type": ["string", "null"] },
+            "active_tab_id": { "type": ["string", "null"] },
+            "tabs": {
+                "type": "array",
+                "maxItems": 64,
+                "items": session_tab_schema()
+            }
+        },
+        "required": ["workspace_id", "kind"],
+        "additionalProperties": false
+    })
+}
+
+fn session_tab_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "tab_id": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["files", "git", "documents"] },
+            "title": { "type": "string" },
+            "context": { "type": "object" },
+            "state": {
+                "type": "object",
+                "properties": {
+                    "schema": {
+                        "type": "string",
+                        "enum": ["kite.files.tab", "kite.git.workspace", "kite.documents.workspace", "kite.document.tab", "kite.workbench.tab"]
+                    },
+                    "schema_version": { "type": "integer", "enum": [1] }
+                },
+                "required": ["schema", "schema_version"],
+                "additionalProperties": true
+            }
+        },
+        "required": ["tab_id", "kind", "state"],
+        "additionalProperties": false
+    })
+}
+
+fn window_display_bounds_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "x": { "type": "integer" },
+            "y": { "type": "integer" },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["x", "y", "width", "height"],
+        "additionalProperties": false
+    })
+}
+
+fn window_state_entry_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "window_key": { "type": "string", "minLength": 1 },
+            "surface": { "type": "string", "enum": ["main", "git_workspace", "document", "agent", "preview", "search", "other"], "default": "main" },
+            "geometry": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "integer", "minimum": 1 },
+                    "maximized": { "type": "boolean", "default": false },
+                    "fullscreen": { "type": "boolean", "default": false },
+                    "display_id": { "type": ["string", "null"] }
+                },
+                "required": ["x", "y", "width", "height"],
+                "additionalProperties": false
+            }
+        },
+        "required": ["window_key", "geometry"],
+        "additionalProperties": false
+    })
+}
 fn spec(
     name: &str,
     description: &str,
@@ -2619,7 +4251,26 @@ fn spec(
     destructive: bool,
     open_world: bool,
 ) -> ToolSpec {
-    let idempotent = read_only;
+    spec_with_idempotent(
+        name,
+        description,
+        input_schema,
+        read_only,
+        destructive,
+        open_world,
+        read_only,
+    )
+}
+
+fn spec_with_idempotent(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    read_only: bool,
+    destructive: bool,
+    open_world: bool,
+    idempotent: bool,
+) -> ToolSpec {
     ToolSpec {
         name: name.to_string(),
         capability: name.to_string(),
@@ -3042,6 +4693,8 @@ mod tests {
         assert!(names.contains("agent_run"));
         assert!(names.contains("agent_session_prompt"));
         assert!(names.contains("files_read_text"));
+        assert!(names.contains("files_copy"));
+        assert!(names.contains("files_operation_status"));
         assert!(!resource_specs().is_empty());
     }
 
@@ -3094,8 +4747,20 @@ mod tests {
             .expect("replay");
         assert!(!first.idempotent_replay);
         assert!(second.idempotent_replay);
+        assert!(!first.changed);
+        assert!(!second.changed);
         assert_eq!(first.data, second.data);
         assert_eq!(first.trace_id, second.trace_id);
+    }
+
+    #[test]
+    fn dispatch_outcome_marks_only_consumed_events_as_changed() {
+        let empty = DispatchOutcome::after_event_drain(json!({ "events": [] }));
+        let consumed =
+            DispatchOutcome::after_event_drain(json!({ "events": [{ "kind": "message" }] }));
+
+        assert!(!empty.changed);
+        assert!(consumed.changed);
     }
 
     #[test]

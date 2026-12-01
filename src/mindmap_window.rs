@@ -148,6 +148,11 @@ pub struct MindmapWindow {
     _inline_subscription: Subscription,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum MindmapDocumentEvent {
+    SavedAs(Result<PathBuf, String>),
+}
+
 pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), String> {
     let title = path
         .file_name()
@@ -172,6 +177,19 @@ pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), Str
 
 impl MindmapWindow {
     fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(path, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(path, true, window, cx)
+    }
+
+    fn new_with_mode(
+        path: PathBuf,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("搜索主题")
@@ -280,9 +298,11 @@ impl MindmapWindow {
             _inline_subscription: inline_subscription,
         };
         this.reload(cx);
-        cx.defer_in(window, |this, window, cx| {
+        cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
-            window.activate_window();
+            if !embedded {
+                window.activate_window();
+            }
         });
         this
     }
@@ -1215,7 +1235,7 @@ impl MindmapWindow {
         cx.notify();
     }
 
-    fn save_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_now(&mut self, cx: &mut Context<Self>) {
         if self.dirty {
             let _ = self.flush_dirty(cx);
             return;
@@ -1467,6 +1487,37 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    pub(crate) fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path == self.path {
+            self.save_now(cx);
+            cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            return;
+        }
+        match std::fs::copy(&self.path, &path) {
+            Ok(_) => {
+                self.path = path.clone();
+                self.document.path = path.display().to_string();
+                self.error = None;
+                self.status = format!("已另存为 {}", path.display()).into();
+                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            }
+            Err(error) => {
+                let error = format!("无法另存为 XMind：{error}");
+                self.fail(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+    }
+
     fn choose_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1650,7 +1701,9 @@ impl MindmapWindow {
                 Button::new("mindmap-save-as")
                     .ghost()
                     .compact()
+                    .icon(IconName::Save)
                     .label("另存为")
+                    .tooltip("另存为 Ctrl+Shift+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.choose_save_as(window, cx)
                     })),
@@ -2481,6 +2534,8 @@ impl Focusable for MindmapWindow {
         self.focus_handle.clone()
     }
 }
+
+impl EventEmitter<MindmapDocumentEvent> for MindmapWindow {}
 
 impl Render for MindmapWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -31,6 +31,15 @@ const PERSIST_DELAY: Duration = Duration::from_millis(180);
 const ZOOM_MIN: f32 = 0.1;
 const ZOOM_MAX: f32 = 8.0;
 
+#[derive(Clone, Debug)]
+pub(crate) enum PreviewDocumentEvent {
+    DirtyChanged,
+    SaveFinished(Result<(), String>),
+    SaveConflict(String),
+    SaveAsRequested,
+    SavedAs(Result<PathBuf, String>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MarkdownLayout {
     Source,
@@ -272,6 +281,13 @@ impl PreviewWindow {
         Self::new_with_session(entry, None, false, window, cx)
     }
 
+    pub(crate) fn new_embedded(
+        entry: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_session(entry, None, false, window, cx)
+    }
     fn new_with_session(
         entry: FileEntry,
         saved: Option<PreviewWindowSessionDto>,
@@ -527,7 +543,11 @@ impl PreviewWindow {
         else {
             return;
         };
+        let was_dirty = tab.dirty;
         tab.refresh_dirty(&text);
+        if was_dirty != tab.dirty {
+            cx.emit(PreviewDocumentEvent::DirtyChanged);
+        }
         let update_markdown = tab.is_markdown() && tab.markdown_layout != MarkdownLayout::Source;
         if update_markdown {
             self.schedule_markdown(id, cx);
@@ -569,7 +589,13 @@ impl PreviewWindow {
         });
     }
 
-    fn save(&mut self, id: u64, close_after: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    fn save_tab(
+        &mut self,
+        id: u64,
+        close_after: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tab(id) else {
             return;
         };
@@ -625,7 +651,7 @@ impl PreviewWindow {
         };
         tab.saving = false;
         let close_after = std::mem::take(&mut tab.close_after_save);
-        match result {
+        let event = match result {
             Ok(document) => {
                 tab.document = Some(document);
                 let text = tab
@@ -642,22 +668,167 @@ impl PreviewWindow {
                     }
                     .into(),
                 );
+                tab.error = None;
                 if close_after && !tab.dirty {
                     self.close_tab(id, window, cx);
                     return;
                 }
+                PreviewDocumentEvent::SaveFinished(Ok(()))
             }
             Err(error) => {
-                tab.message = Some(if error.is_conflict() {
+                let conflict = error.is_conflict();
+                tab.message = Some(if conflict {
                     "文件已在 Kite 外被修改，保存已阻止。请重新加载。".into()
                 } else {
                     error.message.clone().into()
                 });
-                tab.error = Some(error);
+                if conflict {
+                    PreviewDocumentEvent::SaveConflict(error.message.clone())
+                } else {
+                    PreviewDocumentEvent::SaveFinished(Err(error.message.clone()))
+                }
+            }
+        };
+        self.update_title(window);
+        self.schedule_persist(window, cx);
+        cx.emit(PreviewDocumentEvent::DirtyChanged);
+        cx.emit(event);
+        cx.notify();
+    }
+
+    fn save_active_as(&mut self, id: u64, target: PathBuf, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if tab.loading || tab.saving || !tab.can_edit {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "当前文档不可另存为".to_string()
+            )));
+            return;
+        }
+        let Some(editor) = tab.editor.clone() else {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "当前文档没有可保存的文本缓冲区".to_string(),
+            )));
+            return;
+        };
+        let document = tab.document.clone();
+        let text = editor.read(cx).value().to_string();
+        let line_ending = document
+            .as_ref()
+            .map(|document| document.line_ending.clone());
+        let has_bom = document.as_ref().map(|document| document.has_bom);
+        let client = self.client.clone();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.saving = true;
+            tab.error = None;
+            tab.message = Some("正在通过 Core 另存为…".into());
+        }
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    client.save_document_as(&target, text, line_ending, has_bom)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_save_as(id, result, window, cx)
+            });
+        });
+        if let Some(tab) = self.tab_mut(id) {
+            tab._save_task = task;
+        }
+    }
+
+    fn finish_save_as(
+        &mut self,
+        id: u64,
+        result: Result<DocumentReadResult, PreviewClientError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab_mut(id) else {
+            return;
+        };
+        tab.saving = false;
+        match result {
+            Ok(document) => {
+                tab.path = PathBuf::from(&document.path);
+                tab.name = tab
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tab.path.display().to_string())
+                    .into();
+                tab.path_label = tab.path.display().to_string().into();
+                if let Some(preview) = tab.preview.as_mut() {
+                    preview.path = document.path.clone();
+                    preview.display_name = tab.name.to_string();
+                    preview.byte_len = document.byte_len;
+                    preview.content_sha256 = Some(document.content_sha256.clone());
+                    preview.modified_unix_ms = None;
+                }
+                tab.document = Some(document);
+                let text = tab
+                    .editor
+                    .as_ref()
+                    .map(|editor| editor.read(cx).value().to_string())
+                    .unwrap_or_default();
+                tab.refresh_dirty(&text);
+                tab.message = Some("已另存为".into());
+                tab.error = None;
+                let path = tab.path.clone();
+                self.update_title(window);
+                self.schedule_persist(window, cx);
+                cx.emit(PreviewDocumentEvent::DirtyChanged);
+                cx.emit(PreviewDocumentEvent::SavedAs(Ok(path)));
+            }
+            Err(error) => {
+                tab.message = Some(error.message.clone().into());
+                tab.error = Some(error.clone());
+                cx.emit(PreviewDocumentEvent::SavedAs(Err(error.message)));
             }
         }
-        self.update_title(window);
         cx.notify();
+    }
+
+    fn overwrite_active(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if tab.loading || tab.saving || !tab.can_edit {
+            return;
+        }
+        let Some(document) = tab.document.clone() else {
+            return;
+        };
+        let Some(editor) = tab.editor.clone() else {
+            return;
+        };
+        let path = tab.path.clone();
+        let text = editor.read(cx).value().to_string();
+        let line_ending = Some(document.line_ending);
+        let has_bom = Some(document.has_bom);
+        let client = self.client.clone();
+        if let Some(tab) = self.tab_mut(id) {
+            tab.saving = true;
+            tab.error = None;
+            tab.message = Some("正在覆盖磁盘文件…".into());
+        }
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    client.overwrite_document(&path, text, line_ending, has_bom)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_save(id, result, window, cx)
+            });
+        });
+        if let Some(tab) = self.tab_mut(id) {
+            tab._save_task = task;
+        }
     }
     fn save_all_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut requests = Vec::new();
@@ -818,8 +989,9 @@ impl PreviewWindow {
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     if let Some(entity) = save.upgrade() {
-                                        entity
-                                            .update(cx, |this, cx| this.save(id, true, window, cx));
+                                        entity.update(cx, |this, cx| {
+                                            this.save_tab(id, true, window, cx)
+                                        });
                                     }
                                 }),
                         ),
@@ -1108,6 +1280,44 @@ impl PreviewWindow {
         }
     }
 
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.active_tab().is_some_and(|tab| tab.dirty)
+    }
+
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_id {
+            self.save_tab(id, false, window, cx);
+        }
+    }
+
+    pub(crate) fn save_as(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active_id else {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "当前没有可保存的文档".to_string()
+            )));
+            return;
+        };
+        self.save_active_as(id, path, cx);
+    }
+
+    pub(crate) fn overwrite_current(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active_id else {
+            return;
+        };
+        self.overwrite_active(id, cx);
+    }
+
+    pub(crate) fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_id {
+            self.start_load(id, cx);
+        }
+    }
+
+    pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_id {
+            self.focus_editor(id, window, cx);
+        }
+    }
     fn snapshot(&self, window: &Window) -> Option<PreviewWindowSessionDto> {
         if self.tabs.is_empty() {
             return None;
@@ -1307,9 +1517,22 @@ impl PreviewWindow {
                         .label("保存")
                         .disabled(tab.saving || !tab.dirty || !tab.can_edit)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.save(id, false, window, cx)
+                            this.save_tab(id, false, window, cx)
                         })),
                 )
+                .when(!self.standalone, |bar| {
+                    bar.child(
+                        Button::new(format!("preview-save-as-{id}"))
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Save)
+                            .label("另存为")
+                            .disabled(tab.saving || tab.loading || !tab.can_edit)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(PreviewDocumentEvent::SaveAsRequested);
+                            })),
+                    )
+                })
                 .child(
                     Button::new(format!("preview-undo-{id}"))
                         .ghost()
@@ -1861,6 +2084,8 @@ impl PreviewWindow {
     }
 }
 
+impl EventEmitter<PreviewDocumentEvent> for PreviewWindow {}
+
 impl Render for PreviewWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab_bar = self.render_tab_bar(cx);
@@ -1884,7 +2109,7 @@ impl Render for PreviewWindow {
             .key_context("KiteEditor")
             .on_action(cx.listener(|this, _: &SaveEditor, window, cx| {
                 if let Some(id) = this.active_id {
-                    this.save(id, false, window, cx);
+                    this.save_tab(id, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {

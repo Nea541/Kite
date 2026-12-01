@@ -30,7 +30,8 @@ kite_core
   devices
   platform paths
   command model
-  session store
+  workbench model and editor registry
+  session store (v1 compatibility, v2 authoritative)
   agent profiles and ACP session
   agent session / ACP transport
   Core API capability registry
@@ -44,17 +45,42 @@ kite-mcp
 
 Windows frontend
   GPUI views
+  Workbench Shell (Files / Git / Documents)
   GPUI tabs
   Agent panel and window
   Windows Shell bridge
 
 macOS frontend
   SwiftUI views
+  Workbench Shell (Files / Git / Documents)
   SwiftUI tabs
   Agent panel and window
   AppKit menu and workspace
   UniFFI Swift bindings
 ```
+
+## Workbench 分层
+
+主窗口是统一 Workbench Shell，不再为每个能力维护独立主窗口。
+详细规范见 [Workbench 架构](workbench.md)。
+
+```text
+WorkbenchShell
+├── 模式页签：Files / Git / Documents
+├── 上下文条：项目根、仓库、分支、scope、当前文档
+└── 当前模式内容
+    ├── Files：现有分栏文件管理器
+    ├── Git：可嵌入的 Git Workspace
+    └── Documents：文档页签 + EditorProvider
+```
+
+边界：
+
+- Core 拥有 Tab 与文档模型、`EditorRegistry`、能力声明和会话 v2；不含任何视图类型。
+- `WorkbenchTab` 固定为三个工作区模式；文档格式只注册 `EditorProvider`，不新增顶层模式。
+- 一个窗口承载一个项目上下文；Git 实例按仓库根去重，嵌入页签与弹出窗口共享同一状态模型。
+- Windows 与 macOS 各自实现 Workbench Shell，共享会话语义和能力判定，不共享 UI 组件。
+- 旧版文件页签会话由 Core 迁移为 Workbench v2；迁移在读取时完成，未知版本不覆盖。
 
 ## 能力契约边界
 
@@ -82,6 +108,9 @@ Core API
 
 迁移状态、完成定义和例外规则见 [能力契约与 CLI 验收](capability-contract.md)。
 
+P4 首片已建立 [UI 能力边界审计](ui-capability-boundary-audit.md)：Windows 26/31 个 UI 入口仍命直接领域依赖，macOS 15 个 Swift 文件依赖当前领域形状 UniFFI 面。
+`.github/scripts/check-ui-boundary.py` 冻结现有指纹并拒绝无评审扩张；基线是迁移债务，不是合规证明。
+
 ## Rust Core
 
 Rust Core 是第一公民共享层。
@@ -101,6 +130,9 @@ Core 负责以下能力：
 - Core API 能力注册表、Schema、执行上下文和结构化错误。
 - 跨语言数据记录。
 - 会话保存和恢复。
+- Workbench 模式、文档模型和 EditorProvider 注册表。
+- 文档打开、保存、外部修改和能力判定语义。
+- Workbench 会话 v2、v1 迁移和会话校验。
 - GitHub Release 检查和版本比较。
 - 平台更新资产选择和 SHA-256 校验。
 - Agent profile、上下文快照和 ACP 会话生命周期。
@@ -120,6 +152,8 @@ Windows 前端继续使用 Rust 和 GPUI。
 Windows 前端负责以下能力：
 
 - GPUI 窗口和表格。
+- Workbench Shell 与 `Files / Git / Documents` 模式页签。
+- 内部文档页签、脏状态和关闭保护。
 - 多页签。
 - 页签会话快照。
 - 分栏滚动。
@@ -160,6 +194,8 @@ macOS 13 到 15 使用标准材质降级。
 SwiftUI 负责以下能力：
 
 - Liquid Glass 导航外壳、侧边栏、预览栏和状态栏。
+- Workbench Shell 与 `Files / Git / Documents` 模式页签。
+- 上下文条、内部文档页签、脏状态和关闭确认。
 - 页签栏。
 - 窗口和工具栏。
 - 标准位置、收藏和 Rust 卷枚举侧边栏。
@@ -281,6 +317,8 @@ macOS 将文件查看器恢复为 Finder。
 | 项目 | Windows | macOS |
 |---|---|---|
 | 主 UI | GPUI | SwiftUI |
+| 主窗口结构 | Workbench Shell（GPUI） | Workbench Shell（SwiftUI） |
+| 顶层模式 | Files / Git / Documents | Files / Git / Documents |
 | 页签 | GPUI 页签 | SwiftUI 页签 |
 | 功能层材质 | GPUI 主题 | Liquid Glass / 标准材质 |
 | 菜单渲染 | GPUI + Win32 | SwiftUI + AppKit |
@@ -293,6 +331,12 @@ macOS 将文件查看器恢复为 Finder。
 | 不可用菜单项 | 按现有要求显示禁用项 | 按 HIG 隐藏 |
 
 ## 构建与验收
+
+所有 PR 先执行 UI 能力边界静态检查，再进入平台构建：
+
+```bash
+python3 .github/scripts/check-ui-boundary.py
+```
 
 Windows CI 执行以下检查：
 
@@ -327,5 +371,6 @@ macOS CI 执行以下检查：
 - macOS Universal Binary 未实现。
 - macOS 公证未实现。
 - Windows 和 macOS 文件操作仍需增加跨平台回归测试。
-- Agent 与只读文件能力已形成 Core API 垂直切片；文件修改、搜索、Git/SVN、设置、归档和窗口状态仍在迁移中。
-- 迁移完成前，现有 UI 直接依赖不能被视为目标架构。
+- Agent 与只读文件能力已形成 Core API 垂直切片；Windows Agent session 已走 `CoreClient`，macOS Agent panel 仍直接持有 `AgentRuntime`。
+- 文件修改、搜索、Git/SVN、设置、归档、Mindmap、编辑器和窗口状态仍在迁移中，分别由 #275 / #276 跟踪。
+- 迁移完成前，基线中的 UI 直接依赖不能被视为目标架构；每次迁移植入后只能收缩 `.github/scripts/ui-boundary-baseline.json`。

@@ -1,0 +1,1098 @@
+use std::path::{Path, PathBuf};
+
+use crate::actions::SaveEditorAs;
+use crate::document::{EditorRegistry, PROVIDER_EXTERNAL, PROVIDER_XMIND};
+use crate::fs::{EntryKind, FileEntry};
+use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow};
+use crate::preview_window::{PreviewDocumentEvent, PreviewWindow};
+use crate::workbench::{DocumentTab, WorkbenchTab};
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+const DOCUMENT_TAB_BAR_HEIGHT: f32 = 34.;
+const DOCUMENT_TAB_HEIGHT: f32 = 26.;
+const DOCUMENT_TAB_WIDTH: f32 = 188.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenDocumentOutcome {
+    Opened,
+    External,
+}
+
+struct ClosePrompt {
+    document_id: String,
+    saving: bool,
+}
+
+struct ConflictPrompt {
+    document_id: String,
+    message: SharedString,
+    overwriting: bool,
+}
+
+struct DocumentEntry {
+    document: DocumentTab,
+    view: DocumentView,
+    _subscriptions: Vec<Subscription>,
+}
+
+enum DocumentView {
+    Preview(Entity<PreviewWindow>),
+    Mindmap(Entity<MindmapWindow>),
+}
+
+impl DocumentView {
+    fn entity_id(&self) -> EntityId {
+        match self {
+            Self::Preview(view) => view.entity_id(),
+            Self::Mindmap(view) => view.entity_id(),
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        match self {
+            Self::Preview(view) => view.read(cx).is_dirty(),
+            Self::Mindmap(view) => view.read(cx).is_dirty(),
+        }
+    }
+
+    fn save(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Preview(view) => view.update(cx, |view, cx| view.save(window, cx)),
+            Self::Mindmap(view) => view.update(cx, |view, cx| view.save_now(cx)),
+        }
+    }
+
+    fn save_as(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Preview(view) => {
+                view.update(cx, |view, cx| view.save_as(path, window, cx));
+            }
+            Self::Mindmap(view) => {
+                view.update(cx, |view, cx| view.save_as(path, cx));
+            }
+        }
+    }
+
+    fn reload(&self, cx: &mut App) {
+        if let Self::Preview(view) = self {
+            view.update(cx, |view, cx| view.reload_from_disk(cx));
+        }
+    }
+
+    fn overwrite(&self, window: &mut Window, cx: &mut App) {
+        if let Self::Preview(view) = self {
+            view.update(cx, |view, cx| view.overwrite_current(window, cx));
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Preview(view) => {
+                view.update(cx, |view, cx| view.focus_embedded(window, cx));
+            }
+            Self::Mindmap(view) => {
+                view.update(cx, |view, cx| view.focus_embedded(window, cx));
+            }
+        }
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Self::Preview(view) => view.clone().into_any_element(),
+            Self::Mindmap(view) => view.clone().into_any_element(),
+        }
+    }
+}
+
+pub(crate) struct DocumentsWorkspace {
+    tab: WorkbenchTab,
+    registry: EditorRegistry,
+    entries: Vec<DocumentEntry>,
+    close_prompt: Option<ClosePrompt>,
+    conflict_prompt: Option<ConflictPrompt>,
+    error: Option<SharedString>,
+    focus_handle: FocusHandle,
+}
+
+impl DocumentsWorkspace {
+    pub(crate) fn new(tab: WorkbenchTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let registry = EditorRegistry::builtin();
+        let tab = tab.normalized(&registry);
+        let mut entries = Vec::new();
+        for document in &tab.documents {
+            let Some(view) = Self::create_view(document, &registry, window, cx) else {
+                continue;
+            };
+            let subscriptions = Self::subscribe_document(&view, window, cx);
+            entries.push(DocumentEntry {
+                document: document.clone(),
+                view,
+                _subscriptions: subscriptions,
+            });
+        }
+        let mut tab = tab;
+        tab.documents = entries.iter().map(|entry| entry.document.clone()).collect();
+        tab.active_document_tab = tab
+            .active_document_tab
+            .as_ref()
+            .filter(|id| {
+                tab.documents
+                    .iter()
+                    .any(|document| document.document_id == **id)
+            })
+            .cloned()
+            .or_else(|| {
+                tab.documents
+                    .first()
+                    .map(|document| document.document_id.clone())
+            });
+        Self {
+            tab,
+            registry,
+            entries,
+            close_prompt: None,
+            conflict_prompt: None,
+            error: None,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    fn create_view(
+        document: &DocumentTab,
+        registry: &EditorRegistry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocumentView> {
+        let path = PathBuf::from(&document.path);
+        let metadata = std::fs::metadata(&path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| document.path.clone());
+        let extension = path
+            .extension()
+            .map(|value| value.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let entry = FileEntry {
+            path,
+            name,
+            kind: EntryKind::File,
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            extension,
+            git_status: None,
+            svn_status: None,
+        };
+        match document.provider_id.as_str() {
+            crate::document::PROVIDER_MARKDOWN
+            | crate::document::PROVIDER_TEXT
+            | crate::document::PROVIDER_IMAGE => Some(DocumentView::Preview(
+                cx.new(|cx| PreviewWindow::new_embedded(entry, window, cx)),
+            )),
+            crate::document::PROVIDER_XMIND => {
+                Some(DocumentView::Mindmap(cx.new(|cx| {
+                    MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
+                })))
+            }
+            _ => {
+                let _ = registry;
+                None
+            }
+        }
+    }
+
+    fn subscribe_document(
+        view: &DocumentView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        match view {
+            DocumentView::Preview(preview) => vec![cx.subscribe_in(
+                preview,
+                window,
+                |this, source, event: &PreviewDocumentEvent, window, cx| {
+                    match event {
+                        PreviewDocumentEvent::DirtyChanged => {}
+                        PreviewDocumentEvent::SaveFinished(Ok(())) => {
+                            this.error = None;
+                            this.clear_conflict_for(source.entity_id());
+                            if this.pending_close_for(source.entity_id()) {
+                                this.force_close_entity(source.entity_id(), window, cx);
+                            }
+                        }
+                        PreviewDocumentEvent::SaveFinished(Err(error)) => {
+                            this.error = Some(error.clone().into());
+                            if let Some(prompt) = this.close_prompt.as_mut() {
+                                prompt.saving = false;
+                            }
+                            if let Some(prompt) = this.conflict_prompt.as_mut() {
+                                prompt.overwriting = false;
+                            }
+                        }
+                        PreviewDocumentEvent::SaveConflict(error) => {
+                            this.show_conflict(source.entity_id(), error.clone(), cx);
+                        }
+                        PreviewDocumentEvent::SaveAsRequested => {
+                            this.begin_save_as(source.entity_id(), window, cx);
+                        }
+                        PreviewDocumentEvent::SavedAs(Ok(path)) => {
+                            this.apply_saved_as(source.entity_id(), path.clone(), cx);
+                        }
+                        PreviewDocumentEvent::SavedAs(Err(error)) => {
+                            this.error = Some(error.clone().into());
+                        }
+                    }
+                    cx.notify();
+                },
+            )],
+            DocumentView::Mindmap(mindmap) => vec![cx.subscribe_in(
+                mindmap,
+                window,
+                |this, source, event: &MindmapDocumentEvent, _window, cx| {
+                    match event {
+                        MindmapDocumentEvent::SavedAs(Ok(path)) => {
+                            this.apply_saved_as(source.entity_id(), path.clone(), cx);
+                        }
+                        MindmapDocumentEvent::SavedAs(Err(error)) => {
+                            this.error = Some(error.clone().into());
+                        }
+                    }
+                    cx.notify();
+                },
+            )],
+        }
+    }
+
+    pub(crate) fn open_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<OpenDocumentOutcome, String> {
+        if crate::shell_fs::is_shell_namespace_path(path) {
+            crate::shell_fs::open_item(path)?;
+            return Ok(OpenDocumentOutcome::External);
+        }
+        let resolution = self.registry.probe_path(path)?;
+        if resolution.provider_id.as_str() == PROVIDER_EXTERNAL
+            || !matches!(
+                resolution.provider_id.as_str(),
+                crate::document::PROVIDER_MARKDOWN
+                    | crate::document::PROVIDER_TEXT
+                    | crate::document::PROVIDER_IMAGE
+                    | crate::document::PROVIDER_XMIND
+            )
+        {
+            open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
+            return Ok(OpenDocumentOutcome::External);
+        }
+
+        let document = DocumentTab::from_resolution(None, &resolution);
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.document.same_path(&document))
+        {
+            let id = self.entries[index].document.document_id.clone();
+            self.tab.activate_document(&id);
+            self.focus_active(window, cx);
+            self.error = None;
+            cx.notify();
+            return Ok(OpenDocumentOutcome::Opened);
+        }
+
+        let Some(view) = Self::create_view(&document, &self.registry, window, cx) else {
+            open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
+            return Ok(OpenDocumentOutcome::External);
+        };
+        let subscriptions = Self::subscribe_document(&view, window, cx);
+        self.tab.open_document(document.clone());
+        self.entries.push(DocumentEntry {
+            document,
+            view,
+            _subscriptions: subscriptions,
+        });
+        self.error = None;
+        self.focus_active(window, cx);
+        cx.notify();
+        Ok(OpenDocumentOutcome::Opened)
+    }
+
+    pub(crate) fn workbench_tab(&self) -> WorkbenchTab {
+        let mut tab = self.tab.clone();
+        tab.documents = self
+            .entries
+            .iter()
+            .map(|entry| entry.document.clone())
+            .collect();
+        tab
+    }
+
+    pub(crate) fn active_document_name(&self) -> Option<&str> {
+        let id = self.tab.active_document_tab.as_deref()?;
+        self.entries
+            .iter()
+            .find(|entry| entry.document.document_id == id)
+            .and_then(|entry| Path::new(&entry.document.path).file_name())
+            .and_then(|name| name.to_str())
+    }
+
+    pub(crate) fn active_is_dirty(&self, cx: &App) -> bool {
+        self.active_entry()
+            .is_some_and(|entry| entry.view.dirty(cx))
+    }
+
+    pub(crate) fn has_dirty_documents(&self, cx: &App) -> bool {
+        self.entries.iter().any(|entry| entry.view.dirty(cx))
+    }
+
+    pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        if let Some(entry) = self.active_entry() {
+            entry.view.focus(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    fn on_save_as_action(&mut self, _: &SaveEditorAs, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document_id) = self.tab.active_document_tab.clone() else {
+            self.error = Some("当前没有活动文档".into());
+            cx.notify();
+            return;
+        };
+        let Some(entity_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == document_id)
+            .map(|entry| entry.view.entity_id())
+        else {
+            return;
+        };
+        self.begin_save_as(entity_id, window, cx);
+    }
+
+    fn begin_save_as(&mut self, entity_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+        else {
+            return;
+        };
+        if !matches!(
+            entry.document.provider_id.as_str(),
+            crate::document::PROVIDER_MARKDOWN
+                | crate::document::PROVIDER_TEXT
+                | crate::document::PROVIDER_XMIND
+        ) {
+            self.error = Some("当前 Provider 不支持另存为".into());
+            cx.notify();
+            return;
+        }
+        let original_path = PathBuf::from(&entry.document.path);
+        let directory = original_path
+            .parent()
+            .filter(|path| path.is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let suggested_name = original_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled.txt".to_string());
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested_name));
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(format!("无法打开另存为对话框：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = selected else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.complete_save_as(entity_id, path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn complete_save_as(
+        &mut self,
+        entity_id: EntityId,
+        selected_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.view.entity_id() == entity_id)
+        else {
+            return;
+        };
+        let original_path = PathBuf::from(&self.entries[index].document.path);
+        let provider_id = self.entries[index].document.provider_id.clone();
+        let destination = normalize_save_as_path(&original_path, selected_path);
+        if self.entries.iter().enumerate().any(|(other_index, entry)| {
+            other_index != index
+                && crate::document::paths_equal(Path::new(&entry.document.path), &destination)
+        }) {
+            self.error = Some("目标路径已在 Documents 中打开".into());
+            cx.notify();
+            return;
+        }
+        let resolution = match self.registry.resolve_destination(&destination, None) {
+            Ok(resolution) => resolution,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        if resolution.provider_id.as_str() != provider_id {
+            self.error = Some("另存为路径必须保持当前文档的编辑器类型".into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.entries[index].view.save_as(destination, window, cx);
+        cx.notify();
+    }
+
+    fn apply_saved_as(&mut self, entity_id: EntityId, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.view.entity_id() == entity_id)
+        else {
+            return;
+        };
+        entry.document.path = path.to_string_lossy().into_owned();
+        if let Ok(resolution) = self.registry.resolve_destination(&path, None) {
+            entry.document.provider_id = resolution.provider_id.as_str().to_string();
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    fn show_conflict(&mut self, entity_id: EntityId, message: String, cx: &mut Context<Self>) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        if let Some(prompt) = self.close_prompt.as_mut() {
+            prompt.saving = false;
+        }
+        self.conflict_prompt = Some(ConflictPrompt {
+            document_id,
+            message: message.into(),
+            overwriting: false,
+        });
+        self.error = None;
+        cx.notify();
+    }
+
+    fn clear_conflict_for(&mut self, entity_id: EntityId) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        if self
+            .conflict_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.document_id == document_id)
+        {
+            self.conflict_prompt = None;
+        }
+    }
+
+    fn keep_conflict_changes(&mut self, cx: &mut Context<Self>) {
+        self.conflict_prompt = None;
+        cx.notify();
+    }
+
+    fn reload_conflicted_document(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.conflict_prompt.as_ref() else {
+            return;
+        };
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == prompt.document_id)
+        else {
+            return;
+        };
+        entry.view.reload(cx);
+        self.conflict_prompt = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn overwrite_conflicted_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.conflict_prompt.as_mut() else {
+            return;
+        };
+        prompt.overwriting = true;
+        let document_id = prompt.document_id.clone();
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == document_id)
+        else {
+            return;
+        };
+        entry.view.overwrite(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document_id) = self.tab.active_document_tab.clone() else {
+            return;
+        };
+        self.close_document(&document_id, window, cx);
+    }
+
+    pub(crate) fn close_first_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.dirty(cx))
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        self.tab.activate_document(&document_id);
+        self.close_document(&document_id, window, cx);
+    }
+
+    pub(crate) fn next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_active(true, window, cx);
+    }
+
+    pub(crate) fn previous_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_active(false, window, cx);
+    }
+
+    fn move_active(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.entries.len() < 2 {
+            return;
+        }
+        let Some(active_id) = self.tab.active_document_tab.as_deref() else {
+            return;
+        };
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.document.document_id == active_id)
+        else {
+            return;
+        };
+        let next = if forward {
+            (index + 1) % self.entries.len()
+        } else {
+            (index + self.entries.len() - 1) % self.entries.len()
+        };
+        let id = self.entries[next].document.document_id.clone();
+        self.activate_document(&id, window, cx);
+    }
+
+    fn active_entry(&self) -> Option<&DocumentEntry> {
+        let id = self.tab.active_document_tab.as_deref()?;
+        self.entries
+            .iter()
+            .find(|entry| entry.document.document_id == id)
+    }
+
+    fn activate_document(
+        &mut self,
+        document_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tab.activate_document(document_id) {
+            return;
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn close_document(&mut self, document_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == document_id)
+        else {
+            return;
+        };
+        if entry.view.dirty(cx) {
+            self.close_prompt = Some(ClosePrompt {
+                document_id: document_id.to_string(),
+                saving: false,
+            });
+            cx.notify();
+            return;
+        }
+        self.force_close_document(document_id, window, cx);
+    }
+
+    fn pending_close_for(&self, entity_id: EntityId) -> bool {
+        self.close_prompt.as_ref().is_some_and(|prompt| {
+            self.entries
+                .iter()
+                .find(|entry| entry.document.document_id == prompt.document_id)
+                .is_some_and(|entry| entry.view.entity_id() == entity_id)
+        })
+    }
+
+    fn force_close_entity(
+        &mut self,
+        entity_id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        self.force_close_document(&document_id, window, cx);
+    }
+
+    fn force_close_document(
+        &mut self,
+        document_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_prompt = None;
+        self.tab.close_document(document_id);
+        self.entries
+            .retain(|entry| entry.document.document_id != document_id);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.close_prompt.as_ref() else {
+            return;
+        };
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == prompt.document_id)
+        else {
+            return;
+        };
+        if !entry.view.dirty(cx) {
+            let document_id = prompt.document_id.clone();
+            self.force_close_document(&document_id, window, cx);
+            return;
+        }
+        if let Some(prompt) = self.close_prompt.as_mut() {
+            prompt.saving = true;
+        }
+        entry.view.save(window, cx);
+        cx.notify();
+    }
+
+    fn cancel_close(&mut self, cx: &mut Context<Self>) {
+        self.close_prompt = None;
+        cx.notify();
+    }
+
+    fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let hover = cx.theme().muted_foreground.opacity(0.12);
+        let active_background = cx.theme().background;
+        let title_bar = cx.theme().title_bar;
+        let border = cx.theme().border;
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let active_id = self.tab.active_document_tab.clone();
+
+        let tabs = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let active = active_id.as_deref() == Some(entry.document.document_id.as_str());
+                let dirty = entry.view.dirty(cx);
+                let document_id = entry.document.document_id.clone();
+                let close_id = document_id.clone();
+                let title = Path::new(&entry.document.path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| entry.document.path.clone());
+                let select = h_flex()
+                    .id(("document-tab-select", index))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_1p5()
+                    .items_center()
+                    .pl_2()
+                    .pr_1()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_document(&document_id, window, cx);
+                    }))
+                    .child(
+                        Icon::new(if entry.document.provider_id == PROVIDER_XMIND {
+                            IconName::FileText
+                        } else {
+                            IconName::FileCode
+                        })
+                        .size_3p5()
+                        .text_color(if active { primary } else { muted }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(if active { foreground } else { muted })
+                            .child(title),
+                    )
+                    .when(dirty, |this| {
+                        this.child(div().text_color(primary).child("●"))
+                    });
+                h_flex()
+                    .id(("document-tab", index))
+                    .w(px(DOCUMENT_TAB_WIDTH))
+                    .h(px(DOCUMENT_TAB_HEIGHT))
+                    .flex_shrink_0()
+                    .items_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if active { border } else { title_bar })
+                    .bg(if active { active_background } else { title_bar })
+                    .child(select)
+                    .child(
+                        Button::new(("document-tab-close", index))
+                            .ghost()
+                            .compact()
+                            .icon(IconName::X)
+                            .tooltip("关闭文档")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_document(&close_id, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        h_flex()
+            .h(px(DOCUMENT_TAB_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .px_1()
+            .gap_1()
+            .items_center()
+            .bg(cx.theme().title_bar)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .id("documents-tab-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .into_any_element()
+    }
+
+    fn render_close_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(prompt) = self.close_prompt.as_ref() else {
+            return div().into_any_element();
+        };
+        let name = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == prompt.document_id)
+            .map(|entry| {
+                Path::new(&entry.document.path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| entry.document.path.clone())
+            })
+            .unwrap_or_else(|| "文档".to_string());
+        let saving = prompt.saving;
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.theme().background.opacity(0.82))
+            .child(
+                v_flex()
+                    .w(px(440.))
+                    .gap_3()
+                    .p_5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().title_bar)
+                    .shadow_xl()
+                    .child(div().text_lg().font_semibold().child("文档有未保存的修改"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("“{name}”尚未保存。关闭前要保存修改吗？")),
+                    )
+                    .when_some(self.error.as_ref(), |this, error| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(error.clone()),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("document-close-cancel")
+                                    .ghost()
+                                    .label("继续编辑")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.cancel_close(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("document-close-discard")
+                                    .outline()
+                                    .label("放弃修改")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        let Some(id) = this
+                                            .close_prompt
+                                            .as_ref()
+                                            .map(|prompt| prompt.document_id.clone())
+                                        else {
+                                            return;
+                                        };
+                                        this.force_close_document(&id, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("document-close-save")
+                                    .primary()
+                                    .label(if saving {
+                                        "正在保存…"
+                                    } else {
+                                        "保存并关闭"
+                                    })
+                                    .disabled(saving)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.save_and_close(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_conflict_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(prompt) = self.conflict_prompt.as_ref() else {
+            return div().into_any_element();
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.theme().background.opacity(0.84))
+            .child(
+                v_flex()
+                    .w(px(500.))
+                    .gap_3()
+                    .p_5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().title_bar)
+                    .shadow_xl()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child("文件已在 Kite 外修改"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(prompt.message.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("请选择重新加载磁盘内容、覆盖磁盘，或保留当前编辑内容。"),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("document-conflict-keep")
+                                    .ghost()
+                                    .label("保留我的修改")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.keep_conflict_changes(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("document-conflict-reload")
+                                    .outline()
+                                    .label("重新加载")
+                                    .disabled(prompt.overwriting)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.reload_conflicted_document(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("document-conflict-overwrite")
+                                    .primary()
+                                    .label(if prompt.overwriting {
+                                        "正在覆盖…"
+                                    } else {
+                                        "覆盖磁盘"
+                                    })
+                                    .disabled(prompt.overwriting)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.overwrite_conflicted_document(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Focusable for DocumentsWorkspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DocumentsWorkspace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab_bar = self.render_tab_bar(cx);
+        let active = self.active_entry().map(|entry| entry.view.element());
+        let prompt = self.render_close_prompt(cx);
+        let conflict_prompt = self.render_conflict_prompt(cx);
+        v_flex()
+            .id("documents-workspace")
+            .key_context("KiteDocuments")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::on_save_as_action))
+            .child(tab_bar)
+            .when_some(active, |this, active| {
+                this.child(div().flex_1().min_h_0().w_full().child(active))
+            })
+            .when(self.entries.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .flex_1()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .size(px(64.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(div().text_sm().font_medium().child("Documents"))
+                        .child(
+                            div()
+                                .max_w(px(520.))
+                                .text_xs()
+                                .text_center()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("在 Files 中双击文本、Markdown 或 XMind 文件，即可在这里打开文档页签。"),
+                        ),
+                )
+            })
+            .when(self.close_prompt.is_some(), |this| this.child(prompt))
+            .when(self.conflict_prompt.is_some(), |this| {
+                this.child(conflict_prompt)
+            })
+    }
+}
+
+fn normalize_save_as_path(original: &Path, selected: PathBuf) -> PathBuf {
+    if selected.extension().is_none()
+        && let Some(extension) = original.extension()
+    {
+        return selected.with_extension(extension);
+    }
+    selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_save_as_path;
+    use crate::document::{PROVIDER_EXTERNAL, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn provider_ids_are_stable_document_view_routes() {
+        let providers = [
+            PROVIDER_MARKDOWN,
+            PROVIDER_TEXT,
+            PROVIDER_XMIND,
+            PROVIDER_EXTERNAL,
+        ];
+        assert_eq!(providers, ["markdown", "text", "xmind", "external"]);
+    }
+
+    #[test]
+    fn save_as_preserves_extension_when_omitted() {
+        assert_eq!(
+            normalize_save_as_path(Path::new("notes.md"), PathBuf::from("copy")),
+            PathBuf::from("copy.md")
+        );
+        assert_eq!(
+            normalize_save_as_path(Path::new("notes.md"), PathBuf::from("copy.txt")),
+            PathBuf::from("copy.txt")
+        );
+    }
+}

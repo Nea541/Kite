@@ -142,6 +142,7 @@ macOS 可与 Finder 共享文件剪贴板。
 ### 预览与编辑
 
 - 图片、文本、TXT、Markdown 和代码预览。
+- 主窗口统一使用 Files / Git / Documents 三种 Workbench 模式；Documents 以文档页签承载 Markdown、文本、图片和 Mindmap。
 - Windows 提供独立预览窗口和内置文本编辑器。
 - macOS 提供系统快速预览、原生预览卡和内置文本编辑器。
 - Markdown（`.md`、`.markdown`、`.mdx`、`.mk`）在独立编辑窗口中支持边编辑、边预览。
@@ -190,6 +191,10 @@ macOS 可与 Finder 共享文件剪贴板。
 
 - `kite-cli agent run` 可在终端完成真实 ACP Agent 的启动、提示、流式事件和关闭。
 - `kite-cli batch` 以 JSONL 保持长期 Agent session，适合脚本和回归测试。
+- `kite-cli archive list|create|extract|status|cancel` 可通过同一 Core API 完成 ZIP/TAR.GZ 的只读检查、创建、解压、进度查询和取消。
+- `kite-cli files copy|move|delete|rename|status|cancel` 通过同一 Core API 完成文件操作、冲突策略、进度查询、协作式取消和逐项恢复结果；Windows/macOS UI 迁移仍由 P4 跟踪。
+- `kite-cli search status|rebuild|names|content|events|cancel` 与 `kite-mcp` 共用同一注册表，提供确定性名称/内容搜索、索引重建、过滤、截断、事件和协作式取消；UI 迁移仍由 P4 跟踪
+- `kite-cli call settings_get|settings_update|settings_reset|session_get|session_save|session_restore|navigation_resolve|window_state_get|window_state_update` 通过同一 Core API 完成设置迁移、会话恢复、路径修复和窗口几何能力；Windows/macOS UI 迁移仍由 P4 跟踪。
 - `kite-mcp` 通过 stdio MCP 暴露 Tools、Resources 和 Prompts，并支持只读模式与高危操作确认。
 - 详细架构和命令见 [Core API 与多端外壳](docs/architecture/core-api.md)。
 
@@ -208,6 +213,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | 界面体验 | 符合 Windows 习惯 | 符合 macOS 习惯 |
 | 分栏导航 | 已支持 | 已支持 |
 | 页签与会话恢复 | 已支持 | 已支持 |
+| Workbench Files/Git/Documents 三模式 | 已支持（本轮验收通过） | 源码已合入，待 macOS 26 / Xcode CI 验证 |
 | 详细信息列 | 已支持 | 已支持 |
 | 分栏排序方向 | 已支持 | 已支持 |
 | 分栏排序字段、筛选和分组 | 已支持 | 已支持 |
@@ -257,6 +263,8 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
+- Workbench 的 Windows 路径已完成本轮验收；macOS 源码已合入，但尚未完成 macOS 26 / Xcode 工具链、CI 和实机生命周期验证。
+- Workbench 中 DOCX/XLSX 按 ExternalOpen 交给系统程序；Markdown/文本外部修改目前以保存前哈希冲突检测为主，不承诺所有 Provider 实时自动重载。
 - 分栏视图支持批量选择。列表视图仍只保留一个当前行。
 - 文件名搜索最多显示 1000 个结果。
 - 内容搜索最多显示 50 个文件。
@@ -286,6 +294,7 @@ Kite 仍处于 `0.6.x` 活跃开发阶段。
 - 增加便携设备操作进度窗口。
 - 增加拖动列顺序和自由列宽。
 - 增加跨平台文件操作回归测试。
+- 完成 macOS Workbench 编译、文档生命周期与双平台实机验收。
 - 继续完善 Windows 与 macOS 的功能矩阵。
 
 ## 安装与更新
@@ -342,8 +351,12 @@ bash apps/macos/build.sh
 ### 验证
 
 ```powershell
+python .github/scripts/check-ui-boundary.py
 cargo fmt --all -- --check
 cargo test --locked --lib
+cargo test --locked --test core_api_contract
+cargo test --locked --test core_api_files
+cargo test --locked --test core_api_search
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui
 cargo clippy --locked --all-targets --features windows-ui -- -D warnings
@@ -369,25 +382,33 @@ Rust domain modules
 - macOS 前端负责 SwiftUI 界面、AppKit 窗口、系统剪贴板、Quick Look 和 Finder 集成。
 - `kite-cli` 是每项业务能力的强制无 UI 验收面；`kite-mcp` 从同一注册表提供自动化适配。
 - 两端不共享 UI 渲染器，只共享经过类型化的 Core API 能力。
+- P4 静态门禁冻结 UI 直接领域依赖，只允许在能力迁移后收缩基线。
 
-更多设计说明见 [能力契约](docs/architecture/capability-contract.md)、[平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
+更多设计说明见 [能力契约](docs/architecture/capability-contract.md)、[UI 能力边界审计](docs/architecture/ui-capability-boundary-audit.md)、[平台边界](docs/architecture/platforms.md) 和 [项目宪法](docs/design/manifesto.md)。
 
 ## 文档
 
 - [项目宪法与设计原则](docs/design/manifesto.md)
 - [平台边界](docs/architecture/platforms.md)
+- [Workbench 架构](docs/architecture/workbench.md)
+- [Workbench 双平台验收](docs/architecture/workbench-acceptance.md)
 - [右键菜单架构](docs/architecture/context-menu.md)
 - [Agent 集成架构](docs/architecture/agent-integration.md)
 - [Core API 与多端外壳](docs/architecture/core-api.md)
 - [能力契约与 CLI 验收](docs/architecture/capability-contract.md)
+- [文件操作能力契约](docs/architecture/file-operations-capability.md)
+- [Git/SVN 能力契约](docs/architecture/git-svn-capability.md)
+- [UI 能力边界审计](docs/architecture/ui-capability-boundary-audit.md)
 - [Agent 表面架构](docs/architecture/agent-surface.md)
-- [压缩与解压实现](docs/architecture/context-menu.md#压缩菜单)
+- [归档能力契约](docs/architecture/archive-capability.md)
 - [默认文件管理器](docs/architecture/default-file-manager.md)
 - [文件操作任务矩阵](docs/architecture/file-operations.md)
 - [更新器架构](docs/architecture/updater.md)
 - [收藏架构](docs/architecture/favorites.md)
 - [macOS 分栏显示规则](docs/architecture/macos-column-rules.md)
 - [macOS 分栏搜索](docs/architecture/macos-column-search.md)
+- [搜索能力契约](docs/architecture/search-capability.md)
+- [设置、会话与导航能力契约](docs/architecture/settings-session-capability.md)
 - [全局文件内容搜索](docs/architecture/content-search.md)
 - [分栏自动刷新](docs/architecture/auto-refresh.md)
 - [图标系统](docs/design/icon-system.md)
@@ -413,7 +434,7 @@ Rust domain modules
 1. 说明改动属于业务能力、UI-only 呈现，还是外部系统集成。
 2. 业务能力先说明 Core API 契约、`kite-cli` 无 UI 验收和 UI 映射。
 3. 说明改动影响 Windows、macOS，还是两端，并补上平台对齐说明。
-4. 运行格式检查、测试和 Clippy。
+4. 运行格式检查、UI 能力边界检查、测试和 Clippy。
 5. UI 改动附带清晰的验证结果；UI 截图不能替代能力契约测试。
 6. UI-only 例外需说明为何不拥有业务规则和独立验收方式。
 

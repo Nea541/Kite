@@ -24,6 +24,7 @@
 - [ ] Windows and macOS UI call the same capability instead of maintaining separate business logic.
 - [ ] UI-only exceptions keep no business rules or long-lived business state and have a documented shell acceptance method.
 - [ ] Documentation and the capability migration matrix are updated when status changes.
+- [ ] The Core API Schema snapshot is updated intentionally when the registry changes.
 
 ## Verification
 

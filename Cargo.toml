@@ -83,6 +83,7 @@ tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "l
 thiserror = "2"
 thread-priority = "3.1.1"
 trash = "5"
+unicode-normalization = "0.1"
 uniffi = "0.32.2"
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "socks-proxy"] }
 url = "2"

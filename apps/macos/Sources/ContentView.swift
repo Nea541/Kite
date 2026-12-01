@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: KiteModel
+    let embedsInWorkbench: Bool
     @ObservedObject private var gitService = KiteGitService.shared
     @StateObject private var agent = KiteAgentPanelModel()
 
@@ -12,6 +13,11 @@ struct ContentView: View {
     @State private var rightPaneMode: KiteRightPaneMode = .preview
     @State private var isEditingAddress = false
     @FocusState private var addressFocused: Bool
+
+    init(model: KiteModel, embedsInWorkbench: Bool = false) {
+        self.model = model
+        self.embedsInWorkbench = embedsInWorkbench
+    }
 
     var body: some View {
         ZStack {
@@ -42,8 +48,8 @@ struct ContentView: View {
                 .padding(.bottom, 12)
             }
         }
-        .frame(minWidth: 1000, minHeight: 660)
-        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 660)
+        .ignoresSafeArea(.container, edges: embedsInWorkbench ? Edge.Set() : .top)
         .background {
             KiteWindowConfigurator()
             KiteGlobalKeyboardMonitor { event in

@@ -100,17 +100,54 @@ impl TextDocument {
                 &self.content_sha256,
             ),
             DocumentSource::ZipEntry { entry } => {
-                if text.as_bytes().contains(&0) {
-                    return Err("文本包含空字节，Kite 已阻止保存。".to_string());
-                }
-                if entry.ends_with(".json") {
-                    serde_json::from_str::<serde_json::Value>(text)
-                        .map_err(|error| format!("文档 JSON 无效：{error}"))?;
-                } else {
-                    parse_document_xml(text)?;
-                }
+                validate_packaged_document_text(entry, text)?;
                 let bytes = encode_text(text, self.line_ending, self.has_bom);
-                save_zip_entry(&self.path, entry, &bytes, &self.content_sha256)
+                save_zip_entry(
+                    &self.path,
+                    entry,
+                    &bytes,
+                    Some(self.content_sha256.as_str()),
+                )
+            }
+        }
+    }
+
+    pub fn save_as(&self, path: &Path, text: &str) -> Result<Self, String> {
+        if path.to_string_lossy().trim().is_empty() {
+            return Err("保存路径为空".to_string());
+        }
+        match &self.source {
+            DocumentSource::PlainText => {
+                write_text_document(path, text, self.line_ending, self.has_bom, None, false)
+            }
+            DocumentSource::ZipEntry { entry } => {
+                validate_packaged_document_text(entry, text)?;
+                let bytes = encode_text(text, self.line_ending, self.has_bom);
+                save_zip_entry_to(
+                    &self.path,
+                    path,
+                    entry,
+                    &bytes,
+                    Some(self.content_sha256.as_str()),
+                )
+            }
+        }
+    }
+
+    pub fn overwrite(&self, text: &str) -> Result<Self, String> {
+        match &self.source {
+            DocumentSource::PlainText => write_text_document(
+                &self.path,
+                text,
+                self.line_ending,
+                self.has_bom,
+                None,
+                false,
+            ),
+            DocumentSource::ZipEntry { entry } => {
+                validate_packaged_document_text(entry, text)?;
+                let bytes = encode_text(text, self.line_ending, self.has_bom);
+                save_zip_entry(&self.path, entry, &bytes, None)
             }
         }
     }
@@ -182,14 +219,34 @@ pub fn save_text_document(
     has_bom: bool,
     expected_sha256: &str,
 ) -> Result<TextDocument, String> {
+    write_text_document(
+        path,
+        text,
+        line_ending,
+        has_bom,
+        (!expected_sha256.is_empty()).then_some(expected_sha256),
+        true,
+    )
+}
+
+fn write_text_document(
+    path: &Path,
+    text: &str,
+    line_ending: TextLineEnding,
+    has_bom: bool,
+    expected_sha256: Option<&str>,
+    require_existing: bool,
+) -> Result<TextDocument, String> {
     if text.as_bytes().contains(&0) {
         return Err("文本包含空字节，Kite 已阻止保存。".to_string());
     }
 
-    let original = fs::read(path).map_err(|error| format!("无法检查原文件状态：{error}"))?;
-    let current_hash = hash_bytes(&original);
-    if !expected_sha256.is_empty() && current_hash != expected_sha256 {
-        return Err("文件已在 Kite 外被修改。请重新打开后再保存。".to_string());
+    if require_existing || path.exists() {
+        let original = fs::read(path).map_err(|error| format!("无法检查原文件状态：{error}"))?;
+        let current_hash = hash_bytes(&original);
+        if expected_sha256.is_some_and(|expected| current_hash != expected) {
+            return Err("文件已在 Kite 外被修改。请重新打开后再保存。".to_string());
+        }
     }
 
     let bytes = encode_text(text, line_ending, has_bom);
@@ -394,13 +451,23 @@ fn save_zip_entry(
     path: &Path,
     target_entry: &str,
     bytes: &[u8],
-    expected_sha256: &str,
+    expected_sha256: Option<&str>,
+) -> Result<TextDocument, String> {
+    save_zip_entry_to(path, path, target_entry, bytes, expected_sha256)
+}
+
+fn save_zip_entry_to(
+    source_path: &Path,
+    target_path: &Path,
+    target_entry: &str,
+    bytes: &[u8],
+    expected_sha256: Option<&str>,
 ) -> Result<TextDocument, String> {
     if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err("文档中的可编辑内容超过 8 MiB。".to_string());
     }
-    let original = read_package(path)?;
-    if hash_bytes(&original) != expected_sha256 {
+    let original = read_package(source_path)?;
+    if expected_sha256.is_some_and(|expected| hash_bytes(&original) != expected) {
         return Err("文件已在 Kite 外被修改。请重新打开后再保存。".to_string());
     }
     let mut archive = ZipArchive::new(Cursor::new(&original))
@@ -434,10 +501,23 @@ fn save_zip_entry(
     if output.get_ref().len() as u64 > MAX_PACKAGE_BYTES {
         return Err("修改后的文档包超过 64 MiB。".to_string());
     }
-    AtomicFile::new(path, AllowOverwrite)
+    AtomicFile::new(target_path, AllowOverwrite)
         .write(|file| file.write_all(output.get_ref()))
         .map_err(|error| format!("无法保存文档包：{error}"))?;
-    TextDocument::open_editable(path)
+    TextDocument::open_editable(target_path)
+}
+
+fn validate_packaged_document_text(entry: &str, text: &str) -> Result<(), String> {
+    if text.as_bytes().contains(&0) {
+        return Err("文本包含空字节，Kite 已阻止保存。".to_string());
+    }
+    if entry.ends_with(".json") {
+        serde_json::from_str::<serde_json::Value>(text)
+            .map_err(|error| format!("文档 JSON 无效：{error}"))?;
+    } else {
+        parse_document_xml(text)?;
+    }
+    Ok(())
 }
 
 fn parse_document_xml(xml: &str) -> Result<roxmltree::Document<'_>, String> {
@@ -592,6 +672,34 @@ mod tests {
         )
         .expect_err("external change must fail");
         assert!(error.contains("Kite 外被修改"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn save_as_keeps_the_source_and_updates_the_document_path() {
+        let source = temporary_path("save-as-source");
+        let destination = temporary_path("save-as-destination");
+        fs::write(&source, "original").expect("write source");
+        let document = super::TextDocument::open(&source).expect("open document");
+        let saved = document
+            .save_as(&destination, "saved elsewhere")
+            .expect("save as");
+        assert_eq!(saved.path, destination);
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "saved elsewhere");
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_file(destination);
+    }
+
+    #[test]
+    fn overwrite_replaces_an_externally_modified_file() {
+        let path = temporary_path("overwrite-conflict");
+        fs::write(&path, "original").expect("write fixture");
+        let document = super::TextDocument::open(&path).expect("open document");
+        fs::write(&path, "external").expect("modify fixture");
+        let saved = document.overwrite("from Kite").expect("force overwrite");
+        assert_eq!(saved.text, "from Kite");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "from Kite");
         let _ = fs::remove_file(path);
     }
 

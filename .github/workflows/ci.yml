@@ -72,8 +72,26 @@ jobs:
       - name: Check feature matrix
         run: bash .github/scripts/check-feature-matrix.sh
 
+      - name: Check UI capability boundary
+        run: python3 .github/scripts/check-ui-boundary.py
+
       - name: Run core tests
         run: cargo test --locked --lib
+
+      - name: Run Core API contract tests
+        run: cargo test --locked --test core_api_contract
+
+      - name: Run archive capability tests
+        run: cargo test --locked --test core_api_archive
+
+      - name: Run files capability tests
+        run: cargo test --locked --test core_api_files
+
+      - name: Run search capability tests
+        run: cargo test --locked --test core_api_search
+
+      - name: Run settings capability tests
+        run: cargo test --locked --test core_api_settings
 
       - name: Run Agent fixture contract tests
         run: cargo test --locked --test agent_fixture_protocol

@@ -135,6 +135,48 @@ impl PreviewClient {
         extract_field(&result, "document")
     }
 
+    /// Save the active buffer to a new or existing destination while keeping
+    /// `document.save` as the only write path and conflict guard.
+    pub fn save_document_as(
+        &self,
+        target: &Path,
+        text: String,
+        line_ending: Option<String>,
+        has_bom: Option<bool>,
+    ) -> Result<DocumentReadResult, PreviewClientError> {
+        use std::fs::OpenOptions;
+        let created = !target.exists();
+        if created {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)
+                .map_err(|error| {
+                    PreviewClientError::internal(
+                        "preview_save_as_target",
+                        format!("cannot create save-as destination: {error}"),
+                    )
+                })?;
+        }
+        let result = self.read_document(target).and_then(|current| {
+            self.save_document(target, text, current.content_sha256, line_ending, has_bom)
+        });
+        if result.is_err() && created {
+            let _ = std::fs::remove_file(target);
+        }
+        result
+    }
+
+    pub fn overwrite_document(
+        &self,
+        path: &Path,
+        text: String,
+        line_ending: Option<String>,
+        has_bom: Option<bool>,
+    ) -> Result<DocumentReadResult, PreviewClientError> {
+        let current = self.read_document(path)?;
+        self.save_document(path, text, current.content_sha256, line_ending, has_bom)
+    }
     pub fn save_document(
         &self,
         path: &Path,
@@ -210,6 +252,36 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn save_as_creates_a_new_destination_without_changing_the_source() {
+        let root = temporary_root("save-as");
+        let source = root.join("source.txt");
+        let destination = root.join("copy.txt");
+        fs::write(&source, "original\n").expect("write source fixture");
+        let client = PreviewClient::new();
+        let loaded = client.load(&source, 640, 480).expect("load source");
+        let saved = client
+            .save_document_as(
+                &destination,
+                "copied\n".to_string(),
+                loaded
+                    .document
+                    .as_ref()
+                    .map(|document| document.line_ending.clone()),
+                loaded.document.as_ref().map(|document| document.has_bom),
+            )
+            .expect("save as through Core");
+        assert_eq!(saved.path, destination.to_string_lossy());
+        assert_eq!(
+            fs::read_to_string(&source).expect("read source"),
+            "original\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&destination).expect("read destination"),
+            "copied\n"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
     #[test]
     fn save_preserves_bom_and_crlf_and_rejects_external_changes() {
         let root = temporary_root("save");

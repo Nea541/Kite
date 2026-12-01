@@ -1,5 +1,5 @@
 {
-  "snapshotVersion": 1,
+  "schemaVersion": 6,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -711,6 +711,2352 @@
       },
       "effects": {
         "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "archive_list",
+      "capability": "archive_list",
+      "schemaVersion": 1,
+      "description": "Inspect a ZIP or TAR.GZ archive after full path, link, collision, and limit validation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "zip",
+              "tar_gz",
+              null
+            ]
+          },
+          "entry_path_prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_entries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 5000
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "archive_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "archive_create",
+      "capability": "archive_create",
+      "schemaVersion": 1,
+      "description": "Create a deterministic ZIP or TAR.GZ through a cancellable operation with staged publication.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "destination_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "auto",
+              "exact",
+              null
+            ]
+          },
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "zip",
+              "tar_gz"
+            ]
+          },
+          "path_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "basename",
+              "common_parent",
+              null
+            ]
+          },
+          "include_hidden": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "fail",
+              "replace",
+              "unique",
+              null
+            ]
+          },
+          "preserve_times": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "sources",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "archive_create",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "archive_extract",
+      "capability": "archive_extract",
+      "schemaVersion": 1,
+      "description": "Validate and extract a ZIP or TAR.GZ through a cancellable staged operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "zip",
+              "tar_gz",
+              null
+            ]
+          },
+          "destination_mode": {
+            "type": "string",
+            "enum": [
+              "auto_folder",
+              "explicit_directory"
+            ]
+          },
+          "destination_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "fail",
+              "replace",
+              "unique",
+              null
+            ]
+          },
+          "preserve_times": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 604800000
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_entries": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_uncompressed_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_path_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_compression_ratio": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "source",
+          "destination_mode"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "archive_extract",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "archive_status",
+      "capability": "archive_status",
+      "schemaVersion": 1,
+      "description": "Read archive operation state, incremental events, partial results, and recovery information.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "after_event_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "include_events": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "archive_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "archive_cancel",
+      "capability": "archive_cancel",
+      "schemaVersion": 1,
+      "description": "Request cancellation of an archive operation and wait for a safe checkpoint.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "archive_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_copy",
+      "capability": "files_copy",
+      "schemaVersion": 1,
+      "description": "Copy files or directories into an existing destination through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "unique"
+          }
+        },
+        "required": [
+          "sources",
+          "destination"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_copy",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_move",
+      "capability": "files_move",
+      "schemaVersion": 1,
+      "description": "Move files or directories into an existing destination through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "unique"
+          }
+        },
+        "required": [
+          "sources",
+          "destination"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_move",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_delete",
+      "capability": "files_delete",
+      "schemaVersion": 1,
+      "description": "Delete files or directories to trash or permanently through a cancellable files operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "trash",
+              "permanent"
+            ],
+            "default": "trash"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_rename",
+      "capability": "files_rename",
+      "schemaVersion": 1,
+      "description": "Rename one item in its existing parent directory and return the shared operation snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "new_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "error",
+              "unique",
+              "replace"
+            ],
+            "default": "error"
+          }
+        },
+        "required": [
+          "source",
+          "new_name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_rename",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_operation_status",
+      "capability": "files_operation_status",
+      "schemaVersion": 1,
+      "description": "Read a files operation snapshot, optionally waiting for a terminal state and paging item results.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300000,
+            "default": 0
+          },
+          "include_items": {
+            "type": "boolean",
+            "default": true
+          },
+          "item_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "item_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 100
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_operation_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_operation_cancel",
+      "capability": "files_operation_cancel",
+      "schemaVersion": 1,
+      "description": "Request cooperative cancellation of a files operation and return its current snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_operation_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_status",
+      "capability": "search_status",
+      "schemaVersion": 1,
+      "description": "Read search index coverage, generations, active requests, or one request snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roots": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "indices": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "enum": [
+                "name",
+                "content"
+              ]
+            },
+            "minItems": 1
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_request_result": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_rebuild",
+      "capability": "search_rebuild",
+      "schemaVersion": 1,
+      "description": "Build or calibrate the name/content derived indexes through a cancellable request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "roots": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indices": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "enum": [
+                "name",
+                "content"
+              ]
+            },
+            "minItems": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "incremental",
+              "full",
+              null
+            ],
+            "default": "incremental"
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          }
+        },
+        "required": [
+          "roots"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_rebuild",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_names",
+      "capability": "search_names",
+      "schemaVersion": 1,
+      "description": "Search file and folder names with deterministic ranking, filters, limits, and coverage.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "roots": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "roots"
+            ],
+            "additionalProperties": false
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "literal",
+              "regex",
+              null
+            ],
+            "default": "literal"
+          },
+          "case_sensitive": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": false
+          },
+          "filters": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "folders",
+                  "documents",
+                  "source_code",
+                  "markdown",
+                  "images",
+                  "media"
+                ],
+                "default": "all"
+              },
+              "modified_within_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 1000
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 30000
+          }
+        },
+        "required": [
+          "scope",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_names",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_content",
+      "capability": "search_content",
+      "schemaVersion": 1,
+      "description": "Search UTF-8 and ASCII text content, returning verified file matches and snippets.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "roots": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "roots"
+            ],
+            "additionalProperties": false
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "literal",
+              "regex",
+              null
+            ],
+            "default": "literal"
+          },
+          "case_sensitive": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": false
+          },
+          "filters": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "folders",
+                  "documents",
+                  "source_code",
+                  "markdown",
+                  "images",
+                  "media"
+                ],
+                "default": "all"
+              },
+              "modified_within_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "max_files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 50,
+            "default": 50
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 30000
+          }
+        },
+        "required": [
+          "scope",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_content",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_events",
+      "capability": "search_events",
+      "schemaVersion": 1,
+      "description": "Read ordered progress and terminal events for a search request, optionally long-polling.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after_sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "default": 0
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1024,
+            "default": 100
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000,
+            "default": 0
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_events",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "search_cancel",
+      "capability": "search_cancel",
+      "schemaVersion": 1,
+      "description": "Request cooperative cancellation of an active search or rebuild request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "search_cancel",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "settings_get",
+      "capability": "settings_get",
+      "schemaVersion": 1,
+      "description": "Read normalized UI-independent settings, schema migration state, and revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_defaults": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "settings_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "settings_update",
+      "capability": "settings_update",
+      "schemaVersion": 1,
+      "description": "Merge or replace normalized settings with revision, sensitive-value, and atomic-write protection.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "merge",
+              "replace",
+              null
+            ],
+            "default": "merge"
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "updated_at_unix_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "startup": {
+                "type": "object",
+                "properties": {
+                  "restore_session": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                },
+                "additionalProperties": false
+              },
+              "appearance": {
+                "type": "string",
+                "enum": [
+                  "system",
+                  "light",
+                  "dark"
+                ],
+                "default": "system"
+              },
+              "layout": {
+                "type": "object",
+                "properties": {
+                  "sidebar_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "preview_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "column_details_visible": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "date_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "kind_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "size_column_visible": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "column_width": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 480,
+                    "default": 320
+                  }
+                },
+                "additionalProperties": false
+              },
+              "columns": {
+                "type": "object",
+                "properties": {
+                  "default_rule": {
+                    "type": "object",
+                    "properties": {
+                      "sort": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "enum": [
+                              "name",
+                              "vcs",
+                              "modified",
+                              "kind",
+                              "size"
+                            ]
+                          },
+                          "ascending": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "group": {
+                        "type": "string",
+                        "enum": [
+                          "none",
+                          "kind",
+                          "extension",
+                          "modified"
+                        ]
+                      },
+                      "collapsed_groups": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "rules": {
+                    "type": "object",
+                    "maxProperties": 512,
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "sort": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "enum": [
+                                "name",
+                                "vcs",
+                                "modified",
+                                "kind",
+                                "size"
+                              ]
+                            },
+                            "ascending": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "group": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "kind",
+                            "extension",
+                            "modified"
+                          ]
+                        },
+                        "collapsed_groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "git": {
+                "type": "object",
+                "properties": {
+                  "auto_fetch": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "auto_fetch_minutes": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 240,
+                    "default": 15
+                  },
+                  "branch_favorites": {
+                    "type": "object",
+                    "maxProperties": 128,
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "protected_patterns": {
+                    "type": "object",
+                    "maxProperties": 128,
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "tools": {
+                "type": "object",
+                "properties": {
+                  "pinned": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "hidden": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "order": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "recent": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "settings_update",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "settings_reset",
+      "capability": "settings_reset",
+      "schemaVersion": 1,
+      "description": "Reset selected settings groups to their normalized defaults after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "groups": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "startup",
+                "appearance",
+                "layout",
+                "columns",
+                "git",
+                "tools",
+                "all"
+              ]
+            }
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "settings_reset",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "session_get",
+      "capability": "session_get",
+      "schemaVersion": 1,
+      "description": "Read the persisted Workbench session envelope without repairing paths or rewriting the file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_git_client_windows": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "session_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "session_save",
+      "capability": "session_save",
+      "schemaVersion": 1,
+      "description": "Validate and atomically save a complete Workbench v2 session envelope.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "session": {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "workspaces": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "workspace_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "files",
+                        "git",
+                        "documents"
+                      ]
+                    },
+                    "project_root": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_tab_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tabs": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tab_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "files",
+                              "git",
+                              "documents"
+                            ]
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "context": {
+                            "type": "object"
+                          },
+                          "state": {
+                            "type": "object",
+                            "properties": {
+                              "schema": {
+                                "type": "string",
+                                "enum": [
+                                  "kite.files.tab",
+                                  "kite.git.workspace",
+                                  "kite.documents.workspace",
+                                  "kite.document.tab",
+                                  "kite.workbench.tab"
+                                ]
+                              },
+                              "schema_version": {
+                                "type": "integer",
+                                "enum": [
+                                  1
+                                ]
+                              }
+                            },
+                            "required": [
+                              "schema",
+                              "schema_version"
+                            ],
+                            "additionalProperties": true
+                          }
+                        },
+                        "required": [
+                          "tab_id",
+                          "kind",
+                          "state"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "workspace_id",
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "git_client_windows": {
+                "type": "array"
+              },
+              "active_workspace_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "schema_version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "session_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "session_restore",
+      "capability": "session_restore",
+      "schemaVersion": 1,
+      "description": "Migrate, validate, and repair paths into an in-memory Workbench restore plan without saving it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "strict",
+              "repair",
+              null
+            ],
+            "default": "repair"
+          },
+          "missing_path_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "skip",
+              "parent",
+              "fallback",
+              "fail",
+              null
+            ],
+            "default": "parent"
+          },
+          "path_replacements": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "fallback_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "include_git_client_windows": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "session_restore",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "navigation_resolve",
+      "capability": "navigation_resolve",
+      "schemaVersion": 1,
+      "description": "Resolve a user path input into a normalized directory, file selection, fallback, or stable navigation error.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "intent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "open",
+              "path_input",
+              "back",
+              "forward",
+              "up",
+              "refresh",
+              "fallback",
+              null
+            ],
+            "default": "path_input"
+          },
+          "allow_file": {
+            "type": "boolean",
+            "default": true
+          },
+          "must_exist": {
+            "type": "boolean",
+            "default": true
+          },
+          "fallback_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allow_shell_namespace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "navigation_resolve",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "window_state_get",
+      "capability": "window_state_get",
+      "schemaVersion": 1,
+      "description": "Read a stable window key and return display-validated, clamped geometry without writing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "window_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "surface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "main",
+              "git_workspace",
+              "document",
+              "agent",
+              "preview",
+              "search",
+              "other",
+              null
+            ],
+            "default": "main"
+          },
+          "display_bounds": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "window_key"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "window_state_get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "window_state_update",
+      "capability": "window_state_update",
+      "schemaVersion": 1,
+      "description": "Atomically persist one stable window geometry while preserving other window keys.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "state": {
+            "type": "object",
+            "properties": {
+              "window_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "surface": {
+                "type": "string",
+                "enum": [
+                  "main",
+                  "git_workspace",
+                  "document",
+                  "agent",
+                  "preview",
+                  "search",
+                  "other"
+                ],
+                "default": "main"
+              },
+              "geometry": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer"
+                  },
+                  "y": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "maximized": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "fullscreen": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "display_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "window_key",
+              "geometry"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "window_state_update",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
         "destructive": false,
         "idempotent": true,
         "cancellable": false
@@ -5326,183 +7672,5 @@
         }
       ]
     }
-  ],
-  "execution": {
-    "context": {
-      "actor": "contract-test",
-      "traceId": "contract-trace",
-      "deadlineUnixMs": 1800000000000,
-      "idempotencyKey": "contract-idempotency",
-      "readOnly": true,
-      "confirmed": true
-    },
-    "result": {
-      "trace_id": "contract-trace",
-      "data": {
-        "status": "completed",
-        "session_id": "session-123"
-      },
-      "state": {
-        "status": "completed"
-      },
-      "changed": true,
-      "idempotent_replay": false,
-      "recovery_point": "session-123"
-    },
-    "deadline": {
-      "error": {
-        "kind": "timeout",
-        "code": "timeout",
-        "message": "execution deadline has expired",
-        "retryable": true,
-        "recovery": "Retry with a later deadline or a shorter-running operation.",
-        "details": {
-          "phase": "pre_dispatch"
-        }
-      },
-      "exitCode": 7
-    },
-    "cancellation": {
-      "error": {
-        "kind": "cancelled",
-        "code": "cancelled",
-        "message": "operation was cancelled",
-        "retryable": false,
-        "recovery": "Inspect recovery_point before retrying or resuming."
-      },
-      "exitCode": 130
-    },
-    "recoveryPoint": {
-      "field": "recovery_point",
-      "optional": true,
-      "source": "data.session_id"
-    },
-    "errorKinds": [
-      {
-        "kind": "internal",
-        "exitCode": 1,
-        "error": {
-          "kind": "internal",
-          "code": "internal_error",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "invalid_input",
-        "exitCode": 2,
-        "error": {
-          "kind": "invalid_input",
-          "code": "invalid_arguments",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "unauthorized",
-        "exitCode": 3,
-        "error": {
-          "kind": "unauthorized",
-          "code": "unauthorized",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "forbidden",
-        "exitCode": 3,
-        "error": {
-          "kind": "forbidden",
-          "code": "forbidden",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "not_found",
-        "exitCode": 4,
-        "error": {
-          "kind": "not_found",
-          "code": "not_found",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "conflict",
-        "exitCode": 5,
-        "error": {
-          "kind": "conflict",
-          "code": "conflict",
-          "message": "contract error",
-          "retryable": true
-        }
-      },
-      {
-        "kind": "precondition_failed",
-        "exitCode": 5,
-        "error": {
-          "kind": "precondition_failed",
-          "code": "precondition_failed",
-          "message": "contract error",
-          "retryable": true
-        }
-      },
-      {
-        "kind": "external",
-        "exitCode": 6,
-        "error": {
-          "kind": "external",
-          "code": "external",
-          "message": "contract error",
-          "retryable": true
-        }
-      },
-      {
-        "kind": "timeout",
-        "exitCode": 7,
-        "error": {
-          "kind": "timeout",
-          "code": "timeout",
-          "message": "contract error",
-          "retryable": true
-        }
-      },
-      {
-        "kind": "cancelled",
-        "exitCode": 130,
-        "error": {
-          "kind": "cancelled",
-          "code": "cancelled",
-          "message": "contract error",
-          "retryable": false
-        }
-      },
-      {
-        "kind": "unsupported",
-        "exitCode": 5,
-        "error": {
-          "kind": "unsupported",
-          "code": "unsupported",
-          "message": "contract error",
-          "retryable": false
-        }
-      }
-    ]
-  },
-  "adapters": {
-    "cli": {
-      "listTools": "list-tools",
-      "baselineCall": "call",
-      "successStream": "stdout",
-      "errorStream": "stderr",
-      "structuredBatch": "jsonl"
-    },
-    "mcp": {
-      "listToolsMethod": "tools/list",
-      "callMethod": "tools/call",
-      "businessErrorFlag": "result.isError",
-      "structuredErrorField": "result.structuredContent.error"
-    }
-  }
+  ]
 }

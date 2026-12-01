@@ -1,288 +1,235 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
-use kite_core::core_api::{CoreError, CoreErrorKind, CoreResult, ExecutionContext, tool_specs};
+use kite_core::core_api::{CORE_API_CONTRACT_VERSION, contract_snapshot, tool_specs};
 use serde_json::{Value, json};
 
-const SNAPSHOT_PATH: &str = "tests/fixtures/core_capability_contract.snapshot.json";
-const UPDATE_ENV: &str = "KITE_UPDATE_CAPABILITY_SNAPSHOT";
-
-fn snapshot_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT_PATH)
-}
-
-fn normalize_newlines(value: &str) -> String {
-    value.replace("\r\n", "\n")
+fn snapshot_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("core_api_contract.json")
 }
 
 fn update_requested() -> bool {
-    std::env::var(UPDATE_ENV)
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-}
-
-fn error_code(kind: CoreErrorKind) -> &'static str {
-    match kind {
-        CoreErrorKind::Internal => "internal_error",
-        CoreErrorKind::InvalidInput => "invalid_arguments",
-        CoreErrorKind::Unauthorized => "unauthorized",
-        CoreErrorKind::Forbidden => "forbidden",
-        CoreErrorKind::NotFound => "not_found",
-        CoreErrorKind::Conflict => "conflict",
-        CoreErrorKind::PreconditionFailed => "precondition_failed",
-        CoreErrorKind::External => "external",
-        CoreErrorKind::Timeout => "timeout",
-        CoreErrorKind::Cancelled => "cancelled",
-        CoreErrorKind::Unsupported => "unsupported",
-    }
-}
-
-fn capability_contract_document() -> Value {
-    let context = ExecutionContext {
-        actor: Some("contract-test".to_string()),
-        trace_id: "contract-trace".to_string(),
-        deadline_unix_ms: Some(1_800_000_000_000),
-        idempotency_key: Some("contract-idempotency".to_string()),
-        read_only: true,
-        confirmed: true,
-    };
-    let result = CoreResult {
-        trace_id: "contract-trace".to_string(),
-        data: json!({ "status": "completed", "session_id": "session-123" }),
-        state: Some(json!({ "status": "completed" })),
-        changed: true,
-        idempotent_replay: false,
-        recovery_point: Some("session-123".to_string()),
-    };
-
-    let error_kinds = [
-        CoreErrorKind::Internal,
-        CoreErrorKind::InvalidInput,
-        CoreErrorKind::Unauthorized,
-        CoreErrorKind::Forbidden,
-        CoreErrorKind::NotFound,
-        CoreErrorKind::Conflict,
-        CoreErrorKind::PreconditionFailed,
-        CoreErrorKind::External,
-        CoreErrorKind::Timeout,
-        CoreErrorKind::Cancelled,
-        CoreErrorKind::Unsupported,
-    ];
-    let errors = error_kinds
-        .into_iter()
-        .map(|kind| {
-            let error = CoreError::new(error_code(kind), "contract error").with_kind(kind);
-            json!({
-                "kind": kind,
-                "exitCode": kind.exit_code(),
-                "error": error,
-            })
-        })
-        .collect::<Vec<_>>();
-
-    let deadline_error = CoreError::timeout("execution deadline has expired")
-        .with_recovery("Retry with a later deadline or a shorter-running operation.")
-        .with_details(json!({ "phase": "pre_dispatch" }));
-    let cancellation_error = CoreError::new("cancelled", "operation was cancelled")
-        .with_kind(CoreErrorKind::Cancelled)
-        .with_recovery("Inspect recovery_point before retrying or resuming.");
-
-    json!({
-        "snapshotVersion": 1,
-        "tools": tool_specs(),
-        "execution": {
-            "context": context,
-            "result": result,
-            "deadline": {
-                "error": deadline_error,
-                "exitCode": CoreErrorKind::Timeout.exit_code(),
-            },
-            "cancellation": {
-                "error": cancellation_error,
-                "exitCode": CoreErrorKind::Cancelled.exit_code(),
-            },
-            "recoveryPoint": {
-                "field": "recovery_point",
-                "optional": true,
-                "source": "data.session_id",
-            },
-            "errorKinds": errors,
-        },
-        "adapters": {
-            "cli": {
-                "listTools": "list-tools",
-                "baselineCall": "call",
-                "successStream": "stdout",
-                "errorStream": "stderr",
-                "structuredBatch": "jsonl",
-            },
-            "mcp": {
-                "listToolsMethod": "tools/list",
-                "callMethod": "tools/call",
-                "businessErrorFlag": "result.isError",
-                "structuredErrorField": "result.structuredContent.error",
-            },
-        },
+    [
+        "KITE_UPDATE_CAPABILITY_SNAPSHOT",
+        "UPDATE_CORE_API_SNAPSHOT",
+    ]
+    .into_iter()
+    .any(|name| {
+        std::env::var(name)
+            .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
     })
 }
 
+fn pretty_json(value: &Value) -> String {
+    serde_json::to_string_pretty(value).expect("serialize JSON")
+}
+
 #[test]
-fn capability_contract_snapshot_is_current() {
-    let actual = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&capability_contract_document())
-            .expect("serialize capability contract")
+fn contract_snapshot_matches_committed_snapshot() {
+    assert_eq!(
+        contract_snapshot()["schemaVersion"],
+        CORE_API_CONTRACT_VERSION
     );
     let path = snapshot_path();
+    let actual = pretty_json(&contract_snapshot());
 
     if update_requested() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create snapshot directory");
-        }
-        fs::write(&path, actual.as_bytes()).expect("write capability contract snapshot");
-        return;
+        fs::create_dir_all(path.parent().expect("snapshot parent")).expect("create fixture dir");
+        fs::write(&path, format!("{actual}\n")).expect("write contract snapshot");
     }
 
     let expected = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
-            "failed to read {SNAPSHOT_PATH}: {error}. Update with {UPDATE_ENV}=1 cargo test --locked --test core_api_contract capability_contract_snapshot_is_current -- --exact"
+            "cannot read {}: {error}; run KITE_UPDATE_CAPABILITY_SNAPSHOT=1 cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot",
+            path.display()
         )
     });
-    let expected = normalize_newlines(&expected);
     assert_eq!(
-        actual, expected,
-        "capability contract snapshot drift detected. If the registry change is intentional, regenerate {SNAPSHOT_PATH} with {UPDATE_ENV}=1."
+        expected.replace("\r\n", "\n").trim_end(),
+        actual.replace("\r\n", "\n").trim_end(),
+        "Core API contract snapshot drifted. Review the schema change, bump CORE_API_CONTRACT_VERSION when required, then regenerate with KITE_UPDATE_CAPABILITY_SNAPSHOT=1."
     );
 }
 
 #[test]
-fn capability_registry_schema_and_annotations_are_structurally_complete() {
-    let specs = tool_specs();
-    assert!(!specs.is_empty(), "tool registry must not be empty");
+fn every_tool_has_complete_contract_metadata() {
+    let tools = tool_specs();
+    assert!(!tools.is_empty(), "Core API must expose at least one tool");
 
-    let mut names = BTreeSet::new();
-    for spec in &specs {
-        assert!(!spec.name.is_empty(), "tool name must not be empty");
+    let mut names = HashSet::new();
+    for tool in tools {
         assert!(
-            names.insert(spec.name.as_str()),
-            "duplicate tool {}",
-            spec.name
+            names.insert(tool.name.clone()),
+            "duplicate capability name: {}",
+            tool.name
+        );
+        assert!(!tool.name.is_empty(), "capability name must not be empty");
+        assert!(
+            tool.name.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.is_ascii_lowercase())
+                    && segment
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            }),
+            "capability name must use dot-separated ASCII identifiers: {}",
+            tool.name
+        );
+        assert!(
+            !tool.description.trim().is_empty(),
+            "capability {} needs a description",
+            tool.name
         );
 
-        let schema = spec
-            .input_schema
-            .as_object()
-            .unwrap_or_else(|| panic!("{} input schema must be an object", spec.name));
-        assert_eq!(schema.get("type").and_then(Value::as_str), Some("object"));
+        assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
         assert_eq!(
-            schema.get("additionalProperties").and_then(Value::as_bool),
-            Some(false),
-            "{} must reject undeclared input properties",
-            spec.name
+            tool.input_schema["additionalProperties"], false,
+            "{} must reject undeclared arguments",
+            tool.name
         );
-
-        let properties = schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .unwrap_or_else(|| panic!("{} schema properties must be an object", spec.name));
-        let required = schema
-            .get("required")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("{} schema required must be an array", spec.name));
-        for required_name in required {
-            let required_name = required_name
+        let properties = tool.input_schema["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{} properties must be an object", tool.name));
+        let required = tool.input_schema["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{} required must be an array", tool.name));
+        for field in required {
+            let field = field
                 .as_str()
-                .unwrap_or_else(|| panic!("{} required names must be strings", spec.name));
+                .unwrap_or_else(|| panic!("{} required entries must be strings", tool.name));
             assert!(
-                properties.contains_key(required_name),
-                "{} requires undeclared property {required_name}",
-                spec.name
+                properties.contains_key(field),
+                "{} requires missing property {}",
+                tool.name,
+                field
             );
         }
 
-        let annotations = spec
-            .annotations
-            .as_object()
-            .unwrap_or_else(|| panic!("{} annotations must be an object", spec.name));
-        assert_eq!(
-            annotations.get("title").and_then(Value::as_str),
-            Some(spec.name.as_str())
-        );
-        for annotation in [
+        assert_eq!(tool.annotations["title"], tool.name, "{}", tool.name);
+        for key in [
             "readOnlyHint",
             "destructiveHint",
             "idempotentHint",
             "openWorldHint",
         ] {
             assert!(
-                annotations
-                    .get(annotation)
-                    .and_then(Value::as_bool)
-                    .is_some(),
-                "{} annotation {annotation} must be boolean",
-                spec.name
+                tool.annotations[key].is_boolean(),
+                "{} is missing boolean annotation {}",
+                tool.name,
+                key
             );
         }
-
-        let read_only = annotations["readOnlyHint"].as_bool().unwrap_or(false);
-        let destructive = annotations["destructiveHint"].as_bool().unwrap_or(false);
-        assert!(
-            !(read_only && destructive),
-            "{} cannot be both read-only and destructive",
-            spec.name
-        );
+        if tool.annotations["readOnlyHint"] == true {
+            assert_eq!(
+                tool.annotations["destructiveHint"], false,
+                "read-only capability {} cannot be destructive",
+                tool.name
+            );
+        }
     }
 }
 
 #[test]
-fn error_exit_codes_cancellation_and_recovery_metadata_are_stable() {
-    let expected = [
-        (CoreErrorKind::Internal, 1),
-        (CoreErrorKind::InvalidInput, 2),
-        (CoreErrorKind::Unauthorized, 3),
-        (CoreErrorKind::Forbidden, 3),
-        (CoreErrorKind::NotFound, 4),
-        (CoreErrorKind::Conflict, 5),
-        (CoreErrorKind::PreconditionFailed, 5),
-        (CoreErrorKind::External, 6),
-        (CoreErrorKind::Timeout, 7),
-        (CoreErrorKind::Cancelled, 130),
-        (CoreErrorKind::Unsupported, 5),
-    ];
-    for (kind, exit_code) in expected {
-        assert_eq!(kind.exit_code(), exit_code, "{kind:?} exit code changed");
+fn capture_capabilities_are_part_of_the_shared_contract() {
+    let names = tool_specs()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect::<HashSet<_>>();
+    for capability in [
+        "capture.sources",
+        "capture.image",
+        "annotation.apply",
+        "annotation.edit",
+        "ocr.recognize",
+        "ocr.languages",
+        "capture.long",
+        "recording.gif",
+        "output.copy",
+        "output.save",
+        "output.saveText",
+        "output.share",
+        "preview.inspect",
+        "document.read",
+        "document.save",
+    ] {
+        assert!(
+            names.contains(capability),
+            "missing capture contract: {capability}"
+        );
     }
+}
+#[test]
+fn cli_and_mcp_expose_the_shared_registry() {
+    let expected = serde_json::to_value(tool_specs()).expect("serialize tool specs");
 
-    let timeout = CoreError::timeout("deadline expired");
-    assert_eq!(timeout.kind, CoreErrorKind::Timeout);
-    assert_eq!(timeout.code, "timeout");
-    assert!(timeout.retryable);
+    let output = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args(["list-tools", "--compact"])
+        .output()
+        .expect("run kite-cli list-tools");
+    assert!(
+        output.status.success(),
+        "kite-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty(), "kite-cli wrote to stderr");
+    let cli_tools: Value = serde_json::from_slice(&output.stdout).expect("parse CLI tools");
     assert_eq!(
-        serde_json::to_value(&timeout).expect("serialize timeout")["kind"],
-        "timeout"
+        cli_tools, expected,
+        "CLI registry drifted from tool_specs()"
     );
 
-    let cancelled =
-        CoreError::new("cancelled", "cancelled by caller").with_kind(CoreErrorKind::Cancelled);
-    assert_eq!(cancelled.kind.exit_code(), 130);
-    assert!(!cancelled.retryable);
+    let mcp_tools = run_mcp_tools_list();
+    assert_eq!(
+        mcp_tools, expected,
+        "MCP registry drifted from tool_specs()"
+    );
+}
 
-    let context = ExecutionContext {
-        deadline_unix_ms: Some(42),
-        ..ExecutionContext::default()
-    };
-    let context = serde_json::to_value(context).expect("serialize execution context");
-    assert_eq!(context["deadlineUnixMs"], 42);
-    assert!(context.get("deadline_unix_ms").is_none());
+fn run_mcp_tools_list() -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kite-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kite-mcp");
+    let mut stdin = child.stdin.take().expect("mcp stdin");
+    let stdout = child.stdout.take().expect("mcp stdout");
 
-    let result = CoreResult {
-        trace_id: "trace".to_string(),
-        data: json!({ "session_id": "session-1" }),
-        state: None,
-        changed: false,
-        idempotent_replay: false,
-        recovery_point: Some("session-1".to_string()),
-    };
-    let result = serde_json::to_value(result).expect("serialize core result");
-    assert_eq!(result["recovery_point"], "session-1");
+    for request in [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }),
+    ] {
+        writeln!(stdin, "{request}").expect("write MCP request");
+    }
+    drop(stdin);
+
+    let responses = BufReader::new(stdout)
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(&line.expect("MCP response line"))
+                .expect("parse MCP JSON")
+        })
+        .collect::<Vec<_>>();
+    assert!(child.wait().expect("wait for kite-mcp").success());
+    assert_eq!(responses.len(), 2, "unexpected MCP response count");
+    responses[1]["result"]["tools"].clone()
 }
