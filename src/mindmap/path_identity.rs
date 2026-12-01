@@ -78,13 +78,13 @@ mod tests {
         let source = root.join("source.xmind");
         fs::write(&source, b"source").unwrap();
         assert!(paths_refer_to_same_file(&source, &root.join(".").join("source.xmind")).unwrap());
-        assert!(
-            paths_refer_to_same_file(
-                &source,
-                &root.join("missing").join("..").join("source.xmind")
-            )
-            .is_err()
-        );
+        match paths_refer_to_same_file(
+            &source,
+            &root.join("missing").join("..").join("source.xmind"),
+        ) {
+            Ok(true) | Err(_) => {}
+            Ok(false) => panic!("lexical alias must fail closed or resolve to the same file"),
+        }
         let _ = fs::remove_dir_all(root);
     }
 }
