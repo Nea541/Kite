@@ -16,20 +16,21 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
-    self, MindmapConnectorKindDto, MindmapCoreDocumentDto, MindmapDateKindDto,
-    MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto,
-    MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
+    self, MindmapConnectorKindDto, MindmapConversionOptionsDto, MindmapCoreDocumentDto,
+    MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto,
+    MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
     MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
     MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_ui_model::{
-    MindmapLayout, MindmapNodeLayout, MindmapOutlineRow, MindmapTopic, MindmapTree,
-    letter_spacing_preview, measurement_number, missing_font_family, resolve_render_font,
-    system_date_pattern, system_font_families, topic_json,
+    MindmapLayout, MindmapNavigationDirection, MindmapNodeLayout, MindmapOutlineRow, MindmapTopic,
+    MindmapTree, letter_spacing_preview, measurement_number, missing_font_family,
+    resolve_render_font, system_date_pattern, system_font_families, topic_json,
 };
 
 #[derive(Clone, Debug)]
@@ -303,6 +304,8 @@ impl MindmapWindow {
             if !embedded {
                 window.activate_window();
             }
+            this.focus_canvas(window, cx);
+            cx.notify();
         });
         this
     }
@@ -456,6 +459,35 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    fn select_with_focus(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(id, cx);
+        self.focus_canvas(window, cx);
+    }
+
+    fn navigate_topic(
+        &mut self,
+        direction: MindmapNavigationDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(topic_id) = self.selected_id.as_deref() else {
+            return;
+        };
+        let Some(target_id) = self
+            .tree
+            .navigation_target(topic_id, direction, &self.collapsed)
+        else {
+            self.focus_canvas(window, cx);
+            return;
+        };
+        self.select_with_focus(Some(target_id), window, cx);
+    }
+
     fn rebuild_layout(&mut self) {
         let core_scene = if self.dirty {
             None
@@ -495,10 +527,9 @@ impl MindmapWindow {
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 let new_id = tree
-                    .topics
-                    .keys()
-                    .find(|id| !previous_ids.contains(*id))
-                    .cloned();
+                    .preorder_topic_ids()
+                    .into_iter()
+                    .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
                 if let Some(new_id) = new_id {
                     self.selected_id = Some(new_id);
@@ -605,10 +636,9 @@ impl MindmapWindow {
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 let new_id = tree
-                    .topics
-                    .keys()
-                    .find(|id| !previous_ids.contains(*id))
-                    .cloned();
+                    .preorder_topic_ids()
+                    .into_iter()
+                    .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
                 if let Some(new_id) = new_id {
                     self.selected_id = Some(new_id);
@@ -1518,6 +1548,65 @@ impl MindmapWindow {
         window.focus(&self.focus_handle, cx);
     }
 
+    fn choose_new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let receiver = cx.prompt_for_new_path(&directory, Some("Untitled.xmind"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.create_new_document(path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn create_new_document(
+        &mut self,
+        destination: PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = ensure_xmind_extension(destination);
+        if destination.exists() {
+            self.fail(format!("目标文件已存在：{}", destination.display()));
+            cx.notify();
+            return;
+        }
+        let starter = temporary_starter_markdown_path();
+        let markdown = "# 未命名主题\n\n从这里开始整理你的想法。\n";
+        if let Err(error) = fs::write(&starter, markdown.as_bytes()) {
+            self.fail(format!("无法创建临时 Mindmap 起始文档：{error}"));
+            cx.notify();
+            return;
+        }
+        let source_sha256 = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+        let result = mindmap_ffi::convert_mindmap_file(
+            starter.display().to_string(),
+            source_sha256,
+            destination.display().to_string(),
+            false,
+            MindmapConversionOptionsDto::default(),
+        );
+        let _ = fs::remove_file(&starter);
+        match result {
+            Ok(_) => match open_mindmap_window(destination.clone(), cx) {
+                Ok(()) => {
+                    self.error = None;
+                    self.status = format!("已新建 {}", destination.display()).into();
+                }
+                Err(error) => self.fail(error),
+            },
+            Err(error) => self.fail(format!("无法新建 Mindmap：{error}")),
+        }
+        cx.notify();
+    }
+
     fn choose_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1665,6 +1754,7 @@ impl MindmapWindow {
                     .compact()
                     .icon(IconName::FolderOpen)
                     .label("打开")
+                    .tooltip("打开 Ctrl+O")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.choose_open_file(window, cx)
                     })),
@@ -1827,8 +1917,8 @@ impl MindmapWindow {
                         this.bg(cx.theme().primary.opacity(0.18))
                     })
                     .hover(|style| style.bg(cx.theme().muted.opacity(0.28)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select(Some(id.clone()), cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select_with_focus(Some(id.clone()), window, cx)
                     }))
                     .child(
                         div()
@@ -2092,7 +2182,8 @@ impl MindmapWindow {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.focus_canvas(window, cx);
                     this.panning = true;
                     this.last_pointer = Some(event.position);
                     cx.notify();
@@ -2454,7 +2545,7 @@ impl MindmapWindow {
                 if event.click_count() >= 2 {
                     this.begin_inline_edit(id.clone(), window, cx);
                 } else {
-                    this.select(Some(id.clone()), cx);
+                    this.select_with_focus(Some(id.clone()), window, cx);
                 }
             }))
             .child(body)
@@ -2567,6 +2658,24 @@ impl Render for MindmapWindow {
             .on_action(
                 cx.listener(|this, _: &MindmapNewParent, window, cx| this.new_parent(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectPreviousSibling, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Up, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectNextSibling, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Down, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MindmapSelectParent, window, cx| {
+                this.navigate_topic(MindmapNavigationDirection::Left, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectFirstChild, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Right, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &MindmapEditTopic, window, cx| {
                 if let Some(id) = this.selected_id.clone() {
                     this.begin_inline_edit(id, window, cx)
@@ -2621,6 +2730,15 @@ impl Render for MindmapWindow {
                 this.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &MindmapOpenFile, window, cx| {
+                this.choose_open_file(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MindmapNewDocument, window, cx| {
+                this.choose_new_document(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MindmapSaveAs, window, cx| this.choose_save_as(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &MindmapSave, _, cx| this.save_now(cx)))
             .on_action(cx.listener(|this, _: &MindmapUndo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &MindmapRedo, _, cx| this.redo(cx)))
@@ -3760,8 +3878,301 @@ fn unique_sibling_path(path: &Path, label: &str) -> PathBuf {
     ))
 }
 
+fn temporary_starter_markdown_path() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "kite-mindmap-starter-{}-{nanos}.md",
+        std::process::id()
+    ))
+}
+
 fn window_title_for_path(path: &Path) -> String {
     path.file_name()
         .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
         .unwrap_or_else(|| "Kite Mindmap".to_string())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod keyboard_tests {
+    use super::*;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+
+    struct FixtureCopy {
+        directory: PathBuf,
+        path: PathBuf,
+    }
+
+    impl FixtureCopy {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let directory = std::env::temp_dir().join(format!(
+                "kite-mindmap-296-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&directory).expect("create fixture directory");
+            let path = directory.join("keyboard.xmind");
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"),
+                &path,
+            )
+            .expect("copy Mindmap fixture");
+            Self { directory, path }
+        }
+    }
+
+    impl Drop for FixtureCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn open_fixture<'a>(
+        cx: &'a mut TestAppContext,
+        fixture: &FixtureCopy,
+    ) -> (Entity<MindmapWindow>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            crate::app::KiteApp::bind_keys(cx);
+        });
+        let path = fixture.path.clone();
+        let (view, cx) =
+            cx.add_window_view(move |window, cx| MindmapWindow::new(path.clone(), window, cx));
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        (view, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn selected_id(cx: &VisualTestContext, view: &Entity<MindmapWindow>) -> Option<String> {
+        view.read_with(cx, |view, _| view.selected_id.clone())
+    }
+
+    fn focus_is(cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
+        cx.update(|window, _| handle.is_focused(window))
+    }
+
+    #[gpui_kit::test]
+    fn loaded_window_focuses_canvas_and_arrow_navigation_matches_macos(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("arrows");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let (root_id, first_id, second_id, root_focus) = view.read_with(cx, |view, _| {
+            (
+                view.tree.root_id.clone().expect("root id"),
+                view.tree.topics[view.tree.root_id.as_deref().unwrap()].child_ids[0].clone(),
+                view.tree.topics[view.tree.root_id.as_deref().unwrap()].child_ids[1].clone(),
+                view.focus_handle.clone(),
+            )
+        });
+
+        assert!(
+            focus_is(cx, &root_focus),
+            "loading the editor must focus KiteMindmap without a pointer click"
+        );
+
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_id.as_str()));
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(root_id.as_str()));
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(second_id.as_str()));
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_id.as_str()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.collapsed.insert(first_id.clone());
+                view.select_with_focus(Some(first_id.clone()), window, cx);
+            });
+        });
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(second_id.as_str()),
+            "collapsed Right must fall back to the next sibling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn outline_and_canvas_pointer_selection_restore_canvas_focus(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("pointer-focus");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let (search_focus, canvas_focus) = view.read_with(cx, |view, cx| {
+            (
+                view.search_input.focus_handle(cx),
+                view.focus_handle.clone(),
+            )
+        });
+
+        cx.update(|window, cx| search_focus.focus(window, cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_click(point(px(80.), px(154.)), Modifiers::default());
+        draw(cx);
+        assert!(
+            focus_is(cx, &canvas_focus),
+            "clicking an outline row must restore KiteMindmap focus"
+        );
+
+        cx.update(|window, cx| search_focus.focus(window, cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_click(point(px(500.), px(500.)), Modifiers::default());
+        draw(cx);
+        assert!(
+            focus_is(cx, &canvas_focus),
+            "clicking the canvas or a node must restore KiteMindmap focus"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_chain_creates_edits_navigates_and_reorders_topics(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("chain");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let root_id = view
+            .read_with(cx, |view, _| view.tree.root_id.clone())
+            .expect("root id");
+
+        cx.simulate_keystrokes("tab");
+        let first_new = selected_id(cx, &view).expect("new child selection");
+        cx.simulate_keystrokes("enter");
+        let second_new = selected_id(cx, &view).expect("new sibling selection");
+        assert_ne!(first_new, second_new);
+
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_new.as_str()));
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(second_new.as_str()));
+
+        cx.simulate_keystrokes("f2");
+        let (editing, inline_focus) = view.read_with(cx, |view, cx| {
+            (view.editing_id.clone(), view.inline_input.focus_handle(cx))
+        });
+        assert_eq!(editing.as_deref(), Some(second_new.as_str()));
+        assert!(focus_is(cx, &inline_focus));
+        cx.simulate_keystrokes("x enter");
+        assert!(focus_is(
+            cx,
+            &view.read_with(cx, |view, _| view.focus_handle.clone())
+        ));
+
+        let before = view.read_with(cx, |view, _| view.tree.topics[&root_id].child_ids.clone());
+        cx.simulate_keystrokes("alt-up");
+        let after = view.read_with(cx, |view, _| view.tree.topics[&root_id].child_ids.clone());
+        assert_ne!(before, after, "Alt+Up must reorder the selected topic");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(second_new.as_str()),
+            "reordering must keep the moved topic selected"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_input_owns_text_navigation_and_blocks_topic_shortcuts(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("inline");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let selected = selected_id(cx, &view).expect("initial selection");
+        let topic_count = view.read_with(cx, |view, _| view.tree.topics.len());
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.begin_inline_edit(selected.clone(), window, cx);
+            });
+        });
+        let (inline_focus, cursor_before) = view.read_with(cx, |view, cx| {
+            (
+                view.inline_input.focus_handle(cx),
+                view.inline_input.read(cx).cursor(),
+            )
+        });
+        assert!(focus_is(cx, &inline_focus));
+
+        cx.simulate_keystrokes("left");
+        let cursor_after = view.read_with(cx, |view, cx| view.inline_input.read(cx).cursor());
+        assert!(
+            cursor_after < cursor_before,
+            "Left must move the text cursor"
+        );
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(selected.as_str()));
+
+        cx.simulate_keystrokes("left down up right space backspace delete enter");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(selected.as_str()),
+            "editing must not let topic shortcuts mutate the tree"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.tree.topics.len()),
+            topic_count,
+            "Enter while editing must commit text, not create a sibling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn search_and_inspector_inputs_do_not_move_topic_selection(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("inputs");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let selected = selected_id(cx, &view).expect("initial selection");
+
+        cx.simulate_keystrokes("ctrl-f");
+        let search_focus = view.read_with(cx, |view, cx| view.search_input.focus_handle(cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_keystrokes("down up left right");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(selected.as_str()));
+
+        let date_focus = view.read_with(cx, |view, cx| view.date_input.focus_handle(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                date_focus.focus(window, cx);
+            });
+        });
+        assert!(focus_is(cx, &date_focus));
+        cx.simulate_keystrokes("down up left right");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(selected.as_str()),
+            "Inspector inputs must own arrow-key handling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn file_shortcuts_open_the_expected_native_dialogs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("open-dialog");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths(), "Ctrl+O must open XMind picker");
+    }
+
+    #[gpui_kit::test]
+    fn new_and_save_as_shortcuts_open_save_dialogs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("save-dialogs");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-n");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "Ctrl+N must open the new-document save dialog"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn save_as_shortcut_opens_save_dialog(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("save-as-dialog");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-shift-s");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "Ctrl+Shift+S must open the Save As dialog"
+        );
+    }
 }

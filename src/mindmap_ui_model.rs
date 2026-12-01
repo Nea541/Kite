@@ -844,6 +844,14 @@ fn property_string(properties: &Map<String, Value>, key: &str) -> Option<String>
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MindmapNavigationDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MindmapTree {
     pub topics: BTreeMap<String, MindmapTopic>,
@@ -1074,8 +1082,9 @@ impl MindmapTree {
         let query = query.trim().to_lowercase();
         if !query.is_empty() {
             return self
-                .topics
-                .values()
+                .preorder_topic_ids()
+                .into_iter()
+                .filter_map(|id| self.topics.get(&id))
                 .filter(|topic| {
                     topic.title.to_lowercase().contains(&query)
                         || topic.id.to_lowercase().contains(&query)
@@ -1096,6 +1105,70 @@ impl MindmapTree {
             }
         }
         rows
+    }
+
+    /// Stable document order used whenever the UI needs to choose a topic or
+    /// present search results. The backing topic map is keyed by opaque IDs and
+    /// must never leak its UUID ordering into navigation.
+    pub fn preorder_topic_ids(&self) -> Vec<String> {
+        let Some(root_id) = self.root_id.as_deref() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        self.append_preorder(root_id, &mut ids);
+        for detached_id in &self.detached_root_ids {
+            if detached_id != root_id {
+                self.append_preorder(detached_id, &mut ids);
+            }
+        }
+        ids
+    }
+
+    fn append_preorder(&self, id: &str, ids: &mut Vec<String>) {
+        let Some(topic) = self.topics.get(id) else {
+            return;
+        };
+        ids.push(topic.id.clone());
+        for child_id in &topic.child_ids {
+            self.append_preorder(child_id, ids);
+        }
+    }
+
+    /// Resolve the macOS keyboard navigation contract against document order.
+    /// Up/down move between adjacent siblings, left returns to the parent, and
+    /// right enters the first visible child or falls back to the next sibling.
+    pub fn navigation_target(
+        &self,
+        id: &str,
+        direction: MindmapNavigationDirection,
+        collapsed: &std::collections::BTreeSet<String>,
+    ) -> Option<String> {
+        let topic = self.topics.get(id)?;
+        match direction {
+            MindmapNavigationDirection::Up => self.adjacent_sibling_id(topic, -1),
+            MindmapNavigationDirection::Down => self.adjacent_sibling_id(topic, 1),
+            MindmapNavigationDirection::Left => topic.parent_id.clone(),
+            MindmapNavigationDirection::Right => {
+                if !collapsed.contains(id) {
+                    if let Some(child_id) = topic
+                        .child_ids
+                        .iter()
+                        .find(|child_id| self.topics.contains_key(*child_id))
+                    {
+                        return Some(child_id.clone());
+                    }
+                }
+                self.adjacent_sibling_id(topic, 1)
+            }
+        }
+    }
+
+    fn adjacent_sibling_id(&self, topic: &MindmapTopic, offset: isize) -> Option<String> {
+        let parent_id = topic.parent_id.as_deref()?;
+        let siblings = &self.topics.get(parent_id)?.child_ids;
+        let index = siblings.iter().position(|id| id == &topic.id)?;
+        let target_index = index.checked_add_signed(offset)?;
+        siblings.get(target_index).cloned()
     }
 
     fn append_outline(
@@ -1775,6 +1848,90 @@ mod tests {
         assert!(tree.topics["b"].is_complete);
         let copied = topic_json(CONTENT, "a").unwrap();
         assert!(copied.contains("\"a1\""));
+    }
+
+    #[test]
+    fn preorder_and_search_follow_document_order_not_topic_map_order() {
+        let content = r#"[{
+          "id": "sheet",
+          "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {"attached": [
+              {
+                "id": "z-first",
+                "title": "First topic",
+                "children": {"attached": [
+                  {"id": "m-child", "title": "Topic child"}
+                ]}
+              },
+              {"id": "a-second", "title": "Second topic"}
+            ]}
+          }
+        }]"#;
+        let tree = MindmapTree::from_content_json(content).unwrap();
+        assert_eq!(
+            tree.preorder_topic_ids(),
+            vec!["root", "z-first", "m-child", "a-second"]
+        );
+        let rows = tree.outline_rows("topic", &std::collections::BTreeSet::new());
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["z-first", "m-child", "a-second"]
+        );
+    }
+
+    #[test]
+    fn keyboard_navigation_matches_macos_sibling_and_child_contract() {
+        let content = r#"[{
+          "id": "sheet",
+          "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {"attached": [
+              {
+                "id": "first",
+                "title": "First",
+                "children": {"attached": [{"id": "child", "title": "Child"}]}
+              },
+              {"id": "second", "title": "Second"},
+              {"id": "third", "title": "Third"}
+            ]}
+          }
+        }]"#;
+        let tree = MindmapTree::from_content_json(content).unwrap();
+        let collapsed = std::collections::BTreeSet::new();
+        let target = |id, direction| tree.navigation_target(id, direction, &collapsed);
+
+        assert_eq!(
+            target("second", MindmapNavigationDirection::Up).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Down).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Left).as_deref(),
+            Some("root")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Right).as_deref(),
+            Some("child")
+        );
+        assert_eq!(
+            target("child", MindmapNavigationDirection::Left).as_deref(),
+            Some("first")
+        );
+        assert_eq!(target("root", MindmapNavigationDirection::Left), None);
+
+        let mut collapsed = collapsed;
+        collapsed.insert("first".to_string());
+        assert_eq!(
+            tree.navigation_target("first", MindmapNavigationDirection::Right, &collapsed)
+                .as_deref(),
+            Some("second")
+        );
     }
 
     #[test]

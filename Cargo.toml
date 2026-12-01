@@ -140,6 +140,9 @@ required-features = ["agent-fixture"]
 
 [dev-dependencies]
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
+
 [profile.dev]
 opt-level = 1
 
