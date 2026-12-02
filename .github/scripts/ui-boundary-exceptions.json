@@ -1,0 +1,1467 @@
+{
+  "schema_version": 1,
+  "description": "Machine-readable P4 UI boundary exceptions. Every baseline fingerprint must match exactly one rule; every rule must match at least one fingerprint. business-debt rules are release blockers until their issue is resolved.",
+  "categories": {
+    "ui-only": "Presentation/focus/layout/native rendering without business state or side effects.",
+    "system-native": "OS shell, device, file-watch, application-registry, or platform integration that cannot be expressed as portable Core file semantics.",
+    "business-debt": "An unmigrated business path. It must remain release_blocking=true and point at the owning issue."
+  },
+  "rules": [
+    {
+      "id": "macos-model-git-advanced",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteModel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:(?:git|runGit|runVcs).*"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git/SVN methods remain domain-shaped in the macOS model.",
+      "acceptance": "Use canonical git_*/svn_*/vcs_* capabilities for every macOS path and remove the direct methods.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-model-favorites",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteModel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:(?:addFavorite|favorites|removeFavorite)$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "Favorites persistence remains a direct domain method in the macOS model.",
+      "acceptance": "Move favorites persistence behind a canonical settings/files capability and pass migration plus macOS smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-model-platform-native",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteModel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:(?:defaultDirectory|devices)$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "Volume enumeration and default-directory discovery are OS-native platform services.",
+      "acceptance": "Documented macOS volume/default-directory smoke and unsupported-volume error checks pass.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "macos-model-content-search-state",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteModel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:setContentSearchPaused$"
+      ],
+      "category": "business-debt",
+      "owner": "search",
+      "reason": "Content-search pause still bypasses a canonical search lifecycle method.",
+      "acceptance": "Move pause/resume into search capability or document a UI-only pause signal with fixture evidence.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-context-menu-presentation",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteContextMenu.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:composeContextMenu$"
+      ],
+      "category": "ui-only",
+      "owner": "menu-ui",
+      "reason": "Native menu composition is presentation-only and does not execute a capability.",
+      "acceptance": "Context-menu plan smoke covers ordering, disabled reasons, and native rendering.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "macos-context-menu-business",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteContextMenu.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:(?:loadVcsMenuSnapshot|revalidateVcsRevision|runGitMenuControl)$"
+      ],
+      "category": "business-debt",
+      "owner": "menu",
+      "reason": "VCS menu snapshot/revalidation/control still bypasses Core capability queries and dispatch.",
+      "acceptance": "Expose canonical VCS menu query/control capabilities, remove direct functions, and pass stale-revision plus menu execution fixture.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kiteagentpanel-swift-swift-domain-object",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteAgentPanel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-domain-object:.*"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "macOS UI still constructs or holds a stateful UniFFI domain object directly.",
+      "acceptance": "Remove the stateful UniFFI object from Swift UI and route lifecycle/state through KiteCapabilityClient.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kiteagentpanel-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteAgentPanel.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kiteagentreviewwindow-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteAgentReviewWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "agent-review",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "macos-kiteagentsettingsview-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteAgentSettingsView.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kitediffviewerwindow-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteDiffViewerWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "diff",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "macos-kitegitrebasewindow-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteGitRebaseWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kitegitservice-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteGitService.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "macOS UI still calls a domain-shaped UniFFI method directly.",
+      "acceptance": "Replace the direct UniFFI method with KiteCapabilityClient.invokeCapability and pass macOS build plus capability smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-kitemindmapimportwindow-swift-swift-ffi-function",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteMindmapImportWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:.*"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "macOS UI still calls an exported domain function directly.",
+      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "macos-kitemindmapwindow-swift-swift-ffi-function",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteMindmapWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:.*"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "macOS UI still calls an exported domain function directly.",
+      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "macos-kiteplatform-swift-swift-ffi-function",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KitePlatform.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:.*"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "macOS UI still calls an exported domain function directly.",
+      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "macos-kitetoolregistry-swift-swift-ffi-function",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteToolRegistry.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:.*"
+      ],
+      "category": "business-debt",
+      "owner": "tools",
+      "reason": "macOS UI still calls an exported domain function directly.",
+      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "macos-texteditorwindow-swift-swift-ffi-function",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/TextEditorWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:.*"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-actions-rs-rust-agent",
+      "platform": "windows",
+      "files": [
+        "src/actions.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-agent-panel-rs-rust-agent",
+      "platform": "windows",
+      "files": [
+        "src/agent_panel.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
+      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-agent-review-window-rs-rust-agent-review",
+      "platform": "windows",
+      "files": [
+        "src/agent_review_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent_review(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-agent",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
+      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-agent-review",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent_review(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "agent-review",
+      "reason": "Agent review parsing, permission, audit, or multi-file apply still uses domain APIs directly.",
+      "acceptance": "Define canonical agent-review capability semantics for atomic apply/audit or record an explicit release waiver; remove direct review-domain calls.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-app-rs-rust-context-menu-model",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-devices",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):devices(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-diff",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):diff(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-favorites",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):favorites(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "Favorites persistence is still read or mutated outside a canonical capability.",
+      "acceptance": "Move favorites persistence into settings/favorites capability and pass migration plus dual-platform shell smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-file-watcher",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):file_watcher(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
+      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-git",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
+      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-git-branches",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git_branches(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Git branch/tag/worktree state is still projected from the Git domain directly.",
+      "acceptance": "Expose branch/tag/worktree query fields through a canonical VCS capability and pass Git fixture plus Windows/macOS UI smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-platform",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):platform(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-text-editor",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):text_editor(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "editor",
+      "reason": "Editor integration still imports the text-editor domain directly.",
+      "acceptance": "Use document_* capability for editor lifecycle and remove direct text-editor imports from UI orchestration.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-app-rs-rust-tool-registry",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-update-notes",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):update_notes(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-app-rs-rust-vcs",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs",
+      "reason": "VCS snapshot/status projection is still called directly.",
+      "acceptance": "Move VCS status/snapshot projection into a canonical capability and verify both platform shells render the same snapshot.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-app-rs-rust-vcs-menu",
+      "platform": "windows",
+      "files": [
+        "src/app.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs_menu(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs-menu",
+      "reason": "VCS menu snapshot revalidation and control are still called directly.",
+      "acceptance": "Expose VCS menu snapshot/revalidation/control through a canonical query/control capability and exercise stale-revision fixture.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-archive",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):archive(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "archive",
+      "reason": "Archive format detection still reaches into the archive domain directly.",
+      "acceptance": "Use archive_* format metadata/capabilities instead of direct archive-domain detection.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-context-menu-model",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-mindmap-import",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):mindmap_import(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "Mindmap import detection still calls the import domain directly.",
+      "acceptance": "Expose import detection/preview as a canonical capability and reuse it from both UI shells.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-platform",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):platform(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-tool-registry",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "tools",
+      "reason": "Tool catalog, policy, or invocation construction is still owned by UI code.",
+      "acceptance": "Define canonical tool catalog/invocation capability or a native adapter contract, then remove UI-owned policy/invocation construction.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-context-menu-mod-rs-rust-vcs-menu",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/mod.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs_menu(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs-menu",
+      "reason": "VCS menu snapshot revalidation and control are still called directly.",
+      "acceptance": "Expose VCS menu snapshot/revalidation/control through a canonical query/control capability and exercise stale-revision fixture.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-context-menu-open-with-windows-rs-rust-context-menu-model",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/open_with_windows.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-context-menu-open-with-windows-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/open_with_windows.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-context-menu-tool-registry-windows-rs-rust-archive",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/tool_registry_windows.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):archive(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "archive",
+      "reason": "Archive format detection still reaches into the archive domain directly.",
+      "acceptance": "Use archive_* format metadata/capabilities instead of direct archive-domain detection.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-context-menu-tool-registry-windows-rs-rust-context-menu-model",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/tool_registry_windows.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-context-menu-tool-registry-windows-rs-rust-tool-registry",
+      "platform": "windows",
+      "files": [
+        "src/context_menu/tool_registry_windows.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "tools",
+      "reason": "Tool catalog, policy, or invocation construction is still owned by UI code.",
+      "acceptance": "Define canonical tool catalog/invocation capability or a native adapter contract, then remove UI-owned policy/invocation construction.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-diff-viewer-window-rs-rust-diff",
+      "platform": "windows",
+      "files": [
+        "src/diff_viewer_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):diff(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "diff",
+      "reason": "Diff retrieval/rendering still calls the diff domain directly.",
+      "acceptance": "Use git_diff/document preview capabilities and remove direct diff-domain calls from the viewer.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-diff-viewer-window-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/diff_viewer_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
+      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-branches-window-rs-rust-git-branches",
+      "platform": "windows",
+      "files": [
+        "src/git_branches_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git_branches(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Git branch/tag/worktree state is still projected from the Git domain directly.",
+      "acceptance": "Expose branch/tag/worktree query fields through a canonical VCS capability and pass Git fixture plus Windows/macOS UI smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-client-window-rs-rust-diff",
+      "platform": "windows",
+      "files": [
+        "src/git_client_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):diff(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "diff",
+      "reason": "Diff retrieval/rendering still calls the diff domain directly.",
+      "acceptance": "Use git_diff/document preview capabilities and remove direct diff-domain calls from the viewer.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-git-client-window-rs-rust-git",
+      "platform": "windows",
+      "files": [
+        "src/git_client_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
+      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-commit-window-rs-rust-git",
+      "platform": "windows",
+      "files": [
+        "src/git_commit_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
+      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-commit-window-rs-rust-vcs",
+      "platform": "windows",
+      "files": [
+        "src/git_commit_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs",
+      "reason": "VCS snapshot/status projection is still called directly.",
+      "acceptance": "Move VCS status/snapshot projection into a canonical capability and verify both platform shells render the same snapshot.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-log-window-rs-rust-diff",
+      "platform": "windows",
+      "files": [
+        "src/git_log_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):diff(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "diff",
+      "reason": "Diff retrieval/rendering still calls the diff domain directly.",
+      "acceptance": "Use git_diff/document preview capabilities and remove direct diff-domain calls from the viewer.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-git-log-window-rs-rust-git",
+      "platform": "windows",
+      "files": [
+        "src/git_log_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
+      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-rebase-window-rs-rust-git-rebase",
+      "platform": "windows",
+      "files": [
+        "src/git_rebase_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git_rebase(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Git rebase planning and recovery are still called directly.",
+      "acceptance": "Expose rebase plan/start/continue/skip/abort/status through canonical VCS capabilities and fixture tests.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-tools-window-rs-rust-diff",
+      "platform": "windows",
+      "files": [
+        "src/git_tools_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):diff(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "diff",
+      "reason": "Diff retrieval/rendering still calls the diff domain directly.",
+      "acceptance": "Use git_diff/document preview capabilities and remove direct diff-domain calls from the viewer.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/276"
+    },
+    {
+      "id": "windows-git-tools-window-rs-rust-git",
+      "platform": "windows",
+      "files": [
+        "src/git_tools_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
+      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-tools-window-rs-rust-git-ops",
+      "platform": "windows",
+      "files": [
+        "src/git_tools_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git_ops(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Git stash/reset/revert/cherry-pick operations are still called directly.",
+      "acceptance": "Expose stash/reset/revert/cherry-pick as canonical VCS operations with confirmation/recovery and fixture tests.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-git-tools-window-rs-rust-vcs",
+      "platform": "windows",
+      "files": [
+        "src/git_tools_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs",
+      "reason": "VCS snapshot/status projection is still called directly.",
+      "acceptance": "Move VCS status/snapshot projection into a canonical capability and verify both platform shells render the same snapshot.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-main-rs-rust-archive",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):archive(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "archive",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-content-search",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):content_search(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-devices",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):devices(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-document",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):document(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-favorites",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):favorites(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-file-operation",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):file_operation(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-git-branches",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):git_branches(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "git",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-platform",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):platform(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-plugins",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):plugins(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-session",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):session(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-text-editor",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):text_editor(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "editor",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-update-notes",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):update_notes(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-updater",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):updater(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-vcs",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-main-rs-rust-workbench",
+      "platform": "windows",
+      "files": [
+        "src/main.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):workbench(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "capability-migration",
+      "reason": "Top-level compatibility re-export still exposes a domain module directly to UI code.",
+      "acceptance": "Remove the re-export after all UI consumers use capability adapters; verify no direct module imports remain.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/277"
+    },
+    {
+      "id": "windows-mindmap-import-window-rs-rust-mindmap-ffi",
+      "platform": "windows",
+      "files": [
+        "src/mindmap_import_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):mindmap_ffi(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "Mindmap provider lifecycle/editing still uses domain-shaped FFI directly.",
+      "acceptance": "Replace domain-shaped Mindmap FFI calls with canonical capability requests and prove provider/session reuse.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "windows-mindmap-window-rs-rust-ffi",
+      "platform": "windows",
+      "files": [
+        "src/mindmap_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):ffi(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "Mindmap error conversion still depends on the transport FFI type directly.",
+      "acceptance": "Remove direct transport-error type dependency by projecting canonical capability errors in the adapter.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "windows-mindmap-window-rs-rust-mindmap",
+      "platform": "windows",
+      "files": [
+        "src/mindmap_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):mindmap(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "Mindmap provider state and identity helpers still call the Mindmap domain directly.",
+      "acceptance": "Route Mindmap provider lifecycle through canonical document/Mindmap capabilities and pass save/external-change/recovery fixture.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "windows-mindmap-window-rs-rust-mindmap-ffi",
+      "platform": "windows",
+      "files": [
+        "src/mindmap_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):mindmap_ffi(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "Mindmap provider lifecycle/editing still uses domain-shaped FFI directly.",
+      "acceptance": "Replace domain-shaped Mindmap FFI calls with canonical capability requests and prove provider/session reuse.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/251"
+    },
+    {
+      "id": "windows-settings-window-rs-rust-agent",
+      "platform": "windows",
+      "files": [
+        "src/settings_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
+      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-settings-window-rs-rust-tool-registry",
+      "platform": "windows",
+      "files": [
+        "src/settings_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "tools",
+      "reason": "Tool catalog, policy, or invocation construction is still owned by UI code.",
+      "acceptance": "Define canonical tool catalog/invocation capability or a native adapter contract, then remove UI-owned policy/invocation construction.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-shell-fs-rs-rust-devices",
+      "platform": "windows",
+      "files": [
+        "src/shell_fs.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):devices(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-shell-fs-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/shell_fs.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-shell-fs-rs-rust-platform",
+      "platform": "windows",
+      "files": [
+        "src/shell_fs.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):platform(?::.*)?$"
+      ],
+      "category": "system-native",
+      "owner": "platform-shell",
+      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
+      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-table-rs-rust-context-menu-model",
+      "platform": "windows",
+      "files": [
+        "src/table.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
+      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-table-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/table.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
+      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-table-rs-rust-vcs",
+      "platform": "windows",
+      "files": [
+        "src/table.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):vcs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "vcs",
+      "reason": "VCS snapshot/status projection is still called directly.",
+      "acceptance": "Move VCS status/snapshot projection into a canonical capability and verify both platform shells render the same snapshot.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
+      "id": "windows-workspace-window-rs-rust-fs",
+      "platform": "windows",
+      "files": [
+        "src/workspace_window.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
+      ],
+      "category": "business-debt",
+      "owner": "filesystem",
+      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
+      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    }
+  ]
+}

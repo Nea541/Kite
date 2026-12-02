@@ -185,6 +185,11 @@ def main() -> int:
         args.threshold,
         args.use_baseline_noise,
     )
+    if not rows:
+        raise SystemExit(
+            "no comparable measured scenarios between baseline and candidate; "
+            "performance readiness cannot be inferred from an empty comparison"
+        )
     markdown = render_markdown(
         baseline,
         candidate,

@@ -8,6 +8,7 @@ not invalidate the baseline; adding another direct dependency does.
 
 Usage:
     python3 .github/scripts/check-ui-boundary.py
+    python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
     python3 .github/scripts/check-ui-boundary.py --write-baseline
 """
 
@@ -15,13 +16,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = Path(__file__).with_name("ui-boundary-baseline.json")
+EXCEPTIONS_PATH = Path(__file__).with_name("ui-boundary-exceptions.json")
 
 WINDOWS_UI_GLOBS = (
     "src/main.rs",
@@ -296,6 +300,169 @@ def baseline_to_counter(baseline: dict) -> Counter[str]:
     return Counter({key: int(value) for key, value in entries.items()})
 
 
+EXCEPTION_CATEGORIES = {"ui-only", "system-native", "business-debt"}
+
+
+def load_exception_registry(path: Path) -> list[dict]:
+    if not path.exists():
+        fail(f"missing UI boundary exception registry: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema_version") != 1:
+        fail("UI boundary exception registry must use schema_version=1")
+    categories = data.get("categories")
+    if not isinstance(categories, dict) or set(categories) != EXCEPTION_CATEGORIES:
+        fail("UI boundary exception registry must document exactly the supported categories")
+    rules = data.get("rules")
+    if not isinstance(rules, list) or not rules:
+        fail("UI boundary exception registry must contain a non-empty rules array")
+
+    seen_ids: set[str] = set()
+    required = {
+        "id",
+        "platform",
+        "files",
+        "fingerprint_patterns",
+        "category",
+        "owner",
+        "reason",
+        "acceptance",
+        "release_blocking",
+        "issue",
+    }
+    for index, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            fail(f"exception rule #{index} must be an object")
+        missing = required - set(rule)
+        if missing:
+            fail(f"exception rule #{index} is missing: {', '.join(sorted(missing))}")
+        rule_id = rule["id"]
+        if not isinstance(rule_id, str) or not rule_id.strip():
+            fail(f"exception rule #{index} has an empty id")
+        if rule_id in seen_ids:
+            fail(f"duplicate exception rule id: {rule_id}")
+        seen_ids.add(rule_id)
+        if rule["platform"] not in {"windows", "macos"}:
+            fail(f"{rule_id}: platform must be windows or macos")
+        files = rule["files"]
+        if not isinstance(files, list) or not files or not all(isinstance(value, str) and value for value in files):
+            fail(f"{rule_id}: files must be a non-empty string array")
+        for value in files:
+            expected_platform = "macos" if value.startswith("apps/macos/") else "windows"
+            if rule["platform"] != expected_platform:
+                fail(f"{rule_id}: platform does not match file {value}")
+            if not (ROOT / value).exists():
+                fail(f"{rule_id}: exception file does not exist: {value}")
+        patterns = rule["fingerprint_patterns"]
+        if not isinstance(patterns, list) or not patterns:
+            fail(f"{rule_id}: fingerprint_patterns must be a non-empty string array")
+        for pattern in patterns:
+            if not isinstance(pattern, str) or not pattern:
+                fail(f"{rule_id}: empty fingerprint pattern")
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                fail(f"{rule_id}: invalid fingerprint regex {pattern!r}: {error}")
+        if rule["category"] not in EXCEPTION_CATEGORIES:
+            fail(f"{rule_id}: unsupported category {rule['category']!r}")
+        if not isinstance(rule["release_blocking"], bool):
+            fail(f"{rule_id}: release_blocking must be boolean")
+        if rule["category"] == "business-debt":
+            if not rule["release_blocking"]:
+                fail(f"{rule_id}: business-debt must be release_blocking=true")
+            if not isinstance(rule["issue"], str) or not rule["issue"].startswith("https://github.com/wyz541/Kite/issues/"):
+                fail(f"{rule_id}: business-debt needs an owning Kite issue URL")
+        elif rule["release_blocking"]:
+            fail(f"{rule_id}: {rule['category']} cannot be release_blocking")
+        if rule["category"] != "business-debt" and rule["issue"] is not None:
+            fail(f"{rule_id}: {rule['category']} must use issue=null")
+        for field in ("owner", "reason", "acceptance"):
+            if not isinstance(rule[field], str) or not rule[field].strip():
+                fail(f"{rule_id}: {field} must be non-empty")
+    return rules
+
+
+def classify_baseline(baseline: Counter[str], rules: list[dict]) -> dict[str, dict]:
+    matched = Counter()
+    stats = defaultdict(lambda: {"keys": 0, "calls": 0})
+    blockers = defaultdict(lambda: {"keys": 0, "calls": 0})
+    for key, count in baseline.items():
+        path, fingerprint = key.split("\t", 1)
+        hits = [
+            rule
+            for rule in rules
+            if path in rule["files"]
+            and any(re.fullmatch(pattern, fingerprint) for pattern in rule["fingerprint_patterns"])
+        ]
+        if not hits:
+            fail(f"unclassified UI boundary fingerprint: {path}: {fingerprint}")
+        if len(hits) > 1:
+            ids = ", ".join(rule["id"] for rule in hits)
+            fail(f"UI boundary fingerprint matched multiple exception rules: {path}: {fingerprint} -> {ids}")
+        rule = hits[0]
+        matched[rule["id"]] += 1
+        category = stats[rule["category"]]
+        category["keys"] += 1
+        category["calls"] += count
+        if rule["release_blocking"]:
+            blocker = blockers[(rule["owner"], rule["issue"])]
+            blocker["keys"] += 1
+            blocker["calls"] += count
+    orphans = [rule["id"] for rule in rules if matched[rule["id"]] == 0]
+    if orphans:
+        fail("orphan UI boundary exception rules match no baseline entry: " + ", ".join(orphans))
+    for category in EXCEPTION_CATEGORIES:
+        stats[category]
+    return {"stats": stats, "blockers": blockers}
+
+
+def open_parity_prs(repo: str) -> list[dict]:
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "pr",
+                "list",
+                "--repo",
+                repo,
+                "--state",
+                "open",
+                "--label",
+                "parity:required",
+                "--json",
+                "number,title,url",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        fail("gh is required for --check-open-parity-prs")
+    except subprocess.CalledProcessError as error:
+        fail(f"cannot query open parity:required PRs: {error.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def print_exception_summary(result: dict) -> None:
+    stats = result["stats"]
+    print(
+        "UI exception audit: "
+        f"ui-only {stats['ui-only']['keys']} keys/{stats['ui-only']['calls']} calls, "
+        f"system-native {stats['system-native']['keys']} keys/{stats['system-native']['calls']} calls, "
+        f"business-debt {stats['business-debt']['keys']} keys/{stats['business-debt']['calls']} calls."
+    )
+    blockers = result["blockers"]
+    if blockers:
+        print(
+            "Release readiness audit: BLOCKED by "
+            f"{sum(value['keys'] for value in blockers.values())} business fingerprints "
+            f"across {len(blockers)} owner/issue groups."
+        )
+        for (owner, issue), counts in sorted(blockers.items(), key=lambda item: (-item[1]["calls"], item[0])):
+            print(f"  - {owner}: {counts['keys']} keys/{counts['calls']} calls -> {issue}")
+    else:
+        print("Release readiness audit: no release-blocking UI fingerprints.")
+
+
 def write_baseline(counts: Counter[str], scope: dict[str, list[str]], baseline_path: Path) -> None:
     payload = {
         "schema_version": 1,
@@ -322,14 +489,40 @@ def main() -> int:
         help=f"baseline JSON path (default: {BASELINE_PATH})",
     )
     parser.add_argument(
+        "--exceptions",
+        type=Path,
+        default=EXCEPTIONS_PATH,
+        help=f"exception registry JSON path (default: {EXCEPTIONS_PATH})",
+    )
+    parser.add_argument(
         "--write-baseline",
         action="store_true",
         help="replace the committed allowlist with the current repository state",
     )
+    parser.add_argument(
+        "--release-readiness",
+        action="store_true",
+        help="fail when any release_blocking business debt remains",
+    )
+    parser.add_argument(
+        "--check-open-parity-prs",
+        action="store_true",
+        help="with --release-readiness, fail when any open PR has parity:required",
+    )
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("GITHUB_REPOSITORY", "wyz541/Kite"),
+        help="owner/repo used for --check-open-parity-prs",
+    )
     args = parser.parse_args()
+
+    if args.check_open_parity_prs and not args.release_readiness:
+        parser.error("--check-open-parity-prs requires --release-readiness")
 
     actual, scope = collect()
     if args.write_baseline:
+        if os.environ.get("CI"):
+            fail("refusing to rewrite the UI boundary baseline in CI; update it locally after review")
         write_baseline(actual, scope, args.baseline)
         print(f"Wrote {len(actual)} UI boundary fingerprints to {args.baseline}.")
         return 0
@@ -361,6 +554,9 @@ def main() -> int:
                 print(f"  ... {len(removed) - 50} more", file=sys.stderr)
         return 1
 
+    rules = load_exception_registry(args.exceptions)
+    exception_result = classify_baseline(expected, rules)
+
     protected = [
         "src/agent_panel.rs",
         "apps/macos/Sources/KiteAgentPanel.swift",
@@ -372,7 +568,29 @@ def main() -> int:
         f"{len(scope['macos'])} macOS UI files, "
         f"{len(actual)} exact baseline fingerprints."
     )
+    print(
+        f"Exception registry check passed: {len(rules)} non-overlapping rules; "
+        "every baseline fingerprint is classified and every rule is used."
+    )
+    print_exception_summary(exception_result)
     print("Protected pilot surfaces: " + ", ".join(protected))
+
+    if args.release_readiness:
+        blockers = exception_result["blockers"]
+        failed = False
+        if blockers:
+            print("\nRelease readiness failed: release_blocking UI business debt remains.", file=sys.stderr)
+            failed = True
+        if args.check_open_parity_prs:
+            prs = open_parity_prs(args.repo)
+            if prs:
+                print("\nRelease readiness failed: open parity:required PRs remain:", file=sys.stderr)
+                for pr in prs:
+                    print(f"  - #{pr['number']} {pr['title']} {pr['url']}", file=sys.stderr)
+                failed = True
+        if failed:
+            return 1
+        print("Release readiness check passed.")
     return 0
 
 

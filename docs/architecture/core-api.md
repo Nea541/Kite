@@ -325,7 +325,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后当前版本为 `8`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后版本为 `8`；Workbench/EditorProvider provider 路由加入后当前版本为 `9`，共 79 个工具。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -334,7 +334,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 - `kite-cli list-tools --compact` 与 `kite-mcp tools/list` 暴露同一注册表。
 
 能力名称、输入 Schema、注解或描述变化会触发漂移检查。
-显式变更时先评审差异，再更新 `CORE_API_CONTRACT_VERSION` 和快照：
+显式变更时先评审差异，再更新 `CORE_API_CONTRACT_VERSION` 和快照。CI 设置 `CI=true` 时，快照测试会拒绝 `UPDATE_CORE_API_SNAPSHOT=1`；只有本地评审后的显式更新可以写入：
 
 ```bash
 # macOS / Linux
@@ -366,23 +366,22 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 - Agent profile、连接测试和 session 生命周期。
 - Agent 诊断和 one-shot 运行。
 - 文件 list、stat 和文本读取。
-- 归档 list/create/extract/status/cancel 的 Core API、CLI 与 MCP 垂直切片；UI 迁移仍待 P3/P4。
-- 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI 与 MCP 垂直切片，包含冲突策略、确认、进度、取消和逐项恢复；UI 迁移仍待 P4。
-- 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI 与 MCP 垂直切片，包含确定性排名、过滤、截断、进度、事件和协作式取消；UI 迁移仍待 P4。
-- 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI 与 MCP 垂直切片，包含 schema 迁移、revision、原子备份写、敏感值边界、路径修复和窗口几何恢复；UI 迁移仍待 P4。
-- Git/SVN 的 `git_*`、`svn_*` 与 `vcs_operation_*` Core API、CLI 与 MCP 首片，包含非交互命令执行、封闭 Schema、确认、幂等、operation snapshot/events/cancel、Git 本地 bare remote 与 SVN 本地 repository fixture；双平台 UI 迁移仍待 P4。
-- updater 的 `updater_check/download/verify/install/status/cancel` Core API、CLI 与 MCP 垂直切片，包含固定 Release 资产身份、SHA-256、Range 续传、operation events/cancel、显式版本确认、install journal 与 loopback fixture；双平台 UI 迁移仍待 P4。
+- 归档 list/create/extract/status/cancel 的 Core API、CLI、MCP 与 Windows/macOS UI 已迁移。
+- 文件 copy/move/delete/rename/status/cancel 的 Core API、CLI、MCP 与 Windows/macOS UI 已迁移；设备/Shell 命名空间仍为系统原生例外。
+- 搜索 status/rebuild/names/content/events/cancel 的 Core API、CLI、MCP 与 Windows/macOS UI 已迁移。
+- 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI、MCP 与 Windows/macOS UI 已迁移。
+- Git/SVN 已支持的 `git_*`、`svn_*` 与 `vcs_operation_*` 路径已进入双平台 UI；高级 branch/rebase/stash/reset/revert/cherry-pick/remote/line-selection 等仍是 release-blocking 迁移债务。
+- preview/document 与 Workbench/EditorProvider 的 provider 路由、会话、保存、恢复和关闭已进入双平台 UI；Mindmap provider 生命周期仍是 release-blocking 迁移债务。
+- updater 的 `updater_check/download/verify/install/status/cancel` Core API、CLI、MCP 与 Windows/macOS UI 已迁移；真实 macOS replacement/Gatekeeper/rollback 仍需物理机验收。
 - app state 快照。
 
 仍在迁移中的业务域：
 
-- 文件复制、移动、删除和重命名的 Windows/macOS UI 映射。
-- 搜索的 Windows/macOS UI 映射。
-- Git/SVN 双平台 UI 对同一 capability 的映射与完整验收。
-- 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
-- Workbench/EditorProvider 的 Core/CLI/MCP 契约与双平台路由已接入；Windows Preview/Document 和 macOS TextEditor 内容迁移已由 #328/#322 合并。Mindmap Provider 的自动保存/外部恢复边界仍由 #251 跟踪。
-- 预览和编辑器的其余平台内容路径。
-- 右键菜单的全部业务动作。
+- Agent profile/session/settings、Agent review 原子多文件 apply/audit、权限与 reconfirm。
+- Git/SVN 高级操作与 VCS menu revalidation/control。
+- Mindmap provider 自动保存、外部恢复和 provider 生命周期。
+- 右键菜单 tool catalog、快照组装和业务查询。
+- 设备/Shell 命名空间以外的残余 `fs` 与兼容 re-export 债务。
 
 当前边界不改变全局目标。迁移完成前，现有 UI 直接依赖和领域模块调用不能被视为新功能的实现范例。
 
@@ -402,7 +401,8 @@ cargo test --locked --test core_api_session
 cargo test --locked --test core_api_workbench
 cargo test --locked --test core_api_vcs
 cargo test --locked --test core_api_updater
-cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
+cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_ffi --test core_api_workbench --test core_api_session --test core_api_agent
+cargo test --locked --test agent_redaction
 cargo test --locked --features windows-ui --bin kite-explorer
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --all -- --check

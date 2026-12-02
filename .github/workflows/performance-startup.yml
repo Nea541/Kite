@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/performance-startup.yml"
-      - "scripts/performance/startup.py"
+      - "scripts/performance/**"
       - "apps/macos/Sources/**"
       - "src/app.rs"
       - "src/main.rs"
@@ -37,14 +37,21 @@ jobs:
         include:
           - platform: windows-x64
             runner: windows-latest
+            baseline: docs/performance/results/v0.6.61-windows-x64-startup-ci.json
           - platform: macos-arm64
             runner: macos-26
+            baseline: docs/performance/results/v0.6.61-macos-arm64-startup-ci.json
     env:
       KITE_PERF_SAMPLES: ${{ github.event.inputs.samples || '3' }}
       KITE_PERF_ENTRIES: ${{ github.event.inputs.entries || '10000' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -67,6 +74,19 @@ jobs:
             --output target/performance/startup-windows-x64.json `
             --markdown target/performance/startup-windows-x64.md
 
+      - name: Gate Windows startup regression
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/performance/compare_startup.py `
+            "${{ matrix.baseline }}" `
+            target/performance/startup-windows-x64.json `
+            --threshold 25 `
+            --max-launch-p95-ms 15000 `
+            --max-entry-p95-ms 12000 `
+            --minimum-samples 3 `
+            --markdown target/performance/startup-windows-x64-comparison.md
+
       - name: Build macOS release
         if: runner.os == 'macOS'
         shell: bash
@@ -83,10 +103,23 @@ jobs:
             --output target/performance/startup-macos-arm64.json \
             --markdown target/performance/startup-macos-arm64.md
 
+      - name: Gate macOS startup regression
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 scripts/performance/compare_startup.py \
+            "${{ matrix.baseline }}" \
+            target/performance/startup-macos-arm64.json \
+            --threshold 25 \
+            --max-launch-p95-ms 15000 \
+            --max-entry-p95-ms 12000 \
+            --minimum-samples 3 \
+            --markdown target/performance/startup-macos-arm64-comparison.md
+
       - name: Upload startup results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kite-startup-${{ matrix.platform }}
           path: target/performance/startup-${{ matrix.platform }}.*
-          if-no-files-found: warn
+          if-no-files-found: error

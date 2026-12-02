@@ -211,7 +211,9 @@ python scripts/performance/startup.py `
 - 手工运行可以选择 `smoke`、`ci`、`standard` 或 `extended`，默认运行 3 次。
 - 两个平台上传每次原始 JSON、每次 Markdown 和聚合结果。
 - 启动工作流对相关 PR 路径运行 3 次。手工运行可以使用更多样本。
-- 工作流不阻断合并。比较时使用聚合结果和场景噪声阈值。
+- 默认 PR profile 的性能 workflow 会与提交的 CI baseline 比较 p95；超过 25% 即失败。
+- 启动 workflow 同时执行 25% p95 ratio gate 和明确的绝对 p95 budget，并至少要求 3 个样本。
+- 没有可比场景、没有有效样本或预算超限都会失败，不能只上传 artifact 后视为通过。
 
 ## 9. 三次运行聚合
 
