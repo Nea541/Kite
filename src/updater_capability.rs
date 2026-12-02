@@ -1723,6 +1723,17 @@ impl UpdaterCapability {
             ProgressSnapshot::bytes(0, artifact.size),
             operation_timeout_ms,
         )?;
+        // A download can time out before the worker reaches the first network
+        // checkpoint. Record the resumable partial path immediately so even an
+        // immediate timeout exposes a truthful recovery contract.
+        operation.set_partial(
+            PartialState {
+                artifact_path: Some(partial.to_string_lossy().to_string()),
+                verified: false,
+                ..PartialState::default()
+            },
+            RecoveryState::resume(Some(partial.to_string_lossy().to_string()), 0),
+        )?;
         let worker_operation = operation.clone();
         let auto_resume = resume_policy == "auto";
         thread::spawn(move || {
