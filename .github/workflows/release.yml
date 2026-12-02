@@ -54,6 +54,11 @@ jobs:
       - name: Run Agent redaction tests
         run: cargo test --locked --test agent_redaction
 
+  release-performance:
+    name: Release performance gate
+    needs: gate-linux
+    uses: ./.github/workflows/release-performance.yml
+
   build-windows:
     name: Build Windows release
     needs: gate-linux
@@ -148,6 +153,7 @@ jobs:
     name: Publish GitHub release
     needs:
       - gate-linux
+      - release-performance
       - build-windows
       - build-macos
     runs-on: ubuntu-latest

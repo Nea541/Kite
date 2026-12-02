@@ -74,7 +74,7 @@ jobs:
             --output target/performance/startup-windows-x64.json `
             --markdown target/performance/startup-windows-x64.md
 
-      - name: Gate Windows startup regression
+      - name: Audit Windows startup regressions
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -103,7 +103,7 @@ jobs:
             --output target/performance/startup-macos-arm64.json \
             --markdown target/performance/startup-macos-arm64.md
 
-      - name: Gate macOS startup regression
+      - name: Audit macOS startup regressions
         if: runner.os == 'macOS'
         shell: bash
         run: |

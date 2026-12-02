@@ -308,7 +308,8 @@ def main() -> int:
                 file=sys.stderr,
             )
         return 1
-    if args.fail_on_regression and failing:
+    if failing:
+        severity = "error" if args.fail_on_regression else "warning"
         for row in failing:
             detail = (
                 f"absolute budget {row['absolute_budget_ms']:.1f} ms"
@@ -316,11 +317,12 @@ def main() -> int:
                 else f"ratio gate {row['comparison_threshold_pct']:.1f}%"
             )
             print(
-                f"::error::{row['area']} / {row['scenario']} failed {detail}; "
+                f"::{severity}::{row['area']} / {row['scenario']} failed {detail}; "
                 f"candidate p95={row['candidate_p95']:.3f} ms, n={row['candidate_n']}",
                 file=sys.stderr,
             )
-        return 1
+        if args.fail_on_regression:
+            return 1
     return 0
 
 

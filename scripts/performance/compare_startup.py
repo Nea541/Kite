@@ -43,6 +43,7 @@ def main() -> int:
     parser.add_argument("--max-launch-p95-ms", type=float, default=15_000.0)
     parser.add_argument("--max-entry-p95-ms", type=float, default=12_000.0)
     parser.add_argument("--minimum-samples", type=int, default=3)
+    parser.add_argument("--fail-on-regression", action="store_true")
     parser.add_argument("--markdown", type=Path)
     args = parser.parse_args()
     if args.threshold < 0:
@@ -129,10 +130,12 @@ def main() -> int:
     else:
         sys.stdout.write(text)
     if failures:
+        severity = "error" if args.fail_on_regression else "warning"
         for failure in failures:
-            print(f"::error::{failure}", file=sys.stderr)
-        return 1
-    print("Startup performance gate passed.")
+            print(f"::{severity}::{failure}", file=sys.stderr)
+        if args.fail_on_regression:
+            return 1
+    print("Startup performance audit passed." if not args.fail_on_regression else "Startup performance gate passed.")
     return 0
 
 

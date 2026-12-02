@@ -43,7 +43,8 @@ Kite 使用三个自动检查防止 Windows 功能遗漏 macOS 对齐：
 5. 功能矩阵检查必须通过。
 6. `check-feature-matrix.sh --release-readiness` 不得存在 release-blocking 行。
 7. `check-ui-boundary.py --release-readiness --check-open-parity-prs` 不得存在 release-blocking fingerprint 或 open parity PR。
-8. 发布 workflow 必须在 Linux gate、Windows full GPUI test/build、macOS full verify/build 全部通过后才允许 publish。
+8. 发布 workflow 必须在 Linux gate、release performance gate、Windows full GPUI test/build、macOS full verify/build 全部通过后才允许 publish。
+9. PR performance/startup 只做 comparison、warning 和 artifact audit；release-performance reusable workflow 使用同一 policy 与 `--fail-on-regression` 真正阻断发布。
 
 ## 例外
 

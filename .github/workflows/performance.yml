@@ -160,7 +160,7 @@ jobs:
             --output "target/performance/${{ matrix.platform }}-aggregate.json" \
             --markdown "target/performance/${{ matrix.platform }}-aggregate.md"
 
-      - name: Gate CI performance regression
+      - name: Audit CI performance regressions
         if: ${{ github.event_name == 'pull_request' || github.event.inputs.profile == 'ci' }}
         shell: bash
         run: |
@@ -168,7 +168,6 @@ jobs:
             "${{ matrix.baseline }}" \
             "target/performance/${{ matrix.platform }}-aggregate.json" \
             --policy scripts/performance/gate-policy.json \
-            --fail-on-regression \
             --markdown "target/performance/${{ matrix.platform }}-comparison.md"
 
       - name: Build Agent benchmark binaries
