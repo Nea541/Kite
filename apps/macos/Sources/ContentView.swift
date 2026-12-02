@@ -8,8 +8,19 @@ struct ContentView: View {
     @ObservedObject private var gitService = KiteGitService.shared
     @StateObject private var agent = KiteAgentPanelModel()
 
-    @AppStorage("kite.macos.sidebar-visible") private var showsSidebar = true
-    @AppStorage("kite.macos.preview-visible") private var showsPreview = true
+    private var showsSidebar: Bool {
+        get { model.preferences.sidebarVisible }
+        nonmutating set { model.setSidebarVisible(newValue) }
+    }
+
+    private var showsPreview: Bool {
+        get { model.preferences.previewVisible }
+        nonmutating set { model.setPreviewVisible(newValue) }
+    }
+
+    private var showsPreviewBinding: Binding<Bool> {
+        Binding(get: { showsPreview }, set: { showsPreview = $0 })
+    }
     @State private var rightPaneMode: KiteRightPaneMode = .preview
     @State private var isEditingAddress = false
     @FocusState private var addressFocused: Bool
@@ -40,7 +51,7 @@ struct ContentView: View {
                     VStack(spacing: KiteTheme.contentGap) {
                         KiteColumnBrowser(
                             model: model,
-                            showsPreview: $showsPreview,
+                            showsPreview: showsPreviewBinding,
                             rightPaneMode: $rightPaneMode
                         )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -616,7 +627,7 @@ struct ContentView: View {
     }
 
     private func commitAddress() {
-        model.loadRoot(model.address)
+        model.submitAddress(model.address)
         isEditingAddress = false
         addressFocused = false
     }

@@ -5,7 +5,7 @@ import Foundation
 struct KiteGitOperationSnapshot: Identifiable {
     let id = UUID()
     let label: String
-    let monitor: GitProgressMonitor
+    let monitor: KiteCapabilityGitProgressMonitor
     var progress: GitOperationProgressDto
 }
 
@@ -42,6 +42,7 @@ final class KiteGitService: ObservableObject {
     @Published private(set) var operation: KiteGitOperationSnapshot?
 
     private let core = KiteCore()
+    private lazy var capability = KiteCapabilityClient(core: core)
     private var task: Task<Void, Never>?
 
     private init() {}
@@ -164,7 +165,7 @@ final class KiteGitService: ObservableObject {
             model.errorMessage = "已有 Git 网络操作正在进行"
             return
         }
-        let monitor = GitProgressMonitor()
+        let monitor = KiteCapabilityGitProgressMonitor()
         operation = KiteGitOperationSnapshot(
             label: request.label,
             monitor: monitor,
@@ -184,14 +185,16 @@ final class KiteGitService: ObservableObject {
 
             let request = request
             let core = self?.core
+            let capability = self?.capability
             let result: Result<KiteGitNetworkOutcome, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    guard let core else {
+                    guard let core, let capability else {
                         throw KiteGitOperationError.busy
                     }
                     return try Self.execute(
                         request,
                         core: core,
+                        capability: capability,
                         credentials: nil,
                         monitor: monitor
                     )
@@ -259,7 +262,7 @@ final class KiteGitService: ObservableObject {
         model: KiteModel
     ) {
         guard operation == nil else { return }
-        let monitor = GitProgressMonitor()
+        let monitor = KiteCapabilityGitProgressMonitor()
         operation = KiteGitOperationSnapshot(
             label: request.label,
             monitor: monitor,
@@ -277,14 +280,16 @@ final class KiteGitService: ObservableObject {
             }
             let request = request
             let core = self?.core
+            let capability = self?.capability
             let result: Result<KiteGitNetworkOutcome, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    guard let core else {
+                    guard let core, let capability else {
                         throw KiteGitOperationError.busy
                     }
                     return try Self.execute(
                         request,
                         core: core,
+                        capability: capability,
                         credentials: credentials,
                         monitor: monitor
                     )
@@ -427,31 +432,32 @@ final class KiteGitService: ObservableObject {
     private nonisolated static func execute(
         _ request: KiteGitNetworkRequest,
         core: KiteCore,
+        capability: KiteCapabilityClient,
         credentials: GitCredentialsDto?,
-        monitor: GitProgressMonitor
+        monitor: KiteCapabilityGitProgressMonitor
     ) throws -> KiteGitNetworkOutcome {
         switch request {
         case .fetch(let path, let allRemotes):
-            let message = try core.gitFetch(
+            let message = try capability.gitFetch(
                 path: path,
-                options: GitFetchOptionsDto(remote: nil, allRemotes: allRemotes, prune: true),
-                credentials: credentials,
+                allRemotes: allRemotes,
                 monitor: monitor
             )
             return .message(message)
         case .pull(let path, let options):
-            let message = try core.gitPull(
+            let message = try capability.gitPull(
                 path: path,
-                options: options,
-                credentials: credentials,
+                strategy: options.strategy,
+                autoStash: options.autoStash,
+                remote: options.remote,
+                branch: options.branch,
                 monitor: monitor
             )
             return .message(message)
         case .push(let path, let options):
-            let message = try core.gitPush(
+            let message = try capability.gitPush(
                 path: path,
                 options: options,
-                credentials: credentials,
                 monitor: monitor
             )
             return .message(message)
@@ -465,16 +471,17 @@ final class KiteGitService: ObservableObject {
             )
             return .cloned(result.path)
         case .pullThenPush(let path, let pull, let push):
-            _ = try core.gitPull(
+            _ = try capability.gitPull(
                 path: path,
-                options: pull,
-                credentials: credentials,
+                strategy: pull.strategy,
+                autoStash: pull.autoStash,
+                remote: pull.remote,
+                branch: pull.branch,
                 monitor: monitor
             )
-            let message = try core.gitPush(
+            let message = try capability.gitPush(
                 path: path,
                 options: push,
-                credentials: credentials,
                 monitor: monitor
             )
             return .message(message)

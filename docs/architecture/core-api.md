@@ -148,7 +148,7 @@ UI 不得：
 let result = core_client.invoke_request(request)?;
 ```
 
-macOS 已通过 UniFFI/Core FFI 形成独立客户端边界。后续只允许扩展该边界，不再把业务逻辑复制进 SwiftUI。
+macOS 通过 `KiteCore.invokeCapability(tool, argumentsJson, context...)` 提交协议形状请求，并由 Swift `KiteCapabilityClient` 投影展示 DTO。该入口保留同一个 `CoreClient`，因此 operation registry、搜索 request、revision 与幂等缓存不会因每个窗口或每次点击而重建。后续只能扩展这一能力边界，不再把业务状态机复制进 SwiftUI。
 
 上述规则适用于所有业务能力。纯布局、动画、材质、焦点和输入法等 UI-only 能力可以保留在 shell 中，但不得拥有独立业务规则、持久状态或文件副作用。
 

@@ -19,6 +19,7 @@ use crate::agent_review::{
 };
 use crate::archive::{self, ArchiveFormat, ArchivePhase, ArchiveProgress};
 use crate::content_search::{self, ContentFileMatch, ContentLineMatch, ContentSearchSnapshot};
+use crate::core_api::{CoreClient, CoreError, ExecutionContext};
 use crate::devices::{self, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff::{
     self, DiffContentKind, DiffEndpoint, DiffHunk, DiffLine, DiffRow, DiffRowKind, DiffStats,
@@ -132,6 +133,16 @@ pub struct PortableDeviceDto {
 pub struct DeviceSnapshotDto {
     pub volumes: Vec<VolumeDto>,
     pub portable_devices: Vec<PortableDeviceDto>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CoreCapabilityResultDto {
+    pub trace_id: String,
+    pub data_json: String,
+    pub state_json: Option<String>,
+    pub changed: bool,
+    pub idempotent_replay: bool,
+    pub recovery_point: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1650,6 +1661,15 @@ pub enum KiteError {
         message: String,
         retryable: bool,
     },
+    #[error("{code}: {message}")]
+    Capability {
+        kind: String,
+        code: String,
+        message: String,
+        retryable: bool,
+        recovery: Option<String>,
+        details_json: Option<String>,
+    },
 }
 
 impl KiteError {
@@ -1679,6 +1699,22 @@ impl KiteError {
                 .map(|path| path.to_string_lossy().into_owned()),
         }
     }
+
+    fn from_core(error: CoreError) -> Self {
+        Self::Capability {
+            kind: serde_json::to_value(error.kind)
+                .ok()
+                .and_then(|value| value.as_str().map(ToOwned::to_owned))
+                .unwrap_or_else(|| "internal".to_string()),
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+            recovery: error.recovery.map(|value| value.to_string()),
+            details_json: error
+                .details
+                .and_then(|value| serde_json::to_string(value.as_ref()).ok()),
+        }
+    }
 }
 
 #[derive(Debug, uniffi::Object)]
@@ -1686,6 +1722,7 @@ pub struct KiteCore {
     search_cancel: Mutex<Option<Arc<AtomicBool>>>,
     indexed_search_cancel: Mutex<Option<Arc<AtomicBool>>>,
     agent_profile_store: Arc<AgentProfileStore>,
+    capability_client: CoreClient,
 }
 
 #[uniffi::export]
@@ -1696,6 +1733,55 @@ impl KiteCore {
             search_cancel: Mutex::new(None),
             indexed_search_cancel: Mutex::new(None),
             agent_profile_store: AgentProfileStore::new(),
+            capability_client: CoreClient::new(),
+        })
+    }
+
+    /// Submit a registry capability using protocol-shaped JSON arguments.
+    ///
+    /// Native shells use this facade instead of adding a second typed,
+    /// domain-shaped bridge for every window. The CoreClient is retained on
+    /// this object so operation registries and idempotency state survive
+    /// across Swift calls.
+    pub fn invoke_capability(
+        &self,
+        tool: String,
+        arguments_json: String,
+        idempotency_key: Option<String>,
+        confirmed: bool,
+        timeout_ms: Option<u64>,
+    ) -> Result<CoreCapabilityResultDto, KiteError> {
+        let arguments: serde_json::Value = serde_json::from_str(&arguments_json)
+            .map_err(|error| KiteError::operation(format!("能力参数不是有效 JSON：{error}")))?;
+        if !arguments.is_object() {
+            return Err(KiteError::operation("能力参数必须是 JSON object"));
+        }
+        let mut context = ExecutionContext {
+            idempotency_key,
+            confirmed,
+            ..ExecutionContext::default()
+        };
+        if let Some(timeout_ms) = timeout_ms {
+            context = context.with_timeout_ms(timeout_ms.max(1));
+        }
+        let result = self
+            .capability_client
+            .invoke_with_context(&tool, arguments, context)
+            .map_err(KiteError::from_core)?;
+        let data_json = serde_json::to_string(&result.data)
+            .map_err(|error| KiteError::operation(format!("能力结果序列化失败：{error}")))?;
+        let state_json = result
+            .state
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .map_err(|error| KiteError::operation(format!("能力状态序列化失败：{error}")))?;
+        Ok(CoreCapabilityResultDto {
+            trace_id: result.trace_id,
+            data_json,
+            state_json,
+            changed: result.changed,
+            idempotent_replay: result.idempotent_replay,
+            recovery_point: result.recovery_point,
         })
     }
 

@@ -27,23 +27,24 @@ enum KiteFileOperationRequest: Sendable {
         }
     }
 
-    func run(core: KiteCore, monitor: FileOperationProgressMonitor) -> FileOperationResultDto {
+    var capabilityKind: KiteFileOperationKind {
         switch self {
-        case .copy(let paths, let destination):
-            return core.copyPathsWithProgress(
-                sources: paths,
-                destinationDirectory: destination,
-                monitor: monitor
-            )
-        case .move(let paths, let destination):
-            return core.movePathsWithProgress(
-                sources: paths,
-                destinationDirectory: destination,
-                monitor: monitor
-            )
-        case .recycle(let paths):
-            return core.recyclePathsWithProgress(sources: paths, monitor: monitor)
+        case .copy: return .copy
+        case .move: return .move
+        case .recycle: return .delete
         }
+    }
+
+    func run(
+        capability: KiteCapabilityClient,
+        monitor: KiteCapabilityFileOperationMonitor
+    ) throws -> FileOperationResultDto {
+        try capability.runFileOperation(
+            kind: capabilityKind,
+            sources: paths,
+            destination: destination,
+            monitor: monitor
+        )
     }
 }
 
@@ -54,7 +55,7 @@ final class KiteFileOperationProgressState: ObservableObject {
         case failure(message: String)
     }
 
-    let monitor = FileOperationProgressMonitor()
+    let monitor = KiteCapabilityFileOperationMonitor()
     let request: KiteFileOperationRequest
     private let startTime = ProcessInfo.processInfo.systemUptime
     @Published private(set) var outcome: Outcome?

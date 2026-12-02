@@ -850,3 +850,59 @@ fn cli_generic_call_reads_settings_from_injected_storage() {
     assert!(!ui.exists());
     cleanup(&root);
 }
+
+#[test]
+fn settings_replace_removes_old_column_and_repository_rules() {
+    let root = temporary_root("replace-rules");
+    let mut api = api_for(&root);
+    let current = current_settings(&mut api, "replace-rules-get");
+    let revision = current["revision"].as_str().unwrap().to_string();
+    let rule = json!({
+        "sort": {"key": "name", "ascending": true},
+        "group": "none",
+        "collapsed_groups": []
+    });
+    let updated = invoke(
+        &mut api,
+        "settings_update",
+        json!({
+            "expected_revision": revision,
+            "mode": "merge",
+            "settings": {
+                "columns": {"rules": {"a": rule.clone(), "b": rule}},
+                "git": {"branch_favorites": {"repo": ["main", "dev"]}}
+            }
+        }),
+        "replace-rules-merge",
+    );
+    let mut document = updated["settings"].clone();
+    let revision = document["revision"].as_str().unwrap().to_string();
+    document["columns"]["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("b");
+    document["git"]["branch_favorites"]["repo"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|value| value != "dev");
+    let replaced = invoke(
+        &mut api,
+        "settings_update",
+        json!({
+            "expected_revision": revision,
+            "mode": "replace",
+            "settings": document
+        }),
+        "replace-rules-replace",
+    );
+    let rules = replaced["settings"]["columns"]["rules"]
+        .as_object()
+        .unwrap();
+    assert!(rules.contains_key("a"));
+    assert!(!rules.contains_key("b"));
+    assert_eq!(
+        replaced["settings"]["git"]["branch_favorites"]["repo"],
+        json!(["main"])
+    );
+    cleanup(&root);
+}
