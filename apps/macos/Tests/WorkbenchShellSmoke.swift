@@ -55,7 +55,7 @@ struct WorkbenchShellSmoke {
     }
 
     private static func testContextPolicy() {
-        let root = "/Users/wyz/repo/kite"
+        let root = "/tmp/kite"
         precondition(KiteWorkbenchContextPolicy.projectName(rootPath: root) == "kite")
         precondition(KiteWorkbenchContextPolicy.relativeLocation(
             currentPath: root + "/apps/macos",
