@@ -1832,7 +1832,6 @@ final class KiteModel: ObservableObject {
 
                 guard generation == self.contentSearchGeneration else { return }
                 self.contentSearchLoading = false
-                guard let result else { return }
                 self.contentSearch = BrowserContentSearchState(dto: result)
                 self.errorMessage = nil
             } catch {
