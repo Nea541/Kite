@@ -949,6 +949,24 @@ def wait_for_window(
     raise TimeoutError("timed out waiting for the expected window")
 
 
+def describe_window_wait_failure(
+    mode: str,
+    input_path: Path,
+    exit_code: int | None,
+    windows: list[WindowInfo],
+) -> str:
+    visible = ", ".join(
+        f"pid={window.pid} title={window.title!r} class={window.class_name!r}"
+        for window in windows
+    ) or "<none>"
+    lifecycle = f"exited={exit_code}" if exit_code is not None else "running"
+    return (
+        "timed out waiting for the expected window; "
+        f"mode={mode!r} input={input_path.name!r} process={lifecycle}; "
+        f"visible_windows={visible}"
+    )
+
+
 def launch_kite(
     kite_exe: Path,
     mode: str,
@@ -1092,10 +1110,27 @@ def capture_kite_window(
 ) -> dict[str, Any]:
     process = launch_kite(kite_exe, expectation.mode, input_path, working_directory)
     try:
-        window = wait_for_window(
-            lambda candidate: candidate.pid == process.pid
-            and title_matches_expectation(candidate.title, expectation, input_path)
-        )
+        try:
+            window = wait_for_window(
+                lambda candidate: candidate.pid == process.pid
+                and title_matches_expectation(candidate.title, expectation, input_path)
+            )
+        except TimeoutError as error:
+            expected_image = str(kite_exe.resolve()).lower()
+            observed = [
+                candidate
+                for candidate in enumerate_windows()
+                if candidate.pid == process.pid
+                or process_image(candidate.pid) == expected_image
+            ]
+            raise TimeoutError(
+                describe_window_wait_failure(
+                    expectation.mode,
+                    input_path,
+                    process.poll(),
+                    observed,
+                )
+            ) from error
         time.sleep(1.0)
         dpi = window_dpi(window.hwnd)
         width, height, digest, validation = capture_until_ready(

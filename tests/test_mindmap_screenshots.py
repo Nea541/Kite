@@ -104,6 +104,26 @@ class ScreenshotEvidenceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_window_wait_timeout_reports_mode_lifecycle_and_title(self) -> None:
+        message = SHOTS.describe_window_wait_failure(
+            "preview",
+            self.fixture,
+            None,
+            [
+                SHOTS.WindowInfo(
+                    hwnd=7,
+                    pid=123,
+                    title="Kite",
+                    class_name="Zed::Window",
+                    rect=(0, 0, 100, 100),
+                )
+            ],
+        )
+        self.assertIn("mode='preview'", message)
+        self.assertIn("input='fixture.txt'", message)
+        self.assertIn("process=running", message)
+        self.assertIn("title='Kite'", message)
+
     def validation_for(
         self,
         path: Path,
