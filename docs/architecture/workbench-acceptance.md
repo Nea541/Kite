@@ -3,8 +3,10 @@
 - 状态：#252 验收记录
 - 首轮验收：2026-12-01，识别 macOS 发布阻断
 - macOS 复验：2026-12-01，修复后通过 P0 功能验收
+- macOS 最终签收：2026-12-02，shell、只读文档、Git 性能和完整门禁通过
 - 原始合并基线：`aeca8af54dffa3e3d153ec44f95f30ea9a34c804`（PR #260）
-- 复验集成基线：`94df409477cd212a5380d6f6c6c7e9a875f083cd`（latest `origin/main`）
+- 首轮复验基线：`94df409477cd212a5380d6f6c6c7e9a875f083cd`
+- 最终签收基线：`ebd58fc`（PR #325 合并后的 `origin/main`）
 - 权威规范：[Workbench 架构](workbench.md)
 - 范围：Files / Git / Documents 三模式、会话 v2、文档路由与生命周期
 
@@ -17,8 +19,8 @@
 
 ## 总体结论
 
-**macOS P0 功能验收通过，Windows 维持既有 PASS。**
-首轮发现的发布阻断已修复并完成第二轮真机复验：
+**macOS P0 最终验收通过；#248 已达到关闭条件。Windows 维持既有 PASS。**
+首轮发现的发布阻断已修复并完成第二轮真机复验，本轮继续补齐：
 
 - 隐藏工作区不再接收键盘输入。
 - Files 和系统打开入口会把 Markdown/text/XMind 送入 Workbench Documents。
@@ -27,9 +29,13 @@
 - Markdown 与内嵌 XMind 均有外部修改检测和恢复路径。
 - Git 弹出窗口与内嵌工作区共享 branch scope、section、selected commit、diff、filter、console 和 commit draft。
 - v1 session 在真机中迁移为 v2，重复目录页签的活动索引正确重映射。
+- Shell 上下文条补齐项目、仓库、分支、ahead/behind、Git scope、当前文档与 dirty/read-only 状态。
+- 跨 Files / Git / Documents 切换恢复主响应者和字段编辑器焦点。
+- Markdown/文本只读文件以不可编辑状态打开，文档页签、上下文条和编辑器同步显示锁/只读，并保留另存为路径。
+- ACP HTTP 探针夹具改为读完请求/正文后再响应，消除 macOS 上的 TCP reset 偶发失败。
 - `apps/macos/verify.sh` 完整通过，包括 Rust、Clippy、15 项 macOS smoke 和 release App 构建。
 
-#244–#252 仍保持 OPEN，用于双平台最终签收、Windows 实机回归、视觉复核和以下已知边界。
+#248 的 macOS 范围可以关闭；#245、#246、#249、#250、#251 的 macOS 验收面已完成。#244、#252 与 #247 继续作为跨平台/Windows 发布签收记录，不阻塞本 PR 的 macOS 交付。
 
 ## 证据
 
@@ -39,13 +45,16 @@
 | EditorRegistry 内置路由与动态注册 | PASS | `document::tests` 11/11 |
 | 会话 v1 -> v2 | PASS | `session::tests` 11/11；macOS 真机实际重写 v2 |
 | Content Search 稳定性 | PASS | 启动握手 + Condvar 等待；聚焦测试 9/9 |
-| Rust 完整测试 | PASS | 492 passed / 0 failed / 8 ignored |
+| Rust 完整测试 | PASS | 506 total：498 passed / 0 failed / 8 ignored |
 | Clippy | PASS | `cargo clippy --locked --all-targets -- -D warnings` |
 | macOS Workbench shell | PASS | `WorkbenchShellSmoke` |
 | Git shared workspace | PASS | `KiteGitWorkspaceRegistrySmoke` + 真机 popout |
 | Document external-change state | PASS | `KiteDocumentStateSmoke` + 真机 Markdown/XMind |
 | macOS 完整门禁 | PASS | `bash apps/macos/verify.sh` |
 | Release App | PASS | `apps/macos/build/Kite.app`，arm64，ad-hoc signed |
+| ACP HTTP 探针稳定性 | PASS | 聚焦测试连续 20/20 轮通过 |
+| 大仓库 Git Graph | PASS | 100k commit：repository 31ms、directory 34ms；10k-file scope 30ms |
+| 只读文档真机状态 | PASS | `chmod 444` Markdown：禁编辑、禁原地保存、页签锁、上下文 Read-only、Save As 可用 |
 
 ## 平台功能矩阵
 
@@ -71,6 +80,7 @@
 | Save As 同路径保护 | PASS | PASS | 阻止同窗口已打开目标；原路径保存走哈希校验 |
 | Markdown 外部修改 | PASS | PASS | 重新载入 / 保留当前内容 / 另存为，覆盖被拒绝 |
 | XMind 外部修改 | PASS | PASS | 内嵌视图 1.25 秒轮询，重载提示生效 |
+| 文本/Markdown 只读 | UNVERIFIED | PASS | macOS 打开即只读并禁用编辑；Windows 只读态不在本轮 macOS 签收范围 |
 | v1 -> v2 会话迁移 | PASS | PASS | 真机迁移且活动重复页签映射正确 |
 | 可访问性 | PASS | PARTIAL | 稳定 ID、selected trait、dirty label 已补；SwiftUI 无公开原生 tab/tablist role |
 
@@ -105,6 +115,15 @@
 3. popout 直接打开 `Git Log`，显示相同 branch、filter、selected commit 与提交详情。
 4. 关闭/reopen 不创建第二份 repository workspace。
 
+### 只读文档
+
+![macOS Workbench read-only document](../images/acceptance/workbench-macos-20261202-readonly/read-only.jpg)
+
+- 通过 LaunchServices 打开 `chmod 444` 的 Markdown 文件。
+- 文档页签显示锁，上下文条显示 `Read-only`。
+- 保存、撤销、重做和替换不可用；查找仍可用。
+- “另存为…”保留为唯一的安全编辑路径。
+
 ### XMind 外部修改
 
 ![macOS XMind external change](../images/acceptance/workbench-macos-20261201-r2/xmind-external.jpg)
@@ -123,7 +142,7 @@ bash apps/macos/verify.sh
 验收结果：
 
 - `cargo fmt --all -- --check`：PASS
-- `cargo test --locked --lib`：**492 passed / 0 failed / 8 ignored**
+- `cargo test --locked --lib`：**498 passed / 0 failed / 8 ignored**（506 total）
 - `cargo clippy --locked --all-targets -- -D warnings`：PASS
 - macOS smoke：15 项全部 PASS
   - Directory watcher
@@ -141,6 +160,8 @@ bash apps/macos/verify.sh
   - Mindmap path identity
   - Mindmap window session
   - Mindmap Core scene layout
+- ACP HTTP 聚焦测试：20/20 轮 PASS
+- 大仓库 Git Graph 基准：100k commit repository 31ms、directory 34ms；10k-file scope 30ms
 - Release App build：PASS
 
 构建仍会输出既有 `rust-objcopy` / `libLLVM.dylib` 工具链 warning，以及 macOS 27 拖拽 API 弃用 warning；二者不阻塞构建或签名。
@@ -157,6 +178,7 @@ bash apps/macos/verify.sh
 | `71ced51` | 隐藏工作区焦点隔离、reopen 处理、新增 smoke 纳入 verify |
 | `fc59d15` | rebase 到 settings/search capability 主线后清理 Clippy |
 | `514ad08` | rebase 到 Git/SVN capability 主线后清理 Clippy |
+| 本轮追加 | macOS shell 上下文与焦点恢复、只读文档状态、ACP HTTP 夹具竞态修复 |
 
 ## 已知限制
 
@@ -167,4 +189,3 @@ bash apps/macos/verify.sh
 5. DOCX/XLSX 只验证外部打开路由，不承诺应用内编辑或 round-trip 保真。
 6. 多份同 bundle identifier 的测试 App 同时存在时，LaunchServices reopen 仍可能触发额外 WindowGroup 窗口；生产单副本安装不适用于该测试夹具，但最终发布前应再做一次单副本确认。
 7. Files 会话恢复仍会在 `makeTab` 路径执行 VCS discovery；上下文菜单初始化已改为懒加载，但整个启动路径尚未完全去除同步 VCS 工作。
-8. 既有 ACP HTTP fixture 测试存在偶发竞态，本轮完整门禁通过，仍建议单独加固。

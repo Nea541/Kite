@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-02T12:00:00+08:00",
+  "baseline": "ebd58fc + macOS workbench signoff",
+  "environment": {
+    "macos": "27.0.1 (26A434)",
+    "xcode": "27.2",
+    "swift": "6.4.2",
+    "rust": "1.99.1"
+  },
+  "captures": [
+    {
+      "path": "read-only.jpg",
+      "sha256": "4f4b2d65aeffda9268a33bbd70e4243da7379ec7d4dec6aee38c0e9f57abae66",
+      "bytes": 251942,
+      "scenario": "LaunchServices opens a chmod 444 Markdown file in Workbench Documents; lock icon, Read-only context state, disabled edit/save actions, and Save As fallback are visible."
+    }
+  ]
+}
