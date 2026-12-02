@@ -10,7 +10,9 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use image::{ImageFormat, RgbaImage};
-use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
+use windows::ApplicationModel::DataTransfer::{
+    DataPackage, DataRequestedEventArgs, DataTransferManager,
+};
 use windows::Foundation::TypedEventHandler;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{
@@ -76,6 +78,7 @@ const WGC_STREAM_FRAME_CAPACITY: usize = 2;
 const WGC_STREAM_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const THUMBNAIL_WIDTH: u32 = 320;
 const THUMBNAIL_HEIGHT: u32 = 180;
+const WINDOWS_SHARE_TITLE: &str = "Kite screenshot";
 
 static DPI_AWARENESS: Once = Once::new();
 
@@ -717,7 +720,7 @@ pub(crate) fn share_image_to_system(bytes: &[u8], window_handle: u64) -> Capture
             let args = args.ok()?;
             let request = args.Request()?;
             let data = request.Data()?;
-            data.SetBitmap(&stream_reference)?;
+            configure_share_package(&data, &stream_reference)?;
             Ok(())
         });
     let token = manager.DataRequested(&handler).map_err(|error| {
@@ -731,6 +734,16 @@ pub(crate) fn share_image_to_system(bytes: &[u8], window_handle: u64) -> Capture
             "cannot open the Windows system share UI: {error}"
         )));
     }
+    Ok(())
+}
+
+fn configure_share_package(
+    data: &DataPackage,
+    stream_reference: &RandomAccessStreamReference,
+) -> windows::core::Result<()> {
+    data.Properties()?
+        .SetTitle(&HSTRING::from(WINDOWS_SHARE_TITLE))?;
+    data.SetBitmap(stream_reference)?;
     Ok(())
 }
 
@@ -1962,6 +1975,23 @@ mod tests {
         assert_eq!(error.kind, CaptureErrorKind::External);
         assert!(error.retryable);
         assert!(error.recovery.is_some());
+    }
+
+    #[test]
+    fn share_data_package_sets_the_required_title() {
+        let package = DataPackage::new().expect("create Windows share data package");
+        let bytes = encode_png(&RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])))
+            .expect("encode share fixture");
+        let stream = png_stream_reference(&bytes).expect("share image stream");
+        configure_share_package(&package, &stream).expect("configure share package");
+        let title = package
+            .Properties()
+            .expect("share properties")
+            .Title()
+            .expect("share title")
+            .to_string();
+        assert_eq!(title, WINDOWS_SHARE_TITLE);
+        assert!(!title.trim().is_empty());
     }
 
     #[test]

@@ -39,7 +39,10 @@ pub use output::{
     OutputSaveInput, OutputTextArtifact, OutputTextSaveInput,
     annotation_apply_with_optional_output, save_output, save_text_output,
 };
-pub use pinned::{PinnedImageSession, PinnedImageSessionState, PinnedImageStatus};
+pub use pinned::{
+    PinnedImageSession, PinnedImageSessionState, PinnedImageStatus, PinnedImageStore,
+    PinnedImageUpdate, default_pinned_state_root,
+};
 pub use preview::{
     DocumentReadResult, DocumentSaveInput, PreviewCapabilities, PreviewDocument, PreviewKind,
     inspect_preview, read_document, save_document,

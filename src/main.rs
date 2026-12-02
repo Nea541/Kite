@@ -115,6 +115,7 @@ fn main() {
             if let Err(error) = capture_integration::install(cx) {
                 eprintln!("Kite capture integration unavailable: {error}");
             }
+            capture_window::restore_pinned_windows(cx);
             open_capture_acceptance(cx);
             open_mindmap_acceptance_window(cx);
             cx.activate(true);

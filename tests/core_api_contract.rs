@@ -160,6 +160,8 @@ fn capture_capabilities_are_part_of_the_shared_contract() {
         "preview.inspect",
         "document.read",
         "document.save",
+        "pin.inspect",
+        "pin.session",
     ] {
         assert!(
             names.contains(capability),

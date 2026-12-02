@@ -23,7 +23,7 @@ use crate::capture::{
     CaptureHistory, CaptureImageFormat, CaptureSource, CaptureSourceKind, DocumentReadResult,
     DocumentSaveInput, OutputArtifact, OutputSaveInput, PinnedImageSessionState, PreviewDocument,
     RenderedImage, apply_annotation_document, cleanup_temp_assets, default_capture_temp_root,
-    inspect_preview, persist_temp_image, read_document, save_document, save_output,
+    persist_temp_image, save_output,
 };
 use crate::content_search::{self, ContentFileMatch, ContentLineMatch, ContentSearchSnapshot};
 use crate::core_api::{CoreApi, CoreError, ExecutionContext, tool_specs};
@@ -1752,6 +1752,43 @@ impl KiteError {
     }
 }
 
+fn decode_capability_field<T: serde::de::DeserializeOwned>(
+    data: &serde_json::Value,
+    field: &str,
+) -> Result<T, KiteError> {
+    let value = data
+        .get(field)
+        .cloned()
+        .ok_or_else(|| KiteError::operation(format!("capability response is missing '{field}'")))?;
+    serde_json::from_value(value)
+        .map_err(|error| KiteError::operation(format!("invalid '{field}' response: {error}")))
+}
+
+fn invoke_preview_capability(
+    core: &KiteCore,
+    capability: &str,
+    arguments: serde_json::Value,
+    idempotency_key: Option<String>,
+) -> Result<serde_json::Value, KiteError> {
+    let arguments_json = serde_json::to_string(&arguments)
+        .map_err(|error| KiteError::operation(error.to_string()))?;
+    let response = core.invoke_capability_json(
+        capability.to_string(),
+        arguments_json,
+        CapabilityInvocationContext {
+            actor: Some("kite-macos".to_string()),
+            idempotency_key,
+            confirmed: true,
+            ..CapabilityInvocationContext::default()
+        },
+    )?;
+    let response: serde_json::Value =
+        serde_json::from_str(&response).map_err(|error| KiteError::operation(error.to_string()))?;
+    response.get("data").cloned().ok_or_else(|| {
+        KiteError::operation(format!("{capability} response is missing capability data"))
+    })
+}
+
 #[derive(Debug, uniffi::Object)]
 pub struct KiteCore {
     search_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -1934,7 +1971,13 @@ impl KiteCore {
     }
 
     pub fn preview_inspect(&self, path: String) -> Result<PreviewDocument, KiteError> {
-        inspect_preview(Path::new(&path)).map_err(KiteError::from_capture)
+        let data = invoke_preview_capability(
+            self,
+            "preview.inspect",
+            serde_json::json!({ "path": path }),
+            None,
+        )?;
+        decode_capability_field(&data, "preview")
     }
 
     pub fn document_read(
@@ -1942,11 +1985,26 @@ impl KiteCore {
         path: String,
         max_bytes: Option<u64>,
     ) -> Result<DocumentReadResult, KiteError> {
-        read_document(Path::new(&path), max_bytes).map_err(KiteError::from_capture)
+        let mut arguments = serde_json::json!({ "path": path });
+        if let Some(max_bytes) = max_bytes {
+            arguments["maxBytes"] = serde_json::json!(max_bytes);
+        }
+        let data = invoke_preview_capability(self, "document.read", arguments, None)?;
+        decode_capability_field(&data, "document")
     }
 
     pub fn document_save(&self, input: DocumentSaveInput) -> Result<DocumentReadResult, KiteError> {
-        save_document(input).map_err(KiteError::from_capture)
+        let idempotency_key = format!(
+            "macos-preview-save:{}:{}",
+            input.path, input.expected_sha256
+        );
+        let data = invoke_preview_capability(
+            self,
+            "document.save",
+            serde_json::to_value(input).map_err(|error| KiteError::operation(error.to_string()))?,
+            Some(idempotency_key),
+        )?;
+        decode_capability_field(&data, "document")
     }
 
     pub fn capture_history_load(&self, path: String) -> Result<CaptureHistory, KiteError> {
@@ -1970,25 +2028,57 @@ impl KiteCore {
         document: Option<AnnotationDocument>,
         created_at_unix_ms: u64,
     ) -> Result<PinnedImageSessionState, KiteError> {
-        PinnedImageSessionState::new(session_id, asset, document, created_at_unix_ms)
-            .map_err(KiteError::from_capture)
+        let data = invoke_preview_capability(
+            self,
+            "pin.session",
+            serde_json::json!({
+                "action": "create",
+                "sessionId": session_id,
+                "asset": asset,
+                "document": document,
+                "createdAtUnixMs": created_at_unix_ms,
+            }),
+            Some(format!(
+                "macos-pin-create:{session_id}:{created_at_unix_ms}"
+            )),
+        )?;
+        decode_capability_field(&data, "session")
     }
 
     pub fn pinned_image_session_restore(
         &self,
-        mut session: PinnedImageSessionState,
+        session: PinnedImageSessionState,
     ) -> Result<PinnedImageSessionState, KiteError> {
-        session.restore().map_err(KiteError::from_capture)?;
-        Ok(session)
+        let session_id = session.session_id.clone();
+        let data = invoke_preview_capability(
+            self,
+            "pin.session",
+            serde_json::json!({
+                "action": "restore",
+                "sessionId": session_id,
+            }),
+            Some(format!("macos-pin-restore:{session_id}")),
+        )?;
+        decode_capability_field(&data, "session")
     }
 
     pub fn pinned_image_session_close(
         &self,
-        mut session: PinnedImageSessionState,
+        session: PinnedImageSessionState,
         closed_at_unix_ms: u64,
     ) -> Result<PinnedImageSessionState, KiteError> {
-        session.close(closed_at_unix_ms);
-        Ok(session)
+        let session_id = session.session_id.clone();
+        let data = invoke_preview_capability(
+            self,
+            "pin.session",
+            serde_json::json!({
+                "action": "close",
+                "sessionId": session_id,
+                "closedAtUnixMs": closed_at_unix_ms,
+            }),
+            Some(format!("macos-pin-close:{session_id}:{closed_at_unix_ms}")),
+        )?;
+        decode_capability_field(&data, "session")
     }
 
     pub fn agent_config(&self) -> AgentProfileSnapshot {
@@ -5597,6 +5687,8 @@ mod tests {
             "preview.inspect",
             "document.read",
             "document.save",
+            "pin.inspect",
+            "pin.session",
         ] {
             assert!(specs.contains(capability), "missing {capability}");
         }
@@ -5618,13 +5710,22 @@ mod tests {
             .expect("capture asset DTO");
         assert_eq!((asset.width, asset.height), (16, 10));
         let document = core.annotation_document_new(asset.asset_id.clone(), 16, 10);
+        let pin_root = root.join("pins");
+        unsafe { std::env::set_var("KITE_CAPTURE_PIN_STATE_DIR", &pin_root) };
         let session = core
             .pinned_image_session_create("pin-ffi".into(), asset, Some(document), 1)
             .expect("pinned session DTO");
+        assert_eq!(session.status, crate::capture::PinnedImageStatus::Open);
+        assert_ne!(session.asset.temp_path, path.to_string_lossy());
         let closed = core
             .pinned_image_session_close(session, 2)
             .expect("closed session DTO");
         assert_eq!(closed.status, crate::capture::PinnedImageStatus::Closed);
+        let restored = core
+            .pinned_image_session_restore(closed)
+            .expect("restored session DTO");
+        assert_eq!(restored.status, crate::capture::PinnedImageStatus::Open);
+        unsafe { std::env::remove_var("KITE_CAPTURE_PIN_STATE_DIR") };
         std::fs::remove_dir_all(root).unwrap();
     }
 

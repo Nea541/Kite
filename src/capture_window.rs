@@ -1,17 +1,18 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
     v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 use image::RgbaImage;
 use kite_core::capture::{
@@ -25,6 +26,7 @@ use kite_core::preview::PreviewImageData;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::file_clipboard;
 use crate::preview_window::{PreviewWindow, preview_render_image};
 
 const ERROR_TITLE: &str = "截图失败";
@@ -265,13 +267,24 @@ pub(crate) fn core_operation_error(error: CoreError) -> CoreOperationError {
     }
 }
 
-fn exclude_window_from_capture(window: &Window) {
+fn exclude_window_from_capture(window: &Window) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
 
-    if let Ok(hwnd) = crate::file_clipboard::window_hwnd(window) {
-        let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    let hwnd = match crate::file_clipboard::window_hwnd(window) {
+        Ok(hwnd) => hwnd,
+        Err(error) => {
+            eprintln!("capture window exclusion unavailable: {error}");
+            return false;
+        }
+    };
+    match unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("capture window exclusion failed: {error}");
+            false
+        }
     }
 }
 
@@ -522,6 +535,12 @@ impl LongCaptureUiModel {
 
     pub(crate) fn can_start(&self) -> bool {
         self.operation_id.is_none() && !self.busy
+    }
+
+    pub(crate) fn can_retry_same_operation(&self) -> bool {
+        self.operation_id.is_some()
+            && matches!(self.state(), Some(LongCaptureStateUi::Failed))
+            && !self.busy
     }
 
     pub(crate) fn can_reset(&self) -> bool {
@@ -936,6 +955,7 @@ impl CaptureOverlayWindow {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         window.set_window_title("Kite 截图");
+        let _ = exclude_window_from_capture(window);
         Self {
             core: CoreClient::new(),
             session,
@@ -1222,47 +1242,74 @@ impl CaptureOverlayWindow {
             width: self.display.asset.width,
             height: self.display.asset.height,
         };
-        let display_bounds = self.display.source.display_bounds.unwrap_or(full);
         let selection = self
             .selection
             .filter(|rect| rect.width > 1 && rect.height > 1);
-        let highlighted = self
-            .highlighted_window
-            .and_then(|index| self.session.windows.get(index))
-            .and_then(|source| source.display_bounds)
-            .and_then(|bounds| bounds.intersection(display_bounds))
-            .map(|bounds| CaptureRect {
-                x: bounds.x.saturating_sub(display_bounds.x),
-                y: bounds.y.saturating_sub(display_bounds.y),
-                width: bounds.width,
-                height: bounds.height,
-            });
-        let crop = selection.or(highlighted).unwrap_or(full);
+        let native_window_source = if selection.is_none() {
+            self.highlighted_window
+                .and_then(|index| self.session.windows.get(index))
+                .filter(|source| source.kind == CaptureSourceKind::Window)
+                .cloned()
+        } else {
+            None
+        };
+        let crop = selection.unwrap_or(full);
         let target = self.operation_target();
         self.busy = true;
         cx.notify();
         let core = self.core.clone();
         let asset = self.display.asset.clone();
-        cx.spawn(async move |_this, cx| {
+        let window_source_id = native_window_source.map(|source| source.id);
+        cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { crop_capture_asset(&core, asset, crop, full) })
-                .await;
-            cx.update(|cx| match result {
-                Ok(asset) => {
-                    close_overlays(cx);
-                    if let Err(error) =
-                        open_capture_editor(asset, copy_after_open, Some(target), cx)
-                    {
-                        show_capture_error(cx, error);
+                .background_spawn(async move {
+                    if let Some(source_id) = window_source_id {
+                        capture_window_asset(&core, &source_id)
+                    } else {
+                        crop_capture_asset(&core, asset, crop, full)
                     }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(asset) => {
+                        close_overlays(cx);
+                        if let Err(error) =
+                            open_capture_editor(asset, copy_after_open, Some(target), cx)
+                        {
+                            show_capture_error(cx, error);
+                        }
+                    }
+                    Err(error) => show_capture_error(cx, error),
                 }
-                Err(error) => show_capture_error(cx, error),
+                cx.notify();
             });
         })
         .detach();
     }
 }
+pub(crate) fn window_capture_arguments(source_id: &str) -> Value {
+    json!({
+        "sourceId": source_id,
+        "includeCursor": false,
+        "delayMs": 0,
+    })
+}
 
+fn capture_window_asset(core: &CoreClient, source_id: &str) -> Result<CaptureAsset, String> {
+    let result = core
+        .invoke("capture.image", window_capture_arguments(source_id))
+        .map_err(core_error_message)?;
+    serde_json::from_value(
+        result
+            .data
+            .get("asset")
+            .cloned()
+            .ok_or_else(|| "capture.image 未返回窗口截图资源".to_string())?,
+    )
+    .map_err(|error| format!("无法解析窗口截图资源：{error}"))
+}
 fn crop_capture_asset(
     core: &CoreClient,
     asset: CaptureAsset,
@@ -1913,10 +1960,56 @@ impl EditorTool {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinSessionView {
+    session_id: String,
+    asset: CaptureAsset,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone)]
+struct CaptureFileDrag {
+    path: PathBuf,
+    label: SharedString,
+}
+
+struct CaptureFileDragPreview {
+    label: SharedString,
+    position: Point<Pixels>,
+}
+
+impl Render for CaptureFileDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .pl(self.position.x - px(72.))
+            .pt(self.position.y - px(18.))
+            .child(
+                h_flex()
+                    .h(px(36.))
+                    .max_w(px(200.))
+                    .gap_2()
+                    .px_3()
+                    .items_center()
+                    .rounded_md()
+                    .bg(cx.theme().accent)
+                    .text_sm()
+                    .text_color(cx.theme().accent_foreground)
+                    .shadow_md()
+                    .child(Icon::new(IconName::Image).size_4())
+                    .child(div().min_w_0().truncate().child(self.label.clone())),
+            )
+    }
+}
+
 struct CaptureEditorWindow {
     core: CoreClient,
     asset: CaptureAsset,
     document: AnnotationDocument,
+    rendered_asset: CaptureAsset,
     render_image: Arc<RenderImage>,
     rendered_width: u32,
     rendered_height: u32,
@@ -1965,6 +2058,7 @@ impl CaptureEditorWindow {
         window.focus(&focus_handle, cx);
         let mut this = Self {
             core: CoreClient::new(),
+            rendered_asset: asset.clone(),
             asset,
             document,
             render_image,
@@ -1997,6 +2091,32 @@ impl CaptureEditorWindow {
             self.rendered_width.max(1) as f32,
             self.rendered_height.max(1) as f32,
         )
+    }
+
+    fn selected_ocr_source_region(&self) -> Result<Option<Value>, String> {
+        let rendered_region = self.ocr_region.unwrap_or(AnnotationRect {
+            x: 0.0,
+            y: 0.0,
+            width: self.rendered_width.max(1) as f64,
+            height: self.rendered_height.max(1) as f64,
+        });
+        let source_region = self
+            .document
+            .map_rendered_rect_to_source(rendered_region)
+            .map_err(|error| error.to_string())?;
+        Ok(annotation_rect_value(source_region))
+    }
+
+    fn file_drag_payload(&self) -> CaptureFileDrag {
+        let path = self.rendered_asset.path();
+        let label = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Kite capture".to_string());
+        CaptureFileDrag {
+            path,
+            label: label.into(),
+        }
     }
 
     fn pointer_to_image(
@@ -2194,8 +2314,9 @@ impl CaptureEditorWindow {
                 }
                 this.busy = false;
                 match result {
-                    Ok((document, image)) => {
+                    Ok((document, asset, image)) => {
                         this.document = document;
+                        this.rendered_asset = asset;
                         this.rendered_width = image.width();
                         this.rendered_height = image.height();
                         this.render_image = render_image_from_rgba(image);
@@ -2289,7 +2410,15 @@ impl CaptureEditorWindow {
         self.busy = true;
         let core = self.core.clone();
         let asset_path = self.asset.temp_path.clone();
-        let region = self.ocr_region.and_then(annotation_rect_value);
+        let region = match self.selected_ocr_source_region() {
+            Ok(region) => region,
+            Err(error) => {
+                self.busy = false;
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         self._task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -2324,7 +2453,15 @@ impl CaptureEditorWindow {
         self.busy = true;
         let core = self.core.clone();
         let asset_path = self.asset.temp_path.clone();
-        let region = self.ocr_region.and_then(annotation_rect_value);
+        let region = match self.selected_ocr_source_region() {
+            Ok(region) => region,
+            Err(error) => {
+                self.busy = false;
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
         self._task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -2354,6 +2491,140 @@ impl CaptureEditorWindow {
                     }
                     Err(error) => error.into(),
                 });
+                cx.notify();
+            });
+        });
+    }
+
+    fn open_ocr_text(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let core = self.core.clone();
+        let asset_path = self.asset.temp_path.clone();
+        let destination = std::env::temp_dir().to_string_lossy().into_owned();
+        let file_name = format!("OCR_{}.txt", self.asset.asset_id);
+        let region = match self.selected_ocr_source_region() {
+            Ok(region) => region,
+            Err(error) => {
+                self.busy = false;
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self._task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let text = recognize_ocr_text(core.clone(), asset_path, region)?;
+                    if text.trim().is_empty() {
+                        return Err("没有识别到文字".to_string());
+                    }
+                    let saved = core
+                        .invoke(
+                            "output.saveText",
+                            json!({
+                                "text": text,
+                                "destination": {
+                                    "kind": "directory",
+                                    "path": destination,
+                                },
+                                "fileName": file_name,
+                                "conflictPolicy": "append",
+                            }),
+                        )
+                        .map_err(core_error_message)?;
+                    let path = saved
+                        .data
+                        .get("artifact")
+                        .and_then(|artifact| artifact.get("path"))
+                        .and_then(Value::as_str)
+                        .map(PathBuf::from)
+                        .ok_or_else(|| "output.saveText 未返回文件路径".to_string())?;
+                    Ok((text, path))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok((text, path)) => {
+                        this.ocr_text = Some(text);
+                        this.message =
+                            Some(match open_capture_file_preview(path, "Kite OCR 文本", cx) {
+                                Ok(()) => "已打开 OCR 文本".into(),
+                                Err(error) => format!("OCR 文本已保存，但无法打开：{error}").into(),
+                            });
+                    }
+                    Err(error) => this.message = Some(error.into()),
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let core = self.core.clone();
+        let asset = self.rendered_asset.clone();
+        let scale = if asset.scale_factor > 0.0 {
+            asset.scale_factor
+        } else {
+            1.0
+        };
+        let editor_bounds = window.bounds();
+        let x = f64::from(editor_bounds.origin.x.as_f32()) + 32.0;
+        let y = f64::from(editor_bounds.origin.y.as_f32()) + 32.0;
+        let width = f64::from(asset.width) / scale;
+        let height = f64::from(asset.height) / scale;
+        let session_id = new_pin_session_id();
+        self.busy = true;
+        self.message = Some("正在创建贴图…".into());
+        cx.notify();
+        self._task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let created = core
+                        .invoke(
+                            "pin.session",
+                            json!({
+                                "action": "create",
+                                "sessionId": session_id,
+                                "asset": asset,
+                                "x": x,
+                                "y": y,
+                                "width": width,
+                                "height": height,
+                            }),
+                        )
+                        .map_err(core_error_message)?;
+                    let session: PinSessionView = serde_json::from_value(
+                        created
+                            .data
+                            .get("session")
+                            .cloned()
+                            .ok_or_else(|| "pin.session 未返回贴图状态".to_string())?,
+                    )
+                    .map_err(|error| format!("无法解析贴图状态：{error}"))?;
+                    let rgba = image::open(session.asset.path())
+                        .map_err(|error| format!("无法读取贴图资源：{error}"))?
+                        .into_rgba8();
+                    Ok::<_, String>((session, rgba))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.busy = false;
+                match result {
+                    Ok((session, rgba)) => {
+                        this.message = Some(match open_pinned_window(session, rgba, cx) {
+                            Ok(()) => "已创建贴图".into(),
+                            Err(error) => format!("贴图状态已保存，但窗口创建失败：{error}").into(),
+                        });
+                    }
+                    Err(error) => this.message = Some(error.into()),
+                }
                 cx.notify();
             });
         });
@@ -2459,6 +2730,7 @@ impl CaptureEditorWindow {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let drag_payload = self.file_drag_payload();
         let mut toolbar = h_flex()
             .h(px(EDITOR_TOOLBAR_HEIGHT))
             .w_full()
@@ -2542,6 +2814,13 @@ impl CaptureEditorWindow {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ocr_copy(cx))),
             )
             .child(
+                Button::new("capture-editor-ocr-open-text")
+                    .small()
+                    .outline()
+                    .label("打开文本")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_ocr_text(cx))),
+            )
+            .child(
                 Button::new("capture-editor-ocr-txt")
                     .small()
                     .outline()
@@ -2555,11 +2834,46 @@ impl CaptureEditorWindow {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy(cx))),
             )
             .child(
+                Button::new("capture-editor-pin")
+                    .small()
+                    .outline()
+                    .label("贴图")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pin(window, cx))),
+            )
+            .child(
                 Button::new("capture-editor-save")
                     .small()
                     .primary()
                     .label("保存")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save(cx))),
+            )
+            .child(
+                div()
+                    .id("capture-editor-drag-out")
+                    .on_drag(drag_payload, |drag: &CaptureFileDrag, position, _, cx| {
+                        file_clipboard::trace_drag(&format!(
+                            "capture drag preview created for {}",
+                            drag.path.display()
+                        ));
+                        cx.new(|_| CaptureFileDragPreview {
+                            label: drag.label.clone(),
+                            position,
+                        })
+                    })
+                    .external_drag_payload::<CaptureFileDrag>(|drag, _, _| {
+                        Some(ExternalDragPayload::Files(FileDragPaths::new([(
+                            drag.path.clone(),
+                            false,
+                        )])))
+                    })
+                    .child(
+                        Button::new("capture-editor-drag-out-button")
+                            .small()
+                            .outline()
+                            .label("拖出")
+                            .disabled(self.busy),
+                    ),
             )
             .child(
                 Button::new("capture-editor-share")
@@ -2695,6 +3009,31 @@ impl Render for CaptureEditorWindow {
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus_handle)
             .key_context("KiteCaptureEditor")
+            .on_drag_move::<CaptureFileDrag>(|event, window, cx| {
+                let position = event.event.position;
+                let viewport = window.viewport_size();
+                let outside = position.x < px(0.)
+                    || position.y < px(0.)
+                    || position.x > viewport.width
+                    || position.y > viewport.height;
+                if !outside {
+                    return;
+                }
+                let path = event.drag(cx).path.clone();
+                file_clipboard::trace_drag(&format!(
+                    "capture drag left editor window at ({:.1},{:.1}) path={}",
+                    position.x.as_f32(),
+                    position.y.as_f32(),
+                    path.display()
+                ));
+                let paths = [path];
+                if let Err(error) = file_clipboard::request_file_drag(window, &paths) {
+                    file_clipboard::trace_drag(&format!("failed to queue capture drag: {error}"));
+                    eprintln!("failed to queue native capture drag: {error}");
+                    return;
+                }
+                cx.stop_active_drag(window);
+            })
             .child(self.render_toolbar(cx))
             .child(
                 v_flex()
@@ -2719,7 +3058,7 @@ fn edit_and_render(
     document: AnnotationDocument,
     action: &'static str,
     operation: Option<Value>,
-) -> Result<(AnnotationDocument, RgbaImage), String> {
+) -> Result<(AnnotationDocument, CaptureAsset, RgbaImage), String> {
     let edited = core
         .invoke(
             "annotation.edit",
@@ -2759,7 +3098,7 @@ fn edit_and_render(
     let image = image::open(asset.path())
         .map_err(|error| format!("无法读取渲染图片：{error}"))?
         .into_rgba8();
-    Ok((document, image))
+    Ok((document, asset, image))
 }
 
 fn annotation_rect_value(rect: AnnotationRect) -> Option<Value> {
@@ -2815,6 +3154,306 @@ fn fitted_bounds(
     }
 }
 
+fn new_pin_session_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("pin-{}-{timestamp}", std::process::id())
+}
+
+fn open_pinned_window(
+    session: PinSessionView,
+    rgba: RgbaImage,
+    cx: &mut App,
+) -> Result<(), String> {
+    let image = render_image_from_rgba(rgba);
+    let width = (session.width as f32).clamp(120.0, 8_192.0);
+    let height = (session.height as f32).clamp(80.0, 8_192.0);
+    let bounds = Bounds {
+        origin: point(px(session.x as f32), px(session.y as f32)),
+        size: size(px(width), px(height)),
+    };
+    let options = WindowOptions {
+        titlebar: None,
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(120.), px(80.))),
+        window_background: WindowBackgroundAppearance::Opaque,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: true,
+        is_resizable: true,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let session_for_window = session.clone();
+    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| PinnedImageWindow::new(session_for_window.clone(), image.clone(), window, cx))
+    })
+    .map_err(|error| format!("无法打开贴图窗口：{error}"))?;
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
+}
+
+struct PinnedImageWindow {
+    core: CoreClient,
+    session: PinSessionView,
+    image: Arc<RenderImage>,
+    message: Option<String>,
+    close_requested: bool,
+    allow_close: bool,
+    _bounds_subscription: Subscription,
+    _bounds_task: Task<()>,
+    _close_task: Task<()>,
+}
+
+impl PinnedImageWindow {
+    fn new(
+        session: PinSessionView,
+        image: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        exclude_window_from_capture(window);
+        window.set_window_title("Kite 贴图");
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.persist_bounds(window.bounds(), cx);
+        });
+        let weak_entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(entity) = weak_entity.upgrade() else {
+                return true;
+            };
+            if entity.read(cx).allow_close {
+                return true;
+            }
+            if entity.read(cx).close_requested {
+                return false;
+            }
+            entity.update(cx, |this, cx| this.request_close(window, cx));
+            false
+        });
+        Self {
+            core: CoreClient::new(),
+            session,
+            image,
+            message: None,
+            close_requested: false,
+            allow_close: false,
+            _bounds_subscription: bounds_subscription,
+            _bounds_task: Task::ready(()),
+            _close_task: Task::ready(()),
+        }
+    }
+
+    fn persist_bounds(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.close_requested {
+            return;
+        }
+        let x = f64::from(bounds.origin.x.as_f32());
+        let y = f64::from(bounds.origin.y.as_f32());
+        let width = f64::from(bounds.size.width.as_f32()).max(1.0);
+        let height = f64::from(bounds.size.height.as_f32()).max(1.0);
+        if (self.session.x - x).abs() < 0.5
+            && (self.session.y - y).abs() < 0.5
+            && (self.session.width - width).abs() < 0.5
+            && (self.session.height - height).abs() < 0.5
+        {
+            return;
+        }
+        self.session.x = x;
+        self.session.y = y;
+        self.session.width = width;
+        self.session.height = height;
+        let core = self.core.clone();
+        let session_id = self.session.session_id.clone();
+        self._bounds_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(240))
+                .await;
+            let result = cx
+                .background_spawn(async move {
+                    core.invoke(
+                        "pin.session",
+                        json!({
+                            "action": "update",
+                            "sessionId": session_id,
+                            "x": x,
+                            "y": y,
+                            "width": width,
+                            "height": height,
+                        }),
+                    )
+                    .map_err(core_error_message)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.message = Some(format!("贴图位置保存失败：{error}"));
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_requested {
+            return;
+        }
+        self.close_requested = true;
+        self.message = Some("正在关闭贴图…".into());
+        cx.notify();
+        let core = self.core.clone();
+        let session = self.session.clone();
+        self._close_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let _ = core.invoke(
+                        "pin.session",
+                        json!({
+                            "action": "update",
+                            "sessionId": session.session_id,
+                            "x": session.x,
+                            "y": session.y,
+                            "width": session.width,
+                            "height": session.height,
+                        }),
+                    );
+                    core.invoke(
+                        "pin.session",
+                        json!({
+                            "action": "close",
+                            "sessionId": session.session_id,
+                            "closedAtUnixMs": SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as u64,
+                        }),
+                    )
+                    .map_err(core_error_message)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.allow_close = true;
+                    window.remove_window();
+                }
+                Err(error) => {
+                    this.close_requested = false;
+                    this.message = Some(format!("关闭贴图失败：{error}"));
+                    cx.notify();
+                }
+            });
+        });
+    }
+}
+
+impl Render for PinnedImageWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .bg(theme.title_bar)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, window, _| {
+                            window.start_window_move();
+                        }),
+                    )
+                    .child(div().text_xs().child("贴图"))
+                    .child(
+                        Button::new("capture-pin-close")
+                            .small()
+                            .ghost()
+                            .label("×")
+                            .disabled(self.close_requested)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.request_close(window, cx)
+                            })),
+                    ),
+            )
+            .when_some(self.message.clone(), |this, message| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(message),
+                )
+            })
+            .child(
+                div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                    img(self.image.clone())
+                        .id("capture-pinned-image")
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+            )
+    }
+}
+
+pub(crate) fn restore_pinned_windows(cx: &mut App) {
+    let core = CoreClient::new();
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_spawn(async move {
+                let listed = core
+                    .invoke(
+                        "pin.inspect",
+                        json!({ "action": "list", "includeClosed": false }),
+                    )
+                    .map_err(core_error_message)?;
+                let sessions: Vec<PinSessionView> = serde_json::from_value(
+                    listed
+                        .data
+                        .get("sessions")
+                        .cloned()
+                        .ok_or_else(|| "pin.inspect 未返回贴图列表".to_string())?,
+                )
+                .map_err(|error| format!("无法解析贴图列表：{error}"))?;
+                let mut restored = Vec::new();
+                for session in sessions {
+                    match image::open(session.asset.path()) {
+                        Ok(image) => restored.push((session, image.into_rgba8())),
+                        Err(error) => {
+                            eprintln!(
+                                "cannot restore pinned image {}: {error}",
+                                session.session_id
+                            );
+                        }
+                    }
+                }
+                Ok::<_, String>(restored)
+            })
+            .await;
+        cx.update(|cx| match result {
+            Ok(restored) => {
+                for (session, rgba) in restored {
+                    if let Err(error) = open_pinned_window(session, rgba, cx) {
+                        eprintln!("cannot open pinned image window: {error}");
+                    }
+                }
+            }
+            Err(error) => eprintln!("cannot restore pinned images: {error}"),
+        });
+    })
+    .detach();
+}
+
 fn open_long_capture_window(target: CaptureOperationTarget, cx: &mut App) -> Result<(), String> {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
@@ -2862,6 +3501,9 @@ pub(crate) fn long_start_arguments(model: &LongCaptureUiModel) -> Value {
     if let Some(region) = model.target.region {
         arguments["region"] = json!(region);
     }
+    if let Some(operation_id) = model.operation_id.as_deref() {
+        arguments["operationId"] = json!(operation_id);
+    }
     arguments
 }
 
@@ -2898,9 +3540,9 @@ pub(crate) fn gif_operation_arguments(operation_id: &str, action: &str) -> Value
     })
 }
 
-fn open_capture_file_preview(path: PathBuf, cx: &mut App) -> Result<(), String> {
+fn open_capture_file_preview(path: PathBuf, title: &str, cx: &mut App) -> Result<(), String> {
     let metadata = std::fs::metadata(&path)
-        .map_err(|error| format!("无法读取录制结果 {}：{error}", path.display()))?;
+        .map_err(|error| format!("无法读取预览文件 {}：{error}", path.display()))?;
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -2921,7 +3563,7 @@ fn open_capture_file_preview(path: PathBuf, cx: &mut App) -> Result<(), String> 
     };
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some("Kite GIF 预览".into()),
+            title: Some(title.into()),
             ..Default::default()
         }),
         window_bounds: Some(WindowBounds::centered(size(px(960.), px(720.)), cx)),
@@ -2931,7 +3573,7 @@ fn open_capture_file_preview(path: PathBuf, cx: &mut App) -> Result<(), String> 
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| PreviewWindow::new(entry.clone(), window, cx))
     })
-    .map_err(|error| format!("无法打开 GIF 预览：{error}"))?;
+    .map_err(|error| format!("无法打开预览：{error}"))?;
     let _ = handle.update(cx, |_, window, _| window.activate_window());
     Ok(())
 }
@@ -2939,22 +3581,95 @@ fn open_capture_file_preview(path: PathBuf, cx: &mut App) -> Result<(), String> 
 struct LongCaptureWindow {
     core: CoreClient,
     model: LongCaptureUiModel,
+    close_requested: bool,
+    allow_close: bool,
     _poll_task: Task<()>,
     _action_task: Task<()>,
     _auto_task: Task<()>,
+    _close_task: Task<()>,
 }
 
 impl LongCaptureWindow {
-    fn new(target: CaptureOperationTarget, window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    fn new(target: CaptureOperationTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
         exclude_window_from_capture(window);
         window.set_window_title("Kite 长截图");
+        let weak_entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(entity) = weak_entity.upgrade() else {
+                return true;
+            };
+            if entity.read(cx).allow_close {
+                return true;
+            }
+            if entity.read(cx).close_requested {
+                return false;
+            }
+            let (busy, has_operation) = {
+                let view = entity.read(cx);
+                (view.model.busy, view.model.operation_id.is_some())
+            };
+            if !busy && !has_operation {
+                return true;
+            }
+            if has_operation {
+                entity.update(cx, |this, cx| this.request_close(window, cx));
+            } else {
+                entity.update(cx, |this, cx| {
+                    this.model
+                        .finish_action_with_error("操作正在启动，请等待启动完成后再关闭");
+                    cx.notify();
+                });
+            }
+            false
+        });
         Self {
             core: CoreClient::new(),
             model: LongCaptureUiModel::new(target),
+            close_requested: false,
+            allow_close: false,
             _poll_task: Task::ready(()),
             _action_task: Task::ready(()),
             _auto_task: Task::ready(()),
+            _close_task: Task::ready(()),
         }
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_requested {
+            return;
+        }
+        let Some(operation_id) = self.model.operation_id.clone() else {
+            window.remove_window();
+            return;
+        };
+        self.close_requested = true;
+        self.model.auto_driving = false;
+        self.model.begin_action("正在取消长截图并关闭窗口…");
+        cx.notify();
+        let core = self.core.clone();
+        self._close_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    core.invoke(
+                        "capture.long",
+                        long_operation_arguments(&operation_id, "cancel"),
+                    )
+                    .map_err(core_error_message)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.allow_close = true;
+                    window.remove_window();
+                }
+                Err(error) => {
+                    this.close_requested = false;
+                    this.model
+                        .finish_action_with_error(format!("关闭前取消失败：{error}"));
+                    cx.notify();
+                }
+            });
+        });
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -2962,6 +3677,14 @@ impl LongCaptureWindow {
             return;
         }
         self.model.begin_action("正在启动长截图…");
+        self.invoke_request("start", cx);
+    }
+
+    fn retry_same_operation(&mut self, cx: &mut Context<Self>) {
+        if !self.model.can_retry_same_operation() {
+            return;
+        }
+        self.model.begin_action("正在恢复同一长截图操作…");
         self.invoke_request("start", cx);
     }
 
@@ -3217,6 +3940,19 @@ impl LongCaptureWindow {
                     .disabled(!self.model.can_start())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(cx))),
             )
+            .when(self.model.can_retry_same_operation(), |row| {
+                row.child(
+                    Button::new("long-retry-same-operation")
+                        .small()
+                        .primary()
+                        .label("重试同一操作")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.retry_same_operation(cx)
+                            }),
+                        ),
+                )
+            })
             .when(self.model.mode == LongModeUi::Manual, |row| {
                 row.child(
                     Button::new("long-append")
@@ -3562,8 +4298,11 @@ struct GifCaptureWindow {
     fps_input: Entity<InputState>,
     duration_input: Entity<InputState>,
     include_cursor: bool,
+    close_requested: bool,
+    allow_close: bool,
     _poll_task: Task<()>,
     _action_task: Task<()>,
+    _close_task: Task<()>,
 }
 
 impl GifCaptureWindow {
@@ -3582,15 +4321,84 @@ impl GifCaptureWindow {
                 .clean_on_escape()
         });
         duration_input.update(cx, |input, cx| input.set_value("5000", window, cx));
+        let weak_entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(entity) = weak_entity.upgrade() else {
+                return true;
+            };
+            if entity.read(cx).allow_close {
+                return true;
+            }
+            if entity.read(cx).close_requested {
+                return false;
+            }
+            let (busy, has_operation) = {
+                let view = entity.read(cx);
+                (view.model.busy, view.model.operation_id.is_some())
+            };
+            if !busy && !has_operation {
+                return true;
+            }
+            if has_operation {
+                entity.update(cx, |this, cx| this.request_close(window, cx));
+            } else {
+                entity.update(cx, |this, cx| {
+                    this.model
+                        .finish_action_with_error("操作正在启动，请等待启动完成后再关闭");
+                    cx.notify();
+                });
+            }
+            false
+        });
         Self {
             core: CoreClient::new(),
             model: GifCaptureUiModel::new(target),
             fps_input,
             duration_input,
             include_cursor: false,
+            close_requested: false,
+            allow_close: false,
             _poll_task: Task::ready(()),
             _action_task: Task::ready(()),
+            _close_task: Task::ready(()),
         }
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_requested {
+            return;
+        }
+        let Some(operation_id) = self.model.operation_id.clone() else {
+            window.remove_window();
+            return;
+        };
+        self.close_requested = true;
+        self.model.begin_action("正在取消 GIF 录制并关闭窗口…");
+        cx.notify();
+        let core = self.core.clone();
+        self._close_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    core.invoke(
+                        "recording.gif",
+                        gif_operation_arguments(&operation_id, "cancel"),
+                    )
+                    .map_err(core_error_message)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    this.allow_close = true;
+                    window.remove_window();
+                }
+                Err(error) => {
+                    this.close_requested = false;
+                    this.model
+                        .finish_action_with_error(format!("关闭前取消失败：{error}"));
+                    cx.notify();
+                }
+            });
+        });
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -3760,7 +4568,7 @@ impl GifCaptureWindow {
                 .timer(Duration::from_millis(1))
                 .await;
             cx.update(|cx| {
-                if let Err(error) = open_capture_file_preview(path, cx) {
+                if let Err(error) = open_capture_file_preview(path, "Kite GIF 预览", cx) {
                     show_capture_error(cx, error);
                 }
             });

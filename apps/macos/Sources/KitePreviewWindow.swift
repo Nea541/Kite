@@ -24,6 +24,51 @@ enum KiteMarkdownDisplayMode: String, CaseIterable, Identifiable {
     }
 }
 
+struct KitePreviewUIWindowBounds: Codable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let maximized: Bool
+}
+
+struct KitePreviewUITabState: Codable {
+    let path: String
+    let markdownLayout: String
+    let editing: Bool
+}
+
+struct KitePreviewUIWindowState: Codable {
+    let bounds: KitePreviewUIWindowBounds
+    let activeTab: Int
+    let tabs: [KitePreviewUITabState]
+}
+
+enum KitePreviewUIStateStore {
+    private static let defaultsKey = "KitePreviewWindowState.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> KitePreviewUIWindowState? {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let state = try? JSONDecoder().decode(KitePreviewUIWindowState.self, from: data),
+              !state.tabs.isEmpty else {
+            return nil
+        }
+        return state
+    }
+
+    static func save(
+        _ state: KitePreviewUIWindowState,
+        defaults: UserDefaults = .standard
+    ) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        defaults.set(data, forKey: defaultsKey)
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: defaultsKey)
+    }
+}
+
 @MainActor
 final class KitePreviewDocumentSession: ObservableObject, Identifiable {
     let id = UUID()
@@ -44,7 +89,12 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
     weak var textView: NSTextView?
     private var isSynchronizingText = false
 
-    init(path: String, preferredMode: KitePreviewOpenMode, core: KiteCore) throws {
+    init(
+        path: String,
+        preferredMode: KitePreviewOpenMode,
+        savedState: KitePreviewUITabState? = nil,
+        core: KiteCore
+    ) throws {
         let inspected = try core.previewInspect(path: path)
         self.preview = inspected
         self.core = core
@@ -53,7 +103,10 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
             let read = try core.documentRead(path: inspected.path, maxBytes: nil)
             self.document = read
             self.text = read.text
-            self.markdownMode = preferredMode == .edit ? .source : .split
+            self.markdownMode = Self.resolvedMarkdownMode(
+                savedState: savedState,
+                preferredMode: preferredMode
+            )
             self.message = read.truncated ? "文件过大，当前内容为只读截断视图" : ""
             self.lineCount = read.text.reduce(into: 1) { count, character in
                 if character == "\n" { count += 1 }
@@ -82,6 +135,13 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
     var isTruncated: Bool { document?.truncated == true }
     var canEdit: Bool { preview.capabilities.edit && document != nil && !isTruncated }
     var byteLength: UInt64 { document?.byteLen ?? preview.byteLen }
+    var persistentState: KitePreviewUITabState {
+        KitePreviewUITabState(
+            path: path,
+            markdownLayout: markdownMode.rawValue,
+            editing: canEdit && (!isMarkdown || markdownMode != .preview)
+        )
+    }
 
     var systemImageName: String {
         switch preview.kind {
@@ -244,6 +304,17 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
         }
     }
 
+    private static func resolvedMarkdownMode(
+        savedState: KitePreviewUITabState?,
+        preferredMode: KitePreviewOpenMode
+    ) -> KiteMarkdownDisplayMode {
+        if let rawValue = savedState?.markdownLayout,
+           let savedMode = KiteMarkdownDisplayMode(rawValue: rawValue) {
+            return savedMode
+        }
+        return preferredMode == .edit ? .source : .split
+    }
+
     private static func isDocumentConflict(_ error: Error) -> Bool {
         let description = String(describing: error) + " " + error.localizedDescription
         return description.contains("document_conflict")
@@ -257,7 +328,51 @@ final class KitePreviewWorkspaceModel: ObservableObject {
     @Published private(set) var sessions: [KitePreviewDocumentSession] = []
     @Published var selectedID: UUID?
 
-    private let core = KiteCore()
+    let restoredWindowState: KitePreviewUIWindowState?
+    private let core: KiteCore
+    private var windowBounds = KitePreviewUIWindowBounds(
+        x: 0,
+        y: 0,
+        width: 1_040,
+        height: 760,
+        maximized: false
+    )
+    private var tabObservers: [UUID: AnyCancellable] = [:]
+    private var cancellables: Set<AnyCancellable> = []
+    private var persistenceTask: Task<Void, Never>?
+
+    init(core: KiteCore = KiteCore()) {
+        self.core = core
+        let restoredWindowState = KitePreviewUIStateStore.load()
+        self.restoredWindowState = restoredWindowState
+
+        var restoredActiveID: UUID?
+        if let restoredWindowState {
+            let activeIndex = Int(restoredWindowState.activeTab)
+            for (index, savedTab) in restoredWindowState.tabs.enumerated() {
+                guard let session = try? KitePreviewDocumentSession(
+                    path: savedTab.path,
+                    preferredMode: savedTab.editing ? .edit : .preview,
+                    savedState: savedTab,
+                    core: core
+                ) else {
+                    continue
+                }
+                sessions.append(session)
+                observe(session)
+                if index == activeIndex {
+                    restoredActiveID = session.id
+                }
+            }
+        }
+        selectedID = restoredActiveID ?? sessions.first?.id
+
+        $selectedID
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.schedulePersistence() }
+            .store(in: &cancellables)
+    }
 
     var selectedSession: KitePreviewDocumentSession? {
         guard let selectedID else { return nil }
@@ -280,6 +395,7 @@ final class KitePreviewWorkspaceModel: ObservableObject {
             core: core
         )
         sessions.append(session)
+        observe(session)
         selectedID = session.id
     }
 
@@ -368,14 +484,69 @@ final class KitePreviewWorkspaceModel: ObservableObject {
 
     private func remove(_ session: KitePreviewDocumentSession) {
         let oldIndex = sessions.firstIndex { $0.id == session.id }
+        tabObservers.removeValue(forKey: session.id)
         sessions.removeAll { $0.id == session.id }
-        guard selectedID == session.id else { return }
+        guard selectedID == session.id else {
+            schedulePersistence()
+            return
+        }
         guard !sessions.isEmpty else {
             selectedID = nil
             return
         }
         let nextIndex = min(oldIndex ?? 0, sessions.count - 1)
         selectedID = sessions[nextIndex].id
+    }
+
+    func trackWindowBounds(_ frame: NSRect, maximized: Bool, schedule: Bool = true) {
+        windowBounds = KitePreviewUIWindowBounds(
+            x: frame.origin.x,
+            y: frame.origin.y,
+            width: frame.width,
+            height: frame.height,
+            maximized: maximized
+        )
+        if schedule {
+            schedulePersistence()
+        }
+    }
+
+    func persistWindowState(frame: NSRect? = nil, maximized: Bool? = nil) {
+        if let frame, let maximized {
+            trackWindowBounds(frame, maximized: maximized, schedule: false)
+        }
+        guard !sessions.isEmpty else {
+            KitePreviewUIStateStore.clear()
+            return
+        }
+        let activeTab = sessions.firstIndex { $0.id == selectedID } ?? 0
+        let state = KitePreviewUIWindowState(
+            bounds: windowBounds,
+            activeTab: activeTab,
+            tabs: sessions.map(\.persistentState)
+        )
+        KitePreviewUIStateStore.save(state)
+    }
+
+    private func observe(_ session: KitePreviewDocumentSession) {
+        tabObservers[session.id] = session.$markdownMode
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.schedulePersistence() }
+    }
+
+    private func schedulePersistence() {
+        guard !sessions.isEmpty else {
+            persistenceTask?.cancel()
+            KitePreviewUIStateStore.clear()
+            return
+        }
+        persistenceTask?.cancel()
+        persistenceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            self?.persistWindowState()
+        }
     }
 
     private func presentSaveFailure(_ session: KitePreviewDocumentSession) {
@@ -1040,6 +1211,7 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
     private static var shared: KitePreviewWindowController?
     private let workspace: KitePreviewWorkspaceModel
     private var cancellables: Set<AnyCancellable> = []
+    private var shouldRestoreMaximized = false
 
     private init() {
         let workspace = KitePreviewWorkspaceModel()
@@ -1064,6 +1236,20 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
 
+        if let restored = workspace.restoredWindowState {
+            window.setFrame(
+                NSRect(
+                    x: CGFloat(restored.bounds.x),
+                    y: CGFloat(restored.bounds.y),
+                    width: CGFloat(restored.bounds.width),
+                    height: CGFloat(restored.bounds.height)
+                ),
+                display: false
+            )
+            shouldRestoreMaximized = restored.bounds.maximized
+        }
+        workspace.trackWindowBounds(window.frame, maximized: shouldRestoreMaximized, schedule: false)
+
         workspace.$selectedID
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateWindowIdentity() }
@@ -1082,7 +1268,7 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
             shouldCenter = false
         } else {
             controller = KitePreviewWindowController()
-            shouldCenter = true
+            shouldCenter = controller.workspace.restoredWindowState == nil
         }
 
         try controller.workspace.open(path: path, preferredMode: mode)
@@ -1090,6 +1276,12 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
         controller.showWindow(nil)
         if shouldCenter {
             controller.window?.center()
+        } else if controller.shouldRestoreMaximized {
+            controller.window?.zoom(nil)
+            controller.shouldRestoreMaximized = false
+        }
+        if let window = controller.window {
+            controller.workspace.trackWindowBounds(window.frame, maximized: window.isZoomed)
         }
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -1110,11 +1302,30 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
 
     static func prepareForTermination() -> Bool {
         guard let shared else { return true }
-        return shared.workspace.requestCloseAll()
+        guard shared.workspace.requestCloseAll() else { return false }
+        if let window = shared.window {
+            shared.workspace.persistWindowState(
+                frame: window.frame,
+                maximized: window.isZoomed
+            )
+        }
+        return true
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        workspace.requestCloseAll()
+        guard workspace.requestCloseAll() else { return false }
+        workspace.persistWindowState(frame: sender.frame, maximized: sender.isZoomed)
+        return true
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let window else { return }
+        workspace.trackWindowBounds(window.frame, maximized: window.isZoomed)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window else { return }
+        workspace.trackWindowBounds(window.frame, maximized: window.isZoomed)
     }
 
     func windowWillClose(_ notification: Notification) {

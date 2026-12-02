@@ -19,21 +19,35 @@ pub(crate) fn install(cx: &mut App) -> Result<(), String> {
     manager
         .register(hotkey)
         .map_err(|error| format!("Ctrl+Alt+S 注册失败（可能已被其它应用占用）：{error}"))?;
-    Box::leak(Box::new(manager));
 
-    let menu = Menu::new();
-    let capture_item = MenuItem::with_id(CAPTURE_MENU_ID, "截图…", true, None);
-    menu.append(&capture_item)
-        .map_err(|error| format!("托盘菜单创建失败：{error}"))?;
-    let icon = Icon::from_rgba(tray_icon_rgba(), 32, 32)
-        .map_err(|error| format!("托盘图标创建失败：{error}"))?;
-    let tray = TrayIconBuilder::new()
-        .with_tooltip("Kite 截图 · Ctrl+Alt+S")
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_icon(icon)
-        .build()
-        .map_err(|error| format!("系统托盘初始化失败：{error}"))?;
+    let tray_setup = (|| -> Result<TrayIconBuilder, String> {
+        let menu = Menu::new();
+        let capture_item = MenuItem::with_id(CAPTURE_MENU_ID, "截图…", true, None);
+        menu.append(&capture_item)
+            .map_err(|error| format!("托盘菜单创建失败：{error}"))?;
+        let icon = Icon::from_rgba(tray_icon_rgba(), 32, 32)
+            .map_err(|error| format!("托盘图标创建失败：{error}"))?;
+        Ok(TrayIconBuilder::new()
+            .with_tooltip("Kite 截图 · Ctrl+Alt+S")
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .with_icon(icon))
+    })();
+    let tray_builder = match tray_setup {
+        Ok(builder) => builder,
+        Err(error) => {
+            let _ = manager.unregister(hotkey);
+            return Err(error);
+        }
+    };
+    let tray = match tray_builder.build() {
+        Ok(tray) => tray,
+        Err(error) => {
+            let _ = manager.unregister(hotkey);
+            return Err(format!("系统托盘初始化失败：{error}"));
+        }
+    };
+    Box::leak(Box::new(manager));
     Box::leak(Box::new(tray));
 
     cx.spawn(async move |cx| {
@@ -97,7 +111,7 @@ mod capture_operation_tests {
         CaptureOperationTarget, GifCaptureStateUi, GifCaptureUiModel, LongCaptureStateUi,
         LongCaptureUiModel, LongDirectionUi, LongModeUi, core_operation_error,
         gif_operation_arguments, gif_start_arguments, long_operation_arguments,
-        long_start_arguments, parse_gif_settings,
+        long_start_arguments, parse_gif_settings, window_capture_arguments,
     };
 
     fn target(region: Option<CaptureRect>) -> CaptureOperationTarget {
@@ -317,6 +331,18 @@ mod capture_operation_tests {
             long_operation_arguments("long-op-1", "append")["operationId"],
             "long-op-1"
         );
+
+        long_model
+            .apply_status_value(long_status("failed", "manual", false, false, false))
+            .expect("failed long status");
+        assert!(long_model.can_retry_same_operation());
+        let retry = long_start_arguments(&long_model);
+        assert_eq!(retry["action"], "start");
+        assert_eq!(retry["operationId"], "long-op-1");
+        let window_capture = window_capture_arguments("window:42");
+        assert_eq!(window_capture["sourceId"], "window:42");
+        assert_eq!(window_capture["includeCursor"], false);
+        assert_eq!(window_capture["delayMs"], 0);
 
         let gif_model = GifCaptureUiModel::new(target(Some(region)));
         let gif = gif_start_arguments(&gif_model, 12, 4000, true);

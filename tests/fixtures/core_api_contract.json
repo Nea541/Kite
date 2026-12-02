@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 9,
+  "schemaVersion": 10,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -10813,6 +10813,914 @@
           "platform": "macos",
           "support": "implemented_unverified",
           "note": "Uses NSSharingServicePicker from the macOS capture helper; local macOS runtime verification is pending."
+        }
+      ]
+    },
+    {
+      "name": "pin.inspect",
+      "capability": "pin.inspect",
+      "schemaVersion": 1,
+      "description": "Read persisted pinned-image sessions and verify their asset fingerprints.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "list"
+            ],
+            "default": "list"
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeClosed": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "object",
+            "required": [
+              "sessionId",
+              "asset",
+              "status",
+              "x",
+              "y",
+              "width",
+              "height",
+              "opacity",
+              "layer",
+              "createdAtUnixMs",
+              "closedAtUnixMs"
+            ],
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "asset": {
+                "type": "object",
+                "required": [
+                  "schemaVersion",
+                  "assetId",
+                  "source",
+                  "width",
+                  "height",
+                  "scaleFactor",
+                  "capturedAtUnixMs",
+                  "tempPath",
+                  "format",
+                  "byteLen",
+                  "contentSha256"
+                ],
+                "properties": {
+                  "schemaVersion": {
+                    "type": "integer",
+                    "const": 1
+                  },
+                  "assetId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "display",
+                          "window",
+                          "region",
+                          "clipboard",
+                          "file",
+                          "derived"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "scaleFactor": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "capturedAtUnixMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "tempPath": {
+                    "type": "string"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "png",
+                      "jpeg",
+                      "webp",
+                      "gif",
+                      "bmp",
+                      "ico"
+                    ]
+                  },
+                  "byteLen": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "contentSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "document": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "layer": {
+                "type": "integer"
+              },
+              "createdAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "closedAtUnixMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "sessionId",
+                "asset",
+                "status",
+                "x",
+                "y",
+                "width",
+                "height",
+                "opacity",
+                "layer",
+                "createdAtUnixMs",
+                "closedAtUnixMs"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "asset": {
+                  "type": "object",
+                  "required": [
+                    "schemaVersion",
+                    "assetId",
+                    "source",
+                    "width",
+                    "height",
+                    "scaleFactor",
+                    "capturedAtUnixMs",
+                    "tempPath",
+                    "format",
+                    "byteLen",
+                    "contentSha256"
+                  ],
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "integer",
+                      "const": 1
+                    },
+                    "assetId": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "object",
+                      "required": [
+                        "kind"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "display",
+                            "window",
+                            "region",
+                            "clipboard",
+                            "file",
+                            "derived"
+                          ]
+                        },
+                        "id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "displayName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "scaleFactor": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "capturedAtUnixMs": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "tempPath": {
+                      "type": "string"
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "png",
+                        "jpeg",
+                        "webp",
+                        "gif",
+                        "bmp",
+                        "ico"
+                      ]
+                    },
+                    "byteLen": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "contentSha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                },
+                "document": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "closed"
+                  ]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "height": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "opacity": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "layer": {
+                  "type": "integer"
+                },
+                "createdAtUnixMs": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "closedAtUnixMs": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "pin.inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "pin_session_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "pin_session_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "pin_store_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "pin_store_corrupt",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "pin_asset_missing",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "pin_asset_mismatch",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "invalid_operation_state",
+          "kind": "conflict",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "Pinned-image state is Core-owned and persisted outside the UI."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "Pinned-image state is Core-owned and persisted outside the UI."
+        }
+      ]
+    },
+    {
+      "name": "pin.session",
+      "capability": "pin.session",
+      "schemaVersion": 1,
+      "description": "Create, update, restore, or close a persisted pinned-image session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "restore",
+              "close"
+            ]
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "asset": {
+            "type": "object",
+            "required": [
+              "schemaVersion",
+              "assetId",
+              "source",
+              "width",
+              "height",
+              "scaleFactor",
+              "capturedAtUnixMs",
+              "tempPath",
+              "format",
+              "byteLen",
+              "contentSha256"
+            ],
+            "properties": {
+              "schemaVersion": {
+                "type": "integer",
+                "const": 1
+              },
+              "assetId": {
+                "type": "string"
+              },
+              "source": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "display",
+                      "window",
+                      "region",
+                      "clipboard",
+                      "file",
+                      "derived"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "scaleFactor": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "capturedAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tempPath": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "jpeg",
+                  "webp",
+                  "gif",
+                  "bmp",
+                  "ico"
+                ]
+              },
+              "byteLen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "document": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "x": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "y": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "height": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "opacity": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "layer": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "createdAtUnixMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "closedAtUnixMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        },
+        "required": [
+          "action",
+          "sessionId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "object",
+            "required": [
+              "sessionId",
+              "asset",
+              "status",
+              "x",
+              "y",
+              "width",
+              "height",
+              "opacity",
+              "layer",
+              "createdAtUnixMs",
+              "closedAtUnixMs"
+            ],
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "asset": {
+                "type": "object",
+                "required": [
+                  "schemaVersion",
+                  "assetId",
+                  "source",
+                  "width",
+                  "height",
+                  "scaleFactor",
+                  "capturedAtUnixMs",
+                  "tempPath",
+                  "format",
+                  "byteLen",
+                  "contentSha256"
+                ],
+                "properties": {
+                  "schemaVersion": {
+                    "type": "integer",
+                    "const": 1
+                  },
+                  "assetId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "display",
+                          "window",
+                          "region",
+                          "clipboard",
+                          "file",
+                          "derived"
+                        ]
+                      },
+                      "id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "displayName": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "scaleFactor": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "capturedAtUnixMs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "tempPath": {
+                    "type": "string"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "png",
+                      "jpeg",
+                      "webp",
+                      "gif",
+                      "bmp",
+                      "ico"
+                    ]
+                  },
+                  "byteLen": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "contentSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "document": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "height": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "layer": {
+                "type": "integer"
+              },
+              "createdAtUnixMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "closedAtUnixMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "pin.session",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [
+        {
+          "code": "invalid_arguments",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "read_only_mode",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "confirmation_required",
+          "kind": "forbidden",
+          "retryable": false
+        },
+        {
+          "code": "timeout",
+          "kind": "timeout",
+          "retryable": true
+        },
+        {
+          "code": "cancelled",
+          "kind": "cancelled",
+          "retryable": false
+        },
+        {
+          "code": "pin_session_not_found",
+          "kind": "not_found",
+          "retryable": false
+        },
+        {
+          "code": "pin_session_conflict",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "pin_store_unavailable",
+          "kind": "external",
+          "retryable": true
+        },
+        {
+          "code": "pin_store_corrupt",
+          "kind": "invalid_input",
+          "retryable": false
+        },
+        {
+          "code": "pin_asset_missing",
+          "kind": "not_found",
+          "retryable": true
+        },
+        {
+          "code": "pin_asset_mismatch",
+          "kind": "conflict",
+          "retryable": false
+        },
+        {
+          "code": "invalid_operation_state",
+          "kind": "conflict",
+          "retryable": false
+        }
+      ],
+      "execution": {
+        "timeoutMs": 30000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": [
+        {
+          "platform": "windows",
+          "support": "implemented",
+          "note": "The capability owns session state; the Windows topmost window remains a UI shell concern."
+        },
+        {
+          "platform": "macos",
+          "support": "implemented",
+          "note": "The capability owns session state; the macOS topmost window remains a UI shell concern."
         }
       ]
     },

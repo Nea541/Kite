@@ -338,6 +338,55 @@ impl AnnotationDocument {
         Ok(serde_json::to_string(self)?)
     }
 
+    /// Maps a rectangle in the current rendered image back to the original
+    /// source image. Crop operations are applied sequentially during render, so
+    /// their floored top-left origins accumulate in operation order.
+    pub fn map_rendered_rect_to_source(
+        &self,
+        rect: AnnotationRect,
+    ) -> CaptureResult<AnnotationRect> {
+        if !rect.is_positive() {
+            return Err(CaptureError::invalid(
+                "invalid_capture_region",
+                "rendered region must have positive dimensions",
+            ));
+        }
+        let mut origin_x = 0.0;
+        let mut origin_y = 0.0;
+        for operation in &self.operations {
+            if operation.kind != AnnotationOperationKind::Crop {
+                continue;
+            }
+            let crop = operation.geometry.rect.ok_or_else(|| {
+                CaptureError::invalid(
+                    "invalid_annotation_geometry",
+                    format!("crop annotation {} requires a rectangle", operation.id),
+                )
+            })?;
+            origin_x += crop.x.floor();
+            origin_y += crop.y.floor();
+        }
+        let mapped = AnnotationRect {
+            x: rect.x + origin_x,
+            y: rect.y + origin_y,
+            width: rect.width,
+            height: rect.height,
+        };
+        let right = mapped.x + mapped.width;
+        let bottom = mapped.y + mapped.height;
+        if mapped.x < 0.0
+            || mapped.y < 0.0
+            || right > self.base_width as f64
+            || bottom > self.base_height as f64
+        {
+            return Err(CaptureError::invalid(
+                "invalid_capture_region",
+                "rendered region maps outside the source image",
+            ));
+        }
+        Ok(mapped)
+    }
+
     pub fn push(&mut self, mut operation: AnnotationOperation) -> CaptureResult<()> {
         if operation.kind == AnnotationOperationKind::Number && operation.number.is_none() {
             operation.number = Some(self.next_number);
@@ -494,5 +543,66 @@ mod tests {
             .expect("overlap annotation");
         assert_eq!(document.operations.len(), 2);
         document.validate().expect("overlaps are valid");
+    }
+
+    #[test]
+    fn rendered_rect_maps_through_cumulative_crop_origins() {
+        let mut document = AnnotationDocument::new("asset-1", 120, 80);
+        document
+            .push(
+                AnnotationOperation::new("crop-one", AnnotationOperationKind::Crop).with_rect(
+                    AnnotationRect {
+                        x: 10.0,
+                        y: 5.0,
+                        width: 80.0,
+                        height: 60.0,
+                    },
+                ),
+            )
+            .expect("first crop");
+        document
+            .push(rect_operation())
+            .expect("annotation between crops");
+        document
+            .push(
+                AnnotationOperation::new("crop-two", AnnotationOperationKind::Crop).with_rect(
+                    AnnotationRect {
+                        x: 7.0,
+                        y: 3.0,
+                        width: 40.0,
+                        height: 30.0,
+                    },
+                ),
+            )
+            .expect("second crop");
+
+        let mapped = document
+            .map_rendered_rect_to_source(AnnotationRect {
+                x: 2.0,
+                y: 4.0,
+                width: 10.0,
+                height: 8.0,
+            })
+            .expect("mapped OCR region");
+        assert_eq!(
+            mapped,
+            AnnotationRect {
+                x: 19.0,
+                y: 12.0,
+                width: 10.0,
+                height: 8.0,
+            }
+        );
+
+        document.undo().expect("undo second crop");
+        let mapped = document
+            .map_rendered_rect_to_source(AnnotationRect {
+                x: 2.0,
+                y: 4.0,
+                width: 10.0,
+                height: 8.0,
+            })
+            .expect("mapped after undo");
+        assert_eq!((mapped.x, mapped.y), (12.0, 9.0));
     }
 }

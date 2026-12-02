@@ -638,6 +638,94 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
             ],
         ),
         capability_spec(
+            "pin.inspect",
+            "Read persisted pinned-image sessions and verify their asset fingerprints.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["get", "list"], "default": "list" },
+                    "sessionId": { "type": ["string", "null"] },
+                    "includeClosed": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            schema(
+                json!({
+                    "session": pinned_session_schema(),
+                    "sessions": { "type": "array", "items": pinned_session_schema() },
+                    "changed": { "type": "boolean" }
+                }),
+                &["changed"],
+            ),
+            true,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            pinned_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Pinned-image state is Core-owned and persisted outside the UI.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Pinned-image state is Core-owned and persisted outside the UI.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "pin.session",
+            "Create, update, restore, or close a persisted pinned-image session.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["create", "update", "restore", "close"] },
+                    "sessionId": { "type": "string" },
+                    "asset": capture_asset_schema(),
+                    "document": { "type": ["object", "null"] },
+                    "x": { "type": ["number", "null"] },
+                    "y": { "type": ["number", "null"] },
+                    "width": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+                    "height": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+                    "opacity": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                    "layer": { "type": ["integer", "null"] },
+                    "createdAtUnixMs": { "type": ["integer", "null"], "minimum": 0 },
+                    "closedAtUnixMs": { "type": ["integer", "null"], "minimum": 0 }
+                }),
+                &["action", "sessionId"],
+            ),
+            schema(
+                json!({
+                    "session": pinned_session_schema(),
+                    "changed": { "type": "boolean" }
+                }),
+                &["session", "changed"],
+            ),
+            false,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            pinned_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "The capability owns session state; the Windows topmost window remains a UI shell concern.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "The capability owns session state; the macOS topmost window remains a UI shell concern.",
+                ),
+            ],
+        ),
+        capability_spec(
             "preview.inspect",
             "Inspect a file and return its UI-independent preview provider, capabilities, and fingerprint.",
             schema(json!({ "path": { "type": "string" } }), &["path"]),
@@ -990,6 +1078,29 @@ fn annotation_document_schema() -> Value {
     })
 }
 
+fn pinned_session_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": [
+            "sessionId", "asset", "status", "x", "y", "width", "height", "opacity", "layer",
+            "createdAtUnixMs", "closedAtUnixMs"
+        ],
+        "properties": {
+            "sessionId": { "type": "string" },
+            "asset": capture_asset_schema(),
+            "document": { "type": ["object", "null"] },
+            "status": { "type": "string", "enum": ["open", "closed"] },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+            "layer": { "type": "integer" },
+            "createdAtUnixMs": { "type": "integer", "minimum": 0 },
+            "closedAtUnixMs": { "type": ["integer", "null"], "minimum": 0 }
+        }
+    })
+}
 fn long_operation_output_schema() -> Value {
     json!({
         "type": "object",
@@ -1215,6 +1326,19 @@ fn document_errors() -> Vec<ToolErrorSpec> {
     errors
 }
 
+fn pinned_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.extend([
+        error_spec("pin_session_not_found", CoreErrorKind::NotFound, false),
+        error_spec("pin_session_conflict", CoreErrorKind::Conflict, false),
+        error_spec("pin_store_unavailable", CoreErrorKind::External, true),
+        error_spec("pin_store_corrupt", CoreErrorKind::InvalidInput, false),
+        error_spec("pin_asset_missing", CoreErrorKind::NotFound, true),
+        error_spec("pin_asset_mismatch", CoreErrorKind::Conflict, false),
+        error_spec("invalid_operation_state", CoreErrorKind::Conflict, false),
+    ]);
+    errors
+}
 fn long_task_errors() -> Vec<ToolErrorSpec> {
     let mut errors = capture_platform_errors();
     errors.extend([

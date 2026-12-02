@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kite_core::capture::{CaptureAsset, CaptureSource};
+use kite_core::core_api::tool_specs;
 use serde_json::{Value, json};
 
 #[test]
@@ -401,6 +403,90 @@ fn cli_contract_error_streams_and_exit_codes_are_stable() {
 }
 
 #[test]
+fn capture_and_preview_capabilities_share_a_negative_semantics_matrix() {
+    let capabilities = [
+        "capture.sources",
+        "capture.image",
+        "annotation.apply",
+        "annotation.edit",
+        "ocr.recognize",
+        "ocr.languages",
+        "capture.long",
+        "recording.gif",
+        "output.copy",
+        "output.save",
+        "output.saveText",
+        "output.share",
+        "preview.inspect",
+        "document.read",
+        "document.save",
+        "pin.inspect",
+        "pin.session",
+    ];
+    let specs = tool_specs();
+    let mut batch = Batch::start();
+
+    for capability in capabilities {
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == capability)
+            .unwrap_or_else(|| panic!("missing capability spec: {capability}"));
+        let invalid = batch.request_with_context(
+            capability,
+            json!([]),
+            json!({
+                "confirmed": true,
+                "idempotencyKey": format!("capture-matrix-invalid-{capability}")
+            }),
+        );
+        assert_eq!(invalid["ok"], false, "{capability}: {invalid}");
+        assert_eq!(
+            invalid["error"]["code"], "invalid_arguments",
+            "{capability}: {invalid}"
+        );
+
+        let read_only = batch.request_with_context(
+            capability,
+            json!([]),
+            json!({
+                "readOnly": true,
+                "confirmed": true,
+                "idempotencyKey": format!("capture-matrix-read-only-{capability}")
+            }),
+        );
+        assert_eq!(read_only["ok"], false, "{capability}: {read_only}");
+        let expected_read_only_code = if spec
+            .annotations
+            .get("readOnlyHint")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            "invalid_arguments"
+        } else {
+            "read_only_mode"
+        };
+        assert_eq!(
+            read_only["error"]["code"], expected_read_only_code,
+            "{capability}: {read_only}"
+        );
+
+        let expired = batch.request_with_context(
+            capability,
+            json!([]),
+            json!({
+                "deadlineUnixMs": 1,
+                "confirmed": true,
+                "idempotencyKey": format!("capture-matrix-deadline-{capability}")
+            }),
+        );
+        assert_eq!(expired["ok"], false, "{capability}: {expired}");
+        assert_eq!(
+            expired["error"]["code"], "timeout",
+            "{capability}: {expired}"
+        );
+    }
+}
+#[test]
 fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
     let list = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
         .args(["list-tools", "--compact"])
@@ -430,6 +516,8 @@ fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
         "preview.inspect",
         "document.read",
         "document.save",
+        "pin.inspect",
+        "pin.session",
     ] {
         assert!(names.contains(&capability), "missing {capability}");
     }
@@ -673,6 +761,109 @@ fn cli_runs_persistent_long_capture_fixture_stitching_without_ui() {
     assert_eq!((stitched.width(), stitched.height()), (16, 28));
     let _ = fs::remove_dir_all(root);
 }
+#[test]
+fn cli_pin_lifecycle_persists_and_reopens_across_processes() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("kite-cli-pin-{}-{unique}", std::process::id()));
+    let source = root.join("source.png");
+    let state = root.join("state");
+    fs::create_dir_all(&root).expect("create pin fixture");
+    image::RgbaImage::from_pixel(24, 16, image::Rgba([9, 8, 7, 255]))
+        .save(&source)
+        .expect("save pin source");
+    let asset =
+        CaptureAsset::from_path(&source, CaptureSource::file(), 1.0, Some(100)).expect("asset");
+    let asset = serde_json::to_value(asset).expect("serialize asset");
+
+    let run = |tool: &str, arguments: Value, read_only: bool| -> Value {
+        let mut command = kite_cli_command();
+        command.env("KITE_CAPTURE_PIN_STATE_DIR", &state);
+        if read_only {
+            command.arg("--read-only");
+        }
+        let arguments = arguments.to_string();
+        let output = command
+            .args(["call", tool, "--args", arguments.as_str(), "--json"])
+            .output()
+            .expect("run pin CLI");
+        assert!(
+            output.status.success(),
+            "pin CLI failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("pin CoreResult JSON")
+    };
+
+    let created = run(
+        "pin.session",
+        json!({
+            "action": "create",
+            "sessionId": "pin-cli",
+            "asset": asset,
+            "createdAtUnixMs": 100,
+            "x": 12.0,
+            "y": 24.0,
+        }),
+        false,
+    );
+    assert_eq!(created["changed"], true);
+    let pin_path = created["data"]["session"]["asset"]["tempPath"]
+        .as_str()
+        .expect("pinned asset path")
+        .to_string();
+    assert_ne!(pin_path, source.to_string_lossy());
+    fs::remove_file(&source).expect("remove original temporary asset");
+
+    let fetched = run(
+        "pin.inspect",
+        json!({ "action": "get", "sessionId": "pin-cli" }),
+        true,
+    );
+    assert_eq!(fetched["data"]["session"]["status"], "open");
+    assert_eq!(fetched["data"]["session"]["x"], 12.0);
+
+    let updated = run(
+        "pin.session",
+        json!({
+            "action": "update",
+            "sessionId": "pin-cli",
+            "x": 30.0,
+            "y": 40.0,
+            "opacity": 0.65,
+        }),
+        false,
+    );
+    assert_eq!(updated["changed"], true);
+    assert_eq!(updated["data"]["session"]["opacity"], 0.65);
+
+    let closed = run(
+        "pin.session",
+        json!({ "action": "close", "sessionId": "pin-cli", "closedAtUnixMs": 200 }),
+        false,
+    );
+    assert_eq!(closed["data"]["session"]["status"], "closed");
+
+    let listed = run(
+        "pin.inspect",
+        json!({ "action": "list", "includeClosed": true }),
+        true,
+    );
+    assert_eq!(listed["data"]["sessions"].as_array().unwrap().len(), 1);
+
+    let restored = run(
+        "pin.session",
+        json!({ "action": "restore", "sessionId": "pin-cli" }),
+        false,
+    );
+    assert_eq!(restored["data"]["session"]["status"], "open");
+    assert!(std::path::Path::new(&pin_path).exists());
+
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn cli_git_friendly_commands_use_the_shared_vcs_registry() {
     let unique = SystemTime::now()

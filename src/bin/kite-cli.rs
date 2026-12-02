@@ -5,7 +5,6 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kite_core::core_api::{CoreApi, CoreError, CoreResult, ExecutionContext, tool_specs};
-use kite_core::document_capability::logical_content_sha256;
 use serde_json::{Map, Value, json};
 
 fn main() -> ExitCode {
@@ -408,13 +407,39 @@ fn run_document(args: &[String], mut context: ExecutionContext) -> Result<(), Co
                     ));
                 }
             }
-            let content = fs::read_to_string(&content_file).map_err(|error| {
+            let mut content_context = context.clone();
+            content_context.idempotency_key = None;
+            let content_result = api.invoke(
+                "document.read",
+                json!({ "path": content_file }),
+                content_context,
+            )?;
+            let content_document = content_result.data.get("document").ok_or_else(|| {
                 CoreError::new(
-                    "document_save_failed",
-                    format!("cannot read --content-file: {error}"),
+                    "document_internal_error",
+                    "document.read returned no document payload",
                 )
             })?;
-            let content_sha256 = logical_content_sha256(&content);
+            let content = content_document
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "document_internal_error",
+                        "document.read returned no text payload",
+                    )
+                })?
+                .to_string();
+            let content_sha256 = content_document
+                .get("contentSha256")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "document_internal_error",
+                        "document.read returned no content hash",
+                    )
+                })?
+                .to_string();
             let mut save_arguments = Map::new();
             save_arguments.insert("document_id".to_string(), json!(document_id));
             save_arguments.insert("expected_revision".to_string(), json!(revision));

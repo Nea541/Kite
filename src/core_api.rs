@@ -29,9 +29,10 @@ use crate::capture::{
     AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
     CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
     LongCaptureArguments, LongCaptureEngine, LongCaptureFixture, LongCaptureStartInput,
-    OutputConflictPolicy, OutputSaveInput, OutputTextSaveInput,
-    annotation_apply_with_optional_output, apply_annotation_document, inspect_preview,
-    persist_temp_image, read_document, save_document, save_output, save_text_output,
+    OutputConflictPolicy, OutputSaveInput, OutputTextSaveInput, PinnedImageSessionState,
+    PinnedImageStore, PinnedImageUpdate, annotation_apply_with_optional_output,
+    apply_annotation_document, inspect_preview, persist_temp_image, read_document, save_document,
+    save_output, save_text_output,
 };
 use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
 use crate::files_capability::FilesOperationRegistry;
@@ -50,7 +51,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 9;
+pub const CORE_API_CONTRACT_VERSION: u32 = 10;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -69,6 +70,8 @@ pub const CAPTURE_CAPABILITIES: &[&str] = &[
     "preview.inspect",
     "document.read",
     "document.save",
+    "pin.inspect",
+    "pin.session",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -2972,6 +2975,14 @@ impl CoreApi {
                 .document_read(arguments)
                 .map(DispatchOutcome::unchanged),
             "document.save" => self.document_save(arguments).map(DispatchOutcome::changed),
+            "pin.inspect" => self.pin_inspect(arguments).map(DispatchOutcome::unchanged),
+            "pin.session" => self
+                .pin_session(arguments)
+                .map(|(data, changed)| DispatchOutcome {
+                    data,
+                    changed,
+                    idempotent_replay: false,
+                }),
             "git_status"
             | "git_diff"
             | "git_history"
@@ -4161,6 +4172,109 @@ impl CoreApi {
         }
     }
 
+    fn pin_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let action = optional_string(arguments, "action")?.unwrap_or("list");
+        let store = PinnedImageStore::from_environment();
+        match action {
+            "get" => {
+                let session_id = required_string(arguments, "sessionId")?;
+                let session = store.get(session_id).map_err(CoreError::from)?;
+                Ok(json!({ "session": session, "changed": false }))
+            }
+            "list" => {
+                let include_closed = optional_bool(arguments, "includeClosed")?.unwrap_or(true);
+                let sessions = store.list(include_closed).map_err(CoreError::from)?;
+                Ok(json!({ "sessions": sessions, "changed": false }))
+            }
+            _ => Err(CoreError::invalid_args(
+                "pin.inspect action must be get or list",
+            )),
+        }
+    }
+
+    fn pin_session(&self, arguments: &Map<String, Value>) -> Result<(Value, bool), CoreError> {
+        let action = required_string(arguments, "action")?;
+        let session_id = required_string(arguments, "sessionId")?;
+        let store = PinnedImageStore::from_environment();
+        let (session, changed) = match action {
+            "create" => {
+                let asset: CaptureAsset = serde_json::from_value(
+                    arguments
+                        .get("asset")
+                        .cloned()
+                        .ok_or_else(|| CoreError::invalid_args("asset is required for create"))?,
+                )
+                .map_err(|error| CoreError::invalid_args(format!("invalid asset: {error}")))?;
+                let document = arguments
+                    .get("document")
+                    .filter(|value| !value.is_null())
+                    .cloned()
+                    .map(serde_json::from_value::<AnnotationDocument>)
+                    .transpose()
+                    .map_err(|error| {
+                        CoreError::invalid_args(format!("invalid annotation document: {error}"))
+                    })?;
+                let created_at =
+                    optional_nonnegative_u64(arguments, "createdAtUnixMs")?.unwrap_or_else(unix_ms);
+                let mut session =
+                    PinnedImageSessionState::new(session_id, asset, document, created_at)
+                        .map_err(CoreError::from)?;
+                match (optional_f64(arguments, "x")?, optional_f64(arguments, "y")?) {
+                    (Some(x), Some(y)) => session.move_to(x, y).map_err(CoreError::from)?,
+                    (None, None) => {}
+                    _ => {
+                        return Err(CoreError::invalid_args("x and y must be provided together"));
+                    }
+                }
+                match (
+                    optional_f64(arguments, "width")?,
+                    optional_f64(arguments, "height")?,
+                ) {
+                    (Some(width), Some(height)) => {
+                        session.resize(width, height).map_err(CoreError::from)?;
+                    }
+                    (None, None) => {}
+                    _ => {
+                        return Err(CoreError::invalid_args(
+                            "width and height must be provided together",
+                        ));
+                    }
+                }
+                if let Some(opacity) = optional_f64(arguments, "opacity")? {
+                    session.set_opacity(opacity).map_err(CoreError::from)?;
+                }
+                if let Some(layer) = optional_i32(arguments, "layer")? {
+                    session.set_layer(layer);
+                }
+                store.create(session).map_err(CoreError::from)?
+            }
+            "update" => {
+                let update = PinnedImageUpdate {
+                    x: optional_f64(arguments, "x")?,
+                    y: optional_f64(arguments, "y")?,
+                    width: optional_f64(arguments, "width")?,
+                    height: optional_f64(arguments, "height")?,
+                    opacity: optional_f64(arguments, "opacity")?,
+                    layer: optional_i32(arguments, "layer")?,
+                };
+                store.update(session_id, update).map_err(CoreError::from)?
+            }
+            "close" => {
+                let closed_at =
+                    optional_nonnegative_u64(arguments, "closedAtUnixMs")?.unwrap_or_else(unix_ms);
+                store
+                    .close(session_id, closed_at)
+                    .map_err(CoreError::from)?
+            }
+            "restore" => store.restore(session_id).map_err(CoreError::from)?,
+            _ => {
+                return Err(CoreError::invalid_args(
+                    "pin.session action must be create, update, close, or restore",
+                ));
+            }
+        };
+        Ok((json!({ "session": session, "changed": changed }), changed))
+    }
     fn preview_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let path = required_string(arguments, "path")?;
         let preview = inspect_preview(Path::new(path))?;
@@ -6556,6 +6670,39 @@ fn optional_u64(arguments: &Map<String, Value>, key: &str) -> Result<Option<u64>
     }
 }
 
+fn optional_nonnegative_u64(
+    arguments: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, CoreError> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+            CoreError::invalid_args(format!("{key} must be a non-negative integer"))
+        }),
+    }
+}
+
+fn optional_f64(arguments: &Map<String, Value>, key: &str) -> Result<Option<f64>, CoreError> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .map(Some)
+            .ok_or_else(|| CoreError::invalid_args(format!("{key} must be a finite number"))),
+    }
+}
+
+fn optional_i32(arguments: &Map<String, Value>, key: &str) -> Result<Option<i32>, CoreError> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .map(Some)
+            .ok_or_else(|| CoreError::invalid_args(format!("{key} must be a 32-bit integer"))),
+    }
+}
 fn optional_agent_messages(
     arguments: &Map<String, Value>,
     key: &str,
@@ -6913,7 +7060,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "44279dfe4353464215917ae7158aee528642aaf1a2d32a8c6231f79201126f35",
+            "01f3f04bb8f67d9fcf268a8a7899d95bdab89eb4a5f691569aae9020e0ce777a",
         );
     }
 
