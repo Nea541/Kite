@@ -1948,13 +1948,19 @@ impl CaptureOverlayWindow {
                 // during paint so the originating overlay can continue tracking the drag
                 // across the virtual desktop until mouse-up.
                 let move_view = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     move_view.update(cx, |this, cx| {
                         this.on_mouse_move(event, window, cx);
                     });
                 });
                 let up_view = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, _, window, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     up_view.update(cx, |this, cx| {
                         this.on_mouse_up(event, window, cx);
                     });
