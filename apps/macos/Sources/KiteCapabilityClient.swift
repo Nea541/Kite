@@ -2385,15 +2385,13 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 [
                     "workspace_id": "workspace-files",
                     "kind": "files",
-                    "title": "Files",
                     "active_tab_id": activeFilesTabID,
                     "tabs": filesTabs,
                 ],
-                ["workspace_id": "workspace-git", "kind": "git", "title": "Git"],
+                ["workspace_id": "workspace-git", "kind": "git"],
                 [
                     "workspace_id": "workspace-documents",
                     "kind": "documents",
-                    "title": "Documents",
                     "active_tab_id": activeDocumentTabID,
                     "tabs": documents,
                 ],
