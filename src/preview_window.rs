@@ -3,12 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::actions::SaveEditor;
-use crate::app::{
-    is_editor_preview_entry, is_image_preview_entry, is_raster_image_preview_entry,
-    is_text_preview_entry, read_log_preview,
+use crate::windows_capability_ui::{
+    self, DocumentUiOpenOutcome, DocumentUiSession, PreviewUiBody, PreviewUiImage,
 };
-use crate::fs::FileEntry;
-use crate::text_editor::{self, TextDocument};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,11 +17,27 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::preview::{PreviewImageData, is_raster_image_preview_path, load_image_preview};
 
 const PREVIEW_WINDOW_IMAGE_MAX_WIDTH: u32 = 1_920;
 const PREVIEW_WINDOW_IMAGE_MAX_HEIGHT: u32 = 1_440;
+const PREVIEW_WINDOW_TEXT_MAX_CHARS: u64 = 6_000;
 const MARKDOWN_PREVIEW_DELAY: Duration = Duration::from_millis(150);
+const DOCUMENT_STATUS_DELAY: Duration = Duration::from_millis(90);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewOpenTarget {
+    pub path: PathBuf,
+    pub display_name: String,
+}
+
+impl PreviewOpenTarget {
+    pub(crate) fn new(path: PathBuf, display_name: impl Into<String>) -> Self {
+        Self {
+            path,
+            display_name: display_name.into(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
@@ -50,10 +63,9 @@ pub(crate) struct PreviewWindow {
     kind: PreviewKind,
     loading: bool,
     saving: bool,
-    dirty: bool,
     embedded: bool,
     allow_close: bool,
-    document: Option<TextDocument>,
+    document: Option<DocumentUiSession>,
     editor: Option<Entity<EditorState>>,
     text_view: Option<Entity<TextViewState>>,
     markdown_preview_visible: bool,
@@ -63,50 +75,71 @@ pub(crate) struct PreviewWindow {
     word_wrap: bool,
     line_numbers: bool,
     show_whitespace: bool,
+    working_copy_sha256: Option<String>,
+    status_generation: u64,
     _editor_subscription: Option<Subscription>,
     _load_task: Task<()>,
     _save_task: Task<()>,
+    _status_task: Task<()>,
     _markdown_preview_task: Task<()>,
 }
 
 impl PreviewWindow {
-    pub(crate) fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_mode(entry, false, window, cx)
-    }
-
-    pub(crate) fn new_embedded(
-        entry: FileEntry,
+    pub(crate) fn new(
+        target: PreviewOpenTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_mode(entry, true, window, cx)
+        Self::new_with_mode(target, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        target: PreviewOpenTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_mode(target, true, window, cx)
     }
 
     fn new_with_mode(
-        entry: FileEntry,
+        target: PreviewOpenTarget,
         embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let kind = if is_editor_preview_entry(&entry) {
-            PreviewKind::Editor
-        } else if is_image_preview_entry(&entry) {
-            PreviewKind::Image
-        } else if is_text_preview_entry(&entry) {
-            PreviewKind::ReadOnlyText
-        } else {
-            PreviewKind::Other
+        let probe = windows_capability_ui::inspect_preview(&target.path, false, false, 1, 1, 1);
+        let (kind, language, probe_error) = match probe {
+            Ok(probe) => {
+                let kind = match &probe.body {
+                    PreviewUiBody::Image { .. } => PreviewKind::Image,
+                    PreviewUiBody::Markdown { .. } | PreviewUiBody::Text { .. }
+                        if probe.descriptor.can_edit =>
+                    {
+                        PreviewKind::Editor
+                    }
+                    PreviewUiBody::Markdown { .. } | PreviewUiBody::Text { .. } => {
+                        PreviewKind::ReadOnlyText
+                    }
+                    PreviewUiBody::Unsupported { .. } | PreviewUiBody::External { .. } => {
+                        PreviewKind::Other
+                    }
+                };
+                (kind, probe.descriptor.language, None)
+            }
+            Err(error) => (
+                PreviewKind::Other,
+                "text".to_string(),
+                Some(error.to_string()),
+            ),
         };
         let editor = (kind == PreviewKind::Editor).then(|| {
-            let language = text_editor::language_for_path(&entry.path);
             cx.new(|cx| {
                 EditorState::new(window, cx)
                     .default_value("正在加载文件…")
-                    .language(language)
+                    .language(&language)
             })
         });
-        let live_markdown =
-            kind == PreviewKind::Editor && text_editor::is_markdown_path(&entry.path);
+        let live_markdown = kind == PreviewKind::Editor && language == "markdown";
         let text_view = (kind == PreviewKind::ReadOnlyText || live_markdown).then(|| {
             cx.new(|cx| {
                 TextViewState::markdown("正在加载文件…", cx)
@@ -114,15 +147,14 @@ impl PreviewWindow {
                     .scrollable(false)
             })
         });
-        let raster_image = kind == PreviewKind::Image && is_raster_image_preview_entry(&entry);
+        let name = target.display_name.clone();
         let mut this = Self {
-            path: entry.path.clone(),
-            name: entry.name.into(),
-            path_label: entry.path.display().to_string().into(),
+            path: target.path.clone(),
+            name: name.into(),
+            path_label: target.path.display().to_string().into(),
             kind,
-            loading: editor.is_some() || text_view.is_some() || raster_image,
+            loading: kind != PreviewKind::Other,
             saving: false,
-            dirty: false,
             embedded,
             allow_close: false,
             document: None,
@@ -131,13 +163,16 @@ impl PreviewWindow {
             markdown_preview_visible: live_markdown,
             image: None,
             scroll: ScrollHandle::new(),
-            message: None,
+            message: probe_error.map(Into::into),
             word_wrap: false,
             line_numbers: true,
             show_whitespace: false,
+            working_copy_sha256: None,
+            status_generation: 0,
             _editor_subscription: None,
             _load_task: Task::ready(()),
             _save_task: Task::ready(()),
+            _status_task: Task::ready(()),
             _markdown_preview_task: Task::ready(()),
         };
         if live_markdown && let Some(editor) = &this.editor {
@@ -150,11 +185,7 @@ impl PreviewWindow {
                 window,
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
-                        let changed = !this.dirty;
-                        this.dirty = true;
-                        if changed {
-                            cx.emit(PreviewDocumentEvent::DirtyChanged);
-                        }
+                        this.schedule_document_status(cx);
                         this.schedule_markdown_preview(cx);
                         this.update_window_title(window);
                         cx.notify();
@@ -177,7 +208,9 @@ impl PreviewWindow {
             PreviewKind::Editor => self.start_editor_load(path, cx),
             PreviewKind::ReadOnlyText => self.start_text_preview(path, cx),
             PreviewKind::Image => self.start_image_load(path, cx),
-            PreviewKind::Other => {}
+            PreviewKind::Other => {
+                self.loading = false;
+            }
         }
     }
 
@@ -187,29 +220,40 @@ impl PreviewWindow {
         };
         self._load_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { TextDocument::open_editable(&path) })
+                .background_spawn(async move {
+                    windows_capability_ui::open_document(&path, "edit", true)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading = false;
                 match result {
-                    Ok(document) => {
-                        let text = document.text.clone();
+                    Ok(DocumentUiOpenOutcome::Opened(document)) => {
+                        let document = *document;
+                        let text = document
+                            .content
+                            .as_ref()
+                            .map_or_else(String::new, |content| content.text.clone());
                         editor.update(cx, |editor, cx| {
                             editor.set_value(text, window, cx);
                             if !this.embedded {
                                 editor.focus(window, cx);
                             }
                         });
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
                         this.document = Some(document);
-                        this.update_markdown_preview(cx);
                         this.message = None;
-                        this.dirty = false;
+                        this.update_markdown_preview(cx);
                         this.update_window_title(window);
                         cx.emit(PreviewDocumentEvent::DirtyChanged);
                     }
+                    Ok(DocumentUiOpenOutcome::ExternalRequired(document)) => {
+                        this.kind = PreviewKind::Other;
+                        this.message =
+                            Some(format!("{} 需要由系统应用打开", document.display_name).into());
+                    }
                     Err(error) => {
                         this.document = None;
-                        this.message = Some(error.into());
+                        this.message = Some(error.to_string().into());
                     }
                 }
                 cx.notify();
@@ -222,26 +266,38 @@ impl PreviewWindow {
             .extension()
             .map(|value| value.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let log_preview = extension.eq_ignore_ascii_case("log");
-        let markdown = extension == "txt" || text_editor::is_markdown_path(&path);
         let Some(text_view) = self.text_view.clone() else {
             return;
         };
         self._load_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if log_preview {
-                        read_log_preview(&path)
-                    } else {
-                        text_editor::read_preview_text(&path)
-                    }
+                    windows_capability_ui::inspect_preview(
+                        &path,
+                        true,
+                        false,
+                        PREVIEW_WINDOW_TEXT_MAX_CHARS,
+                        1,
+                        1,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 let source = match result {
-                    Ok(text) if markdown => text,
-                    Ok(text) => plain_text_markdown(&text, &extension),
+                    Ok(inspection) => match inspection.body {
+                        PreviewUiBody::Markdown { content, .. } => content,
+                        PreviewUiBody::Text { content, .. } => {
+                            plain_text_markdown(&content, &extension)
+                        }
+                        PreviewUiBody::Unsupported { reason } => {
+                            format!("**无法预览文件**\n\n{reason}")
+                        }
+                        PreviewUiBody::External { reason } => {
+                            format!("**需要系统应用打开**\n\n{reason}")
+                        }
+                        PreviewUiBody::Image { .. } => "**图片预览不可用**".to_string(),
+                    },
                     Err(error) => format!("**无法预览文件**\n\n{error}"),
                 };
                 text_view.update(cx, |view, cx| view.set_text(&source, cx));
@@ -251,31 +307,58 @@ impl PreviewWindow {
     }
 
     fn start_image_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !is_raster_image_preview_path(&path) {
-            return;
-        }
         self._load_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    load_image_preview(
+                    windows_capability_ui::inspect_preview(
                         &path,
-                        PREVIEW_WINDOW_IMAGE_MAX_WIDTH,
-                        PREVIEW_WINDOW_IMAGE_MAX_HEIGHT,
+                        false,
+                        true,
+                        1,
+                        PREVIEW_WINDOW_IMAGE_MAX_WIDTH as u64,
+                        PREVIEW_WINDOW_IMAGE_MAX_HEIGHT as u64,
                     )
                 })
                 .await;
             let _ = this.update_in(cx, |this, _window, cx| {
                 this.loading = false;
                 match result {
-                    Ok(image) => {
-                        this.image = Some(preview_render_image(image));
-                        this.message = None;
-                    }
-                    Err(error) => this.message = Some(error.into()),
+                    Ok(inspection) => match inspection.body {
+                        PreviewUiBody::Image {
+                            image: Some(image), ..
+                        } => {
+                            this.image = Some(preview_render_image(image));
+                            this.message = None;
+                        }
+                        PreviewUiBody::Image { image: None, .. } => {
+                            this.message = Some("图片预览未返回可显示数据".into());
+                        }
+                        PreviewUiBody::Unsupported { reason } => {
+                            this.message = Some(format!("图片格式暂不支持：{reason}").into());
+                        }
+                        PreviewUiBody::External { reason } => {
+                            this.message = Some(format!("需要系统应用打开：{reason}").into());
+                        }
+                        PreviewUiBody::Markdown { .. } | PreviewUiBody::Text { .. } => {
+                            this.message = Some("图片能力返回了非图片预览".into());
+                        }
+                    },
+                    Err(error) => this.message = Some(error.to_string().into()),
                 }
                 cx.notify();
             });
         });
+    }
+
+    pub(crate) fn close_document_session(&mut self, discard_dirty: bool) -> Result<(), String> {
+        let Some(document) = self.document.as_ref() else {
+            return Ok(());
+        };
+        windows_capability_ui::close_document(document, discard_dirty)
+            .map_err(|error| error.to_string())?;
+        self.document = None;
+        self.working_copy_sha256 = None;
+        Ok(())
     }
 
     fn install_close_guard(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -284,8 +367,23 @@ impl PreviewWindow {
             let Some(entity) = weak_entity.upgrade() else {
                 return true;
             };
-            if entity.read(app).allow_close || !entity.read(app).dirty {
+            let (dirty, allow) = {
+                let state = entity.read(app);
+                (state.is_dirty(), state.allow_close)
+            };
+            if allow {
                 return true;
+            }
+            if !dirty {
+                return entity.update(app, |this, cx| {
+                    if let Err(error) = this.close_document_session(false) {
+                        this.message = Some(error.into());
+                        cx.notify();
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             if window.has_active_dialog(app) {
                 return false;
@@ -298,13 +396,18 @@ impl PreviewWindow {
                     let entity = dialog_entity.clone();
                     alert
                         .title("有未保存的更改")
-                        .description("关闭窗口会丢失当前修改。请先保存文件。")
+                        .description("关闭窗口会丢弃当前修改。请先保存文件。")
                         .confirm()
                         .ok_text("放弃并关闭")
                         .cancel_text("继续编辑")
                         .on_ok(move |_, window, app| {
                             if let Some(entity) = entity.upgrade() {
-                                entity.update(app, |this, _| {
+                                entity.update(app, |this, cx| {
+                                    if let Err(error) = this.close_document_session(true) {
+                                        this.message = Some(error.into());
+                                        cx.notify();
+                                        return;
+                                    }
                                     this.allow_close = true;
                                 });
                             }
@@ -321,7 +424,7 @@ impl PreviewWindow {
         if self.embedded {
             return;
         }
-        let marker = if self.dirty { "● " } else { "" };
+        let marker = if self.is_dirty() { "● " } else { "" };
         window.set_window_title(&format!("{marker}{} — Kite 编辑器", self.name));
     }
 
@@ -330,28 +433,40 @@ impl PreviewWindow {
     }
 
     pub(crate) fn save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading || self.saving || !self.dirty {
+        if self.loading || self.saving {
             return;
         }
         let (Some(document), Some(editor)) = (self.document.clone(), self.editor.clone()) else {
             return;
         };
         let text = editor.read(cx).value().to_string();
+        let content_hash = windows_capability_ui::document_logical_sha256(&text);
+        let refresh_hash = content_hash.clone();
         self.saving = true;
         self.message = Some("正在保存…".into());
         cx.notify();
         self._save_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { document.save(&text) })
+                .background_spawn(async move {
+                    let current = windows_capability_ui::document_status(
+                        &document.descriptor.document_id,
+                        Some(&content_hash),
+                    )?;
+                    if current.state.dirty {
+                        windows_capability_ui::save_document(&current, &text)
+                    } else {
+                        Ok(current)
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(document) => {
-                        this.dirty = editor.read(cx).value().as_ref() != document.text;
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
                         this.document = Some(document);
                         this.message = Some(
-                            if this.dirty {
+                            if this.is_dirty() {
                                 "还有未保存的更改"
                             } else {
                                 "已保存"
@@ -366,11 +481,26 @@ impl PreviewWindow {
                         cx.emit(PreviewDocumentEvent::SaveFinished(Ok(())));
                     }
                     Err(error) => {
-                        this.message = Some(error.clone().into());
-                        if is_external_modification_error(&error) {
-                            cx.emit(PreviewDocumentEvent::SaveConflict(error));
+                        let refreshed = this.document.as_ref().and_then(|document| {
+                            windows_capability_ui::document_status(
+                                &document.descriptor.document_id,
+                                Some(&refresh_hash),
+                            )
+                            .ok()
+                        });
+                        if let Some(document) = refreshed {
+                            this.document = Some(document);
+                        }
+                        this.message = Some(error.to_string().into());
+                        if error.is_code("document_external_change_detected")
+                            || this
+                                .document
+                                .as_ref()
+                                .is_some_and(|document| document.state.external_changed)
+                        {
+                            cx.emit(PreviewDocumentEvent::SaveConflict(error.to_string()));
                         } else {
-                            cx.emit(PreviewDocumentEvent::SaveFinished(Err(error)));
+                            cx.emit(PreviewDocumentEvent::SaveFinished(Err(error.to_string())));
                         }
                     }
                 }
@@ -379,7 +509,13 @@ impl PreviewWindow {
         });
     }
 
-    pub(crate) fn save_as(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_as(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading || self.saving {
             return;
         }
@@ -390,27 +526,38 @@ impl PreviewWindow {
             return;
         };
         let text = editor.read(cx).value().to_string();
+        let content_hash = windows_capability_ui::document_logical_sha256(&text);
         self.saving = true;
         self.message = Some("正在另存为…".into());
         cx.notify();
         self._save_task = cx.spawn(async move |this, cx| {
             let target = path.clone();
             let result = cx
-                .background_spawn(async move { document.save_as(&target, &text) })
+                .background_spawn(async move {
+                    let current = windows_capability_ui::document_status(
+                        &document.descriptor.document_id,
+                        Some(&content_hash),
+                    )?;
+                    windows_capability_ui::save_document_as(
+                        &current,
+                        &text,
+                        &target,
+                        overwrite_confirmed,
+                    )
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(document) => {
-                        this.path = document.path.clone();
-                        this.name = document
+                        this.path = document
+                            .descriptor
                             .path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| document.path.display().to_string())
-                            .into();
-                        this.path_label = document.path.display().to_string().into();
-                        this.dirty = editor.read(cx).value().as_ref() != document.text;
+                            .clone()
+                            .unwrap_or_else(|| path.clone());
+                        this.name = document.descriptor.display_name.clone().into();
+                        this.path_label = this.path.display().to_string().into();
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
                         this.document = Some(document);
                         this.message = Some("已另存为".into());
                         this.update_window_title(window);
@@ -418,8 +565,8 @@ impl PreviewWindow {
                         cx.emit(PreviewDocumentEvent::SavedAs(Ok(path)));
                     }
                     Err(error) => {
-                        this.message = Some(error.clone().into());
-                        cx.emit(PreviewDocumentEvent::SavedAs(Err(error)));
+                        this.message = Some(error.to_string().into());
+                        cx.emit(PreviewDocumentEvent::SavedAs(Err(error.to_string())));
                     }
                 }
                 cx.notify();
@@ -435,18 +582,35 @@ impl PreviewWindow {
             return;
         };
         let text = editor.read(cx).value().to_string();
+        let content_hash = windows_capability_ui::document_logical_sha256(&text);
         self.saving = true;
         self.message = Some("正在覆盖磁盘文件…".into());
         cx.notify();
         self._save_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { document.overwrite(&text) })
+                .background_spawn(async move {
+                    let current = windows_capability_ui::document_status(
+                        &document.descriptor.document_id,
+                        Some(&content_hash),
+                    )?;
+                    if current.state.external_changed {
+                        let kept = windows_capability_ui::recover_document(
+                            &current,
+                            "keep_working_copy",
+                            None,
+                            false,
+                        )?;
+                        windows_capability_ui::overwrite_external_document(&kept, &text)
+                    } else {
+                        windows_capability_ui::save_document(&current, &text)
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(document) => {
-                        this.dirty = editor.read(cx).value().as_ref() != document.text;
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
                         this.document = Some(document);
                         this.message = Some("已覆盖磁盘文件".into());
                         this.update_window_title(window);
@@ -454,8 +618,8 @@ impl PreviewWindow {
                         cx.emit(PreviewDocumentEvent::SaveFinished(Ok(())));
                     }
                     Err(error) => {
-                        this.message = Some(error.clone().into());
-                        cx.emit(PreviewDocumentEvent::SaveFinished(Err(error)));
+                        this.message = Some(error.to_string().into());
+                        cx.emit(PreviewDocumentEvent::SaveFinished(Err(error.to_string())));
                     }
                 }
                 cx.notify();
@@ -467,20 +631,112 @@ impl PreviewWindow {
         if self.loading || self.saving {
             return;
         }
+        let (Some(document), Some(editor)) = (self.document.clone(), self.editor.clone()) else {
+            return;
+        };
         self.loading = true;
         self.message = Some("正在重新加载磁盘内容…".into());
-        self.start_load(cx);
         cx.notify();
+        self._load_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    windows_capability_ui::recover_document(
+                        &document,
+                        "reload_from_disk",
+                        None,
+                        true,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                match result {
+                    Ok(document) => {
+                        if let Some(content) = document.content.as_ref() {
+                            editor.update(cx, |editor, cx| {
+                                editor.set_value(content.text.clone(), window, cx);
+                            });
+                        }
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
+                        this.document = Some(document);
+                        this.message = Some("已重新加载磁盘内容".into());
+                        this.update_markdown_preview(cx);
+                        this.update_window_title(window);
+                        cx.emit(PreviewDocumentEvent::DirtyChanged);
+                    }
+                    Err(error) => this.message = Some(error.to_string().into()),
+                }
+                cx.notify();
+            });
+        });
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.dirty
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.state.dirty)
     }
 
     pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.as_ref() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
+    }
+
+    fn schedule_document_status(&mut self, cx: &mut Context<Self>) {
+        let (Some(document), Some(editor)) = (self.document.as_ref(), self.editor.as_ref()) else {
+            return;
+        };
+        let document_id = document.descriptor.document_id.clone();
+        let text = editor.read(cx).value().to_string();
+        let content_hash = windows_capability_ui::document_logical_sha256(&text);
+        self.working_copy_sha256 = Some(content_hash.clone());
+        self.status_generation = self.status_generation.wrapping_add(1);
+        let generation = self.status_generation;
+        self._status_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DOCUMENT_STATUS_DELAY).await;
+            let result = cx
+                .background_spawn(async move {
+                    windows_capability_ui::document_status(&document_id, Some(&content_hash))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.status_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(document) => {
+                        let was_dirty = this.is_dirty();
+                        let was_external = this
+                            .document
+                            .as_ref()
+                            .is_some_and(|document| document.state.external_changed);
+                        let is_external = document.state.external_changed;
+                        this.working_copy_sha256 = document.state.working_copy_sha256.clone();
+                        this.document = Some(document);
+                        if was_dirty != this.is_dirty() {
+                            cx.emit(PreviewDocumentEvent::DirtyChanged);
+                        }
+                        if is_external {
+                            this.message = Some(
+                                "文件已在 Kite 外修改。请选择重新加载、保留当前内容或另存为。"
+                                    .into(),
+                            );
+                            if !was_external {
+                                cx.emit(PreviewDocumentEvent::SaveConflict(
+                                    "文件已在 Kite 外修改".into(),
+                                ));
+                            }
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        this.message = Some(error.to_string().into());
+                        cx.notify();
+                    }
+                }
+            });
+        });
     }
 
     fn schedule_markdown_preview(&mut self, cx: &mut Context<Self>) {
@@ -501,7 +757,7 @@ impl PreviewWindow {
             let source = editor.read(cx).value();
             preview.update(cx, |view, cx| {
                 view.set_text(
-                    kite_core::preview::markdown_preview_source(source.as_ref()),
+                    windows_capability_ui::markdown_preview_source(source.as_ref()),
                     cx,
                 );
             });
@@ -593,7 +849,7 @@ impl PreviewWindow {
                     .icon(IconName::Save)
                     .label("保存")
                     .tooltip("保存 Ctrl+S")
-                    .disabled(self.saving || !self.dirty)
+                    .disabled(self.saving || !self.is_dirty())
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)),
                     ),
@@ -732,12 +988,17 @@ impl PreviewWindow {
         let Some(document) = self.document.as_ref() else {
             return "正在识别…".into();
         };
-        let language = display_language(&document.language);
-        let line_ending = match document.line_ending {
-            text_editor::TextLineEnding::Lf => "LF",
-            text_editor::TextLineEnding::CrLf => "CRLF",
+        let language = display_language(&document.descriptor.language);
+        let content = document.content.as_ref();
+        let line_ending = match content.map(|content| content.line_ending.as_str()) {
+            Some("crlf") => "CRLF",
+            _ => "LF",
         };
-        let bom = if document.has_bom { " · BOM" } else { "" };
+        let bom = if content.is_some_and(|content| content.has_bom) {
+            " · BOM"
+        } else {
+            ""
+        };
         format!("{language} · UTF-8{bom} · {line_ending}").into()
     }
 
@@ -880,7 +1141,11 @@ impl PreviewWindow {
             return div().into_any_element();
         }
         let muted = cx.theme().muted_foreground;
-        let dirty = if self.dirty { "未保存" } else { "已保存" };
+        let dirty = if self.is_dirty() {
+            "未保存"
+        } else {
+            "已保存"
+        };
         let line_count = self
             .editor
             .as_ref()
@@ -905,7 +1170,11 @@ impl PreviewWindow {
             .border_color(cx.theme().border)
             .text_xs()
             .text_color(muted)
-            .child(if self.dirty { "● 未保存" } else { dirty })
+            .child(if self.is_dirty() {
+                "● 未保存"
+            } else {
+                dirty
+            })
             .child(format!("{line_count} 行"))
             .child(self.editor_metadata_label())
             .when(self.saving, |this| this.child("正在写入磁盘…"))
@@ -1016,7 +1285,7 @@ impl Render for PreviewWindow {
                             .font_medium()
                             .child(self.name.clone()),
                     )
-                    .when(self.dirty, |this| {
+                    .when(self.is_dirty(), |this| {
                         this.child(div().text_xs().text_color(muted).child("●"))
                     })
                     .when(self.loading, |this| {
@@ -1037,7 +1306,7 @@ impl Render for PreviewWindow {
     }
 }
 
-pub(crate) fn preview_render_image(data: PreviewImageData) -> Arc<RenderImage> {
+pub(crate) fn preview_render_image(data: PreviewUiImage) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(data.width, data.height, data.bgra)
         .expect("preview image dimensions must match its BGRA buffer");
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
@@ -1059,10 +1328,6 @@ fn centered_message(message: &str, cx: &App) -> AnyElement {
                 .child(message.to_string()),
         )
         .into_any_element()
-}
-
-pub(crate) fn is_external_modification_error(error: &str) -> bool {
-    error.contains("Kite 外被修改") || error.contains("外部修改")
 }
 
 fn display_language(language: &str) -> &'static str {
@@ -1115,7 +1380,7 @@ fn plain_text_markdown(text: &str, extension: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_language, is_external_modification_error, plain_text_markdown};
+    use super::{display_language, plain_text_markdown};
 
     #[test]
     fn plain_text_uses_a_safe_code_fence() {
@@ -1131,18 +1396,9 @@ mod tests {
     }
 
     #[test]
-    fn external_modification_errors_are_classified_for_conflict_ui() {
-        assert!(is_external_modification_error(
-            "文件已在 Kite 外被修改。请重新打开后再保存。"
-        ));
-        assert!(!is_external_modification_error("无法保存文本文件"));
-    }
-
-    #[test]
     #[ignore = "opens a Markdown editor window on the Windows desktop"]
     fn live_markdown_follows_unsaved_edits_and_catches_up_when_reopened() {
-        use super::{MARKDOWN_PREVIEW_DELAY, PreviewWindow};
-        use crate::fs::{EntryKind, FileEntry};
+        use super::{MARKDOWN_PREVIEW_DELAY, PreviewOpenTarget, PreviewWindow};
         use gpui_kit::{AppContext as _, WindowOptions};
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1153,16 +1409,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kite-live-markdown-{stamp}.mk"));
         let original = "# Initial heading\n";
         std::fs::write(&path, original).expect("write Markdown fixture");
-        let entry = FileEntry {
-            path: path.clone(),
-            name: "Live Markdown fixture.mk".to_string(),
-            kind: EntryKind::File,
-            size: original.len() as u64,
-            modified: None,
-            extension: "mk".to_string(),
-            git_status: None,
-            svn_status: None,
-        };
+        let entry = PreviewOpenTarget::new(path.clone(), "Live Markdown fixture.mk");
         let (observed, result) = std::sync::mpsc::channel();
         gpui_kit::application()
             .with_assets(gpui_kit::assets::AllAssets)
