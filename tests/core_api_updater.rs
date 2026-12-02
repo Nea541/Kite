@@ -575,7 +575,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         &mut api,
         "updater_verify",
         json!({
-            "artifact_path": artifact_path.to_string_lossy(),
+            "artifact_path": artifact_path.clone(),
             "expected": artifact.clone(),
             "wait_ms": 0,
         }),
@@ -625,7 +625,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         &mut api,
         "updater_install",
         json!({
-            "artifact_path": artifact_path.to_string_lossy(),
+            "artifact_path": artifact_path.clone(),
             "artifact": artifact,
             "confirmed_version": "0.6.94",
             "restart": true,

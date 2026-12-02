@@ -4,7 +4,7 @@
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.6 macOS 内容域（删除 13 个指纹键、18 个直接调用；基线 558 → 546）
+- 最近收缩：P4.6 macOS 内容域（删除 12 个指纹键、17 个直接调用；基线 558 → 546）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -44,7 +44,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 - 删除 TextEditor 的 `openTextDocument` / `saveTextDocument` 和 DocumentsWorkspace 的 `resolveEditor`。
 - 删除 Updater 的 `checkForUpdate` / `downloadUpdate` / `downloadProgress`。
 - 删除 Agent review 的 `agentMaterializeDraft` / `agentSaveAnswerAs` / `agentSaveChangeAs`。
-- 基线 `558 → 546`，删除 13 个指纹键、18 个直接调用，没有新增键。
+- 基线 `558 → 546`，删除 12 个指纹键、17 个直接调用，没有新增键。
 
 残余边界：
 
