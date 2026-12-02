@@ -44,12 +44,10 @@ use crate::table::{
     vcs_icon_badge, vcs_status_color,
 };
 use crate::text_editor;
-use crate::ui_preferences::{
-    self, AppearancePreference, ColumnGroupPreference as ColumnGroup, ColumnViewRule, UiPreferences,
-};
-use crate::vcs::{
-    VcsOperation, VcsQuery, VcsTool, apply_statuses, load_vcs_snapshot, open_vcs_log_window,
-    run_vcs_operation, run_vcs_query,
+use crate::vcs::{apply_statuses, load_vcs_snapshot};
+use crate::windows_capability_ui::{
+    self as ui_preferences, AppearancePreference, ColumnGroupPreference as ColumnGroup,
+    ColumnViewRule, UiPreferences,
 };
 use crate::workspace_window::WorkspaceWindow;
 use gpui_kit::assets::IconName;
@@ -74,7 +72,7 @@ use kite_core::agent::{
 };
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
-use kite_core::git::{GitChangeCounts, GitPathSummary, GitService, git_path_summary};
+use kite_core::git::{GitChangeCounts, GitPathSummary, git_path_summary};
 pub(crate) use kite_core::preview::read_log_preview;
 use kite_core::preview::{PreviewImageData, load_image_preview};
 
@@ -105,6 +103,61 @@ const DETAILED_KIND_WIDTH: f32 = 70.;
 const DETAILED_SIZE_WIDTH: f32 = 64.;
 const COLUMN_SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 const COLUMN_AUTO_REFRESH_DEBOUNCE: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VcsTool {
+    Git,
+    Svn,
+}
+
+impl VcsTool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Git => "Git",
+            Self::Svn => "SVN",
+        }
+    }
+
+    fn capability_name(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Svn => "svn",
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+enum VcsOperation {
+    Add,
+    Unstage,
+    Commit(String),
+    Pull,
+    Push,
+    Fetch,
+    Stash,
+    Revert,
+    Clean,
+    Update,
+    Lock,
+    Unlock,
+    Cleanup,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VcsQuery {
+    Diff,
+    Log,
+}
+
+impl VcsQuery {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Diff => "差异",
+            Self::Log => "历史",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum NavigationIntent {
@@ -1242,7 +1295,7 @@ impl KiteApp {
     }
 
     pub(crate) fn new_restored(
-        state: &crate::session::SessionTabDto,
+        state: &crate::windows_capability_ui::SessionTab,
         clipboard: SharedClipboard,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1269,8 +1322,8 @@ impl KiteApp {
         )
     }
 
-    pub(crate) fn session_tab(&self) -> crate::session::SessionTabDto {
-        crate::session::SessionTabDto {
+    pub(crate) fn session_tab(&self) -> crate::windows_capability_ui::SessionTab {
+        crate::windows_capability_ui::SessionTab {
             current_directory: self.current_dir.to_string_lossy().into_owned(),
             view_mode: match self.view_mode {
                 ViewMode::Columns => "columns".to_string(),
@@ -1743,7 +1796,7 @@ impl KiteApp {
         preferences.kind_column_visible = self.show_kind_column;
         preferences.size_column_visible = self.show_size_column;
         preferences.column_width = self.preferred_column_width;
-        ui_preferences::save_ui_preferences(preferences)
+        ui_preferences::save_ui_preferences(&mut preferences)
     }
 
     fn start_device_watcher(&mut self, cx: &mut Context<Self>) {
@@ -1982,72 +2035,162 @@ impl KiteApp {
             KeyBinding::new("secondary-j", GitClientToggleConsole, Some("GitClient")),
             KeyBinding::new("f1", GitClientShowShortcuts, Some("GitClient")),
             KeyBinding::new("escape", GitClientDismiss, Some("GitClient")),
-            KeyBinding::new("enter", MindmapAddSibling, Some("KiteMindmap")),
-            KeyBinding::new("tab", MindmapAddChild, Some("KiteMindmap")),
+            KeyBinding::new("enter", MindmapAddSibling, Some("KiteMindmap && !Input")),
+            KeyBinding::new("tab", MindmapAddChild, Some("KiteMindmap && !Input")),
             KeyBinding::new(
                 "shift-enter",
                 MindmapInsertSiblingBefore,
-                Some("KiteMindmap"),
+                Some("KiteMindmap && !Input"),
             ),
             KeyBinding::new(
                 "secondary-shift-enter",
                 MindmapNewParent,
-                Some("KiteMindmap"),
+                Some("KiteMindmap && !Input"),
             ),
-            KeyBinding::new("f2", MindmapEditTopic, Some("KiteMindmap")),
-            KeyBinding::new("space", MindmapEditTopic, Some("KiteMindmap")),
-            KeyBinding::new("delete", MindmapDeleteTopic, Some("KiteMindmap")),
-            KeyBinding::new("backspace", MindmapDeleteTopic, Some("KiteMindmap")),
-            KeyBinding::new("alt-up", MindmapMoveTopicUp, Some("KiteMindmap")),
-            KeyBinding::new("alt-down", MindmapMoveTopicDown, Some("KiteMindmap")),
-            KeyBinding::new("secondary-c", MindmapCopyTopic, Some("KiteMindmap")),
-            KeyBinding::new("secondary-x", MindmapCutTopic, Some("KiteMindmap")),
-            KeyBinding::new("secondary-v", MindmapPasteTopic, Some("KiteMindmap")),
+            KeyBinding::new(
+                "up",
+                MindmapSelectPreviousSibling,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "down",
+                MindmapSelectNextSibling,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("left", MindmapSelectParent, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "right",
+                MindmapSelectFirstChild,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("f2", MindmapEditTopic, Some("KiteMindmap && !Input")),
+            KeyBinding::new("space", MindmapEditTopic, Some("KiteMindmap && !Input")),
+            KeyBinding::new("delete", MindmapDeleteTopic, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "backspace",
+                MindmapDeleteTopic,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("alt-up", MindmapMoveTopicUp, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "alt-down",
+                MindmapMoveTopicDown,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-c",
+                MindmapCopyTopic,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-x",
+                MindmapCutTopic,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-v",
+                MindmapPasteTopic,
+                Some("KiteMindmap && !Input"),
+            ),
             KeyBinding::new(
                 "secondary-shift-v",
                 MindmapPasteTextAsTopic,
-                Some("KiteMindmap"),
+                Some("KiteMindmap && !Input"),
             ),
             KeyBinding::new(
                 "secondary-alt-c",
                 MindmapCopyTopicStyle,
-                Some("KiteMindmap"),
+                Some("KiteMindmap && !Input"),
             ),
             KeyBinding::new(
                 "secondary-alt-v",
                 MindmapPasteTopicStyle,
-                Some("KiteMindmap"),
+                Some("KiteMindmap && !Input"),
             ),
-            KeyBinding::new("secondary-enter", MindmapToggleTodo, Some("KiteMindmap")),
-            KeyBinding::new("secondary-plus", MindmapZoomIn, Some("KiteMindmap")),
-            KeyBinding::new("secondary-=", MindmapZoomIn, Some("KiteMindmap")),
-            KeyBinding::new("secondary-minus", MindmapZoomOut, Some("KiteMindmap")),
-            KeyBinding::new("secondary-0", MindmapResetZoom, Some("KiteMindmap")),
-            KeyBinding::new("secondary-f5", MindmapFitCanvas, Some("KiteMindmap")),
-            KeyBinding::new("secondary-home", MindmapCenterRoot, Some("KiteMindmap")),
-            KeyBinding::new("/", MindmapToggleBranch, Some("KiteMindmap")),
-            KeyBinding::new("shift-8", MindmapExpandBranch, Some("KiteMindmap")),
-            KeyBinding::new("f8", MindmapToggleZenMode, Some("KiteMindmap")),
+            KeyBinding::new(
+                "secondary-enter",
+                MindmapToggleTodo,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-plus",
+                MindmapZoomIn,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("secondary-=", MindmapZoomIn, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "secondary-minus",
+                MindmapZoomOut,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-0",
+                MindmapResetZoom,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-f5",
+                MindmapFitCanvas,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-home",
+                MindmapCenterRoot,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("/", MindmapToggleBranch, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "shift-8",
+                MindmapExpandBranch,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("f8", MindmapToggleZenMode, Some("KiteMindmap && !Input")),
             KeyBinding::new(
                 "secondary-alt-f",
                 MindmapToggleInspector,
                 Some("KiteMindmap"),
             ),
             KeyBinding::new("secondary-f", MindmapFindTopic, Some("KiteMindmap")),
+            KeyBinding::new("secondary-o", MindmapOpenFile, Some("KiteMindmap")),
+            KeyBinding::new("secondary-n", MindmapNewDocument, Some("KiteMindmap")),
             KeyBinding::new("secondary-s", MindmapSave, Some("KiteMindmap")),
-            KeyBinding::new("secondary-z", MindmapUndo, Some("KiteMindmap")),
-            KeyBinding::new("secondary-shift-z", MindmapRedo, Some("KiteMindmap")),
-            KeyBinding::new("secondary-y", MindmapRedo, Some("KiteMindmap")),
-            KeyBinding::new("secondary-l", MindmapAddRelation, Some("KiteMindmap")),
-            KeyBinding::new("secondary-b", MindmapAddBoundary, Some("KiteMindmap")),
-            KeyBinding::new("secondary-]", MindmapAddSummary, Some("KiteMindmap")),
-            KeyBinding::new("secondary-shift-n", MindmapInsertNote, Some("KiteMindmap")),
-            KeyBinding::new("secondary-k", MindmapInsertLink, Some("KiteMindmap")),
+            KeyBinding::new("secondary-shift-s", MindmapSaveAs, Some("KiteMindmap")),
+            KeyBinding::new("secondary-z", MindmapUndo, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "secondary-shift-z",
+                MindmapRedo,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new("secondary-y", MindmapRedo, Some("KiteMindmap && !Input")),
+            KeyBinding::new(
+                "secondary-l",
+                MindmapAddRelation,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-b",
+                MindmapAddBoundary,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-]",
+                MindmapAddSummary,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-shift-n",
+                MindmapInsertNote,
+                Some("KiteMindmap && !Input"),
+            ),
+            KeyBinding::new(
+                "secondary-k",
+                MindmapInsertLink,
+                Some("KiteMindmap && !Input"),
+            ),
             KeyBinding::new("secondary-shift-m", OpenMindmap, Some("Kite")),
             KeyBinding::new("secondary-s", SaveEditor, Some("KiteEditor")),
             KeyBinding::new("secondary-w", CloseTab, Some("KiteEditor")),
             KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteEditor")),
-            KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteMindmap")),
             KeyBinding::new("secondary-shift-s", SaveEditorAs, Some("KiteDocuments")),
             KeyBinding::new("f7", DiffNextChange, Some("KiteDiff")),
             KeyBinding::new("shift-f7", DiffPreviousChange, Some("KiteDiff")),
@@ -2389,8 +2532,24 @@ impl KiteApp {
     }
 
     fn navigate_from_text(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        match resolve_location_input(&value, &self.current_dir) {
-            Ok(path) => self.navigate_to_location(path, NavigationIntent::Push, window, cx),
+        let raw = value.trim().trim_matches('"');
+        if shell_fs::is_shell_namespace_path(Path::new(raw)) {
+            match resolve_location_input(raw, &self.current_dir) {
+                Ok(path) => self.navigate_to_location(path, NavigationIntent::Push, window, cx),
+                Err(error) => self.error = Some(error.into()),
+            }
+            cx.notify();
+            return;
+        }
+        match crate::windows_capability_ui::resolve_navigation(
+            raw.to_string(),
+            self.current_dir.clone(),
+            true,
+        ) {
+            Ok(target) => {
+                let path = target.selected_file.unwrap_or(target.resolved_directory);
+                self.navigate_to_location(path, NavigationIntent::Push, window, cx);
+            }
             Err(error) => {
                 self.error = Some(error.into());
                 cx.notify();
@@ -4511,13 +4670,7 @@ impl KiteApp {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    open_vcs_log_window(tool, &path).or_else(|window_error| {
-                        open_vcs_query_text(tool, VcsQuery::Log, &path).map_err(|text_error| {
-                            format!("{window_error}；文本回退失败：{text_error}")
-                        })
-                    })
-                })
+                .background_spawn(async move { open_vcs_query_text(tool, VcsQuery::Log, &path) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 match result {
@@ -6725,7 +6878,7 @@ impl KiteApp {
         };
         let mut preferences = ui_preferences::load_ui_preferences();
         preferences.appearance = appearance;
-        if let Err(error) = ui_preferences::save_ui_preferences(preferences) {
+        if let Err(error) = ui_preferences::save_ui_preferences(&mut preferences) {
             self.notice = None;
             self.error = Some(error.into());
         }
@@ -10864,20 +11017,82 @@ fn run_vcs_operation_for_ui(
     operation: VcsOperation,
     path: &Path,
 ) -> Result<String, String> {
-    match tool {
-        VcsTool::Git => GitService::shared()
-            .run_legacy_operation(path, &operation)
-            .map_err(|error| error.to_string()),
-        VcsTool::Svn => run_vcs_operation(tool, operation, path),
+    let scope = crate::windows_capability_ui::scope_for_path(path, path);
+    match (tool, operation.clone()) {
+        (VcsTool::Git, VcsOperation::Add) => {
+            crate::windows_capability_ui::run_git_stage_all(path, path)
+        }
+        (VcsTool::Git, VcsOperation::Unstage) => {
+            crate::windows_capability_ui::run_git_unstage_all(path, path)
+        }
+        (VcsTool::Git, VcsOperation::Commit(message)) => {
+            crate::windows_capability_ui::run_git_commit(path, message)
+        }
+        (VcsTool::Git, VcsOperation::Pull) => crate::windows_capability_ui::run_git_pull(path),
+        (VcsTool::Git, VcsOperation::Push) => crate::windows_capability_ui::run_git_push(path),
+        (VcsTool::Git, VcsOperation::Fetch) => {
+            crate::windows_capability_ui::run_git_fetch(path, false)
+        }
+        (VcsTool::Git, VcsOperation::Clean) => {
+            crate::windows_capability_ui::run_git_clean_path(path, path)
+        }
+        (VcsTool::Git, VcsOperation::Revert) => {
+            Err("Core API 尚未定义 git_discard；该操作未执行。".to_string())
+        }
+        (VcsTool::Git, VcsOperation::Stash) => {
+            Err("Core API 尚未定义 git_stash；该操作未执行。".to_string())
+        }
+        (VcsTool::Svn, VcsOperation::Add) => crate::windows_capability_ui::run_svn_add(path, scope),
+        (VcsTool::Svn, VcsOperation::Revert) => {
+            crate::windows_capability_ui::run_svn_revert(path, scope)
+        }
+        (VcsTool::Svn, VcsOperation::Commit(message)) => {
+            crate::windows_capability_ui::run_svn_commit(path, scope, message)
+        }
+        (VcsTool::Svn, VcsOperation::Update) => crate::windows_capability_ui::run_svn_update(path),
+        (VcsTool::Svn, VcsOperation::Cleanup) => {
+            crate::windows_capability_ui::run_svn_cleanup(path)
+        }
+        (VcsTool::Svn, VcsOperation::Lock) => {
+            crate::windows_capability_ui::run_svn_lock(path, scope)
+        }
+        (VcsTool::Svn, VcsOperation::Unlock) => {
+            crate::windows_capability_ui::run_svn_unlock(path, scope)
+        }
+        _ => Err(format!(
+            "{} 不支持 {} 能力",
+            tool.label(),
+            vcs_operation_label(&operation)
+        )),
+    }
+}
+
+fn vcs_operation_label(operation: &VcsOperation) -> &'static str {
+    match operation {
+        VcsOperation::Add => "add",
+        VcsOperation::Unstage => "unstage",
+        VcsOperation::Commit(_) => "commit",
+        VcsOperation::Pull => "pull",
+        VcsOperation::Push => "push",
+        VcsOperation::Fetch => "fetch",
+        VcsOperation::Stash => "stash",
+        VcsOperation::Revert => "revert",
+        VcsOperation::Clean => "clean",
+        VcsOperation::Update => "update",
+        VcsOperation::Lock => "lock",
+        VcsOperation::Unlock => "unlock",
+        VcsOperation::Cleanup => "cleanup",
     }
 }
 
 fn run_vcs_query_for_ui(tool: VcsTool, query: VcsQuery, path: &Path) -> Result<String, String> {
-    match tool {
-        VcsTool::Git => GitService::shared()
-            .run_legacy_query(path, query)
-            .map_err(|error| error.to_string()),
-        VcsTool::Svn => run_vcs_query(tool, query, path),
+    match query {
+        VcsQuery::Diff => {
+            crate::windows_capability_ui::vcs_diff_text(tool.capability_name(), path, path)
+        }
+        VcsQuery::Log => {
+            crate::windows_capability_ui::vcs_history_text(tool.capability_name(), path, path)
+        }
     }
 }
 
@@ -12383,7 +12598,7 @@ mod path_bar_tests {
         path_after_recycle, path_after_recycle_paths, path_after_rename,
     };
     use crate::fs::{EntryKind, FileEntry, SortKey, SortSpec};
-    use crate::ui_preferences::{ColumnGroupPreference as ColumnGroup, ColumnViewRule};
+    use crate::windows_capability_ui::{ColumnGroupPreference as ColumnGroup, ColumnViewRule};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -12977,7 +13192,7 @@ mod column_search_tests {
         search_selection_step,
     };
     use crate::fs::{EntryKind, FileEntry};
-    use crate::ui_preferences::ColumnViewRule;
+    use crate::windows_capability_ui::ColumnViewRule;
     use std::path::PathBuf;
 
     fn entry(path: &str) -> FileEntry {
@@ -13046,7 +13261,7 @@ mod column_search_tests {
             ],
             false,
         );
-        column.group = crate::ui_preferences::ColumnGroupPreference::Extension;
+        column.group = crate::windows_capability_ui::ColumnGroupPreference::Extension;
         column.refresh_view();
 
         let rows = column.display_rows();

@@ -11,7 +11,7 @@ use kite_core::agent::{
 use kite_core::tool_registry::{ToolPlatform, ToolPolicy, builtin_tool_definitions};
 
 use crate::app::{KiteApp, SettingsUpdateState};
-use crate::ui_preferences::{self, AppearancePreference, UiPreferences};
+use crate::windows_capability_ui::{self as ui_preferences, AppearancePreference, UiPreferences};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -576,7 +576,7 @@ impl SettingsWindow {
     }
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match ui_preferences::save_ui_preferences(self.preferences.clone()) {
+        match ui_preferences::save_ui_preferences(&mut self.preferences) {
             Ok(()) => self.status = Some("设置已保存".into()),
             Err(error) => self.status = Some(error.into()),
         }

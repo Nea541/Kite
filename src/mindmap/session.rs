@@ -193,7 +193,7 @@ impl MindmapSession {
     ) -> Result<bool, MindmapSessionError> {
         let snapshot = self.snapshot();
         self.package.edit_content_json(|content| {
-            apply_command(content, &command)
+            apply_command_to_content(content, &command)
                 .map_err(|message| XmindError::Save(message.to_string()))
         })?;
         if self.package.content() == &snapshot.content {
@@ -465,7 +465,10 @@ fn hash_json(value: &Value) -> Result<String, serde_json::Error> {
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
-fn apply_command(content: &mut Value, command: &MindmapCommand) -> Result<(), String> {
+pub(crate) fn apply_command_to_content(
+    content: &mut Value,
+    command: &MindmapCommand,
+) -> Result<(), String> {
     let sheet_index = match command {
         MindmapCommand::RenameTopic { sheet_index, .. }
         | MindmapCommand::AddChild { sheet_index, .. }

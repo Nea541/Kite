@@ -53,6 +53,8 @@ ALLOWED_IMAGES = {
     "docs/acceptance/mindmap/physical-mac/macos-conversion-preview.png",
     "docs/acceptance/mindmap/physical-mac/macos-text-preview.png",
     "docs/acceptance/mindmap/physical-mac/xmind27-clean-readback.png",
+    "docs/acceptance/mindmap/physical-mac/release-gate/xmind27-capability-readback.png",
+    "docs/acceptance/mindmap/physical-mac/release-gate/xmind27-advanced-objects-readback.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-editor.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-native-text-overlay.png",
     "docs/acceptance/mindmap/macos-editor-lifecycle/macos-mindmap-content-editor.png",

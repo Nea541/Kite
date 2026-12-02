@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "description": "Canonical UI-tree hashes shared by the Windows Rust and macOS Swift parsers.",
+  "capability": {
+    "fixture_sha256": "46030710c6396bd99a322c67c1f048d1820dde2abdf751bfc9c4678ed1a93a8e",
+    "topics": 3019,
+    "canonical_sha256": "d2baebc24381bdb689ac3ca4f344ccf7994484b10a2ba2b74b419ab5b7eb0cad"
+  },
+  "advanced_objects": {
+    "fixture_sha256": "5f1a25515ef121f3ea190e70b61b4ba2cb6d94b3b796af3941a98b303dfe8d54",
+    "topics": 42,
+    "canonical_sha256": "e2d390ec761827abdc4d28173992bd6aa62a29c4f4896a33c0f3d2c41b131cbe"
+  }
+}

@@ -91,6 +91,9 @@ enum MindmapMoveDirection {
 @MainActor
 final class MindmapEditorModel: ObservableObject {
     private(set) var path: String
+    private let openedAt = CFAbsoluteTimeGetCurrent()
+    private var didLogReady = false
+    private var perfInteraction: String?
     @Published private(set) var document: MindmapDocumentDto
     @Published private(set) var topics: [String: MindmapTopic] = [:]
     @Published private(set) var rootID: String?
@@ -250,6 +253,7 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     var connectorLineWidth: CGFloat { Self.measurement(graphDraft.connectorWidth) ?? 1.25 }
+    var relationshipStrokeWidth: CGFloat { 1.5 }
 
     var canUndo: Bool { !undoStack.isEmpty }
     var hasUnsavedChanges: Bool { inlineEditSession.isEditing }
@@ -260,45 +264,177 @@ final class MindmapEditorModel: ObservableObject {
 
     var outlineRows: [MindmapOutlineRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !query.isEmpty {
-            return topics.values
-                .filter { topic in
-                    topic.title.localizedCaseInsensitiveContains(query)
-                        || topic.id.localizedCaseInsensitiveContains(query)
-                }
-                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-                .prefix(40)
-                .map {
-                    MindmapOutlineRow(
-                        id: $0.id,
-                        title: $0.title,
-                        depth: $0.depth,
-                        childCount: $0.childIDs.count,
-                        isCollapsed: collapsedIDs.contains($0.id)
-                    )
-                }
-        }
-
         guard let rootID else { return [] }
         var rows: [MindmapOutlineRow] = []
+
         func append(_ id: String, depth: Int) {
             guard let topic = topics[id] else { return }
-            rows.append(
-                MindmapOutlineRow(
-                    id: id,
-                    title: topic.title,
-                    depth: depth,
-                    childCount: topic.childIDs.count,
-                    isCollapsed: collapsedIDs.contains(id)
+            if query.isEmpty || topic.title.localizedCaseInsensitiveContains(query)
+                || topic.id.localizedCaseInsensitiveContains(query) {
+                rows.append(
+                    MindmapOutlineRow(
+                        id: id,
+                        title: topic.title,
+                        depth: depth,
+                        childCount: topic.childIDs.count,
+                        isCollapsed: collapsedIDs.contains(id)
+                    )
                 )
-            )
-            guard !collapsedIDs.contains(id) else { return }
+                if !query.isEmpty && rows.count >= 40 {
+                    return
+                }
+            }
+            guard !query.isEmpty || !collapsedIDs.contains(id) else { return }
             for childID in topic.childIDs {
                 append(childID, depth: depth + 1)
+                if !query.isEmpty && rows.count >= 40 {
+                    return
+                }
             }
         }
+
         append(rootID, depth: 0)
         return rows
+    }
+
+    func noteInteraction(_ interaction: String) {
+        perfInteraction = interaction
+    }
+
+    func visibleNodeIDs(canvasSize: CGSize, overscan: CGFloat = 80) -> Set<String> {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return [] }
+        let scale = max(0.01, zoom)
+        let minX = -overscan
+        let minY = -overscan
+        let maxX = canvasSize.width + overscan
+        let maxY = canvasSize.height + overscan
+        var visible = Set<String>()
+        visible.reserveCapacity(min(layout.order.count, 2_000))
+        for id in layout.order {
+            guard let node = layout.nodes[id] else { continue }
+            let rect = screenRect(node.rect, canvasSize: canvasSize, scale: scale)
+            if rect.maxX >= minX && rect.minX <= maxX
+                && rect.maxY >= minY && rect.minY <= maxY {
+                visible.insert(id)
+            }
+        }
+        return visible
+    }
+
+    func edgeIntersectsViewport(
+        _ parent: MindmapNodeLayout,
+        _ child: MindmapNodeLayout,
+        canvasSize: CGSize
+    ) -> Bool {
+        let scale = max(0.01, zoom)
+        let parentRect = screenRect(parent.rect, canvasSize: canvasSize, scale: scale)
+        let childRect = screenRect(child.rect, canvasSize: canvasSize, scale: scale)
+        let union = parentRect.union(childRect).insetBy(dx: -connectorLineWidth * 3, dy: -connectorLineWidth * 3)
+        return union.intersects(CGRect(origin: .zero, size: canvasSize).insetBy(dx: -80, dy: -80))
+    }
+
+    func rectIntersectsViewport(
+        _ rect: CGRect,
+        canvasSize: CGSize,
+        worldOverscan: CGFloat = 0
+    ) -> Bool {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return false }
+        let scale = max(0.01, zoom)
+        let screen = screenRect(rect, canvasSize: canvasSize, scale: scale)
+        let overscan = max(0, worldOverscan * scale)
+        return screen.insetBy(dx: -overscan, dy: -overscan)
+            .intersects(CGRect(origin: .zero, size: canvasSize))
+    }
+
+    func relationshipCurveIntersectsViewport(
+        _ start: MindmapNodeLayout,
+        _ end: MindmapNodeLayout,
+        canvasSize: CGSize
+    ) -> Bool {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return false }
+        let scale = max(0.01, zoom)
+        let curve = relationshipCurveGeometry(start: start, end: end)
+        let screenStart = screenPoint(curve.start, canvasSize: canvasSize, scale: scale)
+        let screenControl = screenPoint(curve.control, canvasSize: canvasSize, scale: scale)
+        let screenEnd = screenPoint(curve.end, canvasSize: canvasSize, scale: scale)
+        let strokeOverscan = max(2, relationshipStrokeWidth * scale * 3)
+        return MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: screenStart,
+            control: screenControl,
+            end: screenEnd,
+            viewport: CGRect(origin: .zero, size: canvasSize),
+            strokeOverscan: strokeOverscan
+        )
+    }
+
+    func relationshipCurveGeometry(
+        start: MindmapNodeLayout,
+        end: MindmapNodeLayout
+    ) -> (start: CGPoint, control: CGPoint, end: CGPoint) {
+        let startPoint = CGPoint(x: start.rect.midX, y: start.rect.midY)
+        let endPoint = CGPoint(x: end.rect.midX, y: end.rect.midY)
+        let control = CGPoint(
+            x: (startPoint.x + endPoint.x) / 2,
+            y: min(startPoint.y, endPoint.y) - 58
+        )
+        return (startPoint, control, endPoint)
+    }
+
+    private func screenPoint(_ point: CGPoint, canvasSize: CGSize, scale: CGFloat) -> CGPoint {
+        MindmapViewportCulling.screenPoint(
+            point,
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: scale
+        )
+    }
+
+    private func screenRect(_ rect: CGRect, canvasSize: CGSize, scale: CGFloat) -> CGRect {
+        let origin = screenPoint(rect.origin, canvasSize: canvasSize, scale: scale)
+        return CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: rect.width * scale,
+            height: rect.height * scale
+        )
+    }
+
+    func logCanvasFrame(
+        startedAt: CFAbsoluteTime,
+        canvasSize: CGSize,
+        renderedNodes: Int,
+        renderedEdges: Int
+    ) {
+        guard ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil else { return }
+        if !didLogReady, !layout.order.isEmpty {
+            didLogReady = true
+            emitPerfEvent([
+                "event": "mindmap_ready",
+                "open_to_interactive_ms": (CFAbsoluteTimeGetCurrent() - openedAt) * 1_000,
+                "total_nodes": topics.count,
+            ])
+        }
+        guard let interaction = perfInteraction else { return }
+        perfInteraction = nil
+        emitPerfEvent([
+            "event": "mindmap_frame",
+            "interaction": interaction,
+            "total_ms": (CFAbsoluteTimeGetCurrent() - startedAt) * 1_000,
+            "rendered_nodes": renderedNodes,
+            "rendered_edges": renderedEdges,
+            "unfolded_nodes": layout.order.count,
+            "total_nodes": topics.count,
+            "canvas_width": canvasSize.width,
+            "canvas_height": canvasSize.height,
+        ])
+    }
+
+    private func emitPerfEvent(_ event: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) else {
+            return
+        }
+        FileHandle.standardError.write(data)
+        FileHandle.standardError.write(Data([0x0A]))
     }
 
     func select(_ id: String?) {
@@ -737,10 +873,12 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func zoomIn() {
+        noteInteraction("zoom")
         zoom = min(2.2, zoom * 1.18)
     }
 
     func zoomOut() {
+        noteInteraction("zoom")
         zoom = max(0.18, zoom / 1.18)
     }
 
@@ -2376,6 +2514,7 @@ struct KiteMindmapEditorView: View {
 
     private func industrialCanvas(size: CGSize) -> some View {
         Canvas { context, canvasSize in
+            let frameStartedAt = CFAbsoluteTimeGetCurrent()
             drawGrid(context: &context, size: canvasSize)
             var scene = context
             scene.translateBy(
@@ -2383,32 +2522,60 @@ struct KiteMindmapEditorView: View {
                 y: canvasSize.height / 2 + model.pan.height
             )
             scene.scaleBy(x: model.zoom, y: model.zoom)
+            let visibleIDs = model.visibleNodeIDs(canvasSize: canvasSize)
+            var renderedEdges = 0
 
             for id in model.layout.order {
                 guard let node = model.layout.nodes[id],
                       let topic = model.topics[id],
                       let parentID = node.parentID,
-                      let parent = model.layout.nodes[parentID] else { continue }
+                      let parent = model.layout.nodes[parentID],
+                      model.edgeIntersectsViewport(parent, node, canvasSize: canvasSize) else { continue }
                 drawEdge(context: &scene, parent: parent, child: node, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
+                renderedEdges += 1
             }
             for relationship in model.relationships {
                 guard let start = model.layout.nodes[relationship.end1ID],
-                      let end = model.layout.nodes[relationship.end2ID] else { continue }
+                      let end = model.layout.nodes[relationship.end2ID],
+                      model.relationshipCurveIntersectsViewport(start, end, canvasSize: canvasSize) else {
+                    continue
+                }
                 drawRelationship(context: &scene, start: start, end: end)
             }
             for boundary in model.boundaries {
-                guard let node = model.layout.nodes[boundary.ownerID] else { continue }
+                guard let node = model.layout.nodes[boundary.ownerID],
+                      model.rectIntersectsViewport(
+                          node.rect.insetBy(dx: -12, dy: -10),
+                          canvasSize: canvasSize,
+                          worldOverscan: 2
+                      ) else { continue }
                 drawBoundary(context: &scene, node: node)
             }
-            for id in model.layout.order {
+            for id in model.layout.order where visibleIDs.contains(id) {
                 guard let node = model.layout.nodes[id],
                       let topic = model.topics[id] else { continue }
                 drawNode(context: &scene, topic: topic, layout: node)
             }
             for summary in model.summaries {
-                guard let node = model.layout.nodes[summary.ownerID] else { continue }
+                guard let node = model.layout.nodes[summary.ownerID],
+                      model.rectIntersectsViewport(
+                          CGRect(
+                              x: node.rect.minX - 16,
+                              y: node.rect.maxY + 4,
+                              width: 32,
+                              height: 18
+                          ),
+                          canvasSize: canvasSize,
+                          worldOverscan: 2
+                      ) else { continue }
                 drawSummary(context: &scene, node: node)
             }
+            model.logCanvasFrame(
+                startedAt: frameStartedAt,
+                canvasSize: canvasSize,
+                renderedNodes: visibleIDs.count,
+                renderedEdges: renderedEdges
+            )
         }
         .background(Color(red: 0.92, green: 0.91, blue: 0.875))
         .contentShape(Rectangle())
@@ -2417,6 +2584,7 @@ struct KiteMindmapEditorView: View {
                 .onChanged { value in
                     if dragOrigin == nil { dragOrigin = model.pan }
                     let origin = dragOrigin ?? .zero
+                    model.noteInteraction("pan")
                     model.pan = CGSize(
                         width: origin.width + value.translation.width,
                         height: origin.height + value.translation.height
@@ -2428,6 +2596,7 @@ struct KiteMindmapEditorView: View {
             MagnificationGesture()
                 .onChanged { value in
                     if magnificationOrigin == nil { magnificationOrigin = model.zoom }
+                    model.noteInteraction("zoom")
                     model.zoom = max(0.18, min(2.2, (magnificationOrigin ?? 1) * value))
                 }
                 .onEnded { _ in magnificationOrigin = nil }
@@ -2548,20 +2717,14 @@ struct KiteMindmapEditorView: View {
         start: MindmapNodeLayout,
         end: MindmapNodeLayout
     ) {
+        let curve = model.relationshipCurveGeometry(start: start, end: end)
         var path = Path()
-        path.move(to: CGPoint(x: start.rect.midX, y: start.rect.midY))
-        let control = CGPoint(
-            x: (start.rect.midX + end.rect.midX) / 2,
-            y: min(start.rect.midY, end.rect.midY) - 58
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: end.rect.midX, y: end.rect.midY),
-            control: control
-        )
+        path.move(to: curve.start)
+        path.addQuadCurve(to: curve.end, control: curve.control)
         context.stroke(
             path,
             with: .color(Color(red: 0.22, green: 0.48, blue: 0.78).opacity(0.8)),
-            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+            style: StrokeStyle(lineWidth: model.relationshipStrokeWidth, dash: [6, 4])
         )
     }
 
@@ -3350,6 +3513,32 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    static func runReleaseAcceptanceScenario(mode: String) {
+        guard let controller = frontmostController() else {
+            KiteAcceptanceCapture.fail("release acceptance has no frontmost Mindmap window")
+        }
+        do {
+            let report: [String: Any]
+            switch mode {
+            case "editor-full":
+                let expectedTopics = ProcessInfo.processInfo.environment[
+                    "KITE_MINDMAP_ACCEPTANCE_EXPECTED_TOPICS"
+                ].flatMap(Int.init)
+                report = try MindmapReleaseAcceptance.fullCapability(
+                    model: controller.model,
+                    expectedTopics: expectedTopics
+                )
+            case "editor-advanced":
+                report = try MindmapReleaseAcceptance.advancedObjects(model: controller.model)
+            default:
+                KiteAcceptanceCapture.fail("unknown release acceptance mode: \(mode)")
+            }
+            KiteAcceptanceCapture.writeReport(report)
+        } catch {
+            KiteAcceptanceCapture.fail(error.localizedDescription)
+        }
+    }
+
     static func scheduleAcceptanceCaptureForFrontmost() {
         frontmostController()?.scheduleAcceptanceCapture()
     }
@@ -3607,7 +3796,8 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
 
     private func scheduleAcceptanceCapture() {
         guard let mode = KiteAcceptanceCapture.mode,
-              mode == "editor" || mode == "editor-tabs" || mode == "editor-sheet" || mode == "editor-edit",
+              ["editor", "editor-tabs", "editor-sheet", "editor-edit", "editor-full", "editor-advanced"]
+                .contains(mode),
               let window else { return }
         let captureWindow = window.tabbedWindows?.first(where: { $0.isVisible })
             ?? window.tabbedWindows?.first

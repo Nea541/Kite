@@ -16,6 +16,7 @@ on:
       - .github/workflows/windows.yml
       - .github/scripts/**
       - scripts/acceptance/**
+      - scripts/performance/**
   pull_request:
     branches:
       - main
@@ -36,7 +37,14 @@ on:
       - .github/workflows/windows.yml
       - .github/scripts/**
       - scripts/acceptance/**
+      - scripts/performance/**
   workflow_dispatch:
+    inputs:
+      run_gpui_native_tests:
+        description: Run the slow Windows GPUI headless keyboard test binary
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,7 +59,7 @@ jobs:
     # PRs run the full build only when the ci:full label is added.
     if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -68,6 +76,9 @@ jobs:
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Test Mindmap performance acceptance contract
+        run: python tests/mindmap_ui_perf_contract_test.py
 
       - name: Run updater tests
         run: cargo test --locked --lib updater::tests -- --test-threads=1
@@ -94,8 +105,10 @@ jobs:
             'mindmap_import_docx_txt',
             'mindmap_import_service_ffi',
             'mindmap_markers_todo',
+            'mindmap_release_acceptance',
             'mindmap_scene_geometry',
             'mindmap_topic_style_date',
+            'mindmap_ui_performance',
             'mindmap_windows_model',
             'mindmap_xmind'
           )
@@ -104,25 +117,55 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      # This test target compiles the entire GPUI application as a test binary and
+      # currently takes >40 minutes on windows-latest. Keep it available for manual
+      # and physical-Windows acceptance, but do not block every PR on that toolchain cost.
+      - name: Run Mindmap native keyboard routing tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gpui_native_tests }}
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          RUST_MIN_STACK: "33554432"
+        run: cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+
+      - name: Audit committed Mindmap release evidence
+        run: |
+          python -m unittest tests/test_mindmap_release_gate.py -v
+          python scripts/acceptance/mindmap_release_gate.py audit
+
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings
+        env:
+          # The all-targets lint build compiles the entire GPUI test harness and
+          # hits rustc stack overflow on windows-latest. Tests are built/run above;
+          # lint production library and binary targets here with a larger stack.
+          RUST_MIN_STACK: "33554432"
+        run: cargo clippy --locked --lib --bins --features windows-ui,agent-fixture,mindmap-acceptance -- -D warnings
 
       - name: Install screenshot acceptance dependencies
         shell: pwsh
         run: python -m pip install --disable-pip-version-check pillow psutil pywin32
 
-      - name: Build screenshot acceptance binary
-        shell: pwsh
-        run: cargo build --locked --features windows-ui,mindmap-acceptance
+      - name: Build release acceptance binary
+        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
       - name: Capture Mindmap UI screenshots
         shell: pwsh
         run: |
           python scripts/acceptance/mindmap_screenshots.py `
             --repo-root "$PWD" `
-            --kite-exe target/debug/kite-explorer.exe `
+            --kite-exe target/release/kite-explorer.exe `
             --output-dir target/mindmap-acceptance/windows `
             --skip-xmind
+
+      - name: Collect Mindmap GPUI performance diagnostics
+        shell: pwsh
+        run: |
+          python scripts/performance/mindmap_ui_windows.py `
+            --repo-root "$PWD" `
+            --kite-exe target/release/kite-explorer.exe `
+            --output-dir target/mindmap-performance/windows `
+            --frames 120 `
+            --diagnostic
 
       - name: Upload Mindmap screenshots
         if: always()
@@ -133,8 +176,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Build release binary
-        run: cargo build --locked --release --features windows-ui
+      - name: Upload Mindmap performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mindmap-windows-performance
+          path: target/mindmap-performance/windows/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Run Chrome and Edge drag upload E2E
         shell: pwsh

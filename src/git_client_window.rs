@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use crate::actions::{
     GitClientAbort, GitClientCancelTask, GitClientCommit, GitClientContinue, GitClientDismiss,
@@ -10,6 +10,14 @@ use crate::actions::{
 
 use crate::diff_viewer_window;
 use crate::git_tools_window::open_git_tools_window;
+use crate::windows_capability_ui::{
+    GitChangeGroup, GitClientWindowState as GitClientWindowSessionDto, GitDiffHunk, GitDiffScope,
+    GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection,
+    GitOperationState as GitUiOperationState, GitRepositoryChanges, VcsStatus,
+    cancel_vcs_operation, git_diff, git_status, load_git_client_window_state,
+    save_git_client_window_state, start_git_commit, start_git_fetch, start_git_pull,
+    start_git_push, start_git_stage, start_git_unstage, wait_vcs_operation,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -22,15 +30,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kite_core::diff::DiffEndpoint;
-use kite_core::git::{GitOperationAction, GitOperationState, run_git_operation_control};
-use kite_core::git_changes::{
-    self, GitChangeGroup, GitDiffScope, GitFileChangesDiff, GitHunkLineKind, GitLineSelection,
-    GitRepositoryChanges,
-};
-use kite_core::session::{
-    GitClientWindowSessionDto, load_git_client_window_state, save_git_client_window_state,
-};
-use kite_core::vcs::{VcsCancellation, VcsOperation, VcsTool, run_vcs_operation_cancellable};
+use kite_core::git::{GitOperationAction, run_git_operation_control};
+use serde_json::{Value, json};
 
 const DEFAULT_WINDOW_WIDTH: u32 = 1_180;
 const DEFAULT_WINDOW_HEIGHT: u32 = 760;
@@ -112,7 +113,7 @@ pub(crate) struct GitNotice {
 
 struct GitClientTask {
     label: SharedString,
-    cancellation: Option<Arc<VcsCancellation>>,
+    operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,7 +134,7 @@ enum GitVisibleRow {
         label: String,
         depth: usize,
         group: GitChangeGroup,
-        status: kite_core::fs::VcsStatus,
+        status: VcsStatus,
         old_path: Option<String>,
         is_directory: bool,
     },
@@ -157,6 +158,18 @@ impl GitVisibleRow {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+enum GitClientOperation {
+    Fetch,
+    Pull,
+    Push,
+    Commit(String),
+    Stage(Vec<Value>),
+    Unstage(Vec<Value>),
+}
+
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 enum GitWindowOperation {
     StageLines(String, Vec<GitLineSelection>),
@@ -396,7 +409,7 @@ impl GitClientWindow {
 
     fn start_vcs_operation(
         &mut self,
-        operation: VcsOperation,
+        operation: GitClientOperation,
         label: &'static str,
         clear_commit: bool,
         window: &mut Window,
@@ -414,25 +427,35 @@ impl GitClientWindow {
             return;
         }
 
-        let cancellation = VcsCancellation::new();
+        let repository_root = self.repository_root.clone();
+        let ticket = match operation {
+            GitClientOperation::Fetch => start_git_fetch(&repository_root, false),
+            GitClientOperation::Pull => start_git_pull(&repository_root),
+            GitClientOperation::Push => start_git_push(&repository_root),
+            GitClientOperation::Commit(message) => start_git_commit(&repository_root, message),
+            GitClientOperation::Stage(targets) => start_git_stage(&repository_root, targets),
+            GitClientOperation::Unstage(targets) => start_git_unstage(&repository_root, targets),
+        };
+        let ticket = match ticket {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.push_console(format!("{label}失败：{error}"));
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let operation_id = ticket.operation_id;
         self.task_generation = self.task_generation.wrapping_add(1);
         let generation = self.task_generation;
         self.task = Some(GitClientTask {
             label: label.into(),
-            cancellation: Some(cancellation.clone()),
+            operation_id: Some(operation_id.clone()),
         });
         self.push_console(format!("{label}…"));
-        let repository_root = self.repository_root.clone();
         self._operation_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    run_vcs_operation_cancellable(
-                        VcsTool::Git,
-                        operation,
-                        &repository_root,
-                        &cancellation,
-                    )
-                })
+                .background_spawn(async move { wait_vcs_operation(&operation_id) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.task_generation != generation {
@@ -482,7 +505,7 @@ impl GitClientWindow {
         let generation = self.task_generation;
         self.task = Some(GitClientTask {
             label: format!("{verb} Git 操作").into(),
-            cancellation: None,
+            operation_id: None,
         });
         self.push_console(format!("{verb}进行中的 Git 操作…"));
         let repository_root = self.repository_root.clone();
@@ -532,7 +555,13 @@ impl GitClientWindow {
             cx.notify();
             return;
         }
-        self.start_vcs_operation(VcsOperation::Commit(message), "Git 提交", true, window, cx);
+        self.start_vcs_operation(
+            GitClientOperation::Commit(message),
+            "Git 提交",
+            true,
+            window,
+            cx,
+        );
     }
 
     fn open_commit_window(&mut self, cx: &mut Context<Self>) {
@@ -576,8 +605,8 @@ impl GitClientWindow {
         let Some(task) = self.task.take() else {
             return;
         };
-        if let Some(cancellation) = task.cancellation {
-            cancellation.cancel();
+        if let Some(operation_id) = task.operation_id {
+            let _ = cancel_vcs_operation(&operation_id);
         }
         self.task_generation = self.task_generation.wrapping_add(1);
         self.push_console(format!("已取消：{}", task.label));
@@ -602,7 +631,7 @@ impl GitClientWindow {
             GitNoticeAction::Refresh => self.refresh(cx),
             GitNoticeAction::ShowChanges => self.set_view(GitClientView::Changes, cx),
             GitNoticeAction::Pull => {
-                self.start_vcs_operation(VcsOperation::Pull, "Git 拉取", false, window, cx)
+                self.start_vcs_operation(GitClientOperation::Pull, "Git 拉取", false, window, cx)
             }
             GitNoticeAction::OpenConsole => {
                 self.console_expanded = true;
@@ -618,23 +647,30 @@ impl GitClientWindow {
     }
 
     fn on_fetch(&mut self, _: &GitClientFetch, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_vcs_operation(VcsOperation::Fetch, "Git 获取", false, window, cx);
+        self.start_vcs_operation(GitClientOperation::Fetch, "Git 获取", false, window, cx);
     }
 
     fn on_pull(&mut self, _: &GitClientPull, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_vcs_operation(VcsOperation::Pull, "Git 拉取", false, window, cx);
+        self.start_vcs_operation(GitClientOperation::Pull, "Git 拉取", false, window, cx);
     }
 
     fn on_push(&mut self, _: &GitClientPush, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_vcs_operation(VcsOperation::Push, "Git 推送", false, window, cx);
+        self.start_vcs_operation(GitClientOperation::Push, "Git 推送", false, window, cx);
     }
 
     fn on_commit(&mut self, _: &GitClientCommit, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
     }
 
-    fn on_stash(&mut self, _: &GitClientStash, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_vcs_operation(VcsOperation::Stash, "Git 贮藏", false, window, cx);
+    fn on_stash(&mut self, _: &GitClientStash, _window: &mut Window, cx: &mut Context<Self>) {
+        self.notification = Some(GitNotice {
+            kind: GitNoticeKind::Warning,
+            title: "Git 贮藏尚未迁移".into(),
+            message: "当前 Core API 尚未定义 git_stash；请使用 Git 工具窗口或终端。".into(),
+            action: None,
+            action_label: None,
+        });
+        cx.notify();
     }
 
     fn on_toggle_console(
@@ -693,9 +729,7 @@ impl GitClientWindow {
         self.push_console("刷新 Git 变更…");
         self._load_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { git_changes::repository_changes(&root, include_ignored) },
-                )
+                .background_spawn(async move { git_status(&root, include_ignored) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
@@ -803,9 +837,7 @@ impl GitClientWindow {
         self.checked_lines.clear();
         self._diff_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { git_changes::file_changes_diff(&root, &path, scope) },
-                )
+                .background_spawn(async move { git_diff(&root, &path, scope) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_diff = false;
@@ -897,46 +929,25 @@ impl GitClientWindow {
             return;
         }
         let root = self.repository_root.clone();
+        let selection_token = self
+            .diff
+            .as_ref()
+            .and_then(|diff| diff.selection_token.clone());
         self.operating = true;
         self.error = None;
         self.notice = Some("正在更新 Git 暂存区…".into());
         self._operation_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    match operation {
-                        GitWindowOperation::StageLines(path, selections) => {
-                            git_changes::stage_lines(&root, &path, &selections)
-                        }
-                        GitWindowOperation::UnstageLines(path, selections) => {
-                            git_changes::unstage_lines(&root, &path, &selections)
-                        }
-                        GitWindowOperation::DiscardLines(path, selections) => {
-                            git_changes::discard_lines(&root, &path, &selections)
-                        }
-                        GitWindowOperation::StagePaths(paths) => {
-                            git_changes::stage_paths(&root, &paths)
-                        }
-                        GitWindowOperation::UnstagePaths(paths) => {
-                            git_changes::unstage_paths(&root, &paths)
-                        }
-                        GitWindowOperation::DiscardPaths(paths) => {
-                            git_changes::discard_paths(&root, &paths)
-                        }
-                    }
+                    execute_git_window_operation(root, operation, selection_token)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.operating = false;
                 match result {
-                    Ok(result) => {
-                        this.changes = Some(result.changes);
-                        this.notice = Some(result.message.into());
-                        if this.show_ignored {
-                            this.start_load(cx);
-                        } else {
-                            this.rebuild_rows(cx);
-                            this.restore_or_select_initial(cx);
-                        }
+                    Ok(message) => {
+                        this.notice = Some(message.into());
+                        this.start_load(cx);
                     }
                     Err(error) => {
                         this.notice = None;
@@ -1036,35 +1047,65 @@ impl GitClientWindow {
         });
     }
 
-    fn add_ignore_rule(&mut self, local_exclude: bool, cx: &mut Context<Self>) {
-        let Some(selection) = self.selected.clone() else {
-            return;
-        };
-        let root = self.repository_root.clone();
-        let path = selection.path.clone();
-        self.error = None;
-        self.notice = Some("正在更新忽略规则…".into());
-        self._operation_task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    git_changes::add_to_gitignore(&root, &path, None, local_exclude)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(message) => {
-                        this.notice = Some(message.into());
-                        this.start_load(cx);
-                    }
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        });
+    fn add_ignore_rule(&mut self, _local_exclude: bool, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.error = Some("Core API 尚未定义 Git ignore 写能力；该操作未执行。".into());
+        cx.notify();
     }
+}
+
+fn execute_git_window_operation(
+    root: PathBuf,
+    operation: GitWindowOperation,
+    selection_token: Option<String>,
+) -> Result<String, String> {
+    let ticket = match operation {
+        GitWindowOperation::StageLines(path, selections) => {
+            start_git_stage(&root, selection_targets(path, selections, selection_token))?
+        }
+        GitWindowOperation::UnstageLines(path, selections) => {
+            start_git_unstage(&root, selection_targets(path, selections, selection_token))?
+        }
+        GitWindowOperation::StagePaths(paths) => {
+            start_git_stage(&root, paths.into_iter().map(all_path_target).collect())?
+        }
+        GitWindowOperation::UnstagePaths(paths) => {
+            start_git_unstage(&root, paths.into_iter().map(all_path_target).collect())?
+        }
+        GitWindowOperation::DiscardLines(..) | GitWindowOperation::DiscardPaths(..) => {
+            return Err("Core API 尚未定义 git_discard；该操作未执行。".to_string());
+        }
+    };
+    wait_vcs_operation(&ticket.operation_id)
+}
+
+fn all_path_target(path: String) -> Value {
+    json!({"path": path, "selection": {"kind": "all"}})
+}
+
+fn selection_targets(
+    path: String,
+    selections: Vec<GitLineSelection>,
+    token: Option<String>,
+) -> Vec<Value> {
+    if selections.is_empty() {
+        return vec![all_path_target(path)];
+    }
+    let Some(token) = token else {
+        return vec![all_path_target(path)];
+    };
+    let hunks = selections
+        .into_iter()
+        .map(|selection| selection.hunk_index)
+        .collect::<BTreeSet<_>>();
+    vec![json!({
+        "path": path,
+        "selection": {
+            "kind": "hunks",
+            "selection_token": token,
+            "hunks": hunks.into_iter().collect::<Vec<_>>()
+        }
+    })]
 }
 
 fn build_visible_rows(
@@ -1125,7 +1166,7 @@ fn build_visible_rows(
                         .iter()
                         .find(|file| file.path.starts_with(&format!("{directory}/")))
                         .map(|file| file.status)
-                        .unwrap_or(kite_core::fs::VcsStatus::Modified),
+                        .unwrap_or(VcsStatus::Modified),
                     old_path: None,
                     is_directory: true,
                 });
@@ -1338,7 +1379,7 @@ impl GitClientWindow {
             .map(|changes| (changes.ahead, changes.behind))
             .unwrap_or_default();
         let operation_state = changes.and_then(|changes| changes.operation);
-        let operation = operation_state.map(GitOperationState::label);
+        let operation = operation_state.map(GitUiOperationState::label);
         let busy = self.busy();
         let commit_ready = !self.commit_input.read(cx).value().trim().is_empty();
         let message = self
@@ -1463,7 +1504,7 @@ impl GitClientWindow {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.start_vcs_operation(
-                                    VcsOperation::Fetch,
+                                    GitClientOperation::Fetch,
                                     "Git 获取",
                                     false,
                                     window,
@@ -1480,7 +1521,7 @@ impl GitClientWindow {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.start_vcs_operation(
-                                    VcsOperation::Pull,
+                                    GitClientOperation::Pull,
                                     "Git 拉取",
                                     false,
                                     window,
@@ -1497,7 +1538,7 @@ impl GitClientWindow {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.start_vcs_operation(
-                                    VcsOperation::Push,
+                                    GitClientOperation::Push,
                                     "Git 推送",
                                     false,
                                     window,
@@ -1534,14 +1575,15 @@ impl GitClientWindow {
                             .label("贮藏")
                             .tooltip("贮藏工作区 (Ctrl+Alt+S)")
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.start_vcs_operation(
-                                    VcsOperation::Stash,
-                                    "Git 贮藏",
-                                    false,
-                                    window,
-                                    cx,
-                                )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.notification = Some(GitNotice {
+                                    kind: GitNoticeKind::Warning,
+                                    title: "Git 贮藏尚未迁移".into(),
+                                    message: "当前 Core API 尚未定义 git_stash；请使用 Git 工具窗口或终端。".into(),
+                                    action: None,
+                                    action_label: None,
+                                });
+                                cx.notify();
                             })),
                     )
                     .child(
@@ -2125,7 +2167,7 @@ impl GitClientWindow {
     fn render_hunk(
         &self,
         diff: &GitFileChangesDiff,
-        hunk: &kite_core::git_changes::GitDiffHunk,
+        hunk: &GitDiffHunk,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let units = diff.selection_units_for_hunk(hunk.index);
@@ -2253,8 +2295,8 @@ impl GitClientWindow {
     fn render_diff_line(
         &self,
         diff: &GitFileChangesDiff,
-        hunk: &kite_core::git_changes::GitDiffHunk,
-        line: &kite_core::git_changes::GitHunkLine,
+        hunk: &GitDiffHunk,
+        line: &GitHunkLine,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let canonical = canonical_selection_for_line(diff, hunk, line);
@@ -2355,8 +2397,8 @@ impl GitClientWindow {
 
 fn canonical_selection_for_line(
     diff: &GitFileChangesDiff,
-    hunk: &kite_core::git_changes::GitDiffHunk,
-    line: &kite_core::git_changes::GitHunkLine,
+    hunk: &GitDiffHunk,
+    line: &GitHunkLine,
 ) -> Option<GitLineSelection> {
     if line.kind == GitHunkLineKind::Context {
         return None;
@@ -2369,14 +2411,15 @@ fn canonical_selection_for_line(
         })
 }
 
-fn status_color(cx: &Context<GitClientWindow>, status: kite_core::fs::VcsStatus) -> Hsla {
-    use kite_core::fs::VcsStatus;
+fn status_color(cx: &Context<GitClientWindow>, status: VcsStatus) -> Hsla {
     match status {
         VcsStatus::Conflicted | VcsStatus::Deleted | VcsStatus::Missing => cx.theme().danger,
         VcsStatus::Added | VcsStatus::Renamed => cx.theme().success,
         VcsStatus::Modified | VcsStatus::PropertyModified => cx.theme().warning,
         VcsStatus::Untracked | VcsStatus::Ignored => cx.theme().info,
-        VcsStatus::External => cx.theme().muted_foreground,
+        VcsStatus::External | VcsStatus::TypeChanged | VcsStatus::Copied => {
+            cx.theme().muted_foreground
+        }
     }
 }
 
@@ -2420,7 +2463,7 @@ fn empty_state(cx: &Context<GitClientWindow>, message: impl Into<SharedString>) 
 impl GitClientWindow {
     fn render_operation_banner(
         &self,
-        operation: GitOperationState,
+        operation: GitUiOperationState,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -2447,21 +2490,29 @@ impl GitClientWindow {
                             .child(detail),
                     ),
             )
-            .when(!matches!(operation, GitOperationState::Bisecting), |this| {
-                this.child(
-                    Button::new("git-operation-continue")
-                        .primary()
-                        .compact()
-                        .label("继续")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.start_git_control(GitOperationAction::Continue, "继续", window, cx)
-                        })),
-                )
-            })
+            .when(
+                !matches!(operation, GitUiOperationState::Bisecting),
+                |this| {
+                    this.child(
+                        Button::new("git-operation-continue")
+                            .primary()
+                            .compact()
+                            .label("继续")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.start_git_control(
+                                    GitOperationAction::Continue,
+                                    "继续",
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                },
+            )
             .when(
                 !matches!(
                     operation,
-                    GitOperationState::Merging | GitOperationState::Bisecting
+                    GitUiOperationState::Merging | GitUiOperationState::Bisecting
                 ),
                 |this| {
                     this.child(
@@ -2479,7 +2530,7 @@ impl GitClientWindow {
                 Button::new("git-operation-abort")
                     .outline()
                     .compact()
-                    .label(if matches!(operation, GitOperationState::Bisecting) {
+                    .label(if matches!(operation, GitUiOperationState::Bisecting) {
                         "结束二分"
                     } else {
                         "中止"
@@ -2610,15 +2661,15 @@ impl GitClientWindow {
                             .child(div().text_xs().font_medium().child(task.label.clone()))
                             .child(
                                 Progress::new("git-client-task-progress")
-                                    .loading(task.cancellation.is_some())
-                                    .value(if task.cancellation.is_some() {
+                                    .loading(task.operation_id.is_some())
+                                    .value(if task.operation_id.is_some() {
                                         0.35
                                     } else {
                                         0.75
                                     }),
                             ),
                     )
-                    .when(task.cancellation.is_some(), |this| {
+                    .when(task.operation_id.is_some(), |this| {
                         this.child(
                             Button::new("git-client-cancel-task")
                                 .outline()
@@ -2807,17 +2858,19 @@ pub(crate) const GIT_CLIENT_SHORTCUTS: &[(&str, &str)] = &[
     ("关闭提示或浮层", "Esc"),
 ];
 
-pub(crate) fn operation_banner_copy(operation: GitOperationState) -> (&'static str, &'static str) {
+pub(crate) fn operation_banner_copy(
+    operation: GitUiOperationState,
+) -> (&'static str, &'static str) {
     match operation {
-        GitOperationState::Rebasing => ("正在变基", "解决冲突后可继续、跳过当前提交或中止变基。"),
-        GitOperationState::Merging => ("正在合并", "解决冲突后可继续合并，或中止并回到合并前。"),
-        GitOperationState::CherryPicking => {
+        GitUiOperationState::Rebasing => ("正在变基", "解决冲突后可继续、跳过当前提交或中止变基。"),
+        GitUiOperationState::Merging => ("正在合并", "解决冲突后可继续合并，或中止并回到合并前。"),
+        GitUiOperationState::CherryPicking => {
             ("正在拣选提交", "解决冲突后可继续、跳过当前提交或中止拣选。")
         }
-        GitOperationState::Reverting => {
+        GitUiOperationState::Reverting => {
             ("正在还原提交", "解决冲突后可继续、跳过当前提交或中止还原。")
         }
-        GitOperationState::Bisecting => ("正在二分查找", "可以结束并重置当前二分查找。"),
+        GitUiOperationState::Bisecting => ("正在二分查找", "可以结束并重置当前二分查找。"),
     }
 }
 

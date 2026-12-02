@@ -88,5 +88,8 @@
     "rounded_dashed_connectors_visible": true,
     "todo_semantics_source": "task-done marker rendered by XMind 27.01 and synchronized with modern task fields",
     "todo_done_marker_visible": true
-  }
+  },
+  "evidence_class": "physical-macos",
+  "release_gate_eligible": false,
+  "release_gate_note": "Physical macOS and XMind 27.01 readback exist, but the open gate also requires the 3,019-node lifecycle, advanced-object fixture, cross-platform canonical equality, and physical Windows evidence."
 }

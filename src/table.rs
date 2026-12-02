@@ -5,8 +5,8 @@ use gpui_kit::*;
 
 use crate::context_menu::{ContextMenuCapabilities, ContextMenuTarget, render_context_menu};
 use crate::fs::{FileEntry, SortKey, SortSpec, VcsStatus, sort_entries};
-use crate::ui_preferences;
 use crate::vcs::{VcsSnapshot, apply_statuses};
+use crate::windows_capability_ui as ui_preferences;
 use gpui_kit::assets::IconName;
 
 pub struct FileTableDelegate {

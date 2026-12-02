@@ -4,7 +4,7 @@
 //! outline rows, copyable topic JSON, and a deterministic screen layout from the
 //! lossless `content.json` document supplied by Rust Core.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,8 @@ const NODE_HEIGHT: f32 = 42.0;
 const HORIZONTAL_GAP: f32 = 74.0;
 const VERTICAL_GAP: f32 = 18.0;
 const VISIBLE_MARKER_LIMIT: usize = 8;
+pub const MINDMAP_OUTLINE_SEARCH_LIMIT: usize = 80;
+pub const MINDMAP_CANVAS_OVERSCAN: f32 = 80.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MindmapVisualStyle {
@@ -844,6 +846,94 @@ fn property_string(properties: &Map<String, Value>, key: &str) -> Option<String>
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MindmapNavigationDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+fn parse_relationship_visuals(value: Option<&Value>) -> Vec<MindmapRelationshipVisual> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let object = value.as_object()?;
+            let id = string_field(object, "id")?;
+            let end1_id = string_field(object, "end1Id")?;
+            let end2_id = string_field(object, "end2Id")?;
+            Some(MindmapRelationshipVisual {
+                id,
+                end1_id,
+                end2_id,
+                title: string_field(object, "title"),
+            })
+        })
+        .collect()
+}
+
+fn parse_boundary_visuals(owner_id: &str, value: Option<&Value>) -> Vec<MindmapBoundaryVisual> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let object = value.as_object()?;
+            Some(MindmapBoundaryVisual {
+                id: string_field(object, "id")?,
+                owner_id: owner_id.to_owned(),
+                range: string_field(object, "range")?,
+                title: string_field(object, "title"),
+            })
+        })
+        .collect()
+}
+
+fn parse_summary_visuals(
+    owner_id: &str,
+    value: Option<&Value>,
+    owner: &Map<String, Value>,
+) -> Vec<MindmapSummaryVisual> {
+    let summary_topics = owner
+        .get("children")
+        .and_then(Value::as_object)
+        .and_then(|children| children.get("summary"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| {
+                    let object = value.as_object()?;
+                    let id = string_field(object, "id")?;
+                    let title = string_field(object, "title").unwrap_or_else(|| "概要".to_owned());
+                    Some((id, title))
+                })
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let object = value.as_object()?;
+            let topic_id = string_field(object, "topicId")?;
+            Some(MindmapSummaryVisual {
+                id: string_field(object, "id")?,
+                owner_id: owner_id.to_owned(),
+                range: string_field(object, "range")?,
+                title: summary_topics
+                    .get(&topic_id)
+                    .cloned()
+                    .unwrap_or_else(|| "概要".to_owned()),
+                topic_id,
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MindmapTree {
     pub topics: BTreeMap<String, MindmapTopic>,
@@ -852,6 +942,253 @@ pub struct MindmapTree {
     pub structure: String,
     pub structure_class: Option<String>,
     pub connector: MindmapCanonicalConnector,
+    pub advanced: MindmapAdvancedObjects,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MindmapAdvancedObjects {
+    pub relationships: Vec<MindmapRelationshipVisual>,
+    pub boundaries: Vec<MindmapBoundaryVisual>,
+    pub summaries: Vec<MindmapSummaryVisual>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MindmapRelationshipVisual {
+    pub id: String,
+    pub end1_id: String,
+    pub end2_id: String,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MindmapBoundaryVisual {
+    pub id: String,
+    pub owner_id: String,
+    pub range: String,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MindmapSummaryVisual {
+    pub id: String,
+    pub owner_id: String,
+    pub range: String,
+    pub topic_id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MindmapRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl MindmapRange {
+    pub fn new(start: usize, end: usize) -> Option<Self> {
+        (start <= end).then_some(Self { start, end })
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let inner = value.trim().strip_prefix('(')?.strip_suffix(')')?;
+        let (start, end) = inner.split_once(',')?;
+        Self::new(start.trim().parse().ok()?, end.trim().parse().ok()?)
+    }
+
+    pub fn as_string(self) -> String {
+        format!("({},{})", self.start, self.end)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MindmapRangeTarget {
+    pub owner_id: String,
+    pub range: MindmapRange,
+    pub topic_ids: Vec<String>,
+}
+
+impl MindmapRangeTarget {
+    pub fn range_string(&self) -> String {
+        self.range.as_string()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MindmapSelection {
+    primary: Option<String>,
+    ids: BTreeSet<String>,
+    anchor: Option<String>,
+}
+
+impl MindmapSelection {
+    pub fn from_id(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            primary: Some(id.clone()),
+            ids: BTreeSet::from([id.clone()]),
+            anchor: Some(id),
+        }
+    }
+
+    pub fn primary(&self) -> Option<&str> {
+        self.primary.as_deref()
+    }
+
+    pub fn ids(&self) -> &BTreeSet<String> {
+        &self.ids
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub fn replace(&mut self, tree: &MindmapTree, id: impl Into<String>) {
+        let id = id.into();
+        if tree.topics.contains_key(&id) {
+            *self = Self::from_id(id);
+        } else {
+            self.clear();
+        }
+    }
+
+    /// Toggle a sibling while keeping the primary selection explicit. A
+    /// cross-parent toggle starts a new group because advanced-object ranges are
+    /// defined relative to one sibling list.
+    pub fn toggle_sibling(&mut self, tree: &MindmapTree, id: &str) -> bool {
+        if !tree.topics.contains_key(id) {
+            return false;
+        }
+        if !self.is_empty() && !same_sibling_group(tree, self.primary(), id) {
+            self.replace(tree, id);
+            return true;
+        }
+        if self.ids.remove(id) {
+            if self.primary.as_deref() == Some(id) {
+                self.primary = self.ids.iter().next().cloned();
+            }
+            if self.ids.is_empty() {
+                self.anchor = None;
+            }
+        } else {
+            self.ids.insert(id.to_owned());
+            self.primary = Some(id.to_owned());
+            self.anchor.get_or_insert_with(|| id.to_owned());
+        }
+        true
+    }
+
+    /// Extend a same-level range from the previous primary/anchor. A shift-click
+    /// in another branch predictably starts a fresh single selection.
+    pub fn extend_sibling(&mut self, tree: &MindmapTree, id: &str) -> bool {
+        if !tree.topics.contains_key(id) {
+            return false;
+        }
+        let anchor = self
+            .anchor
+            .clone()
+            .or_else(|| self.primary.clone())
+            .unwrap_or_else(|| id.to_owned());
+        if !same_sibling_group(tree, Some(&anchor), id) {
+            self.replace(tree, id);
+            return true;
+        }
+        let Some((owner_id, start, end)) = sibling_span(tree, &[anchor.clone(), id.to_owned()])
+        else {
+            self.replace(tree, id);
+            return true;
+        };
+        let Some(owner) = tree.topics.get(&owner_id) else {
+            return false;
+        };
+        self.ids = owner.child_ids[start..=end].iter().cloned().collect();
+        self.primary = Some(id.to_owned());
+        self.anchor = Some(anchor);
+        true
+    }
+
+    pub fn ordered_ids(&self, tree: &MindmapTree) -> Vec<String> {
+        tree.preorder_topic_ids()
+            .into_iter()
+            .filter(|id| self.ids.contains(id))
+            .collect()
+    }
+
+    pub fn range_target(&self, tree: &MindmapTree) -> Option<MindmapRangeTarget> {
+        let selected = self.ordered_ids(tree);
+        range_target_for_topics(tree, &selected)
+    }
+
+    pub fn retain_valid(&mut self, tree: &MindmapTree) {
+        self.ids.retain(|id| tree.topics.contains_key(id));
+        if self
+            .primary
+            .as_ref()
+            .is_some_and(|id| !self.ids.contains(id))
+        {
+            self.primary = self.ordered_ids(tree).last().cloned();
+        }
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|id| !self.ids.contains(id))
+        {
+            self.anchor = self.primary.clone();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.primary = None;
+        self.ids.clear();
+        self.anchor = None;
+    }
+}
+
+pub fn range_target_for_topics(
+    tree: &MindmapTree,
+    topic_ids: &[String],
+) -> Option<MindmapRangeTarget> {
+    let (owner_id, start, end) = sibling_span(tree, topic_ids)?;
+    let owner = tree.topics.get(&owner_id)?;
+    Some(MindmapRangeTarget {
+        owner_id,
+        range: MindmapRange::new(start, end)?,
+        topic_ids: owner.child_ids[start..=end].to_vec(),
+    })
+}
+
+fn sibling_span(tree: &MindmapTree, topic_ids: &[String]) -> Option<(String, usize, usize)> {
+    let first = topic_ids.first()?;
+    let owner_id = tree.topics.get(first)?.parent_id.clone()?;
+    let owner = tree.topics.get(&owner_id)?;
+    let mut start = usize::MAX;
+    let mut end = 0;
+    for id in topic_ids {
+        let topic = tree.topics.get(id)?;
+        if topic.parent_id.as_deref() != Some(owner_id.as_str()) {
+            return None;
+        }
+        let index = owner.child_ids.iter().position(|child| child == id)?;
+        start = start.min(index);
+        end = end.max(index);
+    }
+    Some((owner_id, start, end))
+}
+
+fn same_sibling_group(tree: &MindmapTree, left: Option<&str>, right: &str) -> bool {
+    let Some(left) = left.and_then(|id| tree.topics.get(id)) else {
+        return false;
+    };
+    let Some(right) = tree.topics.get(right) else {
+        return false;
+    };
+    left.parent_id == right.parent_id
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -897,6 +1234,7 @@ impl MindmapTree {
             connector: connector_from_sheet(sheet),
             ..Self::default()
         };
+        tree.advanced.relationships = parse_relationship_visuals(sheet.get("relationships"));
         tree.walk_topic(root_topic, None, 0, false)?;
         if tree.root_id.is_none() {
             return Err("missing_root_topic: rootTopic 无效".to_string());
@@ -926,6 +1264,12 @@ impl MindmapTree {
         if depth == 0 {
             self.root_id = Some(id.clone());
         }
+        self.advanced
+            .boundaries
+            .extend(parse_boundary_visuals(&id, object.get("boundaries")));
+        self.advanced
+            .summaries
+            .extend(parse_summary_visuals(&id, object.get("summaries"), object));
         let title = object
             .get("title")
             .and_then(Value::as_str)
@@ -1066,36 +1410,150 @@ impl MindmapTree {
         id.and_then(|id| self.topics.get(id))
     }
 
+    /// Build the outline snapshot used by virtualized renderers.
+    ///
+    /// Search traverses the canonical pre-order rather than the `BTreeMap` key
+    /// order, caps materialized rows, and reports the complete match count so
+    /// the UI can disclose truncation without constructing every row view.
+    pub fn outline_snapshot(
+        &self,
+        query: &str,
+        collapsed: &BTreeSet<String>,
+    ) -> MindmapOutlineSnapshot {
+        let query = query.trim().to_lowercase();
+        let Some(root_id) = self.root_id.as_ref() else {
+            return MindmapOutlineSnapshot::default();
+        };
+
+        if query.is_empty() {
+            let mut rows = Vec::new();
+            self.append_outline(root_id, collapsed, &mut rows);
+            for detached_id in &self.detached_root_ids {
+                if detached_id != root_id {
+                    self.append_outline(detached_id, collapsed, &mut rows);
+                }
+            }
+            let total_matches = rows.len();
+            return MindmapOutlineSnapshot {
+                rows,
+                total_matches,
+                truncated: false,
+            };
+        }
+
+        let mut rows = Vec::with_capacity(MINDMAP_OUTLINE_SEARCH_LIMIT);
+        let mut total_matches = 0usize;
+        self.visit_preorder(root_id, &mut |topic| {
+            if topic.title.to_lowercase().contains(&query)
+                || topic.id.to_lowercase().contains(&query)
+            {
+                total_matches += 1;
+                if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
+                    rows.push(MindmapOutlineRow::from_topic(topic));
+                }
+            }
+        });
+        for detached_id in &self.detached_root_ids {
+            if detached_id != root_id {
+                self.visit_preorder(detached_id, &mut |topic| {
+                    if topic.title.to_lowercase().contains(&query)
+                        || topic.id.to_lowercase().contains(&query)
+                    {
+                        total_matches += 1;
+                        if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
+                            rows.push(MindmapOutlineRow::from_topic(topic));
+                        }
+                    }
+                });
+            }
+        }
+        MindmapOutlineSnapshot {
+            truncated: total_matches > rows.len(),
+            rows,
+            total_matches,
+        }
+    }
+
+    pub fn range_topic_ids(&self, owner_id: &str, range: MindmapRange) -> Vec<String> {
+        let Some(owner) = self.topics.get(owner_id) else {
+            return Vec::new();
+        };
+        owner
+            .child_ids
+            .get(range.start..=range.end)
+            .map(ToOwned::to_owned)
+            .unwrap_or_default()
+    }
+
     pub fn outline_rows(
         &self,
         query: &str,
         collapsed: &std::collections::BTreeSet<String>,
     ) -> Vec<MindmapOutlineRow> {
-        let query = query.trim().to_lowercase();
-        if !query.is_empty() {
-            return self
-                .topics
-                .values()
-                .filter(|topic| {
-                    topic.title.to_lowercase().contains(&query)
-                        || topic.id.to_lowercase().contains(&query)
-                })
-                .take(80)
-                .map(MindmapOutlineRow::from_topic)
-                .collect();
-        }
+        self.outline_snapshot(query, collapsed).rows
+    }
 
-        let Some(root_id) = self.root_id.as_ref() else {
+    /// Stable document order used whenever the UI needs to choose a topic or
+    /// present search results. The backing topic map is keyed by opaque IDs and
+    /// must never leak its UUID ordering into navigation.
+    pub fn preorder_topic_ids(&self) -> Vec<String> {
+        let Some(root_id) = self.root_id.as_deref() else {
             return Vec::new();
         };
-        let mut rows = Vec::new();
-        self.append_outline(root_id, collapsed, &mut rows);
+        let mut ids = Vec::new();
+        self.append_preorder(root_id, &mut ids);
         for detached_id in &self.detached_root_ids {
             if detached_id != root_id {
-                self.append_outline(detached_id, collapsed, &mut rows);
+                self.append_preorder(detached_id, &mut ids);
             }
         }
-        rows
+        ids
+    }
+
+    fn append_preorder(&self, id: &str, ids: &mut Vec<String>) {
+        let Some(topic) = self.topics.get(id) else {
+            return;
+        };
+        ids.push(topic.id.clone());
+        for child_id in &topic.child_ids {
+            self.append_preorder(child_id, ids);
+        }
+    }
+
+    /// Resolve the macOS keyboard navigation contract against document order.
+    /// Up/down move between adjacent siblings, left returns to the parent, and
+    /// right enters the first visible child or falls back to the next sibling.
+    pub fn navigation_target(
+        &self,
+        id: &str,
+        direction: MindmapNavigationDirection,
+        collapsed: &std::collections::BTreeSet<String>,
+    ) -> Option<String> {
+        let topic = self.topics.get(id)?;
+        match direction {
+            MindmapNavigationDirection::Up => self.adjacent_sibling_id(topic, -1),
+            MindmapNavigationDirection::Down => self.adjacent_sibling_id(topic, 1),
+            MindmapNavigationDirection::Left => topic.parent_id.clone(),
+            MindmapNavigationDirection::Right => {
+                if !collapsed.contains(id)
+                    && let Some(child_id) = topic
+                        .child_ids
+                        .iter()
+                        .find(|child_id| self.topics.contains_key(*child_id))
+                {
+                    return Some(child_id.clone());
+                }
+                self.adjacent_sibling_id(topic, 1)
+            }
+        }
+    }
+
+    fn adjacent_sibling_id(&self, topic: &MindmapTopic, offset: isize) -> Option<String> {
+        let parent_id = topic.parent_id.as_deref()?;
+        let siblings = &self.topics.get(parent_id)?.child_ids;
+        let index = siblings.iter().position(|id| id == &topic.id)?;
+        let target_index = index.checked_add_signed(offset)?;
+        siblings.get(target_index).cloned()
     }
 
     fn append_outline(
@@ -1113,6 +1571,16 @@ impl MindmapTree {
         }
         for child_id in &topic.child_ids {
             self.append_outline(child_id, collapsed, rows);
+        }
+    }
+
+    pub fn visit_preorder(&self, id: &str, visit: &mut impl FnMut(&MindmapTopic)) {
+        let Some(topic) = self.topics.get(id) else {
+            return;
+        };
+        visit(topic);
+        for child_id in &topic.child_ids {
+            self.visit_preorder(child_id, visit);
         }
     }
 
@@ -1200,6 +1668,13 @@ impl MindmapOutlineRow {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MindmapOutlineSnapshot {
+    pub rows: Vec<MindmapOutlineRow>,
+    pub total_matches: usize,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MindmapNodeLayout {
     pub id: String,
@@ -1240,7 +1715,108 @@ pub struct MindmapLayout {
     pub height: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MindmapOverlayRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl MindmapOverlayRect {
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn center_x(self) -> f32 {
+        self.x + self.width / 2.0
+    }
+
+    pub fn center_y(self) -> f32 {
+        self.y + self.height / 2.0
+    }
+
+    pub fn inset(self, amount: f32) -> Self {
+        Self {
+            x: self.x + amount,
+            y: self.y + amount,
+            width: (self.width - amount * 2.0).max(0.0),
+            height: (self.height - amount * 2.0).max(0.0),
+        }
+    }
+
+    pub fn outset(self, amount: f32) -> Self {
+        self.inset(-amount)
+    }
+}
+
+pub fn overlay_rect_for_topic_ids(
+    layout: &MindmapLayout,
+    topic_ids: &[String],
+) -> Option<MindmapOverlayRect> {
+    let mut nodes = topic_ids
+        .iter()
+        .filter_map(|id| layout.node(id))
+        .map(|node| MindmapOverlayRect {
+            x: node.center_x - node.width / 2.0,
+            y: node.center_y - node.height / 2.0,
+            width: node.width,
+            height: node.height,
+        });
+    let first = nodes.next()?;
+    Some(nodes.fold(first, |mut bounds, node| {
+        let left = bounds.x.min(node.x);
+        let top = bounds.y.min(node.y);
+        let right = bounds.right().max(node.right());
+        let bottom = bounds.bottom().max(node.bottom());
+        bounds.x = left;
+        bounds.y = top;
+        bounds.width = right - left;
+        bounds.height = bottom - top;
+        bounds
+    }))
+}
+
 impl MindmapLayout {
+    /// Scene layout geometry is linear in zoom. Reuse the current core or tree
+    /// layout while changing zoom instead of reopening and reparsing the XMind
+    /// package on every wheel or keyboard zoom step.
+    pub fn scaled(&self, factor: f32) -> Self {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= f32::EPSILON {
+            return self.clone();
+        }
+        let scale_point = |x: f32, y: f32| (x * factor, y * factor);
+        let mut nodes = self.nodes.clone();
+        for node in &mut nodes {
+            (node.center_x, node.center_y) = scale_point(node.center_x, node.center_y);
+            node.width = (node.width * factor).max(0.0);
+            node.height = (node.height * factor).max(0.0);
+        }
+        let mut edges = self.edges.clone();
+        for edge in &mut edges {
+            (edge.anchors.start_x, edge.anchors.start_y) =
+                scale_point(edge.anchors.start_x, edge.anchors.start_y);
+            (edge.anchors.end_x, edge.anchors.end_y) =
+                scale_point(edge.anchors.end_x, edge.anchors.end_y);
+        }
+        let (min_x, min_y) = scale_point(self.min_x, self.min_y);
+        let (max_x, max_y) = scale_point(self.max_x, self.max_y);
+        Self {
+            nodes,
+            edges,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            width: (self.width * factor).max(0.0),
+            height: (self.height * factor).max(0.0),
+        }
+    }
+
     /// Project the Core-owned scene JSON into the existing GPUI renderer types.
     /// Node positions, edge anchors, zoom, and detached groups are therefore
     /// shared with the macOS renderer rather than recomputed in the UI.
@@ -1435,6 +2011,59 @@ impl MindmapLayout {
                 end_y: child.center_y,
             })
         }
+    }
+}
+
+/// Layout-space rectangle used to cull GPUI canvas nodes and connector paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MindmapViewport {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl MindmapViewport {
+    pub fn from_canvas(
+        canvas_width: f32,
+        canvas_height: f32,
+        layout: &MindmapLayout,
+        pan_x: f32,
+        pan_y: f32,
+        overscan: f32,
+    ) -> Self {
+        let origin_x = (canvas_width - layout.width) / 2.0 - layout.min_x + pan_x;
+        let origin_y = (canvas_height - layout.height) / 2.0 - layout.min_y + pan_y;
+        Self {
+            min_x: -overscan - origin_x,
+            min_y: -overscan - origin_y,
+            max_x: canvas_width + overscan - origin_x,
+            max_y: canvas_height + overscan - origin_y,
+        }
+    }
+
+    pub fn intersects_rect(&self, center_x: f32, center_y: f32, width: f32, height: f32) -> bool {
+        let half_width = width.max(0.0) / 2.0;
+        let half_height = height.max(0.0) / 2.0;
+        center_x + half_width >= self.min_x
+            && center_x - half_width <= self.max_x
+            && center_y + half_height >= self.min_y
+            && center_y - half_height <= self.max_y
+    }
+
+    pub fn intersects_segment(
+        &self,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+        padding: f32,
+    ) -> bool {
+        let min_x = start_x.min(end_x) - padding.max(0.0);
+        let max_x = start_x.max(end_x) + padding.max(0.0);
+        let min_y = start_y.min(end_y) - padding.max(0.0);
+        let max_y = start_y.max(end_y) + padding.max(0.0);
+        max_x >= self.min_x && min_x <= self.max_x && max_y >= self.min_y && min_y <= self.max_y
     }
 }
 
@@ -1778,6 +2407,90 @@ mod tests {
     }
 
     #[test]
+    fn preorder_and_search_follow_document_order_not_topic_map_order() {
+        let content = r#"[{
+          "id": "sheet",
+          "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {"attached": [
+              {
+                "id": "z-first",
+                "title": "First topic",
+                "children": {"attached": [
+                  {"id": "m-child", "title": "Topic child"}
+                ]}
+              },
+              {"id": "a-second", "title": "Second topic"}
+            ]}
+          }
+        }]"#;
+        let tree = MindmapTree::from_content_json(content).unwrap();
+        assert_eq!(
+            tree.preorder_topic_ids(),
+            vec!["root", "z-first", "m-child", "a-second"]
+        );
+        let rows = tree.outline_rows("topic", &std::collections::BTreeSet::new());
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["z-first", "m-child", "a-second"]
+        );
+    }
+
+    #[test]
+    fn keyboard_navigation_matches_macos_sibling_and_child_contract() {
+        let content = r#"[{
+          "id": "sheet",
+          "rootTopic": {
+            "id": "root",
+            "title": "Root",
+            "children": {"attached": [
+              {
+                "id": "first",
+                "title": "First",
+                "children": {"attached": [{"id": "child", "title": "Child"}]}
+              },
+              {"id": "second", "title": "Second"},
+              {"id": "third", "title": "Third"}
+            ]}
+          }
+        }]"#;
+        let tree = MindmapTree::from_content_json(content).unwrap();
+        let collapsed = std::collections::BTreeSet::new();
+        let target = |id, direction| tree.navigation_target(id, direction, &collapsed);
+
+        assert_eq!(
+            target("second", MindmapNavigationDirection::Up).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Down).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Left).as_deref(),
+            Some("root")
+        );
+        assert_eq!(
+            target("first", MindmapNavigationDirection::Right).as_deref(),
+            Some("child")
+        );
+        assert_eq!(
+            target("child", MindmapNavigationDirection::Left).as_deref(),
+            Some("first")
+        );
+        assert_eq!(target("root", MindmapNavigationDirection::Left), None);
+
+        let mut collapsed = collapsed;
+        collapsed.insert("first".to_string());
+        assert_eq!(
+            tree.navigation_target("first", MindmapNavigationDirection::Right, &collapsed)
+                .as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
     fn outline_respects_collapse_and_search() {
         let tree = MindmapTree::from_content_json(CONTENT).unwrap();
         let mut collapsed = std::collections::BTreeSet::new();
@@ -1823,5 +2536,25 @@ mod tests {
         let large = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.5);
         assert!(large.width > small.width);
         assert!(large.height > small.height);
+    }
+
+    #[test]
+    fn scaled_layout_matches_a_fresh_zoom_layout() {
+        let tree = MindmapTree::from_content_json(CONTENT).unwrap();
+        let collapsed = std::collections::BTreeSet::new();
+        let base = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.0);
+        let scaled = base.scaled(1.5);
+        let direct = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.5);
+
+        assert!((scaled.width - direct.width).abs() < 0.01);
+        assert!((scaled.height - direct.height).abs() < 0.01);
+        assert_eq!(scaled.nodes.len(), direct.nodes.len());
+        for (scaled_node, direct_node) in scaled.nodes.iter().zip(&direct.nodes) {
+            assert_eq!(scaled_node.id, direct_node.id);
+            assert!((scaled_node.center_x - direct_node.center_x).abs() < 0.01);
+            assert!((scaled_node.center_y - direct_node.center_y).abs() < 0.01);
+            assert!((scaled_node.width - direct_node.width).abs() < 0.01);
+            assert!((scaled_node.height - direct_node.height).abs() < 0.01);
+        }
     }
 }

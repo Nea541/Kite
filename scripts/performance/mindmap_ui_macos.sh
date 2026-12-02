@@ -1,0 +1,208 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PERF_DIR="$ROOT/scripts/performance"
+APP_EXE="${KITE_MINDMAP_ACCEPTANCE_APP:-$ROOT/apps/macos/build/Kite.app/Contents/MacOS/KiteMindmapDev}"
+FIXTURE="${KITE_MINDMAP_PERF_FIXTURE:-$ROOT/tests/fixtures/mindmap/kite-rust-gpui-capability.xmind}"
+SYNTHETIC_NODES="${KITE_MINDMAP_PERF_SYNTHETIC_NODES:-5000}"
+SKIP_FIXTURE="${KITE_MINDMAP_PERF_SKIP_FIXTURE:-0}"
+SKIP_SYNTHETIC="${KITE_MINDMAP_PERF_SKIP_SYNTHETIC:-0}"
+ALLOW_PARTIAL="${KITE_MINDMAP_PERF_ALLOW_PARTIAL:-0}"
+OUT="${KITE_MINDMAP_PERF_OUT:-$ROOT/target/mindmap-performance/macos}"
+SYNTHETIC="$OUT/synthetic-$SYNTHETIC_NODES.xmind"
+PID=""
+CASE_SPECS=()
+
+cleanup() {
+    if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
+        kill "$PID" 2>/dev/null || true
+        wait "$PID" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+test -x "$APP_EXE" || { echo "missing app executable: $APP_EXE" >&2; exit 1; }
+mkdir -p "$OUT"
+
+if [[ "$SKIP_FIXTURE" != "1" ]]; then
+    test -f "$FIXTURE" || { echo "missing fixture: $FIXTURE" >&2; exit 1; }
+    CASE_SPECS+=("capability-3019|$FIXTURE|500")
+fi
+
+if [[ "$SKIP_SYNTHETIC" != "1" ]]; then
+    python3 - "$SYNTHETIC" "$SYNTHETIC_NODES" "$PERF_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+node_count = int(sys.argv[2])
+sys.path.insert(0, sys.argv[3])
+from mindmap_ui_perf_contract import synthetic_xmind
+
+synthetic_xmind(path, node_count)
+PY
+    if (( SYNTHETIC_NODES >= 2000 )); then
+        SYNTHETIC_TARGET=2000
+    else
+        SYNTHETIC_TARGET=500
+    fi
+    CASE_SPECS+=("synthetic-$SYNTHETIC_NODES|$SYNTHETIC|$SYNTHETIC_TARGET")
+fi
+
+if (( ${#CASE_SPECS[@]} == 0 )); then
+    echo "at least one macOS performance fixture is required" >&2
+    exit 1
+fi
+
+run_case() {
+    local label="$1"
+    local fixture="$2"
+    local required_visible="$3"
+    local log="$OUT/$label.log"
+    local ready_file="$OUT/$label.ready.json"
+
+    rm -f "$log" "$ready_file"
+    KITE_MINDMAP_ACCEPTANCE=editor \
+    KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
+    KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
+    KITE_MINDMAP_PERF_TRACE=1 \
+        "$APP_EXE" >"$log" 2>&1 &
+    PID=$!
+
+    for _ in $(seq 1 150); do
+        [[ -s "$ready_file" ]] && break
+        kill -0 "$PID" 2>/dev/null || {
+            echo "$label exited before ready" >&2
+            cat "$log" >&2
+            return 1
+        }
+        sleep 0.2
+    done
+    [[ -s "$ready_file" ]] || {
+        echo "$label timed out waiting for ready file" >&2
+        cat "$log" >&2
+        return 1
+    }
+
+    echo "Kite Mindmap [$label] is open: required_visible_nodes=$required_visible."
+    echo "Pan and zoom for at least 5 seconds, then press Return."
+    read -r _
+    sleep 1
+    cleanup
+    PID=""
+}
+
+for index in "${!CASE_SPECS[@]}"; do
+    IFS='|' read -r LABEL CASE_FIXTURE REQUIRED_VISIBLE <<< "${CASE_SPECS[$index]}"
+    if ! run_case "$LABEL" "$CASE_FIXTURE" "$REQUIRED_VISIBLE"; then
+        echo "$LABEL did not produce a ready editor; retaining failure evidence." >&2
+        cleanup
+        PID=""
+    fi
+done
+
+python3 - "$OUT" "$PERF_DIR" "$ALLOW_PARTIAL" "${CASE_SPECS[@]}" <<'PY'
+import hashlib
+import json
+import platform
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+out = Path(sys.argv[1])
+perf_dir = Path(sys.argv[2])
+allow_partial = sys.argv[3] == "1"
+specs = sys.argv[4:]
+sys.path.insert(0, str(perf_dir))
+
+from mindmap_ui_perf_contract import (
+    MIN_PAN_SAMPLES,
+    MIN_ZOOM_SAMPLES,
+    READY_BUDGET_MS,
+    VISIBLE_500_P95_BUDGET_MS,
+    VISIBLE_2000_P95_BUDGET_MS,
+    PerformanceRequirements,
+    finalize_case,
+    summarize_trace,
+    validate_scenario_coverage,
+)
+
+cases = []
+for spec in specs:
+    label, fixture, required_visible = spec.split("|", 2)
+    fixture_path = Path(fixture)
+    trace = out / f"{label}.log"
+    result = {
+        "label": label,
+        "xmind": str(fixture_path),
+        "sha256": hashlib.sha256(fixture_path.read_bytes()).hexdigest(),
+        "trace": str(trace),
+        **summarize_trace(trace),
+        "rss_start_bytes": None,
+        "rss_end_bytes": None,
+        "rss_growth_bytes": None,
+    }
+    cases.append(
+        finalize_case(
+            result,
+            PerformanceRequirements(required_visible_nodes=int(required_visible)),
+        )
+    )
+
+full_coverage = not validate_scenario_coverage(cases)
+coverage_errors = validate_scenario_coverage(cases, allow_partial=allow_partial)
+case_errors = [
+    f"{case['label']}: {error}"
+    for case in cases
+    for error in case.get("errors", [])
+]
+errors = coverage_errors + case_errors
+report_status = "failed" if errors else ("passed" if full_coverage else "partial")
+primary = cases[0]
+report = {
+    "schema_version": 2,
+    "generated_at": datetime.now(timezone.utc).isoformat(),
+    "status": report_status,
+    "full_acceptance": full_coverage and not errors,
+    "errors": errors,
+    "fixture": primary["xmind"],
+    "fixture_sha256": primary["sha256"],
+    "ready": primary["ready"],
+    "ready_sample_count": primary["ready_sample_count"],
+    "frame_count": primary["frame_count"],
+    "pan_sample_count": primary["pan_sample_count"],
+    "zoom_sample_count": primary["zoom_sample_count"],
+    "pan_p95_ms": primary["pan_p95_ms"],
+    "zoom_p95_ms": primary["zoom_p95_ms"],
+    "rendered_nodes_peak": primary["rendered_nodes_peak"],
+    "rendered_edges_peak": primary["rendered_edges_peak"],
+    "budgets": {
+        "open_to_interactive_ms": READY_BUDGET_MS,
+        "pan_zoom_500_visible_p95_ms": VISIBLE_500_P95_BUDGET_MS,
+        "pan_zoom_2000_visible_p95_ms": VISIBLE_2000_P95_BUDGET_MS,
+        "min_pan_samples": MIN_PAN_SAMPLES,
+        "min_zoom_samples": MIN_ZOOM_SAMPLES,
+        "required_scenarios": ["500 visible nodes", "2,000 visible nodes"],
+    },
+    "platform": {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "python": platform.python_version(),
+    },
+    "cases": cases,
+    "notes": [
+        "Frame timing comes from the macOS Canvas draw callback, not Rust Core layout timing.",
+        "A report passes only when both visible-node tiers have enough native pan/zoom samples and meet their p95 budgets.",
+        "The synthetic fixture uses long sibling chains so minimum-zoom panning can expose 2,000 rendered nodes.",
+    ],
+}
+report_path = out / "mindmap-ui-macos.json"
+report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+print(report_path)
+if errors:
+    for error in errors:
+        print(f"performance gate failed: {error}", file=sys.stderr)
+    raise SystemExit(1)
+PY

@@ -57,5 +57,8 @@
       "width": 3116,
       "height": 1692
     }
-  ]
+  ],
+  "evidence_class": "physical-macos",
+  "release_gate_eligible": false,
+  "release_gate_note": "Lifecycle screenshots on physical macOS; not the full 3,019-node fixture or XMind 27.01 final readback gate."
 }

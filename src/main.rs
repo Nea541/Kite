@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "8192"]
 
 #[cfg(windows)]
 mod actions;
@@ -64,6 +65,8 @@ mod table;
 #[cfg(windows)]
 mod tabs;
 #[cfg(windows)]
+mod windows_capability_ui;
+#[cfg(windows)]
 mod workspace_window;
 
 #[cfg(windows)]
@@ -75,8 +78,8 @@ use gpui_kit::*;
 #[cfg(windows)]
 pub use kite_core::{
     archive, content_search, devices, document, favorites, file_operation, fs, git_branches,
-    mindmap_ui_model, platform, plugins, session, text_editor, ui_preferences, update_notes,
-    updater, vcs, workbench,
+    mindmap_ui_model, platform, plugins, session, text_editor, update_notes, updater, vcs,
+    workbench,
 };
 #[cfg(windows)]
 use tabs::KiteWindow;
@@ -89,11 +92,11 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let preferences = ui_preferences::load_ui_preferences();
+            let preferences = windows_capability_ui::load_ui_preferences();
             let mode = match preferences.appearance {
-                ui_preferences::AppearancePreference::Light => ThemeMode::Light,
-                ui_preferences::AppearancePreference::Dark => ThemeMode::Dark,
-                ui_preferences::AppearancePreference::System => ThemeMode::Light,
+                windows_capability_ui::AppearancePreference::Light => ThemeMode::Light,
+                windows_capability_ui::AppearancePreference::Dark => ThemeMode::Dark,
+                windows_capability_ui::AppearancePreference::System => ThemeMode::Light,
             };
             Theme::change(mode, None, cx);
             KiteApp::bind_keys(cx);
@@ -147,8 +150,8 @@ fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
     }
 }
 
-#[cfg(not(all(windows, feature = "mindmap-acceptance")))]
-fn open_mindmap_acceptance_window(_: &mut gpui_kit::App) {}
+#[cfg(all(windows, not(feature = "mindmap-acceptance")))]
+fn open_mindmap_acceptance_window<T>(_: &mut T) {}
 
 #[cfg(windows)]
 fn open_capture_acceptance(cx: &mut gpui_kit::App) {

@@ -25,6 +25,10 @@ enum KiteAcceptanceCapture {
         ProcessInfo.processInfo.environment["KITE_MINDMAP_ACCEPTANCE_SCREENSHOT"]
     }
 
+    private static var reportFile: String? {
+        ProcessInfo.processInfo.environment["KITE_MINDMAP_ACCEPTANCE_REPORT"]
+    }
+
     static func waitUntilReady(
         window: NSWindow,
         isReady: @escaping () -> Bool,
@@ -38,6 +42,19 @@ enum KiteAcceptanceCapture {
             errorMessage: errorMessage,
             deadline: Date().addingTimeInterval(timeout)
         )
+    }
+
+    static func writeReport(_ payload: [String: Any]) {
+        guard let reportFile else { return }
+        do {
+            let data = try JSONSerialization.data(
+                withJSONObject: payload,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            try data.write(to: URL(fileURLWithPath: reportFile), options: .atomic)
+        } catch {
+            fail("could not write acceptance report: \(error.localizedDescription)")
+        }
     }
 
     static func fail(_ message: String) -> Never {

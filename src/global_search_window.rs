@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::actions::{
@@ -12,11 +11,11 @@ use crate::actions::{
     SetGlobalSearchScopeNetworkVolumes, SetGlobalSearchTimeAny, SetGlobalSearchTimeLast7Days,
     SetGlobalSearchTimeLast24Hours, SetGlobalSearchTimeLast30Days,
 };
-use crate::content_search::{
-    self, CONTENT_SEARCH_MAX_FILES, ContentFileMatch, ContentSearchSnapshot,
+use crate::windows_capability_ui::{
+    ContentFileMatch, ContentSearchResults, SearchFileEntry, SearchFilters, SearchKindFilter,
+    SearchNameResults, SearchTimeFilter, cancel_search as cancel_core_search, search_content,
+    search_names, search_progress_summary,
 };
-use crate::fs::{FileEntry, format_size};
-use crate::table::icon_for;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -29,7 +28,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 static GLOBAL_SEARCH_SESSION_FILTERS: OnceLock<Mutex<SearchFilters>> = OnceLock::new();
-use kite_core::search_filters::{SearchFilters, SearchKindFilter, SearchTimeFilter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GlobalSearchMode {
@@ -83,7 +81,7 @@ struct GlobalNameResults {
 
 struct GlobalNameGroup {
     key: String,
-    entries: Vec<FileEntry>,
+    entries: Vec<SearchFileEntry>,
 }
 
 pub(crate) struct GlobalSearchWindow {
@@ -97,14 +95,13 @@ pub(crate) struct GlobalSearchWindow {
     time_filter: SearchTimeFilter,
     query_input: Entity<InputState>,
     name_results: Option<GlobalNameResults>,
-    content_results: Option<ContentSearchSnapshot>,
+    content_results: Option<ContentSearchResults>,
     loading: bool,
     error: Option<SharedString>,
     generation: u64,
-    search_cancel: Option<Arc<AtomicBool>>,
+    search_cancel: Option<String>,
     expanded_groups: HashSet<String>,
     _search_task: Task<()>,
-    _indexed_search_task: Task<()>,
     _live_search_task: Task<()>,
     _subscription: Subscription,
 }
@@ -142,21 +139,11 @@ impl GlobalSearchWindow {
                         this.expanded_groups.clear();
                         this.error = None;
                     }
-                    if this.mode == GlobalSearchMode::Content
-                        && let Ok(service) = content_search::shared_service()
-                    {
-                        service.note_interaction();
-                    }
                     this.schedule_live_search(window, cx);
                 }
                 _ => {}
             },
         );
-
-        let mut index_roots = favorite_roots.clone();
-        index_roots.extend(local_roots.iter().cloned());
-        index_roots.push(current_folder.clone());
-        kite_core::global_name_search::ensure_roots(&index_roots);
 
         let session_filters = global_search_session_filters();
         Self {
@@ -177,7 +164,6 @@ impl GlobalSearchWindow {
             search_cancel: None,
             expanded_groups: HashSet::new(),
             _search_task: Task::ready(()),
-            _indexed_search_task: Task::ready(()),
             _live_search_task: Task::ready(()),
             _subscription: subscription,
         }
@@ -317,8 +303,6 @@ impl GlobalSearchWindow {
             return;
         }
         self.scope = scope;
-        let roots = self.scope_roots();
-        kite_core::global_name_search::ensure_roots(&roots);
         self.cancel_search();
         self.cancel_live_search();
         self.name_results = None;
@@ -342,19 +326,15 @@ impl GlobalSearchWindow {
         if !self.scope.prepares_content_index_in_background() {
             return;
         }
-        if let Ok(service) = content_search::shared_service() {
-            let _ = service.ensure_roots(&self.scope_roots());
-        }
+        let roots = self.scope_roots();
+        let _ =
+            std::thread::spawn(move || crate::windows_capability_ui::rebuild_search_index(roots));
     }
 
     fn cancel_search(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self._indexed_search_task = Task::ready(());
-        if let Some(cancel) = self.search_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        if let Ok(service) = content_search::shared_service() {
-            service.cancel_search();
+        if let Some(request_id) = self.search_cancel.take() {
+            let _ = cancel_core_search(&request_id);
         }
     }
 
@@ -418,66 +398,30 @@ impl GlobalSearchWindow {
         let generation = self.generation;
         let mode = self.mode;
         let filters = self.filters();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.search_cancel = Some(Arc::clone(&cancel));
+        let request_id = format!(
+            "windows-search-{generation}-{}",
+            crate::windows_capability_ui::current_unix_ms()
+        );
+        self.search_cancel = Some(request_id.clone());
         self.name_results = None;
         self.content_results = None;
         self.expanded_groups.clear();
         self.loading = true;
         self.error = None;
-        if let Ok(service) = content_search::shared_service() {
-            service.note_interaction();
-            let _ = service.ensure_roots(&roots);
-        }
         cx.notify();
 
-        if mode == GlobalSearchMode::Name && self.scope != GlobalSearchScope::CurrentFolder {
-            let indexed_roots = roots.clone();
-            let indexed_query = query.clone();
-            let indexed_cancel = Arc::clone(&cancel);
-            self._indexed_search_task = cx.spawn_in(window, async move |this, cx| {
-                let result = cx
-                    .background_spawn(async move {
-                        kite_core::indexed_search::search_indexed_names(
-                            &indexed_roots,
-                            &indexed_query,
-                            filters,
-                            indexed_cancel.as_ref(),
-                        )
-                    })
-                    .await;
-                let _ = this.update_in(cx, |this, _, cx| {
-                    if this.generation != generation || !this.loading {
-                        return;
-                    }
-                    if let Ok(Some(snapshot)) = result {
-                        this.name_results = Some(global_name_results(snapshot));
-                        this.error = None;
-                        cx.notify();
-                    }
-                });
-            });
-        }
-
         self._search_task = cx.spawn_in(window, async move |this, cx| {
+            let request = request_id.clone();
             let result = cx
                 .background_spawn(async move {
                     match mode {
                         GlobalSearchMode::Name => {
-                            search_name_roots(&roots, &query, filters, cancel.as_ref())
-                                .map(SearchOutcome::Name)
+                            search_names(&request, roots, &query, filters).map(SearchOutcome::Name)
                         }
-                        GlobalSearchMode::Content => content_search::shared_service()
-                            .and_then(|service| {
-                                service.search_with_filters(
-                                    &roots,
-                                    &query,
-                                    false,
-                                    CONTENT_SEARCH_MAX_FILES,
-                                    filters,
-                                )
-                            })
-                            .map(SearchOutcome::Content),
+                        GlobalSearchMode::Content => {
+                            search_content(&request, roots, &query, filters)
+                                .map(SearchOutcome::Content)
+                        }
                     }
                 })
                 .await;
@@ -488,14 +432,13 @@ impl GlobalSearchWindow {
                 }
                 this.loading = false;
                 this.search_cancel = None;
-                this._indexed_search_task = Task::ready(());
                 match result {
                     Ok(SearchOutcome::Name(result)) => {
-                        this.name_results = result;
+                        this.name_results = Some(name_results(result));
                         this.error = None;
                     }
                     Ok(SearchOutcome::Content(result)) => {
-                        this.content_results = result;
+                        this.content_results = Some(result);
                         this.error = None;
                     }
                     Err(error) => {
@@ -741,11 +684,11 @@ impl GlobalSearchWindow {
                     .parent()
                     .map(|parent| parent.display().to_string())
                     .unwrap_or_else(|| entry.path.display().to_string());
-                let icon = icon_for(entry);
+                let icon = content_file_icon(&entry.path);
                 let metadata = format!(
                     "{} · {} · {}",
                     entry.type_label(),
-                    if entry.is_dir() {
+                    if entry.is_dir {
                         "文件夹".to_string()
                     } else {
                         entry.size_label()
@@ -899,7 +842,7 @@ impl GlobalSearchWindow {
 
     fn render_content_results(
         &self,
-        results: &ContentSearchSnapshot,
+        results: &ContentSearchResults,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut list = v_flex().w_full().gap_2();
@@ -948,7 +891,7 @@ impl GlobalSearchWindow {
     fn render_content_file(&self, file: &ContentFileMatch, cx: &mut Context<Self>) -> AnyElement {
         let path = file.path.clone();
         let mut snippets = v_flex().w_full().gap_1();
-        for line in &file.matches {
+        for line in &file.snippets {
             let mut styled = StyledText::new(line.text.clone());
             if let Some(range) =
                 content_highlight_range(&line.text, line.column_start, line.column_end)
@@ -1046,7 +989,7 @@ impl GlobalSearchWindow {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(file.kind_label.clone())
-                            .child(format_size(file.size)),
+                            .child(crate::windows_capability_ui::format_size_label(file.size)),
                     )
                     .child(snippets),
             )
@@ -1055,8 +998,8 @@ impl GlobalSearchWindow {
 }
 
 enum SearchOutcome {
-    Name(Option<GlobalNameResults>),
-    Content(Option<ContentSearchSnapshot>),
+    Name(SearchNameResults),
+    Content(ContentSearchResults),
 }
 
 impl Render for GlobalSearchWindow {
@@ -1071,13 +1014,12 @@ impl Render for GlobalSearchWindow {
                 .child(error.clone())
                 .into_any_element()
         } else if self.loading && self.name_results.is_none() && self.content_results.is_none() {
-            let roots = self.scope_roots();
-            let scope_count = roots.len();
-            let index_progress = kite_core::global_name_search::status(&roots)
-                .into_iter()
-                .filter_map(|status| status.message)
-                .collect::<Vec<_>>()
-                .join("；");
+            let scope_count = self.scope_roots().len();
+            let index_progress = self
+                .search_cancel
+                .as_deref()
+                .and_then(search_progress_summary)
+                .unwrap_or_default();
             div()
                 .flex_1()
                 .items_center()
@@ -1258,21 +1200,7 @@ fn empty_global_search_state(cx: &App, allows_live_search: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn search_name_roots(
-    roots: &[PathBuf],
-    query: &str,
-    filters: SearchFilters,
-    cancel: &AtomicBool,
-) -> Result<Option<GlobalNameResults>, String> {
-    let Some(snapshot) =
-        kite_core::global_name_search::search_names(roots, query, filters, cancel)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(global_name_results(snapshot)))
-}
-
-fn global_name_results(snapshot: crate::fs::GlobalNameSearchSnapshot) -> GlobalNameResults {
+fn name_results(snapshot: SearchNameResults) -> GlobalNameResults {
     let total_entries = snapshot.entries.len();
     GlobalNameResults {
         query: snapshot.query,
@@ -1283,13 +1211,13 @@ fn global_name_results(snapshot: crate::fs::GlobalNameSearchSnapshot) -> GlobalN
     }
 }
 
-fn group_name_entries(entries: &[FileEntry]) -> Vec<GlobalNameGroup> {
+fn group_name_entries(entries: &[SearchFileEntry]) -> Vec<GlobalNameGroup> {
     let mut groups = Vec::<GlobalNameGroup>::new();
     let mut indexes = HashMap::<String, usize>::new();
     for entry in entries {
         let key = format!(
             "{}:{}",
-            if entry.is_dir() { "dir" } else { "file" },
+            if entry.is_dir { "dir" } else { "file" },
             entry.name.to_lowercase()
         );
         if let Some(index) = indexes.get(&key) {

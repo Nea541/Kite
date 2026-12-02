@@ -4,6 +4,9 @@
 //! path validation, conflict policy, operation snapshots, cooperative
 //! cancellation, timeout handling, retryable results, and filesystem effects.
 
+// Filesystem item errors intentionally carry rich recovery metadata by value.
+#![allow(clippy::result_large_err)]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};

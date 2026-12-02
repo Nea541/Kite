@@ -334,7 +334,7 @@ fn parse_item_error(item: &Value) -> Option<FilesItemError> {
 }
 
 enum Update {
-    Snapshot(FilesOperationView),
+    Snapshot(Box<FilesOperationView>),
     Failed(String),
 }
 
@@ -343,7 +343,7 @@ struct ProgressSender(UnboundedSender<Update>);
 
 impl ProgressSender {
     fn report(&self, snapshot: FilesOperationView) {
-        let _ = self.0.unbounded_send(Update::Snapshot(snapshot));
+        let _ = self.0.unbounded_send(Update::Snapshot(Box::new(snapshot)));
     }
 
     fn fail(&self, error: String) {
@@ -651,7 +651,7 @@ impl FileOperationWindow {
 
     fn apply(&mut self, update: Update) {
         match update {
-            Update::Snapshot(snapshot) => self.apply_snapshot(snapshot),
+            Update::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             Update::Failed(error) => {
                 self.failure = Some(error);
                 self.ended = Some(Instant::now());

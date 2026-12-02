@@ -1,9 +1,12 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
 
-use atomicwrites::{AllowOverwrite, AtomicFile};
+use atomicwrites::{AllowOverwrite, AtomicFile, DisallowOverwrite};
 use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -14,22 +17,30 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::mindmap::new_topic_id;
 use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
-    self, MindmapConnectorKindDto, MindmapCoreDocumentDto, MindmapDateKindDto,
-    MindmapDatePlacementDto, MindmapDatePrecisionDto, MindmapDateRequestDto, MindmapDateStyleDto,
-    MindmapDateTargetDto, MindmapDocumentDto, MindmapDocumentStyleDto,
-    MindmapDocumentStylePatchDto, MindmapEditDto, MindmapGraphStructureDto, MindmapRecoveryDto,
-    MindmapTodoDto, MindmapTodoStatusDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
+    self, MindmapBoundaryEditDto, MindmapConnectorKindDto, MindmapConversionOptionsDto,
+    MindmapCoreDocumentDto, MindmapDateKindDto, MindmapDatePlacementDto, MindmapDatePrecisionDto,
+    MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto,
+    MindmapDocumentStylePatchDto, MindmapEditDto, MindmapFieldValueDto, MindmapGraphStructureDto,
+    MindmapObjectFieldPatchDto, MindmapRecoveryDto, MindmapRelationshipEditDto,
+    MindmapSheetEditDto, MindmapSummaryEditDto, MindmapTodoDto, MindmapTodoStatusDto,
+    MindmapTopicMarkerDto, MindmapTopicMarkersDto, MindmapTopicStyleDto,
 };
+use kite_core::mindmap_ui_perf::{MindmapFrameInteraction, MindmapRenderCounts, MindmapUiMetrics};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_ui_model::{
-    MindmapLayout, MindmapNodeLayout, MindmapOutlineRow, MindmapTopic, MindmapTree,
-    letter_spacing_preview, measurement_number, missing_font_family, resolve_render_font,
-    system_date_pattern, system_font_families, topic_json,
+    MINDMAP_CANVAS_OVERSCAN, MindmapBoundaryVisual, MindmapLayout, MindmapNavigationDirection,
+    MindmapNodeLayout, MindmapOutlineRow, MindmapOverlayRect, MindmapRange,
+    MindmapRelationshipVisual, MindmapSelection, MindmapSummaryVisual, MindmapTopic, MindmapTree,
+    MindmapViewport, letter_spacing_preview, measurement_number, missing_font_family,
+    overlay_rect_for_topic_ids, resolve_render_font, system_date_pattern, system_font_families,
+    topic_json,
 };
 
 #[derive(Clone, Debug)]
@@ -97,26 +108,81 @@ struct EdgeRender {
     from_y: f32,
     to_x: f32,
     to_y: f32,
-    width: f32,
     color: Hsla,
+}
+
+#[derive(Clone, Debug)]
+struct EdgePaintStyle {
+    width: f32,
     connector: MindmapConnectorKindDto,
     corner_radius: f32,
     pattern: String,
 }
 
+#[derive(Clone, Debug)]
+struct RelationshipOverlayRender {
+    id: String,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    label_x: f32,
+    label_y: f32,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct BoundaryOverlayRender {
+    id: String,
+    rect: MindmapOverlayRect,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SummaryOverlayRender {
+    id: String,
+    rect: MindmapOverlayRect,
+    badge_x: f32,
+    badge_y: f32,
+    badge_width: f32,
+    badge_height: f32,
+    label: String,
+    active: bool,
+    complete: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AdvancedOverlayRender {
+    relationships: Vec<RelationshipOverlayRender>,
+    boundaries: Vec<BoundaryOverlayRender>,
+    summaries: Vec<SummaryOverlayRender>,
+}
+
 pub struct MindmapWindow {
     path: PathBuf,
+    embedded: bool,
     document: MindmapDocumentDto,
     core_document: MindmapCoreDocumentDto,
     sheet_index: usize,
     tree: MindmapTree,
     layout: MindmapLayout,
-    selected_id: Option<String>,
+    selection: MindmapSelection,
     collapsed: BTreeSet<String>,
     search_input: Entity<InputState>,
     inline_input: Entity<InputState>,
     date_input: Entity<InputState>,
     time_input: Entity<InputState>,
+    relationship_end1_input: Entity<InputState>,
+    relationship_end2_input: Entity<InputState>,
+    boundary_owner_input: Entity<InputState>,
+    boundary_range_input: Entity<InputState>,
+    summary_owner_input: Entity<InputState>,
+    summary_range_input: Entity<InputState>,
+    summary_title_input: Entity<InputState>,
     editing_id: Option<String>,
     graph: GraphDraft,
     style_draft: MindmapTopicStyleDto,
@@ -128,12 +194,21 @@ pub struct MindmapWindow {
     panning: bool,
     last_pointer: Option<Point<Pixels>>,
     canvas_size: (f32, f32),
-    outline_scroll: ScrollHandle,
+    outline_rows: Vec<MindmapOutlineRow>,
+    outline_total_matches: usize,
+    outline_truncated: bool,
+    outline_scroll: UniformListScrollHandle,
     inspector_scroll: ScrollHandle,
+    opened_at: Instant,
+    pending_interaction: Option<(MindmapFrameInteraction, Instant)>,
+    metrics: Rc<RefCell<MindmapUiMetrics>>,
     show_inspector: bool,
     zen_mode: bool,
     copied_topic_json: Option<String>,
     copied_style: Option<MindmapTopicStyleDto>,
+    active_relationship_id: Option<String>,
+    active_boundary_id: Option<String>,
+    active_summary_id: Option<String>,
     system_fonts: Vec<String>,
     undo_stack: Vec<MindmapSnapshot>,
     redo_stack: Vec<MindmapSnapshot>,
@@ -150,6 +225,7 @@ pub struct MindmapWindow {
 
 #[derive(Clone, Debug)]
 pub(crate) enum MindmapDocumentEvent {
+    SaveAsRequested,
     Saved(Result<(), String>),
     SavedAs(Result<PathBuf, String>),
 }
@@ -212,12 +288,47 @@ impl MindmapWindow {
             input.set_value(now.format("%H:%M:%S").to_string(), window, cx);
             input
         });
+        let relationship_end1_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("关系起点 topic id")
+                .clean_on_escape()
+        });
+        let relationship_end2_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("关系终点 topic id")
+                .clean_on_escape()
+        });
+        let boundary_owner_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("外框所属父主题 id")
+                .clean_on_escape()
+        });
+        let boundary_range_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("(start,end)")
+                .clean_on_escape()
+        });
+        let summary_owner_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("概要所属父主题 id")
+                .clean_on_escape()
+        });
+        let summary_range_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("(start,end)")
+                .clean_on_escape()
+        });
+        let summary_title_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("概要标题")
+                .clean_on_escape()
+        });
         let search_subscription = cx.subscribe_in(
             &search_input,
             window,
             |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    this.rebuild_layout();
+                    this.refresh_outline(cx);
                     cx.notify();
                 }
             },
@@ -238,6 +349,7 @@ impl MindmapWindow {
         let recovery_path = recovery_journal_path(&path);
         let mut this = Self {
             path: path.clone(),
+            embedded,
             document: MindmapDocumentDto {
                 path: path.display().to_string(),
                 content_json: "[]".to_string(),
@@ -255,12 +367,19 @@ impl MindmapWindow {
             sheet_index: 0,
             tree: MindmapTree::default(),
             layout: MindmapLayout::default(),
-            selected_id: None,
+            selection: MindmapSelection::default(),
             collapsed: BTreeSet::new(),
             search_input,
             inline_input,
             date_input,
             time_input,
+            relationship_end1_input,
+            relationship_end2_input,
+            boundary_owner_input,
+            boundary_range_input,
+            summary_owner_input,
+            summary_range_input,
+            summary_title_input,
             editing_id: None,
             graph: GraphDraft::default(),
             style_draft: MindmapTopicStyleDto::default(),
@@ -279,12 +398,21 @@ impl MindmapWindow {
             panning: false,
             last_pointer: None,
             canvas_size: (980.0, 680.0),
-            outline_scroll: ScrollHandle::new(),
+            outline_rows: Vec::new(),
+            outline_total_matches: 0,
+            outline_truncated: false,
+            outline_scroll: UniformListScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            opened_at: Instant::now(),
+            pending_interaction: None,
+            metrics: Rc::new(RefCell::new(MindmapUiMetrics::new())),
             show_inspector: true,
             zen_mode: false,
             copied_topic_json: None,
             copied_style: None,
+            active_relationship_id: None,
+            active_boundary_id: None,
+            active_summary_id: None,
             system_fonts: system_font_families(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -299,11 +427,14 @@ impl MindmapWindow {
             _inline_subscription: inline_subscription,
         };
         this.reload(cx);
+        this.sync_advanced_inputs(window, cx);
         cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
             if !embedded {
                 window.activate_window();
             }
+            this.focus_canvas(window, cx);
+            cx.notify();
         });
         this
     }
@@ -359,16 +490,23 @@ impl MindmapWindow {
         let tree = MindmapTree::from_content_json_sheet(&document.content_json, self.sheet_index)?;
         if reset_selection
             || self
-                .selected_id
-                .as_ref()
+                .selection
+                .primary()
                 .is_none_or(|id| !tree.topics.contains_key(id))
         {
-            self.selected_id = tree.root_id.clone();
+            if let Some(root_id) = tree.root_id.clone() {
+                self.selection.replace(&tree, root_id);
+            } else {
+                self.selection.clear();
+            }
+        } else {
+            self.selection.retain_valid(&tree);
         }
         self.document = document;
         self.tree = tree;
-        self.load_graph(cx);
-        self.load_inspector(cx);
+        self.load_graph_from_tree();
+        self.load_inspector_from_tree();
+        self.refresh_outline(cx);
         self.rebuild_layout();
         Ok(())
     }
@@ -398,63 +536,172 @@ impl MindmapWindow {
         self.status = "操作失败".into();
     }
 
-    fn load_graph(&mut self, _cx: &mut Context<Self>) {
-        match mindmap_ffi::read_mindmap_document_style(
-            self.path.display().to_string(),
-            self.sheet_index as u32,
-        ) {
-            Ok(style) => self.graph = graph_draft_from_style(style),
-            Err(error) => self.fail(error.to_string()),
-        }
+    fn load_graph_from_tree(&mut self) {
+        self.graph = graph_draft_from_tree(&self.tree);
+    }
+
+    fn refresh_outline(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self
+            .tree
+            .outline_snapshot(&self.search_input.read(cx).value(), &self.collapsed);
+        self.outline_rows = snapshot.rows;
+        self.outline_total_matches = snapshot.total_matches;
+        self.outline_truncated = snapshot.truncated;
     }
 
     fn load_inspector(&mut self, _cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
-            self.style_draft = MindmapTopicStyleDto::default();
-            self.markers = empty_markers();
-            return;
-        };
-        let path = self.path.display().to_string();
-        match mindmap_ffi::read_mindmap_topic_style(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            Ok(style) => self.style_draft = style,
-            Err(error) => self.fail(error.to_string()),
-        }
-        match mindmap_ffi::read_mindmap_topic_markers(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            Ok(markers) => self.markers = markers,
-            Err(error) => self.fail(error.to_string()),
-        }
-        match mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id) {
-            Ok(mut todo) => {
-                if let Some(topic) = self
-                    .tree
-                    .topics
-                    .get(&self.selected_id.clone().unwrap_or_default())
-                {
-                    merge_topic_task_fields(&mut todo, topic);
-                }
-                self.todo = todo;
-            }
-            Err(error) => self.fail(error.to_string()),
-        }
+        self.load_inspector_from_tree();
     }
 
     fn selected_topic(&self) -> Option<&MindmapTopic> {
-        self.tree.selected(self.selected_id.as_deref())
+        self.tree.selected(self.selection.primary())
     }
 
-    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.selected_id = id;
+    fn primary_id(&self) -> Option<String> {
+        self.selection.primary().map(ToOwned::to_owned)
+    }
+
+    fn reconcile_selection(&mut self, new_id: Option<String>) {
+        if let Some(new_id) = new_id {
+            self.selection.replace(&self.tree, new_id);
+        } else {
+            self.selection.retain_valid(&self.tree);
+        }
+        if self.selection.is_empty()
+            && let Some(root_id) = self.tree.root_id.clone()
+        {
+            self.selection.replace(&self.tree, root_id);
+        }
+    }
+
+    fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = id {
+            self.selection.replace(&self.tree, id);
+        } else {
+            self.selection.clear();
+        }
         self.editing_id = None;
+        self.sync_advanced_inputs(window, cx);
         self.load_inspector(cx);
         cx.notify();
+    }
+
+    fn select_with_focus(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(id, window, cx);
+        self.focus_canvas(window, cx);
+    }
+
+    fn navigate_topic(
+        &mut self,
+        direction: MindmapNavigationDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(topic_id) = self.primary_id() else {
+            return;
+        };
+        let Some(target_id) = self
+            .tree
+            .navigation_target(&topic_id, direction, &self.collapsed)
+        else {
+            self.focus_canvas(window, cx);
+            return;
+        };
+        self.select(Some(target_id.clone()), window, cx);
+        self.ensure_topic_visible(&target_id, window);
+        self.focus_canvas(window, cx);
+        cx.notify();
+    }
+
+    fn update_canvas_size(&mut self, window: &Window) {
+        let viewport = window.viewport_size();
+        let (outline_width, inspector_width, vertical_chrome) =
+            canvas_chrome_insets(self.zen_mode, self.show_inspector);
+        self.canvas_size = (
+            (viewport.width.as_f32() - outline_width - inspector_width).max(320.0),
+            (viewport.height.as_f32() - vertical_chrome).max(260.0),
+        );
+    }
+
+    fn ensure_topic_visible(&mut self, topic_id: &str, window: &Window) {
+        self.update_canvas_size(window);
+        let Some(node) = self.layout.node(topic_id) else {
+            return;
+        };
+        let (delta_x, delta_y) = reveal_pan_delta(
+            self.canvas_size.0,
+            self.canvas_size.1,
+            &self.layout,
+            self.pan.x.as_f32(),
+            self.pan.y.as_f32(),
+            node,
+        );
+        if delta_x.abs() > 0.5 || delta_y.abs() > 0.5 {
+            self.pan.x += px(delta_x);
+            self.pan.y += px(delta_y);
+        }
+    }
+
+    fn select_with_modifiers(
+        &mut self,
+        id: String,
+        shift: bool,
+        toggle: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.tree.clone();
+        if shift {
+            self.selection.extend_sibling(&tree, &id);
+        } else if toggle {
+            self.selection.toggle_sibling(&tree, &id);
+        } else {
+            self.selection.replace(&tree, id);
+        }
+        self.editing_id = None;
+        self.sync_advanced_inputs(window, cx);
+        self.load_inspector(cx);
+        self.focus_canvas(window, cx);
+        cx.notify();
+    }
+
+    fn sync_advanced_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered = self.selection.ordered_ids(&self.tree);
+        let primary = self.selection.primary().map(ToOwned::to_owned);
+        let second = ordered
+            .iter()
+            .find(|id| Some(id.as_str()) != primary.as_deref())
+            .cloned()
+            .unwrap_or_default();
+        let range_target = self.selection.range_target(&self.tree);
+        let owner = range_target
+            .as_ref()
+            .map(|target| target.owner_id.clone())
+            .unwrap_or_default();
+        let range = range_target
+            .as_ref()
+            .map(|target| target.range_string())
+            .unwrap_or_default();
+        self.relationship_end1_input.update(cx, |input, cx| {
+            input.set_value(primary.clone().unwrap_or_default(), window, cx)
+        });
+        self.relationship_end2_input
+            .update(cx, |input, cx| input.set_value(second.clone(), window, cx));
+        self.boundary_owner_input
+            .update(cx, |input, cx| input.set_value(owner.clone(), window, cx));
+        self.boundary_range_input
+            .update(cx, |input, cx| input.set_value(range.clone(), window, cx));
+        self.summary_owner_input
+            .update(cx, |input, cx| input.set_value(owner, window, cx));
+        self.summary_range_input
+            .update(cx, |input, cx| input.set_value(range, window, cx));
+        self.summary_title_input
+            .update(cx, |input, cx| input.set_value("概要", window, cx));
     }
 
     fn rebuild_layout(&mut self) {
@@ -477,14 +724,24 @@ impl MindmapWindow {
                 self.tree
                     .layout(&self.collapsed, self.graph.structure, self.zoom)
             });
-        if let Some(selected) = self.selected_id.as_deref()
-            && self.layout.node(selected).is_none()
+        if let Some(selected) = self.selection.primary().map(ToOwned::to_owned)
+            && self.layout.node(&selected).is_none()
         {
-            self.selected_id = self.tree.root_id.clone();
+            if let Some(root_id) = self.tree.root_id.clone() {
+                self.selection.replace(&self.tree, root_id);
+            } else {
+                self.selection.clear();
+            }
         }
+        self.selection.retain_valid(&self.tree);
     }
 
-    fn record_success(&mut self, previous: MindmapDocumentDto, next: MindmapDocumentDto) {
+    fn record_success(
+        &mut self,
+        previous: MindmapDocumentDto,
+        next: MindmapDocumentDto,
+        cx: &mut Context<Self>,
+    ) {
         self.undo_stack
             .push(MindmapSnapshot::from_document(&previous));
         if self.undo_stack.len() > 100 {
@@ -496,20 +753,12 @@ impl MindmapWindow {
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 let new_id = tree
-                    .topics
-                    .keys()
-                    .find(|id| !previous_ids.contains(*id))
-                    .cloned();
+                    .preorder_topic_ids()
+                    .into_iter()
+                    .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
-                if let Some(new_id) = new_id {
-                    self.selected_id = Some(new_id);
-                } else if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !self.tree.topics.contains_key(id))
-                {
-                    self.selected_id = self.tree.root_id.clone();
-                }
+                self.reconcile_selection(new_id);
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_detached();
                 self.dirty = false;
@@ -523,36 +772,24 @@ impl MindmapWindow {
     }
 
     fn load_inspector_detached(&mut self) {
-        let Some(topic_id) = self.selected_id.clone() else {
-            return;
-        };
-        let path = self.path.display().to_string();
-        if let Ok(style) = mindmap_ffi::read_mindmap_topic_style(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            self.style_draft = style;
-        }
-        if let Ok(markers) = mindmap_ffi::read_mindmap_topic_markers(
-            path.clone(),
-            self.sheet_index as u32,
-            topic_id.clone(),
-        ) {
-            self.markers = markers;
-        }
-        if let Ok(mut todo) =
-            mindmap_ffi::read_mindmap_topic_todo(path, self.sheet_index as u32, topic_id.clone())
-        {
-            if let Some(topic) = self.tree.topics.get(&topic_id) {
-                merge_topic_task_fields(&mut todo, topic);
-            }
-            self.todo = todo;
-        }
+        self.load_inspector_from_tree();
     }
 
     fn load_inspector_from_tree(&mut self) {
-        self.load_inspector_detached();
+        let Some((style, markers, todo)) = self.selected_topic().map(|topic| {
+            (
+                style_dto_from_topic(topic),
+                markers_dto_from_topic(topic),
+                todo_dto_from_topic(topic),
+            )
+        }) else {
+            self.style_draft = MindmapTopicStyleDto::default();
+            self.markers = empty_markers();
+            return;
+        };
+        self.style_draft = style;
+        self.markers = markers;
+        self.todo = todo;
     }
 
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,6 +823,426 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    fn run_sheet_edit(
+        &mut self,
+        edit: MindmapSheetEditDto,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.document.clone();
+        let next_content = match mindmap_ffi::apply_mindmap_sheet_edit_content(
+            previous.content_json.clone(),
+            self.sheet_index as u32,
+            edit,
+        ) {
+            Ok(content) => content,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
+            self.path.display().to_string(),
+            previous.source_sha256.clone(),
+            next_content.clone(),
+            self.recovery_path.display().to_string(),
+        ) {
+            self.fail(format!("写入恢复日志失败：{error}"));
+            cx.notify();
+            return false;
+        }
+        if self.apply_local_content(previous, next_content, label, cx) {
+            self.pending_recovery = None;
+            self.focus_canvas(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn add_relationship_from_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let end1 = self
+            .relationship_end1_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let end2 = self
+            .relationship_end2_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        if end1.is_empty() || end2.is_empty() || end1 == end2 {
+            self.status = "关系线需要两个不同的主题 id".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let relationship_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Add {
+                    relationship_id,
+                    end1_topic_id: end1,
+                    end2_topic_id: end2,
+                    fields: Vec::new(),
+                },
+            },
+            "已添加关系线",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_relationship_id = self
+                .tree
+                .advanced
+                .relationships
+                .last()
+                .map(|relationship| relationship.id.clone());
+        }
+        succeeded
+    }
+
+    fn add_relationship_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.len() != 2 {
+            self.status = "选择两个主题后按 Ctrl+L 创建关系线".into();
+            self.error = None;
+            self.sync_advanced_inputs(window, cx);
+            cx.notify();
+            return;
+        }
+        self.add_relationship_from_inputs(window, cx);
+    }
+
+    fn add_boundary_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let owner_id = self.boundary_owner_input.read(cx).value().trim().to_owned();
+        let range = self.boundary_range_input.read(cx).value().trim().to_owned();
+        if owner_id.is_empty() || MindmapRange::parse(&range).is_none() {
+            self.status = "外框需要有效的所属主题和 (start,end) 范围".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let boundary_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Add {
+                    owner_topic_id: owner_id,
+                    boundary_id,
+                    range,
+                    fields: Vec::new(),
+                },
+            },
+            "已添加外框",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_boundary_id = self
+                .tree
+                .advanced
+                .boundaries
+                .last()
+                .map(|boundary| boundary.id.clone());
+        }
+        succeeded
+    }
+
+    fn add_summary_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let owner_id = self.summary_owner_input.read(cx).value().trim().to_owned();
+        let range = self.summary_range_input.read(cx).value().trim().to_owned();
+        let title = self.summary_title_input.read(cx).value().trim().to_owned();
+        if owner_id.is_empty() || MindmapRange::parse(&range).is_none() || title.is_empty() {
+            self.status = "概要需要所属主题、有效范围和标题".into();
+            self.error = None;
+            cx.notify();
+            return false;
+        }
+        let summary_id = new_topic_id();
+        let topic_id = new_topic_id();
+        let succeeded = self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Add {
+                    owner_topic_id: owner_id,
+                    summary_id,
+                    topic_id,
+                    range,
+                    title,
+                    summary_fields: Vec::new(),
+                    topic_fields: Vec::new(),
+                },
+            },
+            "已添加概要",
+            window,
+            cx,
+        );
+        if succeeded {
+            self.active_summary_id = self
+                .tree
+                .advanced
+                .summaries
+                .last()
+                .map(|summary| summary.id.clone());
+        }
+        succeeded
+    }
+
+    fn activate_relationship(
+        &mut self,
+        relationship: MindmapRelationshipVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_relationship_id = Some(relationship.id.clone());
+        self.relationship_end1_input.update(cx, |input, cx| {
+            input.set_value(relationship.end1_id.clone(), window, cx)
+        });
+        self.relationship_end2_input.update(cx, |input, cx| {
+            input.set_value(relationship.end2_id.clone(), window, cx)
+        });
+        self.status = format!("正在编辑关系线 {}", relationship.id).into();
+        cx.notify();
+    }
+
+    fn activate_relationship_by_id(
+        &mut self,
+        relationship_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(relationship) = self
+            .tree
+            .advanced
+            .relationships
+            .iter()
+            .find(|relationship| relationship.id == relationship_id)
+            .cloned()
+        {
+            self.activate_relationship(relationship, window, cx);
+        }
+    }
+
+    fn update_relationship(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(relationship_id) = self.active_relationship_id.clone() else {
+            self.status = "先从列表选择一条关系线".into();
+            cx.notify();
+            return false;
+        };
+        let end1 = self
+            .relationship_end1_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let end2 = self
+            .relationship_end2_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        if end1.is_empty() || end2.is_empty() || end1 == end2 {
+            self.status = "关系线需要两个不同的主题 id".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Update {
+                    relationship_id,
+                    fields: vec![
+                        json_string_patch(&["end1Id"], &end1),
+                        json_string_patch(&["end2Id"], &end2),
+                    ],
+                },
+            },
+            "已更新关系线端点",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_relationship(
+        &mut self,
+        relationship_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Delete { relationship_id },
+            },
+            "已删除关系线",
+            window,
+            cx,
+        ) {
+            self.active_relationship_id = None;
+        }
+    }
+
+    fn activate_boundary(
+        &mut self,
+        boundary: MindmapBoundaryVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_boundary_id = Some(boundary.id.clone());
+        self.boundary_owner_input.update(cx, |input, cx| {
+            input.set_value(boundary.owner_id.clone(), window, cx)
+        });
+        self.boundary_range_input.update(cx, |input, cx| {
+            input.set_value(boundary.range.clone(), window, cx)
+        });
+        self.status = format!("正在编辑外框 {}", boundary.id).into();
+        cx.notify();
+    }
+
+    fn activate_boundary_by_id(
+        &mut self,
+        boundary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(boundary) = self
+            .tree
+            .advanced
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.id == boundary_id)
+            .cloned()
+        {
+            self.activate_boundary(boundary, window, cx);
+        }
+    }
+
+    fn update_boundary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(boundary_id) = self.active_boundary_id.clone() else {
+            self.status = "先从列表选择一个外框".into();
+            cx.notify();
+            return false;
+        };
+        let range = self.boundary_range_input.read(cx).value().trim().to_owned();
+        if MindmapRange::parse(&range).is_none() {
+            self.status = "外框范围必须形如 (start,end)".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Update {
+                    boundary_id,
+                    fields: vec![json_value_patch(&["range"], serde_json::json!(range))],
+                },
+            },
+            "已更新外框范围",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_boundary(
+        &mut self,
+        boundary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Delete { boundary_id },
+            },
+            "已删除外框",
+            window,
+            cx,
+        ) {
+            self.active_boundary_id = None;
+        }
+    }
+
+    fn activate_summary(
+        &mut self,
+        summary: MindmapSummaryVisual,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_summary_id = Some(summary.id.clone());
+        self.summary_owner_input.update(cx, |input, cx| {
+            input.set_value(summary.owner_id.clone(), window, cx)
+        });
+        self.summary_range_input.update(cx, |input, cx| {
+            input.set_value(summary.range.clone(), window, cx)
+        });
+        self.summary_title_input.update(cx, |input, cx| {
+            input.set_value(summary.title.clone(), window, cx)
+        });
+        self.status = format!("正在编辑概要 {}", summary.id).into();
+        cx.notify();
+    }
+
+    fn activate_summary_by_id(
+        &mut self,
+        summary_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(summary) = self
+            .tree
+            .advanced
+            .summaries
+            .iter()
+            .find(|summary| summary.id == summary_id)
+            .cloned()
+        {
+            self.activate_summary(summary, window, cx);
+        }
+    }
+
+    fn update_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(summary_id) = self.active_summary_id.clone() else {
+            self.status = "先从列表选择一个概要".into();
+            cx.notify();
+            return false;
+        };
+        let range = self.summary_range_input.read(cx).value().trim().to_owned();
+        let title = self.summary_title_input.read(cx).value().trim().to_owned();
+        if MindmapRange::parse(&range).is_none() || title.is_empty() {
+            self.status = "概要需要有效范围和标题".into();
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Update {
+                    summary_id,
+                    summary_fields: vec![json_value_patch(&["range"], serde_json::json!(range))],
+                    topic_title: Some(title),
+                    topic_fields: Vec::new(),
+                },
+            },
+            "已更新概要范围与标题",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_summary(&mut self, summary_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_sheet_edit(
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Delete { summary_id },
+            },
+            "已删除概要主题与引用",
+            window,
+            cx,
+        ) {
+            self.active_summary_id = None;
+        }
+    }
+
     fn apply_local_content(
         &mut self,
         previous: MindmapDocumentDto,
@@ -606,21 +1263,13 @@ impl MindmapWindow {
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
                 let new_id = tree
-                    .topics
-                    .keys()
-                    .find(|id| !previous_ids.contains(*id))
-                    .cloned();
+                    .preorder_topic_ids()
+                    .into_iter()
+                    .find(|id| !previous_ids.contains(id));
                 self.tree = tree;
-                if let Some(new_id) = new_id {
-                    self.selected_id = Some(new_id);
-                } else if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !self.tree.topics.contains_key(id))
-                {
-                    self.selected_id = self.tree.root_id.clone();
-                }
+                self.reconcile_selection(new_id);
                 self.dirty = true;
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -701,7 +1350,7 @@ impl MindmapWindow {
         let previous = self.document.clone();
         let succeeded = match operation(previous.source_sha256.clone()) {
             Ok(next) => {
-                self.record_success(previous, next);
+                self.record_success(previous, next, cx);
                 true
             }
             Err(error) => {
@@ -717,10 +1366,16 @@ impl MindmapWindow {
         window.focus(&self.focus_handle, cx);
     }
 
-    fn select_root(&mut self, cx: &mut Context<Self>) {
-        self.select(self.tree.root_id.clone(), cx);
+    fn select_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.tree.root_id.clone(), window, cx);
         self.pan = point(px(0.), px(0.));
         cx.notify();
+    }
+
+    fn mark_interaction(&mut self, interaction: MindmapFrameInteraction) {
+        if self.pending_interaction.is_none() {
+            self.pending_interaction = Some((interaction, Instant::now()));
+        }
     }
 
     fn fit_canvas(&mut self, cx: &mut Context<Self>) {
@@ -729,28 +1384,35 @@ impl MindmapWindow {
             let scale = ((self.canvas_size.0 - 160.0) / self.layout.width)
                 .min((self.canvas_size.1 - 120.0) / self.layout.height)
                 .clamp(0.35, 1.6);
-            self.zoom = (self.zoom * scale).clamp(0.25, 2.2);
+            self.set_zoom_reusing_layout((self.zoom * scale).clamp(0.25, 2.2));
             self.pan = point(px(0.), px(0.));
-            self.rebuild_layout();
         }
         cx.notify();
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
-        self.zoom = (self.zoom * factor).clamp(0.25, 2.5);
-        self.rebuild_layout();
+        self.mark_interaction(MindmapFrameInteraction::Zoom);
+        self.set_zoom_reusing_layout((self.zoom * factor).clamp(0.25, 2.5));
         cx.notify();
     }
 
     fn reset_zoom(&mut self, cx: &mut Context<Self>) {
-        self.zoom = 1.0;
+        self.set_zoom_reusing_layout(1.0);
         self.pan = point(px(0.), px(0.));
-        self.rebuild_layout();
         cx.notify();
     }
 
+    fn set_zoom_reusing_layout(&mut self, next_zoom: f32) {
+        if !next_zoom.is_finite() || (next_zoom - self.zoom).abs() <= f32::EPSILON {
+            return;
+        }
+        let factor = next_zoom / self.zoom;
+        self.zoom = next_zoom;
+        self.layout = self.layout.scaled(factor);
+    }
+
     fn toggle_branch(&mut self, expand_all: bool, cx: &mut Context<Self>) {
-        let Some(selected) = self.selected_id.clone() else {
+        let Some(selected) = self.primary_id() else {
             return;
         };
         if expand_all {
@@ -764,6 +1426,7 @@ impl MindmapWindow {
         } else if !self.collapsed.remove(&selected) {
             self.collapsed.insert(selected);
         }
+        self.refresh_outline(cx);
         self.rebuild_layout();
         cx.notify();
     }
@@ -773,7 +1436,8 @@ impl MindmapWindow {
             return;
         };
         let title = topic.title.clone();
-        self.selected_id = Some(id.clone());
+        self.selection.replace(&self.tree, &id);
+        self.sync_advanced_inputs(window, cx);
         self.editing_id = Some(id);
         self.inline_input.update(cx, |input, cx| {
             input.set_value(title, window, cx);
@@ -805,11 +1469,7 @@ impl MindmapWindow {
     }
 
     fn add_child(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent_id) = self
-            .selected_id
-            .clone()
-            .or_else(|| self.tree.root_id.clone())
-        else {
+        let Some(parent_id) = self.primary_id().or_else(|| self.tree.root_id.clone()) else {
             return;
         };
         self.run_edit(
@@ -823,7 +1483,7 @@ impl MindmapWindow {
     }
 
     fn add_sibling(&mut self, before: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let edit = if before {
@@ -841,7 +1501,7 @@ impl MindmapWindow {
     }
 
     fn new_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         self.run_edit(
@@ -855,7 +1515,7 @@ impl MindmapWindow {
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         if self.tree.root_id.as_deref() == Some(topic_id.as_str()) {
@@ -867,7 +1527,7 @@ impl MindmapWindow {
     }
 
     fn move_selected(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         self.run_edit(
@@ -882,7 +1542,7 @@ impl MindmapWindow {
     }
 
     fn copy_selected(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let Some(json) = topic_json(&self.document.content_json, &topic_id) else {
@@ -901,11 +1561,7 @@ impl MindmapWindow {
     }
 
     fn paste_selected(&mut self, plain_text: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent_id) = self
-            .selected_id
-            .clone()
-            .or_else(|| self.tree.root_id.clone())
-        else {
+        let Some(parent_id) = self.primary_id().or_else(|| self.tree.root_id.clone()) else {
             return;
         };
         let clipboard = cx
@@ -945,7 +1601,7 @@ impl MindmapWindow {
     }
 
     fn copy_style(&mut self, cx: &mut Context<Self>) {
-        if self.selected_id.is_some() {
+        if self.selection.primary().is_some() {
             self.copied_style = Some(self.style_draft.clone());
             self.status = "已复制主题样式".into();
         } else {
@@ -964,7 +1620,7 @@ impl MindmapWindow {
     }
 
     fn update_style(&mut self, style: MindmapTopicStyleDto, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             self.status = "请先选择主题".into();
             cx.notify();
             return;
@@ -1020,7 +1676,7 @@ impl MindmapWindow {
     }
 
     fn set_priority(&mut self, level: u8, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let path = self.path.display().to_string();
@@ -1034,7 +1690,7 @@ impl MindmapWindow {
     }
 
     fn set_progress(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1055,7 +1711,7 @@ impl MindmapWindow {
     }
 
     fn add_marker(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1070,7 +1726,7 @@ impl MindmapWindow {
     }
 
     fn remove_marker(&mut self, marker_id: &str, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let marker_id = marker_id.to_string();
@@ -1085,7 +1741,7 @@ impl MindmapWindow {
     }
 
     fn toggle_todo(&mut self, cx: &mut Context<Self>) {
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let path = self.path.display().to_string();
@@ -1117,7 +1773,7 @@ impl MindmapWindow {
         if !self.flush_dirty(cx) {
             return;
         }
-        let Some(topic_id) = self.selected_id.clone() else {
+        let Some(topic_id) = self.primary_id() else {
             return;
         };
         let date = self.date_input.read(cx).value().trim().to_string();
@@ -1155,7 +1811,7 @@ impl MindmapWindow {
             request,
         ) {
             Ok(result) => {
-                self.record_success(previous, result.document);
+                self.record_success(previous, result.document, cx);
                 self.status = if matches!(self.date.kind, MindmapDateKindDto::Due) {
                     format!("已插入截止文本：{}（未映射 XMind deadline）", result.text).into()
                 } else {
@@ -1224,14 +1880,9 @@ impl MindmapWindow {
         self.pending_recovery = None;
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
-                if self
-                    .selected_id
-                    .as_ref()
-                    .is_some_and(|id| !tree.topics.contains_key(id))
-                {
-                    self.selected_id = tree.root_id.clone();
-                }
                 self.tree = tree;
+                self.reconcile_selection(None);
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -1368,8 +2019,9 @@ impl MindmapWindow {
         self.pending_recovery = None;
         match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
             Ok(tree) => {
-                self.selected_id = tree.root_id.clone();
                 self.tree = tree;
+                self.reconcile_selection(None);
+                self.refresh_outline(cx);
                 self.rebuild_layout();
                 self.load_inspector_from_tree();
                 self.error = None;
@@ -1380,7 +2032,7 @@ impl MindmapWindow {
         cx.notify();
     }
 
-    fn switch_sheet(&mut self, sheet_index: usize, cx: &mut Context<Self>) {
+    fn switch_sheet(&mut self, sheet_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if sheet_index == self.sheet_index || sheet_index >= self.core_document.sheets.len() {
             return;
         }
@@ -1389,9 +2041,13 @@ impl MindmapWindow {
         }
         self.sheet_index = sheet_index;
         self.collapsed.clear();
+        self.active_relationship_id = None;
+        self.active_boundary_id = None;
+        self.active_summary_id = None;
         let document = self.document.clone();
         match self.apply_loaded_document(document, true, cx) {
             Ok(()) => {
+                self.sync_advanced_inputs(window, cx);
                 self.error = None;
                 self.status = format!(
                     "已切换到 sheet {} · {}/{}",
@@ -1405,6 +2061,14 @@ impl MindmapWindow {
             Err(error) => self.fail(error),
         }
         cx.notify();
+    }
+
+    fn request_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.embedded {
+            cx.emit(MindmapDocumentEvent::SaveAsRequested);
+        } else {
+            self.choose_save_as(window, cx);
+        }
     }
 
     fn choose_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1424,16 +2088,102 @@ impl MindmapWindow {
         .detach();
     }
 
-    fn save_as_path(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<PathBuf, String> {
+    fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = ensure_xmind_extension(path);
-        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
-            return Err("另存为路径与原文件相同或无法证明不同，请选择新文件名".to_string());
+        if same_file_path(&self.path, &path).unwrap_or(true) {
+            let error = "另存为路径与原文件相同或无法证明不同，请选择新文件名".to_string();
+            self.status = error.clone().into();
+            cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+            cx.notify();
+            return;
         }
-        let parent = path
-            .parent()
-            .ok_or_else(|| "另存为目标没有父目录".to_string())?;
-        fs::create_dir_all(parent).map_err(|error| format!("无法创建目标目录：{error}"))?;
-        let temp_path = unique_sibling_path(&path, "save-as");
+        match path.try_exists() {
+            Ok(true) => {
+                self.confirm_save_as_overwrite(path, window, cx);
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                let error = format!("无法确认另存为目标：{error}");
+                self.fail(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+                cx.notify();
+                return;
+            }
+        }
+        self.save_as_to_confirmed(path, false, window, cx);
+    }
+
+    fn confirm_save_as_overwrite(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let path = path.clone();
+            alert
+                .title("覆盖已有文件？")
+                .description(format!("{} 已存在。继续会替换该文件。", path.display()))
+                .confirm()
+                .ok_text("覆盖")
+                .cancel_text("取消")
+                .on_ok(move |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.save_as_to_confirmed(path.clone(), true, window, cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn save_as_to_confirmed(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.perform_save_as(&path, overwrite_confirmed);
+        match result {
+            Ok(document) => match self.install_saved_as_document(path.clone(), document, cx) {
+                Ok(()) => {
+                    self.status = format!("已另存为 {}", path.display()).into();
+                    window.set_window_title(&window_title_for_path(&path));
+                    cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+                }
+                Err(error) => {
+                    self.fail(error.clone());
+                    cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+                }
+            },
+            Err(error) => {
+                self.handle_operation_error(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+            }
+        }
+        cx.notify();
+    }
+
+    fn perform_save_as(
+        &self,
+        path: &Path,
+        overwrite_confirmed: bool,
+    ) -> Result<MindmapDocumentDto, String> {
+        let parent = match path.parent() {
+            Some(parent) => parent,
+            None => {
+                return Err("另存为目标没有父目录".to_string());
+            }
+        };
+        if let Err(error) = fs::create_dir_all(parent) {
+            return Err(format!("无法创建目标目录：{error}"));
+        }
+        let temp_path = unique_sibling_path(path, "save-as");
         if let Err(error) = fs::copy(&self.path, &temp_path) {
             return Err(format!("无法复制源 XMind 容器：{error}"));
         }
@@ -1445,20 +2195,26 @@ impl MindmapWindow {
             )
             .map_err(|error| error.to_string())?;
             let bytes = fs::read(&temp_path).map_err(|error| error.to_string())?;
-            AtomicFile::new(&path, AllowOverwrite)
-                .write(|file| file.write_all(&bytes))
-                .map_err(|error| format!("写入另存为目标失败：{error}"))?;
+            write_save_as_bytes(path, &bytes, overwrite_confirmed)?;
             mindmap_ffi::open_mindmap_document(path.display().to_string())
                 .map_err(|error| error.to_string())
         })();
         let _ = fs::remove_file(&temp_path);
-        let document = result?;
+        result
+    }
 
+    fn install_saved_as_document(
+        &mut self,
+        path: PathBuf,
+        document: MindmapDocumentDto,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let core = mindmap_ffi::open_mindmap_core_document(path.display().to_string())
+            .map_err(|error| error.to_string())?;
         let old_recovery = self.recovery_path.clone();
         self.path = path.clone();
         self.recovery_path = recovery_journal_path(&path);
-        self.core_document = mindmap_ffi::open_mindmap_core_document(path.display().to_string())
-            .map_err(|error| error.to_string())?;
+        self.core_document = core;
         self.sheet_index = self
             .sheet_index
             .min(self.core_document.sheets.len().saturating_sub(1));
@@ -1469,32 +2225,42 @@ impl MindmapWindow {
         let _ = fs::remove_file(old_recovery);
         let _ = fs::remove_file(&self.recovery_path);
         self.error = None;
-        self.status = format!("已另存为 {}", path.display()).into();
-        Ok(path)
+        Ok(())
     }
 
-    fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match self.save_as_path(path, cx) {
-            Ok(path) => {
-                window.set_window_title(&window_title_for_path(&path));
-                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
-            }
-            Err(error) => {
-                self.fail(error.clone());
-                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn save_as(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let path = ensure_xmind_extension(path);
-        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
+        if same_file_path(&self.path, &path).unwrap_or(false) {
             self.save_now(cx);
+            if self.error.is_none() && !self.dirty {
+                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+            } else {
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(self
+                    .error
+                    .as_ref()
+                    .map_or_else(
+                        || "保存当前 Mindmap 失败".to_string(),
+                        ToString::to_string,
+                    ))));
+            }
             return;
         }
-        match self.save_as_path(path, cx) {
-            Ok(path) => cx.emit(MindmapDocumentEvent::SavedAs(Ok(path))),
+        match self.perform_save_as(&path, overwrite_confirmed) {
+            Ok(document) => match self.install_saved_as_document(path.clone(), document, cx) {
+                Ok(()) => {
+                    self.status = format!("已另存为 {}", path.display()).into();
+                    cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
+                }
+                Err(error) => {
+                    self.fail(error.clone());
+                    cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
+                }
+            },
             Err(error) => {
                 self.fail(error.clone());
                 cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
@@ -1509,6 +2275,65 @@ impl MindmapWindow {
 
     pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+    }
+
+    fn choose_new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let receiver = cx.prompt_for_new_path(&directory, Some("Untitled.xmind"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.create_new_document(path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn create_new_document(
+        &mut self,
+        destination: PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let destination = ensure_xmind_extension(destination);
+        if destination.exists() {
+            self.fail(format!("目标文件已存在：{}", destination.display()));
+            cx.notify();
+            return;
+        }
+        let starter = temporary_starter_markdown_path();
+        let markdown = "# 未命名主题\n\n从这里开始整理你的想法。\n";
+        if let Err(error) = fs::write(&starter, markdown.as_bytes()) {
+            self.fail(format!("无法创建临时 Mindmap 起始文档：{error}"));
+            cx.notify();
+            return;
+        }
+        let source_sha256 = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+        let result = mindmap_ffi::convert_mindmap_file(
+            starter.display().to_string(),
+            source_sha256,
+            destination.display().to_string(),
+            false,
+            MindmapConversionOptionsDto::default(),
+        );
+        let _ = fs::remove_file(&starter);
+        match result {
+            Ok(_) => match open_mindmap_window(destination.clone(), cx) {
+                Ok(()) => {
+                    self.error = None;
+                    self.status = format!("已新建 {}", destination.display()).into();
+                }
+                Err(error) => self.fail(error),
+            },
+            Err(error) => self.fail(format!("无法新建 Mindmap：{error}")),
+        }
+        cx.notify();
     }
 
     fn choose_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1628,8 +2453,8 @@ impl MindmapWindow {
                                 index + 1,
                                 self.core_document.sheets.len()
                             ))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.switch_sheet(index, cx)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.switch_sheet(index, window, cx)
                             }))
                     }),
             )
@@ -1658,6 +2483,7 @@ impl MindmapWindow {
                     .compact()
                     .icon(IconName::FolderOpen)
                     .label("打开")
+                    .tooltip("打开 Ctrl+O")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.choose_open_file(window, cx)
                     })),
@@ -1698,7 +2524,7 @@ impl MindmapWindow {
                     .label("另存为")
                     .tooltip("另存为 Ctrl+Shift+S")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.choose_save_as(window, cx)
+                        this.request_save_as(window, cx)
                     })),
             )
             .child(
@@ -1788,7 +2614,7 @@ impl MindmapWindow {
                         .compact()
                         .label("另存为")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.choose_save_as(window, cx)
+                            this.request_save_as(window, cx)
                         })),
                 )
             })
@@ -1796,69 +2622,86 @@ impl MindmapWindow {
     }
 
     fn render_outline(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self
-            .tree
-            .outline_rows(&self.search_input.read(cx).value(), &self.collapsed);
-        let selected = self.selected_id.clone();
-        let row_elements = rows
-            .into_iter()
-            .map(|row| {
-                let is_selected = selected.as_deref() == Some(row.id.as_str());
-                let row = decorate_outline_row(row, &self.collapsed);
-                let id = row.id.clone();
-                h_flex()
-                    .id(SharedString::from(format!("outline-{}", row.id)))
-                    .h(px(28.))
-                    .w_full()
-                    .pl(px(8. + row.depth.min(12) as f32 * 12.))
-                    .pr_2()
-                    .gap_1()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(is_selected, |this| {
-                        this.bg(cx.theme().primary.opacity(0.18))
-                    })
-                    .hover(|style| style.bg(cx.theme().muted.opacity(0.28)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select(Some(id.clone()), cx)
-                    }))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if row.child_count == 0 {
-                                "·"
-                            } else if row.is_collapsed {
-                                "▸"
-                            } else {
-                                "▾"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .when(row.is_complete, |this| {
-                                this.line_through().text_color(cx.theme().muted_foreground)
-                            })
-                            .child(row.title),
-                    )
-                    .when(!row.marker_summary.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .font_family("monospace")
-                                .text_color(cx.theme().primary)
-                                .child(row.marker_summary),
+        let row_count = self.outline_rows.len();
+        let count_label = if self.outline_truncated {
+            format!("{}+", self.outline_total_matches)
+        } else {
+            self.outline_total_matches.to_string()
+        };
+        let rows = uniform_list(
+            "mindmap-outline-list",
+            row_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                range
+                    .filter_map(|index| {
+                        let row = this.outline_rows.get(index)?;
+                        let selected = this.primary_id();
+                        let is_selected = selected.as_deref() == Some(row.id.as_str());
+                        let is_collapsed = this.collapsed.contains(&row.id);
+                        let id = row.id.clone();
+                        Some(
+                            h_flex()
+                                .id(SharedString::from(format!("outline-{}", row.id)))
+                                .h(px(28.))
+                                .w_full()
+                                .pl(px(8. + row.depth.min(12) as f32 * 12.))
+                                .pr_2()
+                                .gap_1()
+                                .items_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(is_selected, |this| {
+                                    this.bg(cx.theme().primary.opacity(0.18))
+                                })
+                                .hover(|style| style.bg(cx.theme().muted.opacity(0.28)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.select_with_focus(Some(id.clone()), window, cx)
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(14.))
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(if row.child_count == 0 {
+                                            "·"
+                                        } else if is_collapsed {
+                                            "▸"
+                                        } else {
+                                            "▾"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .when(row.is_complete, |this| {
+                                            this.line_through()
+                                                .text_color(cx.theme().muted_foreground)
+                                        })
+                                        .child(row.title.clone()),
+                                )
+                                .when(!row.marker_summary.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family("monospace")
+                                            .text_color(cx.theme().primary)
+                                            .child(row.marker_summary.clone()),
+                                    )
+                                })
+                                .into_any_element(),
                         )
                     })
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .track_scroll(&self.outline_scroll);
+
         v_flex()
             .h_full()
             .min_h_0()
@@ -1880,14 +2723,14 @@ impl MindmapWindow {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
-                                    .child("OUTLINE"),
+                                    .child("OUTLINE · VIRTUAL"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .font_family("monospace")
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{}", self.tree.topics.len())),
+                                    .child(count_label),
                             ),
                     )
                     .child(
@@ -1896,17 +2739,7 @@ impl MindmapWindow {
                             .cleanable(true),
                     ),
             )
-            .child(
-                div()
-                    .id("mindmap-outline-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .p_2()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.outline_scroll)
-                    .children(row_elements),
-            )
+            .child(v_flex().flex_1().min_h_0().w_full().p_2().child(rows))
             .into_any_element()
     }
 
@@ -1970,6 +2803,8 @@ impl MindmapWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(todo_status_label(&self.todo)),
             )
+            .child(section_title("高级对象"))
+            .child(advanced_object_controls(self, cx))
             .child(section_title("图结构与连线"))
             .child(structure_controls(self, cx))
             .child(connector_controls(self, cx))
@@ -2043,35 +2878,203 @@ impl MindmapWindow {
     }
 
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let viewport = window.viewport_size();
-        self.canvas_size = (
-            (viewport.width.as_f32() - 286.0 - if self.show_inspector { 310.0 } else { 0.0 })
-                .max(320.0),
-            (viewport.height.as_f32() - 112.0).max(260.0),
+        let interaction = self.pending_interaction.take();
+        self.update_canvas_size(window);
+        let zoom = self.zoom;
+        let viewport_rect = MindmapViewport::from_canvas(
+            self.canvas_size.0,
+            self.canvas_size.1,
+            &self.layout,
+            self.pan.x.as_f32(),
+            self.pan.y.as_f32(),
+            MINDMAP_CANVAS_OVERSCAN,
         );
-        let layout = self.layout.clone();
-        let origin_x =
-            (self.canvas_size.0 - layout.width) / 2.0 - layout.min_x + self.pan.x.as_f32();
-        let origin_y =
-            (self.canvas_size.1 - layout.height) / 2.0 - layout.min_y + self.pan.y.as_f32();
-        let edges = self.render_edges(origin_x, origin_y, cx);
-        let node_topics = layout
-            .nodes
+        let origin_x = (self.canvas_size.0 - self.layout.width) / 2.0 - self.layout.min_x
+            + self.pan.x.as_f32();
+        let origin_y = (self.canvas_size.1 - self.layout.height) / 2.0 - self.layout.min_y
+            + self.pan.y.as_f32();
+        let edge_style = EdgePaintStyle {
+            width: measurement_number(Some(&self.graph.width))
+                .unwrap_or(2.0)
+                .clamp(0.5, 12.0) as f32
+                * self.zoom,
+            connector: self.graph.connector,
+            corner_radius: self.graph.corner_radius as f32 * self.zoom,
+            pattern: self.graph.pattern.clone(),
+        };
+        let edges = self.render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
+        let advanced = self.render_advanced_overlays(origin_x, origin_y);
+
+        let mut rendered_nodes = 0usize;
+        let mut nodes = Vec::new();
+        for node in &self.layout.nodes {
+            if !viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+            {
+                continue;
+            }
+            let Some(topic) = self.tree.topics.get(&node.id) else {
+                continue;
+            };
+            nodes.push(self.render_node(node, origin_x, origin_y, topic, cx));
+            rendered_nodes += 1;
+        }
+        let counts = MindmapRenderCounts {
+            total_nodes: self.tree.topics.len(),
+            unfolded_nodes: self.layout.nodes.len(),
+            rendered_nodes,
+            rendered_edges: edges.len(),
+        };
+        let shared_metrics = self.metrics.clone();
+        {
+            let mut metrics = shared_metrics.borrow_mut();
+            metrics.observe_static_frame(counts);
+            if counts.total_nodes > 0 && counts.unfolded_nodes > 0 && metrics.schedule_ready_probe()
+            {
+                let ready_metrics = shared_metrics.clone();
+                let opened_at = self.opened_at;
+                let total_nodes = counts.total_nodes;
+                window.on_next_frame(move |_, _| {
+                    ready_metrics
+                        .borrow_mut()
+                        .mark_ready(opened_at.elapsed().as_secs_f64() * 1_000.0, total_nodes);
+                });
+            }
+        }
+        if let Some((interaction, started)) = interaction {
+            let frame_metrics = shared_metrics.clone();
+            window.on_next_frame(move |_, _| {
+                frame_metrics.borrow_mut().record_frame(
+                    interaction,
+                    started.elapsed().as_secs_f64() * 1_000.0,
+                    counts,
+                );
+            });
+        }
+
+        let boundary_elements = advanced
+            .boundaries
             .iter()
-            .filter_map(|node| {
-                self.tree
-                    .topics
-                    .get(&node.id)
-                    .cloned()
-                    .map(|topic| (node.clone(), topic))
+            .map(|boundary| {
+                let id = boundary.id.clone();
+                let color: Hsla = if boundary.active {
+                    cx.theme().primary
+                } else if boundary.complete {
+                    rgb(0x8B6E4B).into()
+                } else {
+                    rgb(0xC2772C).into()
+                };
+                div()
+                    .id(SharedString::from(format!("mindmap-boundary-{id}")))
+                    .absolute()
+                    .left(px(boundary.rect.x))
+                    .top(px(boundary.rect.y))
+                    .w(px(boundary.rect.width))
+                    .h(px(boundary.rect.height))
+                    .rounded(px(12.0 * zoom))
+                    .border(px(if boundary.active { 2.0 } else { 1.4 } * zoom))
+                    .border_dashed()
+                    .border_color(color.opacity(if boundary.complete { 0.45 } else { 0.82 }))
+                    .bg(color.opacity(0.045))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_boundary_by_id(id.clone(), window, cx)
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.0 * zoom))
+                            .top(px(-9.0 * zoom))
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(rgb(0x171A1D))
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(color)
+                            .child(boundary.label.clone()),
+                    )
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
-        let nodes = node_topics
-            .into_iter()
-            .map(|(node, topic)| self.render_node(&node, origin_x, origin_y, &topic, cx))
+        let relationship_badges = advanced
+            .relationships
+            .iter()
+            .map(|relationship| {
+                let id = relationship.id.clone();
+                div()
+                    .id(SharedString::from(format!("mindmap-relationship-{id}")))
+                    .absolute()
+                    .left(px(relationship.label_x - 42.0 * zoom))
+                    .top(px(relationship.label_y))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if relationship.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x4A84CA)
+                            .opacity(if relationship.complete { 0.35 } else { 0.72 })
+                            .into()
+                    })
+                    .bg(rgb(0x161A1F).opacity(0.94))
+                    .text_xs()
+                    .font_family("monospace")
+                    .text_color(if relationship.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x8CB6EA).into()
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_relationship_by_id(id.clone(), window, cx)
+                    }))
+                    .child(relationship.label.clone())
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let summary_badges = advanced
+            .summaries
+            .iter()
+            .map(|summary| {
+                let id = summary.id.clone();
+                div()
+                    .id(SharedString::from(format!("mindmap-summary-{id}")))
+                    .absolute()
+                    .left(px(summary.badge_x))
+                    .top(px(summary.badge_y))
+                    .w(px(summary.badge_width))
+                    .h(px(summary.badge_height))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if summary.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0x8B67C7)
+                            .opacity(if summary.complete { 0.35 } else { 0.78 })
+                            .into()
+                    })
+                    .bg(rgb(0x2B2038).opacity(0.96))
+                    .text_xs()
+                    .text_color(if summary.active {
+                        cx.theme().primary
+                    } else {
+                        rgb(0xC5A9EC).into()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(summary.complete, |this| this.opacity(0.58))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.activate_summary_by_id(id.clone(), window, cx)
+                    }))
+                    .child(summary.label.clone())
+                    .into_any_element()
+            })
             .collect::<Vec<_>>();
         let has_visible = self.layout.nodes.len();
         let empty = has_visible == 0;
+        let paint_style = edge_style.clone();
         div()
             .id("mindmap-canvas")
             .relative()
@@ -2085,7 +3088,8 @@ impl MindmapWindow {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.focus_canvas(window, cx);
                     this.panning = true;
                     this.last_pointer = Some(event.position);
                     cx.notify();
@@ -2104,6 +3108,8 @@ impl MindmapWindow {
                     if let Some(last) = this.last_pointer {
                         this.pan.x += event.position.x - last.x;
                         this.pan.y += event.position.y - last.y;
+                        this.pending_interaction =
+                            Some((MindmapFrameInteraction::Pan, Instant::now()));
                     }
                     this.last_pointer = Some(event.position);
                     cx.notify();
@@ -2112,22 +3118,25 @@ impl MindmapWindow {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
                 if event.modifiers.secondary() {
+                    this.mark_interaction(MindmapFrameInteraction::Zoom);
                     this.zoom_by(if delta.y.as_f32() > 0.0 { 1.08 } else { 0.92 }, cx);
                 } else {
                     this.pan.x -= delta.x;
                     this.pan.y -= delta.y;
+                    this.pending_interaction = Some((MindmapFrameInteraction::Pan, Instant::now()));
                     cx.notify();
                 }
                 cx.stop_propagation();
             }))
+            .children(boundary_elements)
             .child(
                 canvas(
                     move |_, _, _| (),
                     move |bounds, _, window, _| {
                         for edge in &edges {
-                            let mut builder = PathBuilder::stroke(px(edge.width));
+                            let mut builder = PathBuilder::stroke(px(paint_style.width));
                             if let Some(dash_array) =
-                                connector_dash_array(&edge.pattern, edge.width)
+                                connector_dash_array(&paint_style.pattern, paint_style.width)
                             {
                                 builder = builder.dash_array(&dash_array);
                             }
@@ -2140,7 +3149,7 @@ impl MindmapWindow {
                                 px(bounds.origin.y.as_f32() + edge.to_y),
                             );
                             builder.move_to(start);
-                            match edge.connector {
+                            match paint_style.connector {
                                 MindmapConnectorKindDto::Straight => builder.line_to(end),
                                 MindmapConnectorKindDto::Curved => {
                                     let control = point(
@@ -2164,7 +3173,7 @@ impl MindmapWindow {
                                 MindmapConnectorKindDto::RoundedElbow
                                 | MindmapConnectorKindDto::Unknown => {
                                     let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
-                                    let r = edge
+                                    let r = paint_style
                                         .corner_radius
                                         .min((end.x.as_f32() - start.x.as_f32()).abs() / 2.0)
                                         .max(0.0);
@@ -2206,12 +3215,75 @@ impl MindmapWindow {
                                 window.paint_path(path, edge.color);
                             }
                         }
+                        for relationship in &advanced.relationships {
+                            let start = point(
+                                px(bounds.origin.x.as_f32() + relationship.start_x),
+                                px(bounds.origin.y.as_f32() + relationship.start_y),
+                            );
+                            let end = point(
+                                px(bounds.origin.x.as_f32() + relationship.end_x),
+                                px(bounds.origin.y.as_f32() + relationship.end_y),
+                            );
+                            let control = point(
+                                px(bounds.origin.x.as_f32() + relationship.label_x),
+                                px(bounds.origin.y.as_f32() + relationship.label_y + 14.0),
+                            );
+                            let mut builder = PathBuilder::stroke(px(if relationship.active {
+                                2.2
+                            } else {
+                                1.5
+                            }))
+                            .dash_array(&[px(7.), px(4.)]);
+                            builder.move_to(start);
+                            builder.curve_to(end, control);
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(
+                                    path,
+                                    rgb(0x65A2E8).opacity(if relationship.complete {
+                                        0.3
+                                    } else {
+                                        if relationship.active { 0.96 } else { 0.72 }
+                                    }),
+                                );
+                            }
+                        }
+                        for summary in &advanced.summaries {
+                            let start = point(
+                                px(bounds.origin.x.as_f32() + summary.rect.center_x()),
+                                px(bounds.origin.y.as_f32() + summary.rect.bottom()),
+                            );
+                            let end = point(
+                                px(bounds.origin.x.as_f32()
+                                    + summary.badge_x
+                                    + summary.badge_width / 2.0),
+                                px(bounds.origin.y.as_f32() + summary.badge_y),
+                            );
+                            let mut builder =
+                                PathBuilder::stroke(px(
+                                    if summary.active { 2.0 } else { 1.3 } * zoom
+                                ));
+                            builder.move_to(start);
+                            builder.line_to(point(end.x, start.y));
+                            builder.line_to(end);
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(
+                                    path,
+                                    rgb(0x9C78D4).opacity(if summary.complete {
+                                        0.3
+                                    } else {
+                                        if summary.active { 0.95 } else { 0.72 }
+                                    }),
+                                );
+                            }
+                        }
                     },
                 )
                 .absolute()
                 .size_full(),
             )
             .children(nodes)
+            .children(relationship_badges)
+            .children(summary_badges)
             .when(empty, |this| {
                 this.child(
                     v_flex()
@@ -2248,7 +3320,7 @@ impl MindmapWindow {
                             .text_center()
                             .text_xs()
                             .font_family("monospace")
-                            .child(format!("{:.0}%", self.zoom * 100.0)),
+                            .child(format!("{:.0}%", zoom * 100.0)),
                     )
                     .child(
                         Button::new("zoom-in")
@@ -2264,16 +3336,16 @@ impl MindmapWindow {
                             .ghost()
                             .compact()
                             .label("中心")
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.select_root(cx)),
-                            ),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.select_root(window, cx)
+                            })),
                     ),
             )
             .into_any_element()
     }
 
     fn render_node(
-        &mut self,
+        &self,
         node: &MindmapNodeLayout,
         origin_x: f32,
         origin_y: f32,
@@ -2285,21 +3357,26 @@ impl MindmapWindow {
         let y = node.center_y + origin_y;
         let width = node.width;
         let height = node.height;
-        let selected = self.selected_id.as_deref() == Some(id.as_str());
+        let selected = self.selection.contains(&id);
+        let primary_selected = self.selection.primary() == Some(id.as_str());
         let editing = self.editing_id.as_deref() == Some(id.as_str());
         let style = &topic.style;
         let fill = style_color(
             style.fill_color.as_deref(),
-            if selected {
+            if primary_selected {
                 rgb(0x2C3138).into()
+            } else if selected {
+                rgb(0x252C34).into()
             } else {
                 rgb(0x202328).into()
             },
         );
         let border = style_color(
             style.border_color.as_deref(),
-            if selected {
+            if primary_selected {
                 cx.theme().primary
+            } else if selected {
+                rgb(0x5A9FE8).into()
             } else {
                 rgb(0x4B535D).into()
             },
@@ -2343,7 +3420,7 @@ impl MindmapWindow {
             .when(topic.is_complete, |this| this.child("✓"))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.selected_id = Some(checkbox_id.clone());
+                this.selection.replace(&this.tree, checkbox_id.clone());
                 this.toggle_todo(cx);
             }));
         let body = if editing {
@@ -2435,7 +3512,13 @@ impl MindmapWindow {
             })
             .when(border_width > 0.0 && border_pattern != "none", |this| {
                 this.border(px(border_width))
-                    .border_color(if selected { cx.theme().primary } else { border })
+                    .border_color(if primary_selected {
+                        cx.theme().primary
+                    } else if selected {
+                        rgb(0x5A9FE8).into()
+                    } else {
+                        border
+                    })
                     .when(
                         matches!(border_pattern, "dash" | "dot" | "dash-dot"),
                         |this| this.border_dashed(),
@@ -2443,48 +3526,239 @@ impl MindmapWindow {
             })
             .shadow_sm()
             .cursor_pointer()
+            .when(selected, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right(px(4.0))
+                        .top(px(3.0))
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(if primary_selected {
+                            cx.theme().primary
+                        } else {
+                            rgb(0x74B3F2).into()
+                        })
+                        .child(if primary_selected { "●" } else { "○" }),
+                )
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     this.begin_inline_edit(id.clone(), window, cx);
                 } else {
-                    this.select(Some(id.clone()), cx);
+                    let modifiers = event.modifiers();
+                    this.select_with_modifiers(
+                        id.clone(),
+                        modifiers.shift,
+                        modifiers.secondary(),
+                        window,
+                        cx,
+                    );
                 }
             }))
             .child(body)
             .into_any_element()
     }
 
-    fn render_edges(&self, origin_x: f32, origin_y: f32, cx: &App) -> Vec<EdgeRender> {
-        self.layout
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                let parent_id = node.parent_id.as_ref()?;
-                let anchors =
-                    self.layout
-                        .edge_anchors(parent_id, &node.id, self.graph.structure)?;
-                let topic = self.tree.topics.get(&node.id)?;
-                let mut edge_color =
-                    parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
-                if topic.is_complete {
-                    edge_color = edge_color.opacity(0.38);
+    fn render_edges(
+        &self,
+        origin_x: f32,
+        origin_y: f32,
+        viewport: &MindmapViewport,
+        style: &EdgePaintStyle,
+        cx: &App,
+    ) -> Vec<EdgeRender> {
+        let base_color = parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
+        let cull_padding = style.width.max(1.0) * 2.0 + style.corner_radius.max(0.0);
+        let mut rendered = Vec::new();
+
+        let mut push_edge = |child_id: &str, start_x: f32, start_y: f32, end_x: f32, end_y: f32| {
+            if !viewport.intersects_segment(start_x, start_y, end_x, end_y, cull_padding) {
+                return;
+            }
+            let Some(topic) = self.tree.topics.get(child_id) else {
+                return;
+            };
+            let color = if topic.is_complete {
+                base_color.opacity(0.38)
+            } else {
+                base_color
+            };
+            rendered.push(EdgeRender {
+                from_x: start_x + origin_x,
+                from_y: start_y + origin_y,
+                to_x: end_x + origin_x,
+                to_y: end_y + origin_y,
+                color,
+            });
+        };
+
+        if !self.layout.edges.is_empty() {
+            for edge in &self.layout.edges {
+                push_edge(
+                    &edge.child_id,
+                    edge.anchors.start_x,
+                    edge.anchors.start_y,
+                    edge.anchors.end_x,
+                    edge.anchors.end_y,
+                );
+            }
+        } else {
+            // Fallback layouts used for unsaved edits do not carry a Core edge
+            // array. Index nodes once rather than doing two linear scans per
+            // child, which made a 3k-node repaint quadratic.
+            let nodes = self
+                .layout
+                .nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node))
+                .collect::<HashMap<_, _>>();
+            for child in &self.layout.nodes {
+                let Some(parent_id) = child.parent_id.as_deref() else {
+                    continue;
+                };
+                let Some(parent) = nodes.get(parent_id) else {
+                    continue;
+                };
+                if self.graph.structure == MindmapGraphStructureDto::OrgChart {
+                    push_edge(
+                        &child.id,
+                        parent.center_x,
+                        parent.center_y + parent.height / 2.0,
+                        child.center_x,
+                        child.center_y - child.height / 2.0,
+                    );
+                } else if child.center_x < parent.center_x {
+                    push_edge(
+                        &child.id,
+                        parent.center_x - parent.width / 2.0,
+                        parent.center_y,
+                        child.center_x + child.width / 2.0,
+                        child.center_y,
+                    );
+                } else {
+                    push_edge(
+                        &child.id,
+                        parent.center_x + parent.width / 2.0,
+                        parent.center_y,
+                        child.center_x - child.width / 2.0,
+                        child.center_y,
+                    );
                 }
-                let base_width = measurement_number(Some(&self.graph.width))
-                    .unwrap_or(2.0)
-                    .clamp(0.5, 12.0) as f32;
-                Some(EdgeRender {
-                    from_x: anchors.start_x + origin_x,
-                    from_y: anchors.start_y + origin_y,
-                    to_x: anchors.end_x + origin_x,
-                    to_y: anchors.end_y + origin_y,
-                    width: base_width * self.zoom,
-                    color: edge_color,
-                    connector: self.graph.connector,
-                    corner_radius: self.graph.corner_radius as f32 * self.zoom,
-                    pattern: self.graph.pattern.clone(),
-                })
-            })
-            .collect()
+            }
+        }
+        rendered
+    }
+
+    fn render_advanced_overlays(&self, origin_x: f32, origin_y: f32) -> AdvancedOverlayRender {
+        let mut overlays = AdvancedOverlayRender::default();
+        for boundary in &self.tree.advanced.boundaries {
+            let Some(range) = MindmapRange::parse(&boundary.range) else {
+                continue;
+            };
+            let topic_ids = self.tree.range_topic_ids(&boundary.owner_id, range);
+            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+                continue;
+            };
+            let rect = rect.outset(10.0 * self.zoom);
+            let complete = !topic_ids.is_empty()
+                && topic_ids.iter().all(|id| {
+                    self.tree
+                        .topics
+                        .get(id)
+                        .is_some_and(|topic| topic.is_complete)
+                });
+            overlays.boundaries.push(BoundaryOverlayRender {
+                id: boundary.id.clone(),
+                rect: MindmapOverlayRect {
+                    x: rect.x + origin_x,
+                    y: rect.y + origin_y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+                label: boundary
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "BOUNDARY".to_owned()),
+                active: self.active_boundary_id.as_deref() == Some(boundary.id.as_str()),
+                complete,
+            });
+        }
+        for relationship in &self.tree.advanced.relationships {
+            let (Some(start), Some(end)) = (
+                self.layout.node(&relationship.end1_id),
+                self.layout.node(&relationship.end2_id),
+            ) else {
+                continue;
+            };
+            let start_x = start.center_x + origin_x;
+            let start_y = start.center_y + origin_y;
+            let end_x = end.center_x + origin_x;
+            let end_y = end.center_y + origin_y;
+            let complete = self
+                .tree
+                .topics
+                .get(&relationship.end1_id)
+                .is_some_and(|topic| topic.is_complete)
+                || self
+                    .tree
+                    .topics
+                    .get(&relationship.end2_id)
+                    .is_some_and(|topic| topic.is_complete);
+            overlays.relationships.push(RelationshipOverlayRender {
+                id: relationship.id.clone(),
+                start_x,
+                start_y,
+                end_x,
+                end_y,
+                label_x: (start_x + end_x) / 2.0,
+                label_y: start_y.min(end_y) - 42.0 * self.zoom,
+                label: relationship
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "RELATION".to_owned()),
+                active: self.active_relationship_id.as_deref() == Some(relationship.id.as_str()),
+                complete,
+            });
+        }
+        for summary in &self.tree.advanced.summaries {
+            let Some(range) = MindmapRange::parse(&summary.range) else {
+                continue;
+            };
+            let topic_ids = self.tree.range_topic_ids(&summary.owner_id, range);
+            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+                continue;
+            };
+            let rect = MindmapOverlayRect {
+                x: rect.x + origin_x,
+                y: rect.y + origin_y,
+                width: rect.width,
+                height: rect.height,
+            };
+            let complete = !topic_ids.is_empty()
+                && topic_ids.iter().all(|id| {
+                    self.tree
+                        .topics
+                        .get(id)
+                        .is_some_and(|topic| topic.is_complete)
+                });
+            let badge_width = ((summary.title.chars().count() as f32 * 7.5) + 34.0)
+                .clamp(54.0, 220.0)
+                * self.zoom;
+            let badge_height = 24.0 * self.zoom;
+            overlays.summaries.push(SummaryOverlayRender {
+                id: summary.id.clone(),
+                rect,
+                badge_x: rect.right() - badge_width,
+                badge_y: rect.bottom() + 8.0 * self.zoom,
+                badge_width,
+                badge_height,
+                label: format!("Σ {}", summary.title),
+                active: self.active_summary_id.as_deref() == Some(summary.id.as_str()),
+                complete,
+            });
+        }
+        overlays
     }
 
     fn render_status(&self, cx: &App) -> AnyElement {
@@ -2510,10 +3784,15 @@ impl MindmapWindow {
                     })
                     .child(self.error.clone().unwrap_or_else(|| self.status.clone())),
             )
+            .child(self.metrics.borrow().status_text())
             .child(format!(
-                "{} 主题 · {} 可见 · 撤销 {} / 重做 {}",
+                "{} 主题 · {} 可见 · {} 已选 · 关系 {} / 外框 {} / 概要 {} · 撤销 {} / 重做 {}",
                 self.tree.topics.len(),
                 self.layout.nodes.len(),
+                self.selection.len(),
+                self.tree.advanced.relationships.len(),
+                self.tree.advanced.boundaries.len(),
+                self.tree.advanced.summaries.len(),
                 self.undo_stack.len(),
                 self.redo_stack.len()
             ))
@@ -2560,8 +3839,26 @@ impl Render for MindmapWindow {
             .on_action(
                 cx.listener(|this, _: &MindmapNewParent, window, cx| this.new_parent(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectPreviousSibling, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Up, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectNextSibling, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Down, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MindmapSelectParent, window, cx| {
+                this.navigate_topic(MindmapNavigationDirection::Left, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MindmapSelectFirstChild, window, cx| {
+                    this.navigate_topic(MindmapNavigationDirection::Right, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &MindmapEditTopic, window, cx| {
-                if let Some(id) = this.selected_id.clone() {
+                if let Some(id) = this.primary_id() {
                     this.begin_inline_edit(id, window, cx)
                 }
             }))
@@ -2595,7 +3892,9 @@ impl Render for MindmapWindow {
             .on_action(cx.listener(|this, _: &MindmapZoomOut, _, cx| this.zoom_by(0.9, cx)))
             .on_action(cx.listener(|this, _: &MindmapResetZoom, _, cx| this.reset_zoom(cx)))
             .on_action(cx.listener(|this, _: &MindmapFitCanvas, _, cx| this.fit_canvas(cx)))
-            .on_action(cx.listener(|this, _: &MindmapCenterRoot, _, cx| this.select_root(cx)))
+            .on_action(
+                cx.listener(|this, _: &MindmapCenterRoot, window, cx| this.select_root(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &MindmapToggleBranch, _, cx| this.toggle_branch(false, cx)),
             )
@@ -2614,20 +3913,27 @@ impl Render for MindmapWindow {
                 this.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &MindmapOpenFile, window, cx| {
+                this.choose_open_file(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MindmapNewDocument, window, cx| {
+                this.choose_new_document(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &MindmapSaveAs, window, cx| this.request_save_as(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &MindmapSave, _, cx| this.save_now(cx)))
             .on_action(cx.listener(|this, _: &MindmapUndo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &MindmapRedo, _, cx| this.redo(cx)))
-            .on_action(
-                cx.listener(|this, _: &MindmapAddRelation, _, cx| {
-                    this.not_implemented("关系线", cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &MindmapAddBoundary, _, cx| this.not_implemented("外框", cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &MindmapAddSummary, _, cx| this.not_implemented("概要", cx)),
-            )
+            .on_action(cx.listener(|this, _: &MindmapAddRelation, window, cx| {
+                this.add_relationship_from_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MindmapAddBoundary, window, cx| {
+                this.add_boundary_from_inputs(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MindmapAddSummary, window, cx| {
+                this.add_summary_from_inputs(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &MindmapInsertNote, _, cx| {
                 this.not_implemented("备注编辑", cx)
             }))
@@ -2657,18 +3963,117 @@ impl MindmapWindow {
     }
 }
 
-fn graph_draft_from_style(style: MindmapDocumentStyleDto) -> GraphDraft {
+fn graph_draft_from_tree(tree: &MindmapTree) -> GraphDraft {
+    let defaults = GraphDraft::default();
     GraphDraft {
-        structure: style.structure,
-        connector: style.connector_kind,
-        corner_radius: style.connector_corner_radius.unwrap_or(12),
-        width: style.connector_width.unwrap_or_else(|| "2pt".to_string()),
-        color: style
-            .connector_color
-            .unwrap_or_else(|| "#8F9BA8".to_string()),
-        pattern: style
-            .connector_pattern
-            .unwrap_or_else(|| "solid".to_string()),
+        structure: match tree.structure.as_str() {
+            "mind-map" => MindmapGraphStructureDto::MindMap,
+            "logic-left" => MindmapGraphStructureDto::LogicLeft,
+            "org-chart" => MindmapGraphStructureDto::OrgChart,
+            "tree" => MindmapGraphStructureDto::Tree,
+            "logic-right" => MindmapGraphStructureDto::LogicRight,
+            _ => MindmapGraphStructureDto::Unknown,
+        },
+        connector: match tree.connector.kind.as_deref() {
+            Some("curved") => MindmapConnectorKindDto::Curved,
+            Some("straight") => MindmapConnectorKindDto::Straight,
+            Some("elbow") => MindmapConnectorKindDto::Elbow,
+            Some("rounded-elbow") => MindmapConnectorKindDto::RoundedElbow,
+            Some(_) => MindmapConnectorKindDto::Unknown,
+            None => defaults.connector,
+        },
+        corner_radius: measurement_number(tree.connector.corner_radius.as_deref())
+            .map(|value| value.round().clamp(0.0, u16::MAX as f64) as u16)
+            .unwrap_or(defaults.corner_radius),
+        width: tree.connector.width.clone().unwrap_or(defaults.width),
+        color: tree.connector.color.clone().unwrap_or(defaults.color),
+        pattern: tree.connector.pattern.clone().unwrap_or(defaults.pattern),
+    }
+}
+
+fn style_dto_from_topic(topic: &MindmapTopic) -> MindmapTopicStyleDto {
+    MindmapTopicStyleDto {
+        font_family: topic.style.font_family.clone(),
+        font_size: topic.style.font_size,
+        font_weight: topic.style.font_weight.clone(),
+        italic: Some(topic.style.italic),
+        underline: Some(topic.style.underline),
+        strike: Some(topic.style.strike),
+        text_color: topic.style.text_color.clone(),
+        alignment: topic.style.alignment.clone(),
+        line_height: topic.style.line_height.clone(),
+        letter_spacing: topic.style.letter_spacing.clone(),
+        node_fill: topic.style.fill_color.clone(),
+        border_color: topic.style.border_color.clone(),
+        border_width: topic.style.border_width,
+        border_pattern: topic.style.border_pattern.clone(),
+        corner_radius: topic.style.corner_radius,
+    }
+}
+
+fn markers_dto_from_topic(topic: &MindmapTopic) -> MindmapTopicMarkersDto {
+    let priority_marker_id = topic
+        .markers
+        .iter()
+        .find(|marker| marker.family == "priority")
+        .map(|marker| marker.marker_id.clone());
+    let task_progress_marker_id = topic
+        .markers
+        .iter()
+        .find(|marker| {
+            marker.marker_id.starts_with("task-")
+                && marker.marker_id != "task-pause"
+                && marker.marker_id != "task-done"
+        })
+        .map(|marker| marker.marker_id.clone());
+    MindmapTopicMarkersDto {
+        priority_marker_id,
+        task_progress_marker_id,
+        markers: topic
+            .markers
+            .iter()
+            .map(|marker| MindmapTopicMarkerDto {
+                marker_id: marker.marker_id.clone(),
+                family: marker.family.clone(),
+                label: marker.label.clone(),
+            })
+            .collect(),
+        opaque_count: u32::try_from(topic.opaque_marker_count).unwrap_or(u32::MAX),
+    }
+}
+
+fn todo_dto_from_topic(topic: &MindmapTopic) -> MindmapTodoDto {
+    let task = topic.task.as_ref();
+    let effective_status = task
+        .and_then(|task| task.effective_status.as_deref())
+        .or(topic.todo_status.as_deref());
+    let effective_progress = task
+        .and_then(|task| task.effective_progress)
+        .or(topic.todo_progress);
+    let is_complete = topic.is_complete
+        || effective_status.is_some_and(|status| status.eq_ignore_ascii_case("done"))
+        || effective_progress.is_some_and(|progress| progress >= 1.0);
+    let status = if is_complete {
+        MindmapTodoStatusDto::Done
+    } else if effective_status.is_some_and(|status| status.eq_ignore_ascii_case("paused")) {
+        MindmapTodoStatusDto::Paused
+    } else if effective_progress.is_some_and(|progress| progress > 0.0) {
+        MindmapTodoStatusDto::InProgress
+    } else {
+        MindmapTodoStatusDto::NotStarted
+    };
+    MindmapTodoDto {
+        status,
+        progress_eighths: effective_progress
+            .map(|progress| (progress.clamp(0.0, 1.0) * 8.0).round() as u32),
+        is_complete,
+        task_presentation: task.and_then(|task| task.task_presentation.clone()),
+        todo_status: task
+            .and_then(|task| task.todo_status.clone())
+            .or(topic.todo_status.clone()),
+        todo_progress: task
+            .and_then(|task| task.todo_progress)
+            .or(topic.todo_progress),
     }
 }
 
@@ -2678,25 +4083,6 @@ fn empty_markers() -> MindmapTopicMarkersDto {
         task_progress_marker_id: None,
         markers: Vec::new(),
         opaque_count: 0,
-    }
-}
-
-fn merge_topic_task_fields(todo: &mut MindmapTodoDto, topic: &MindmapTopic) {
-    if todo.task_presentation.is_none() {
-        todo.task_presentation = topic.task_presentation.clone();
-    }
-    if todo.todo_status.is_none() {
-        todo.todo_status = topic.todo_status.clone();
-    }
-    if todo.todo_progress.is_none() {
-        todo.todo_progress = topic.todo_progress;
-    }
-    if topic.is_complete {
-        todo.status = MindmapTodoStatusDto::Done;
-        todo.is_complete = true;
-        todo.progress_eighths = Some(8);
-        todo.todo_status = Some("done".to_string());
-        todo.todo_progress = Some(1.0);
     }
 }
 
@@ -2920,6 +4306,308 @@ fn progress_controls(view: &mut MindmapWindow, cx: &mut Context<MindmapWindow>) 
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.set_progress(&marker, cx)),
                 )
         }))
+        .into_any_element()
+}
+
+fn advanced_object_controls(
+    view: &mut MindmapWindow,
+    cx: &mut Context<MindmapWindow>,
+) -> AnyElement {
+    let relationships = view.tree.advanced.relationships.clone();
+    let boundaries = view.tree.advanced.boundaries.clone();
+    let summaries = view.tree.advanced.summaries.clone();
+    let topic_title = |id: &str| {
+        view.tree
+            .topics
+            .get(id)
+            .map(|topic| topic.title.clone())
+            .unwrap_or_else(|| id.to_owned())
+    };
+    let relationship_rows = relationships
+        .iter()
+        .map(|relationship| {
+            let relationship = relationship.clone();
+            let edit_relationship = relationship.clone();
+            let selected = view.active_relationship_id.as_deref() == Some(relationship.id.as_str());
+            let label = format!(
+                "{} → {}{}",
+                topic_title(&relationship.end1_id),
+                topic_title(&relationship.end2_id),
+                relationship
+                    .title
+                    .as_deref()
+                    .map(|title| format!(" · {title}"))
+                    .unwrap_or_default()
+            );
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "relationship-edit-{}",
+                        relationship.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .selected(selected)
+                    .label("编辑")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.activate_relationship(edit_relationship.clone(), window, cx)
+                        },
+                    )),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let relationship_id = relationship.id.clone();
+                    Button::new(SharedString::from(format!(
+                        "relationship-delete-{}",
+                        relationship.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("删除")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.delete_relationship(relationship_id.clone(), window, cx)
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    let boundary_rows = boundaries
+        .iter()
+        .map(|boundary| {
+            let boundary = boundary.clone();
+            let edit_boundary = boundary.clone();
+            let selected = view.active_boundary_id.as_deref() == Some(boundary.id.as_str());
+            let label = format!("{} · {}", topic_title(&boundary.owner_id), boundary.range);
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().warning.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!("boundary-edit-{}", boundary.id)))
+                        .ghost()
+                        .compact()
+                        .selected(selected)
+                        .label("编辑")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.activate_boundary(edit_boundary.clone(), window, cx)
+                        })),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let boundary_id = boundary.id.clone();
+                    Button::new(SharedString::from(format!(
+                        "boundary-delete-{}",
+                        boundary.id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("删除")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.delete_boundary(boundary_id.clone(), window, cx)
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    let summary_rows = summaries
+        .iter()
+        .map(|summary| {
+            let summary = summary.clone();
+            let edit_summary = summary.clone();
+            let selected = view.active_summary_id.as_deref() == Some(summary.id.as_str());
+            let label = format!(
+                "{} · {} · {}",
+                summary.title,
+                topic_title(&summary.owner_id),
+                summary.range
+            );
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .rounded_sm()
+                .px_1()
+                .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
+                .child(
+                    Button::new(SharedString::from(format!("summary-edit-{}", summary.id)))
+                        .ghost()
+                        .compact()
+                        .selected(selected)
+                        .label("编辑")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.activate_summary(edit_summary.clone(), window, cx)
+                        })),
+                )
+                .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
+                .child({
+                    let summary_id = summary.id.clone();
+                    Button::new(SharedString::from(format!("summary-delete-{}", summary.id)))
+                        .ghost()
+                        .compact()
+                        .label("删除")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.delete_summary(summary_id.clone(), window, cx)
+                        }))
+                })
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Ctrl/Cmd 点击切换同级多选，Shift 点击连选；主选主题用于编辑与导航。"),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&view.relationship_end1_input)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&view.relationship_end2_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("relationship-add")
+                                .small()
+                                .outline()
+                                .label("添加关系")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_relationship_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("relationship-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_relationship_id.is_none())
+                                .label("更新端点")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_relationship(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{} 条", relationships.len())),
+                        ),
+                )
+                .children(relationship_rows),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.boundary_owner_input)))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .child(Input::new(&view.boundary_range_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("boundary-add")
+                                .small()
+                                .outline()
+                                .label("添加外框")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_boundary_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("boundary-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_boundary_id.is_none())
+                                .label("更新范围")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_boundary(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{} 个", boundaries.len())),
+                        ),
+                )
+                .children(boundary_rows),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.summary_owner_input)))
+                        .child(
+                            div()
+                                .w(px(96.))
+                                .child(Input::new(&view.summary_range_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&view.summary_title_input)))
+                        .child(
+                            Button::new("summary-add")
+                                .small()
+                                .outline()
+                                .label("添加概要")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_summary_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("summary-update")
+                                .small()
+                                .outline()
+                                .disabled(view.active_summary_id.is_none())
+                                .label("更新")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_summary(window, cx);
+                                })),
+                        ),
+                )
+                .children(summary_rows),
+        )
         .into_any_element()
 }
 
@@ -3678,6 +5366,19 @@ fn next_border_pattern(current: Option<&str>) -> String {
     .to_string()
 }
 
+fn json_value_patch(path: &[&str], value: Value) -> MindmapObjectFieldPatchDto {
+    MindmapObjectFieldPatchDto {
+        path: path.iter().map(|segment| (*segment).to_owned()).collect(),
+        value: MindmapFieldValueDto::Set {
+            value_json: value.to_string(),
+        },
+    }
+}
+
+fn json_string_patch(path: &[&str], value: &str) -> MindmapObjectFieldPatchDto {
+    json_value_patch(path, Value::String(value.to_owned()))
+}
+
 fn border_pattern_label(pattern: Option<&str>) -> &'static str {
     match pattern.unwrap_or("solid") {
         "dash" => "虚线",
@@ -3703,14 +5404,6 @@ fn connector_dash_array(pattern: &str, width: f32) -> Option<Vec<Pixels>> {
     }
 }
 
-fn decorate_outline_row(
-    mut row: MindmapOutlineRow,
-    collapsed: &BTreeSet<String>,
-) -> MindmapOutlineRow {
-    row.is_collapsed = collapsed.contains(&row.id);
-    row
-}
-
 fn recovery_journal_path(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
@@ -3721,7 +5414,68 @@ fn recovery_journal_path(path: &Path) -> PathBuf {
         .join(format!(".{file_name}.recovery.json"))
 }
 
-fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
+fn canvas_chrome_insets(zen_mode: bool, show_inspector: bool) -> (f32, f32, f32) {
+    if zen_mode {
+        return (0.0, 0.0, 0.0);
+    }
+    (286.0, if show_inspector { 310.0 } else { 0.0 }, 112.0)
+}
+
+fn reveal_pan_delta(
+    canvas_width: f32,
+    canvas_height: f32,
+    layout: &MindmapLayout,
+    pan_x: f32,
+    pan_y: f32,
+    node: &MindmapNodeLayout,
+) -> (f32, f32) {
+    const MARGIN: f32 = 36.0;
+    let origin_x = (canvas_width - layout.width) / 2.0 - layout.min_x + pan_x;
+    let origin_y = (canvas_height - layout.height) / 2.0 - layout.min_y + pan_y;
+    let left = origin_x + node.center_x - node.width / 2.0;
+    let right = origin_x + node.center_x + node.width / 2.0;
+    let top = origin_y + node.center_y - node.height / 2.0;
+    let bottom = origin_y + node.center_y + node.height / 2.0;
+
+    let delta_x = if node.width + MARGIN * 2.0 > canvas_width {
+        canvas_width / 2.0 - (left + right) / 2.0
+    } else if left < MARGIN {
+        MARGIN - left
+    } else if right > canvas_width - MARGIN {
+        canvas_width - MARGIN - right
+    } else {
+        0.0
+    };
+    let delta_y = if node.height + MARGIN * 2.0 > canvas_height {
+        canvas_height / 2.0 - (top + bottom) / 2.0
+    } else if top < MARGIN {
+        MARGIN - top
+    } else if bottom > canvas_height - MARGIN {
+        canvas_height - MARGIN - bottom
+    } else {
+        0.0
+    };
+    (delta_x, delta_y)
+}
+
+fn write_save_as_bytes(path: &Path, bytes: &[u8], overwrite_confirmed: bool) -> Result<(), String> {
+    let write = |file: &mut fs::File| -> std::io::Result<()> { file.write_all(bytes) };
+    if overwrite_confirmed {
+        AtomicFile::new(path, AllowOverwrite)
+            .write(write)
+            .map_err(|error| format!("写入另存为目标失败：{error}"))
+    } else {
+        AtomicFile::new(path, DisallowOverwrite)
+            .write(write)
+            .map_err(|error| format!("目标文件已存在或无法安全写入：{error}"))
+    }
+}
+
+fn same_file_path(first: &Path, second: &Path) -> std::io::Result<bool> {
+    paths_refer_to_same_file(first, second)
+}
+
+pub(crate) fn ensure_xmind_extension(path: PathBuf) -> PathBuf {
     if path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
@@ -3753,8 +5507,443 @@ fn unique_sibling_path(path: &Path, label: &str) -> PathBuf {
     ))
 }
 
+fn temporary_starter_markdown_path() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "kite-mindmap-starter-{}-{nanos}.md",
+        std::process::id()
+    ))
+}
+
 fn window_title_for_path(path: &Path) -> String {
     path.file_name()
         .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
         .unwrap_or_else(|| "Kite Mindmap".to_string())
+}
+
+#[cfg(test)]
+mod save_as_and_viewport_tests {
+    use super::*;
+
+    fn temporary_directory(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let directory = std::env::temp_dir().join(format!(
+            "kite-mindmap-save-as-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create temp directory");
+        directory
+    }
+
+    #[test]
+    fn xmind_extension_is_normalized_before_overwrite_checks() {
+        assert_eq!(
+            ensure_xmind_extension(PathBuf::from("report.txt")),
+            PathBuf::from("report.xmind")
+        );
+        assert_eq!(
+            ensure_xmind_extension(PathBuf::from("report.XMIND")),
+            PathBuf::from("report.XMIND")
+        );
+    }
+
+    #[test]
+    fn save_as_writer_refuses_an_existing_target_without_confirmation() {
+        let directory = temporary_directory("overwrite");
+        let path = directory.join("report.xmind");
+        fs::write(&path, b"original").expect("seed target");
+
+        let error = write_save_as_bytes(&path, b"unconfirmed", false)
+            .expect_err("existing target must require confirmation");
+        assert!(error.contains("已存在") || error.contains("存在"));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+
+        write_save_as_bytes(&path, b"confirmed", true).expect("confirmed overwrite");
+        assert_eq!(fs::read(&path).unwrap(), b"confirmed");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn zen_mode_culling_uses_only_visible_chrome() {
+        assert_eq!(canvas_chrome_insets(false, true), (286.0, 310.0, 112.0));
+        assert_eq!(canvas_chrome_insets(false, false), (286.0, 0.0, 112.0));
+        assert_eq!(canvas_chrome_insets(true, true), (0.0, 0.0, 0.0));
+        assert_eq!(canvas_chrome_insets(true, false), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn keyboard_reveal_delta_brings_an_offscreen_node_into_view() {
+        let layout = MindmapLayout {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 800.0,
+            max_y: 600.0,
+            width: 800.0,
+            height: 600.0,
+            ..MindmapLayout::default()
+        };
+        let node = MindmapNodeLayout {
+            id: "offscreen".to_string(),
+            center_x: 2000.0,
+            center_y: 300.0,
+            width: 100.0,
+            height: 40.0,
+            ..MindmapNodeLayout::default()
+        };
+        let (delta_x, delta_y) = reveal_pan_delta(800.0, 600.0, &layout, 0.0, 0.0, &node);
+        assert!(delta_x < 0.0);
+        assert_eq!(delta_y, 0.0);
+        let screen_right = 2000.0 + 50.0 + delta_x;
+        assert!(screen_right <= 800.0 - 36.0 + 0.01);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod keyboard_tests {
+    use super::*;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+
+    struct FixtureCopy {
+        directory: PathBuf,
+        path: PathBuf,
+    }
+
+    impl FixtureCopy {
+        fn new(label: &str) -> Self {
+            Self::from_fixture(label, "kite-rust-gpui-capability.xmind")
+        }
+
+        fn from_fixture(label: &str, fixture_name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let directory = std::env::temp_dir().join(format!(
+                "kite-mindmap-296-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&directory).expect("create fixture directory");
+            let path = directory.join("keyboard.xmind");
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/mindmap")
+                    .join(fixture_name),
+                &path,
+            )
+            .expect("copy Mindmap fixture");
+            Self { directory, path }
+        }
+    }
+
+    impl Drop for FixtureCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn open_fixture<'a>(
+        cx: &'a mut TestAppContext,
+        fixture: &FixtureCopy,
+    ) -> (Entity<MindmapWindow>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            crate::app::KiteApp::bind_keys(cx);
+        });
+        let path = fixture.path.clone();
+        let (view, cx) =
+            cx.add_window_view(move |window, cx| MindmapWindow::new(path.clone(), window, cx));
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        (view, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn selected_id(cx: &VisualTestContext, view: &Entity<MindmapWindow>) -> Option<String> {
+        view.read_with(cx, |view, _| {
+            view.selection.primary().map(ToOwned::to_owned)
+        })
+    }
+
+    fn focus_is(cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
+        cx.update(|window, _| handle.is_focused(window))
+    }
+
+    #[gpui_kit::test]
+    fn loaded_window_focuses_canvas_and_arrow_navigation_matches_macos(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("arrows");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let (root_id, first_id, second_id, root_focus) = view.read_with(cx, |view, _| {
+            (
+                view.tree.root_id.clone().expect("root id"),
+                view.tree.topics[view.tree.root_id.as_deref().unwrap()].child_ids[0].clone(),
+                view.tree.topics[view.tree.root_id.as_deref().unwrap()].child_ids[1].clone(),
+                view.focus_handle.clone(),
+            )
+        });
+
+        assert!(
+            focus_is(cx, &root_focus),
+            "loading the editor must focus KiteMindmap without a pointer click"
+        );
+
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_id.as_str()));
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(root_id.as_str()));
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(second_id.as_str()));
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_id.as_str()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.collapsed.insert(first_id.clone());
+                view.select_with_focus(Some(first_id.clone()), window, cx);
+            });
+        });
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(second_id.as_str()),
+            "collapsed Right must fall back to the next sibling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_navigation_pans_an_offscreen_target_into_view(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("reveal-target");
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.pan = point(px(10_000.), px(10_000.));
+                cx.notify();
+            });
+        });
+
+        cx.simulate_keystrokes("right");
+        let visible = view.read_with(cx, |view, _| {
+            let viewport = MindmapViewport::from_canvas(
+                view.canvas_size.0,
+                view.canvas_size.1,
+                &view.layout,
+                view.pan.x.as_f32(),
+                view.pan.y.as_f32(),
+                0.0,
+            );
+            let selected = view.primary_id().expect("navigation selection");
+            let node = view.layout.node(&selected).expect("selected node layout");
+            viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+        });
+        assert!(visible, "keyboard selection must pan its target into view");
+    }
+
+    #[gpui_kit::test]
+    fn switching_sheets_clears_active_advanced_objects_and_inputs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_fixture("sheet-state", "xmind-zen-multisheet.xmind");
+        let (view, cx) = open_fixture(cx, &fixture);
+        assert!(view.read_with(cx, |view, _| view.core_document.sheets.len()) > 1);
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.active_relationship_id = Some("stale-relationship".into());
+                view.active_boundary_id = Some("stale-boundary".into());
+                view.active_summary_id = Some("stale-summary".into());
+                view.switch_sheet(1, window, cx);
+            });
+        });
+
+        view.read_with(cx, |view, cx| {
+            assert!(view.active_relationship_id.is_none());
+            assert!(view.active_boundary_id.is_none());
+            assert!(view.active_summary_id.is_none());
+            let primary = view.primary_id().expect("new sheet selection");
+            assert_eq!(
+                view.relationship_end1_input.read(cx).value().as_ref(),
+                primary
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn outline_and_canvas_pointer_selection_restore_canvas_focus(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("pointer-focus");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let (search_focus, canvas_focus) = view.read_with(cx, |view, cx| {
+            (
+                view.search_input.focus_handle(cx),
+                view.focus_handle.clone(),
+            )
+        });
+
+        cx.update(|window, cx| search_focus.focus(window, cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_click(point(px(80.), px(154.)), Modifiers::default());
+        draw(cx);
+        assert!(
+            focus_is(cx, &canvas_focus),
+            "clicking an outline row must restore KiteMindmap focus"
+        );
+
+        cx.update(|window, cx| search_focus.focus(window, cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_click(point(px(500.), px(500.)), Modifiers::default());
+        draw(cx);
+        assert!(
+            focus_is(cx, &canvas_focus),
+            "clicking the canvas or a node must restore KiteMindmap focus"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_chain_creates_edits_navigates_and_reorders_topics(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("chain");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let root_id = view
+            .read_with(cx, |view, _| view.tree.root_id.clone())
+            .expect("root id");
+
+        cx.simulate_keystrokes("tab");
+        let first_new = selected_id(cx, &view).expect("new child selection");
+        cx.simulate_keystrokes("enter");
+        let second_new = selected_id(cx, &view).expect("new sibling selection");
+        assert_ne!(first_new, second_new);
+
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(first_new.as_str()));
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(second_new.as_str()));
+
+        cx.simulate_keystrokes("f2");
+        let (editing, inline_focus) = view.read_with(cx, |view, cx| {
+            (view.editing_id.clone(), view.inline_input.focus_handle(cx))
+        });
+        assert_eq!(editing.as_deref(), Some(second_new.as_str()));
+        assert!(focus_is(cx, &inline_focus));
+        cx.simulate_keystrokes("x enter");
+        assert!(focus_is(
+            cx,
+            &view.read_with(cx, |view, _| view.focus_handle.clone())
+        ));
+
+        let before = view.read_with(cx, |view, _| view.tree.topics[&root_id].child_ids.clone());
+        cx.simulate_keystrokes("alt-up");
+        let after = view.read_with(cx, |view, _| view.tree.topics[&root_id].child_ids.clone());
+        assert_ne!(before, after, "Alt+Up must reorder the selected topic");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(second_new.as_str()),
+            "reordering must keep the moved topic selected"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_input_owns_text_navigation_and_blocks_topic_shortcuts(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("inline");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let selected = selected_id(cx, &view).expect("initial selection");
+        let topic_count = view.read_with(cx, |view, _| view.tree.topics.len());
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.begin_inline_edit(selected.clone(), window, cx);
+            });
+        });
+        let (inline_focus, cursor_before) = view.read_with(cx, |view, cx| {
+            (
+                view.inline_input.focus_handle(cx),
+                view.inline_input.read(cx).cursor(),
+            )
+        });
+        assert!(focus_is(cx, &inline_focus));
+
+        cx.simulate_keystrokes("left");
+        let cursor_after = view.read_with(cx, |view, cx| view.inline_input.read(cx).cursor());
+        assert!(
+            cursor_after < cursor_before,
+            "Left must move the text cursor"
+        );
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(selected.as_str()));
+
+        cx.simulate_keystrokes("left down up right space backspace delete enter");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(selected.as_str()),
+            "editing must not let topic shortcuts mutate the tree"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.tree.topics.len()),
+            topic_count,
+            "Enter while editing must commit text, not create a sibling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn search_and_inspector_inputs_do_not_move_topic_selection(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("inputs");
+        let (view, cx) = open_fixture(cx, &fixture);
+        let selected = selected_id(cx, &view).expect("initial selection");
+
+        cx.simulate_keystrokes("ctrl-f");
+        let search_focus = view.read_with(cx, |view, cx| view.search_input.focus_handle(cx));
+        assert!(focus_is(cx, &search_focus));
+        cx.simulate_keystrokes("down up left right");
+        assert_eq!(selected_id(cx, &view).as_deref(), Some(selected.as_str()));
+
+        let date_focus = view.read_with(cx, |view, cx| view.date_input.focus_handle(cx));
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                date_focus.focus(window, cx);
+            });
+        });
+        assert!(focus_is(cx, &date_focus));
+        cx.simulate_keystrokes("down up left right");
+        assert_eq!(
+            selected_id(cx, &view).as_deref(),
+            Some(selected.as_str()),
+            "Inspector inputs must own arrow-key handling"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn file_shortcuts_open_the_expected_native_dialogs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("open-dialog");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths(), "Ctrl+O must open XMind picker");
+    }
+
+    #[gpui_kit::test]
+    fn new_and_save_as_shortcuts_open_save_dialogs(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("save-dialogs");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-n");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "Ctrl+N must open the new-document save dialog"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn save_as_shortcut_opens_save_dialog(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("save-as-dialog");
+        let (_, cx) = open_fixture(cx, &fixture);
+        cx.simulate_keystrokes("ctrl-shift-s");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "Ctrl+Shift+S must open the Save As dialog"
+        );
+    }
 }
