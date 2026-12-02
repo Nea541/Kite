@@ -192,11 +192,11 @@ macOS 可与 Finder 共享文件剪贴板。
 - `kite-cli agent run` 可在终端完成真实 ACP Agent 的启动、提示、流式事件和关闭。
 - `kite-cli batch` 以 JSONL 保持长期 Agent session，适合脚本和回归测试。
 - `kite-cli archive list|create|extract|status|cancel` 可通过同一 Core API 完成 ZIP/TAR.GZ 的只读检查、创建、解压、进度查询和取消。
-- `kite-cli files copy|move|delete|rename|status|cancel` 通过同一 Core API 完成文件操作、冲突策略、进度查询、协作式取消和逐项恢复结果；Windows/macOS UI 迁移仍由 P4 跟踪。
-- `kite-cli search status|rebuild|names|content|events|cancel` 与 `kite-mcp` 共用同一注册表，提供确定性名称/内容搜索、索引重建、过滤、截断、事件和协作式取消；UI 迁移仍由 P4 跟踪
-- `kite-cli call settings_get|settings_update|settings_reset|session_get|session_save|session_restore|navigation_resolve|window_state_get|window_state_update` 通过同一 Core API 完成设置迁移、会话恢复、路径修复和窗口几何能力；Windows/macOS UI 迁移仍由 P4 跟踪。
-- `preview_inspect` 与 `document_open|document_save|document_status|document_recover|document_close` 通过同一 Core API 提供有界预览、revision、dirty、外部修改、原子保存和恢复；`kite-cli preview inspect` / `kite-cli document save` 与 MCP 共用注册表，双平台 UI 迁移仍由 P4 跟踪。
-- `kite-cli git|svn ...` 与 `kite-cli call git_*|svn_*|vcs_operation_*` 共用同一 Core API，提供仓库状态、diff/history、Git index/提交/同步、SVN 写操作、进度事件、确认、幂等和取消；双平台 UI 迁移仍由 P4 跟踪。
+- `kite-cli files copy|move|delete|rename|status|cancel` 通过同一 Core API 完成文件操作、冲突策略、进度查询、协作式取消和逐项恢复结果；Windows/macOS 普通文件路径已迁移，设备/Shell 命名空间保留为系统原生例外。
+- `kite-cli search status|rebuild|names|content|events|cancel` 与 `kite-mcp` 共用同一注册表，提供确定性名称/内容搜索、索引重建、过滤、截断、事件和协作式取消；Windows/macOS UI 已迁移。
+- `kite-cli call settings_get|settings_update|settings_reset|session_get|session_save|session_restore|navigation_resolve|window_state_get|window_state_update` 通过同一 Core API 完成设置迁移、会话恢复、路径修复和窗口几何能力；Windows/macOS UI 已迁移。
+- `preview_inspect` 与 `document_open|document_save|document_status|document_recover|document_close` 通过同一 Core API 提供有界预览、revision、dirty、外部修改、原子保存和恢复；`kite-cli preview inspect` / `kite-cli document save` 与 MCP 共用注册表，双平台现有内容宿主已迁移。
+- `kite-cli git|svn ...` 与 `kite-cli call git_*|svn_*|vcs_operation_*` 共用同一 Core API，提供仓库状态、diff/history、Git index/提交/同步、SVN 写操作、进度事件、确认、幂等和取消；已支持路径已进入双平台 UI，高级 Git 操作仍是 release blocker。
 - `kite-mcp` 通过 stdio MCP 暴露 Tools、Resources 和 Prompts，并支持只读模式与高危操作确认。
 - 详细架构和命令见 [Core API 与多端外壳](docs/architecture/core-api.md)。
 
@@ -257,12 +257,37 @@ macOS 可与 Finder 共享文件剪贴板。
 | 设备浏览与写入 | USB、WPD、MTP | USB、磁盘卷 |
 | 默认文件夹打开方式 | 已支持 | 受 macOS 版本限制 |
 
+### 能力契约迁移矩阵
+
+| 能力 | Capability IDs | CLI | MCP | Windows UI | macOS UI | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Agent session/profile | `agent_profiles_list`, `agent_connection_test`, `agent_session_*` | 已覆盖 | 已覆盖 | 部分迁移 | 部分迁移 | release-blocking |
+| Files read/list | `files_list`, `files_stat`, `files_read_text` | 已覆盖 | 已覆盖 | 部分迁移 | 部分迁移 | release-blocking |
+| Files write | `files_copy`, `files_move`, `files_delete`, `files_rename`, `files_operation_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Search | `search_status`, `search_rebuild`, `search_names`, `search_content`, `search_events`, `search_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Settings/session/navigation | `settings_*`, `session_*`, `navigation_resolve`, `window_state_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Archive | `archive_list`, `archive_create`, `archive_extract`, `archive_status`, `archive_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Preview/Document | `preview_inspect`, `document_providers_list`, `document_resolve`, `document_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Workbench/EditorProvider | `session_*`, `document_providers_list`, `document_resolve`, `document_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Updater | `updater_check`, `updater_download`, `updater_verify`, `updater_install`, `updater_status`, `updater_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Git/SVN supported operations | `git_status`, `git_diff`, `git_history`, `git_stage`, `git_unstage`, `git_commit`, `git_fetch`, `git_pull`, `git_push`, `git_clean`, `svn_*`, `vcs_operation_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
+| Git advanced operations | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
+| Agent settings/diagnostics | `agent_profiles_list`, `agent_connection_test`, `agent_diagnostics` | 已覆盖 | 已覆盖 | 部分迁移 | 直接 FFI | release-blocking |
+| Agent review writes | `document_*` (save-as only); multi-file apply 未覆盖 | 部分覆盖 | 部分覆盖 | 部分迁移 | 直接 FFI | release-blocking |
+| Mindmap provider lifecycle | `document_*` (provider partial) | 部分覆盖 | 部分覆盖 | 直接 FFI | 直接 FFI | release-blocking |
+| Context-menu VCS/tool catalog | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
+| Devices/Shell namespace | - | 不适用 | 不适用 | 系统原生 | 系统原生 | system-native例外 |
+| UI layout/focus/motion | - | 不适用 | 不适用 | UI-only | UI-only | ui-only |
+
 macOS 默认文件查看器的行为随系统版本变化。
 详细边界见 [默认文件管理器架构](docs/architecture/default-file-manager.md)。
 
 ## 当前限制
 
 Kite 仍处于 `0.6.x` 活跃开发阶段。
+
+- v0.6.99 的 capability release gate 仍被高级 Git、Agent session/settings/review、Mindmap provider 和 context-menu/tool catalog 业务债阻断；详见 [v0.6.99 release notes](docs/RELEASE_NOTES_v0.6.99.md)。
+- UI boundary 当前为 540 个 fingerprint / 727 次调用，其中 462 个 fingerprint / 616 次调用是 release-blocking business debt。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
 - Workbench 的 Windows 路径已完成本轮验收；macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。双平台最终发布签收仍按 #252 记录。

@@ -191,19 +191,23 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 | 领域 | 当前状态 | 目标 |
 | --- | --- | --- |
-| Agent profile/session | Core API、CLI、MCP 已形成垂直切片；Windows session 走 `CoreClient`，macOS 仍有 `AgentRuntime` 直连 | #275/#276 清理双端 UI 映射，P4 保持基线只减不增 |
-| 文件 list/stat/read | Core API、CLI、MCP 已提供只读工具；UI 仍有直接 `fs`/UniFFI 路径 | #275 补齐 Schema、错误和 UI 映射验收 |
-| 文件复制/移动/删除/重命名 | Core API、CLI、MCP 已形成垂直切片（#279）；UI 迁移待 P4 | 按 [文件操作能力契约](file-operations-capability.md) 收缩 UI 直接 `fs`/FFI/Shell 文件操作路径 |
-| 搜索 | Core API、CLI、MCP 已形成垂直切片（#280）；UI 迁移待 P4；见 [搜索能力契约](search-capability.md) | 双平台 UI 改用 `search_*`，并移除 UI 对搜索领域实现及 Kensaku 的直接依赖 |
-| Git/SVN | Core API、CLI、MCP 首片已实现（#290），包含 20 个 Git/SVN 能力、operation status/cancel、临时 Git/SVN fixture；双平台 UI 迁移待 P4；见 [Git/SVN 能力契约](git-svn-capability.md) | 双平台 UI 改用 `git_*` / `svn_*`，并移除直接命令/状态机 |
-| 设置与偏好 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 所有持久设置通过 `settings_*` |
-| 页签、会话、导航 | Core API、CLI、MCP 已形成垂直切片（#287）；UI 迁移待 P4；见 [设置、会话与导航能力契约](settings-session-capability.md) | 统一 `session_*`、`navigation_resolve` 和 `window_state_*` |
-| 压缩/解压 | `archive_*` Core API、CLI、MCP 与 operation status/cancel 已实现；Windows/macOS UI 尚未迁移，见 [归档能力契约](archive-capability.md) | 按同一 capability id 迁移双平台右键菜单、进度窗口与取消按钮 |
-| 预览/编辑器 | Core API、CLI、MCP 已形成垂直切片（#304），包含六个文档能力与临时 fixture；双平台 UI 迁移待 P4；见 [预览与文档编辑能力契约](preview-document-capability.md) | 双平台 Files 预览、独立 Preview/Editor 与 Workbench Documents 改用 `preview_inspect` / `document_*`，并移除重复 dirty 与保存状态机 |
-| 更新器 | Core API、CLI、MCP 与确定性 HTTP fixture 已形成垂直切片（#313），覆盖检查、下载、校验、status/cancel、确认与 install journal；Windows/macOS UI 迁移待 P4；见 [更新器能力契约](updater-capability.md) | 双平台 UI 改用 `updater_*`，删除版本/下载/安装状态机与直接领域调用 |
-| 右键菜单 | 已有共享命令模型，未全部接 Core API | 菜单只组装能力，不执行私有业务逻辑 |
-| UI 边界门禁 | P4 首片已建立 693 项精确基线；Windows 与 macOS 新直接依赖会被拒绝 | #275/#276 分域清理，基线只减不增 |
-| 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | 按 UI-only 例外验收 |
+| Agent profile/session/settings | CLI/MCP 已覆盖；Windows 部分经 adapter，macOS 仍有 AgentRuntime/profile/settings 直连 | #275 完成能力映射并删除 release-blocking fingerprint |
+| 文件 list/stat/read | CLI/MCP 已覆盖；设备/Shell 之外的残余 `fs` 仍为 release-blocking | #275 清除残余直接 `fs` 路径 |
+| 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
+| 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
+| Git/SVN 已支持路径 | status/diff/history/stage/unstage/commit/fetch/pull/push/clean、SVN 写操作与 operation 已进入双平台 | 保持同一 capability id 和失败语义 |
+| Git 高级路径 | branch/tag/worktree、stash/reset/revert/cherry-pick、rebase、remote、line selection、VCS menu 仍直接调用领域 | #275 建立 canonical capability 后删除 release-blocking fingerprint |
+| 设置/会话/导航 | `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` 已进入双平台 | 保持 revision/冲突/恢复 fixture |
+| 压缩/解压 | `archive_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 operation/cancel fixture |
+| 预览/编辑器 | `preview_inspect` 与 `document_*` 已迁移现有双平台内容宿主 | #271/#315 独立 Preview/Edit 宿主另行验收 |
+| Workbench/EditorProvider | `session_*`、`document_providers_list`、`document_resolve`、`document_*` 已进入双平台 | 保持同一 session/document fixture；不得恢复 UI provider 枚举 |
+| 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
+| Agent review 写入 | save-as 走 document capability；原子多文件 apply/parse/reconfirm/permission/audit 仍直连 | #276 建立缺失能力或保持 release blocker |
+| Mindmap provider | provider lifecycle/save/external-change/recovery/import 仍直连 FFI/domain | #251 收口并删除 release-blocking fingerprint |
+| 右键菜单/tool catalog | 菜单展示可 UI-only；VCS snapshot、revalidation、tool catalog/invocation 仍为业务债 | #275 将查询/执行移入 canonical capability |
+| 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
+| 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
+| UI 边界门禁 | 540 keys / 727 calls；91 条机器可读规则；462 keys / 616 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。
@@ -217,14 +221,16 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 - Core API 注册表是 CLI/MCP 的共同来源。
 - `tool_specs()` Schema 快照在 CI 中校验。
 - CLI `list-tools` 与 MCP `tools/list` 必须和同一注册表一致。
-- UI 直接领域依赖使用 `.github/scripts/check-ui-boundary.py` 与提交基线校验；新指纹失败，旧指纹未收缩也失败。
+- UI 直接领域依赖使用 `.github/scripts/check-ui-boundary.py`、提交基线和 `.github/scripts/ui-boundary-exceptions.json` 校验；新指纹失败，旧指纹未收缩也失败。
+- 每个 baseline fingerprint 必须且只能匹配一条例外规则；业务债必须 `release_blocking=true` 并链接 owning issue。
+- Core CI 运行 CLI/MCP/FFI/Workbench/Session 契约测试与 Agent redaction；CI 内禁止写 contract snapshot。
+- 发布流程运行 `check-feature-matrix.sh --release-readiness` 与 `check-ui-boundary.py --release-readiness --check-open-parity-prs`。
 
 ### 后续加固
 
-- 为已迁移能力建立 `tests/core_api_cli_*` 回归矩阵。
-- 按 [UI 能力边界审计](ui-capability-boundary-audit.md) 持续收缩 Windows/macOS 基线。
+- 按 [UI 能力边界审计](ui-capability-boundary-audit.md) 清空 release-blocking 业务债。
 - 将只读、确认、deadline、幂等和错误码纳入统一契约测试。
-- 让功能矩阵显示“能力契约已迁移”状态，而不仅是 UI 是否可用。
+- 保持 README 能力契约矩阵与实际 CLI/MCP/UI 状态一致。
 
 ## 迁移波次
 
@@ -289,15 +295,14 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 ## 验收
 
 ```bash
-# UI 能力边界基线
+# UI 能力边界基线与发布阻断审计
 python3 .github/scripts/check-ui-boundary.py
+python3 .github/scripts/check-ui-boundary.py --release-readiness
 
-# Core API 契约快照与 CLI/MCP 注册表一致性
+# Core API 契约快照与 CLI/MCP/FFI/Workbench/Session 注册表一致性
 cargo test --locked --test core_api_contract
-cargo test --locked --test core_api_files
-
-# 当前既有 Agent/CLI/MCP 契约回归
-cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
+cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_ffi --test core_api_workbench --test core_api_session
+cargo test --locked --test agent_redaction
 
 # Core API 单元测试
 cargo test --locked --lib core_api::tests

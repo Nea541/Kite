@@ -8,7 +8,8 @@
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
-- 例外清单：`.github/scripts/ui-boundary-baseline.json`
+- 基线清单：`.github/scripts/ui-boundary-baseline.json`
+- 机器可读例外：`.github/scripts/ui-boundary-exceptions.json`
 
 ## 结论
 
@@ -23,10 +24,31 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   其中 13 个仍直接依赖领域形状 UniFFI，合计 128 个指纹键、148 个调用。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 540 个直接依赖指纹。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；本次只删除、不新增。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 540 个直接依赖指纹、727 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 再删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## 机器可读例外与 Release Readiness
+
+`.github/scripts/ui-boundary-exceptions.json` 是唯一的例外事实源。每个保留的 baseline fingerprint 必须且只能匹配一条规则；每条规则必须实际命中 baseline。业务债只能使用 `business-debt`，必须 `release_blocking=true` 并链接 owning issue；`ui-only` 与 `system-native` 不得被配置为 release blocker。
+
+当前分类：
+
+| 分类 | Fingerprint keys | 直接调用 | 是否允许发布 |
+| --- | ---: | ---: | --- |
+| `ui-only` | 44 | 67 | 允许 |
+| `system-native` | 34 | 44 | 允许，需平台 shell 验收 |
+| `business-debt` | 462 | 616 | 阻止发布 |
+
+`python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
+
+```bash
+python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
+```
+
+该模式在仍有 release-blocking fingerprint 或 open `parity:required` PR 时失败。不能通过把业务债改为 `ui-only`、把规则合并成一条大规则、删除 registry 校验或跳过 release gate 来获得绿色结果。
+
 
 ## P4.6 macOS 内容域能力迁移
 
@@ -175,7 +197,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 - 没有自动化 GPUI 桌面点击测试；取消按钮、窗口隐藏后后台驱动继续、真实目录选择器流程依赖人工 smoke。
 - `archive_status` 的展示 DTO 仍是 JSON 投影；尚未引入共享的归档 operation view model。
-- macOS `KiteArchiveProgressWindow.swift` 和 `KiteModel.swift` 尚未迁移。
+- 后续 P4.6 已迁移 macOS `KiteArchiveProgressWindow.swift`、`TextEditorWindow.swift`、updater 和 Agent review save-as；残余业务债见 release readiness。
 
 ## 审计范围与方法
 
@@ -361,8 +383,10 @@ python3 .github/scripts/check-ui-boundary.py --write-baseline
 
 ```bash
 python3 .github/scripts/check-ui-boundary.py
-cargo fmt --all -- --check
+python3 .github/scripts/check-ui-boundary.py --release-readiness
 bash .github/scripts/check-feature-matrix.sh
+bash .github/scripts/check-feature-matrix.sh --release-readiness
+cargo fmt --all -- --check
 git diff --check
 ```
 

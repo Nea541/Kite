@@ -65,11 +65,18 @@ jobs:
         include:
           - platform: windows-x64
             runner: windows-latest
+            baseline: docs/performance/results/v0.6.61-windows-x64-ci.json
           - platform: macos-arm64
             runner: macos-26
+            baseline: docs/performance/results/v0.6.61-macos-arm64-ci.json
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -153,6 +160,16 @@ jobs:
             --output "target/performance/${{ matrix.platform }}-aggregate.json" \
             --markdown "target/performance/${{ matrix.platform }}-aggregate.md"
 
+      - name: Audit CI performance regressions
+        if: ${{ github.event_name == 'pull_request' || github.event.inputs.profile == 'ci' }}
+        shell: bash
+        run: |
+          python scripts/performance/compare.py \
+            "${{ matrix.baseline }}" \
+            "target/performance/${{ matrix.platform }}-aggregate.json" \
+            --policy scripts/performance/gate-policy.json \
+            --markdown "target/performance/${{ matrix.platform }}-comparison.md"
+
       - name: Build Agent benchmark binaries
         shell: bash
         run: |
@@ -177,5 +194,6 @@ jobs:
             target/performance/${{ matrix.platform }}-run-*.md
             target/performance/${{ matrix.platform }}-aggregate.json
             target/performance/${{ matrix.platform }}-aggregate.md
+            target/performance/${{ matrix.platform }}-comparison.md
             target/performance/agent-${{ matrix.platform }}.json
           if-no-files-found: error

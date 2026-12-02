@@ -26,8 +26,13 @@ fn contract_snapshot_matches_committed_snapshot() {
     );
     let path = snapshot_path();
     let actual = pretty_json(&contract_snapshot());
+    let update_snapshot = std::env::var("UPDATE_CORE_API_SNAPSHOT").ok().as_deref() == Some("1");
+    assert!(
+        !(update_snapshot && std::env::var_os("CI").is_some()),
+        "refusing to update the Core API contract snapshot in CI; regenerate it locally after review"
+    );
 
-    if std::env::var("UPDATE_CORE_API_SNAPSHOT").ok().as_deref() == Some("1") {
+    if update_snapshot {
         fs::create_dir_all(path.parent().expect("snapshot parent")).expect("create fixture dir");
         fs::write(&path, format!("{actual}\n")).expect("write contract snapshot");
     }
