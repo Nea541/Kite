@@ -191,7 +191,6 @@
     "apps/macos/Sources/KiteGitRebaseWindow.swift\tswift-ffi-method:gitRebaseStatus": 1,
     "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitAddRemote": 1,
     "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitAdoptPartialClone": 1,
-    "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitClone": 1,
     "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitCommitFiles": 1,
     "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitDeletePartialClone": 1,
     "apps/macos/Sources/KiteGitService.swift\tswift-ffi-method:gitInit": 1,
