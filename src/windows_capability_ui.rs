@@ -223,11 +223,8 @@ impl SearchFilters {
 #[derive(Clone, Debug)]
 pub struct SearchFileEntry {
     pub path: PathBuf,
-    pub root: PathBuf,
-    pub relative_path: String,
     pub name: String,
     pub is_dir: bool,
-    pub extension: String,
     pub size: u64,
     pub modified_unix_ms: Option<u64>,
 }
@@ -250,7 +247,6 @@ impl SearchFileEntry {
 pub struct SearchNameResults {
     pub query: String,
     pub entries: Vec<SearchFileEntry>,
-    pub total_entries: usize,
     pub truncated: bool,
     pub partial: bool,
 }
@@ -386,11 +382,8 @@ fn parse_name_results(data: &Value) -> Result<SearchNameResults, String> {
         .filter_map(|entry| {
             let path = PathBuf::from(json_string(entry, "path")?);
             Some(SearchFileEntry {
-                root: PathBuf::from(json_string(entry, "root").unwrap_or_default()),
-                relative_path: json_string(entry, "relative_path").unwrap_or_default(),
                 name: json_string(entry, "name")?,
                 is_dir: json_string(entry, "kind").as_deref() == Some("directory"),
-                extension: json_string(entry, "extension").unwrap_or_default(),
                 size: json_u64(entry, "size_bytes").unwrap_or(0),
                 modified_unix_ms: entry
                     .get("modified_at_unix_ms")
@@ -402,7 +395,6 @@ fn parse_name_results(data: &Value) -> Result<SearchNameResults, String> {
         .collect::<Vec<_>>();
     Ok(SearchNameResults {
         query: json_string(result, "query").unwrap_or_default(),
-        total_entries: entries.len(),
         truncated: result
             .get("truncated")
             .and_then(Value::as_bool)
@@ -600,7 +592,7 @@ pub struct DocumentUiSession {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentUiOpenOutcome {
-    Opened(DocumentUiSession),
+    Opened(Box<DocumentUiSession>),
     ExternalRequired(DocumentUiDescriptor),
 }
 
@@ -878,7 +870,9 @@ fn parse_document_open_result(data: &Value) -> Result<DocumentUiOpenOutcome, UiC
             })?)?,
         ));
     }
-    Ok(DocumentUiOpenOutcome::Opened(parse_document_session(data)?))
+    Ok(DocumentUiOpenOutcome::Opened(Box::new(
+        parse_document_session(data)?,
+    )))
 }
 
 pub fn document_status(
@@ -1910,11 +1904,11 @@ pub fn load_git_client_window_state(repository_root: &Path) -> Option<GitClientW
         .iter()
         .find(|window| same_path_text(&window.repository_root, repository_root))
         .cloned()?;
-    if let Ok(data) = read_window_state(&git_window_key(repository_root)) {
-        if let Some(geometry) = data.get("state").and_then(|state| state.get("geometry")) {
-            window.width = json_u64(geometry, "width").unwrap_or(window.width as u64) as u32;
-            window.height = json_u64(geometry, "height").unwrap_or(window.height as u64) as u32;
-        }
+    if let Ok(data) = read_window_state(&git_window_key(repository_root))
+        && let Some(geometry) = data.get("state").and_then(|state| state.get("geometry"))
+    {
+        window.width = json_u64(geometry, "width").unwrap_or(window.width as u64) as u32;
+        window.height = json_u64(geometry, "height").unwrap_or(window.height as u64) as u32;
     }
     Some(window)
 }
@@ -1964,7 +1958,6 @@ fn same_path_text(left: &str, right: &Path) -> bool {
 pub struct NavigationTarget {
     pub resolved_directory: PathBuf,
     pub selected_file: Option<PathBuf>,
-    pub history_effect: String,
 }
 pub fn resolve_navigation(
     input: String,
@@ -1986,7 +1979,6 @@ pub fn resolve_navigation(
     Ok(NavigationTarget {
         resolved_directory,
         selected_file: json_string(&data, "selected_file").map(PathBuf::from),
-        history_effect: json_string(&data, "history_effect").unwrap_or_else(|| "push".into()),
     })
 }
 fn read_window_state(window_key: &str) -> Result<Value, String> {
@@ -2133,14 +2125,12 @@ pub struct GitFileChange {
     pub old_path: Option<String>,
     pub status: VcsStatus,
     pub group: GitChangeGroup,
-    pub submodule: bool,
 }
 #[derive(Clone, Debug)]
 pub struct GitRepositoryChanges {
     pub repository_root: PathBuf,
     pub branch: Option<String>,
     pub head_short_hash: Option<String>,
-    pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     pub operation: Option<GitOperationState>,
@@ -2191,10 +2181,6 @@ pub fn git_status(
                 old_path: json_string(entry, "old_path"),
                 status: VcsStatus::from_core(&json_string(entry, "status").unwrap_or_default()),
                 group,
-                submodule: entry
-                    .get("submodule")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
             });
         }
     }
@@ -2205,7 +2191,6 @@ pub fn git_status(
         ),
         branch: json_string(head, "name"),
         head_short_hash: json_string(head, "short_oid"),
-        upstream: json_string(repository_value, "upstream"),
         ahead: json_u64(repository_value, "ahead").unwrap_or(0) as u32,
         behind: json_u64(repository_value, "behind").unwrap_or(0) as u32,
         operation: json_string(repository_value, "operation")
@@ -2253,7 +2238,6 @@ pub struct GitDiffHunk {
 #[derive(Clone, Debug)]
 pub struct GitFileChangesDiff {
     pub path: String,
-    pub old_path: Option<String>,
     pub scope: GitDiffScope,
     pub binary: bool,
     pub truncated: bool,
@@ -2343,7 +2327,6 @@ pub fn git_diff(
         .collect();
     Ok(GitFileChangesDiff {
         path: json_string(file, "path").unwrap_or_else(|| path.to_string()),
-        old_path: json_string(file, "old_path"),
         scope,
         binary: file.get("binary").and_then(Value::as_bool).unwrap_or(false),
         truncated: file

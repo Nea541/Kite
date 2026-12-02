@@ -228,6 +228,7 @@ impl PreviewWindow {
                 this.loading = false;
                 match result {
                     Ok(DocumentUiOpenOutcome::Opened(document)) => {
+                        let document = *document;
                         let text = document
                             .content
                             .as_ref()

@@ -4284,7 +4284,7 @@ impl KiteApp {
                             .await;
                         if let Ok(operation) = result {
                             let version = progress_version.clone();
-                            let _ = progress_entity.update(cx, |this, cx| {
+                            progress_entity.update(cx, |this, cx| {
                                 this.apply_updater_operation(&operation, &version, cx);
                             });
                         }
@@ -4426,7 +4426,7 @@ impl KiteApp {
                             .await;
                         if let Ok(operation) = result {
                             let version = progress_version.clone();
-                            let _ = progress_entity.update(cx, |this, cx| {
+                            progress_entity.update(cx, |this, cx| {
                                 this.apply_updater_operation(&operation, &version, cx);
                             });
                         }
@@ -4478,7 +4478,7 @@ impl KiteApp {
         let message = "将 Kite 设为默认资源管理器？";
         let detail = "Kite 将接管文件夹打开命令。\nKite 将创建开始菜单入口。\nWindows 桌面、任务栏和系统文件对话框仍由 Windows 管理。";
         let answers = [PromptButton::ok("设为默认"), PromptButton::cancel("取消")];
-        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &answers, cx);
+        let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else {
                 return;
@@ -4517,7 +4517,7 @@ impl KiteApp {
         let message = "恢复之前的文件夹打开方式？";
         let detail = "Kite 将恢复最近保存的文件夹打开命令。";
         let answers = [PromptButton::ok("恢复"), PromptButton::cancel("取消")];
-        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &answers, cx);
+        let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else {
                 return;
@@ -11125,9 +11125,11 @@ fn updater_operation_status_text(
     operation: &windows_capability_ui::UpdaterOperationUi,
     version: &str,
 ) -> String {
-    let version = (!version.is_empty())
-        .then(|| format!(" Kite {version}"))
-        .unwrap_or_default();
+    let version = if version.is_empty() {
+        String::new()
+    } else {
+        format!(" Kite {version}")
+    };
     let percent = operation
         .fraction()
         .map(|fraction| (fraction * 100.0).round() as u32);
@@ -11150,7 +11152,7 @@ fn updater_operation_status_text(
             "replacing" => format!("正在安装{version}…"),
             "launching" => format!("正在启动{version}…"),
             "rolling_back" => format!("安装失败，正在回滚{version}…"),
-            "cleanup" => format!("正在清理更新文件…"),
+            "cleanup" => "正在清理更新文件…".to_string(),
             phase if !phase.is_empty() => format!("正在处理{version}：{phase}"),
             _ => format!("正在处理{version}…"),
         },
