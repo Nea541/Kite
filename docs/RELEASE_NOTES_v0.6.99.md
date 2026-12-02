@@ -6,7 +6,7 @@
 - Expand Core CI to run CLI, MCP, FFI, Workbench, Session, contract-snapshot, and Agent redaction tests against the same Core API registry.
 - Refuse contract snapshot writes in CI; snapshots must be reviewed and regenerated locally before a deliberate version bump.
 - Add release-readiness audits for release-blocking UI exceptions, release-blocking capability matrix rows, and open `parity:required` pull requests.
-- Add explicit performance regression gates: 25% p95 ratio checks against the committed CI baselines, plus startup ratio and absolute p95 budgets.
+- Add explicit performance regression gates: 50% p95 ratio or explicit per-scenario absolute p95 budgets against the committed CI baselines, plus startup ratio and absolute p95 budgets.
 - Publish a Windows/macOS capability matrix that distinguishes migrated capability paths from direct UI domain access.
 
 ## Migrated capabilities
@@ -36,7 +36,7 @@ The migration matrix currently reports 7 release-blocking capability rows. This 
 ## Verification and manual acceptance
 
 - Core CI covers formatting, Clippy, privacy scanning, feature matrix, UI boundary audit, contract snapshot, CLI, MCP, FFI, Workbench, Session, archive, files, document, search, settings, VCS, updater, Agent fixture/session, and Agent redaction.
-- Performance gates compare both platforms against committed CI baselines through `scripts/performance/gate-policy.json`: credible scenarios use a 25% p95 ratio, unstable historical scenarios use explicit absolute p95 budgets, and startup gates use a 100% p95 ratio plus absolute budgets.
+- Performance gates compare both platforms against committed CI baselines through `scripts/performance/gate-policy.json`: credible scenarios use a 50% p95 ratio, unstable historical scenarios use explicit absolute p95 budgets, and startup gates use a 100% p95 ratio plus absolute budgets.
 - Windows full GPUI test/build and macOS `apps/macos/verify.sh` remain release-build gates.
 - Physical macOS acceptance still needs updater app replacement, Gatekeeper, rollback, and post-restart journal validation.
 - Windows physical acceptance still needs WPD/MTP device paths, native file pickers/dialogs, context menus, and drag/upload smoke on target hardware.

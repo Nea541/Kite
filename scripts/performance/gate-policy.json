@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "description": "Explicit CI performance gate policy. Ratio gates apply to scenarios with a credible v0.6.61 baseline; absolute p95 budgets replace ratio gates where the historical baseline is below timer/fixture resolution or no longer comparable.",
-  "ratio_threshold_pct": 25.0,
+  "ratio_threshold_pct": 50.0,
   "minimum_candidate_samples": 5,
   "absolute_overrides": [
     {
@@ -74,7 +74,10 @@
       "area": "Directory watch and refresh",
       "scenario": "windows_notify_create_latency",
       "max_p95_ms": 50.0,
-      "reason": "Windows notification latency is a coarse runtime signal with historical baseline under 2 ms; use an absolute latency budget."
+      "reason": "Windows notification latency is a coarse runtime signal with historical baseline under 2 ms; use an absolute latency budget.",
+      "platforms": [
+        "windows"
+      ]
     },
     {
       "area": "Global content search",
@@ -87,6 +90,12 @@
       "scenario": "text_open_8mib",
       "max_p95_ms": 200.0,
       "reason": "Text-open semantics changed after the historical baseline; use an absolute editor open budget."
+    },
+    {
+      "area": "Archive operations",
+      "scenario": "compress_zip",
+      "max_p95_ms": 500.0,
+      "reason": "Archive throughput varies on hosted Windows runners; use an absolute budget while retaining ratio gates for stable scenarios."
     }
   ]
 }

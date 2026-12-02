@@ -43,6 +43,13 @@ def load_policy(path: Path | None) -> dict:
         seen.add(key)
         if float(item.get("max_p95_ms", 0.0)) <= 0:
             raise ValueError(f"{path}: absolute override max_p95_ms must be positive")
+        platforms = item.get("platforms")
+        if platforms is not None and (
+            not isinstance(platforms, list)
+            or not platforms
+            or any(value not in {"windows", "macos"} for value in platforms)
+        ):
+            raise ValueError(f"{path}: platforms must be a non-empty windows/macos array")
     return policy
 
 
@@ -231,6 +238,12 @@ def main() -> int:
     baseline = load_report(args.baseline)
     candidate = load_report(args.candidate)
     policy = load_policy(args.policy)
+    host_os = candidate.get("host", {}).get("os")
+    active_overrides = [
+        item
+        for item in policy.get("absolute_overrides", [])
+        if not item.get("platforms") or host_os in item["platforms"]
+    ]
     threshold = (
         args.threshold
         if args.threshold is not None
@@ -245,7 +258,7 @@ def main() -> int:
         candidate,
         threshold,
         args.use_baseline_noise,
-        policy.get("absolute_overrides", []),
+        active_overrides,
         minimum_candidate_samples,
     )
     if not rows:
@@ -279,7 +292,7 @@ def main() -> int:
     }
     expected_overrides = {
         (item["area"], item["scenario"])
-        for item in policy.get("absolute_overrides", [])
+        for item in active_overrides
     }
     missing_overrides = sorted(expected_overrides - matched_overrides)
     print(
