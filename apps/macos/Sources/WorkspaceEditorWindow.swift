@@ -13,10 +13,12 @@ private struct WorkspaceNode: Identifiable {
 @MainActor
 private final class WorkspaceEditorModel: ObservableObject {
     let root: String
+    let capability: KiteCapabilityClient
     @Published var nodes: [WorkspaceNode] = []
 
-    init(root: String) {
+    init(root: String, capability: KiteCapabilityClient) {
         self.root = root
+        self.capability = capability
         refresh()
     }
 
@@ -24,7 +26,7 @@ private final class WorkspaceEditorModel: ObservableObject {
 
     func open(_ node: WorkspaceNode) {
         guard !node.isDirectory else { return }
-        try? TextEditorWindowController.open(path: node.path)
+        try? TextEditorWindowController.open(path: node.path, capability: capability)
     }
 
     private func makeNodes(at path: String, depth: Int) -> [WorkspaceNode] {
@@ -83,9 +85,9 @@ final class WorkspaceEditorWindowController: NSWindowController, NSWindowDelegat
     private static var controllers: [String: WorkspaceEditorWindowController] = [:]
     private let model: WorkspaceEditorModel
 
-    init(path: String) {
+    init(path: String, capability: KiteCapabilityClient) {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        model = WorkspaceEditorModel(root: normalized)
+        model = WorkspaceEditorModel(root: normalized, capability: capability)
         let controller = NSHostingController(rootView: WorkspaceEditorView(model: model))
         let window = NSWindow(contentViewController: controller)
         window.title = "Kite 工作区 — \(URL(fileURLWithPath: normalized).lastPathComponent)"
@@ -98,7 +100,7 @@ final class WorkspaceEditorWindowController: NSWindowController, NSWindowDelegat
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    static func open(path: String) throws {
+    static func open(path: String, capability: KiteCapabilityClient) throws {
         var directory = path
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory) else {
@@ -112,7 +114,7 @@ final class WorkspaceEditorWindowController: NSWindowController, NSWindowDelegat
         if let existing = controllers[normalized] {
             existing.showWindow(nil); existing.window?.makeKeyAndOrderFront(nil); return
         }
-        let controller = WorkspaceEditorWindowController(path: normalized)
+        let controller = WorkspaceEditorWindowController(path: normalized, capability: capability)
         controllers[normalized] = controller
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
     }

@@ -88,6 +88,26 @@ struct KiteDocumentStateSmoke {
             ) == .chooseSaveAs,
             "save-as must remain available after retaining content"
         )
+        let coreDriven = KiteDocumentExternalChangeState(
+            observation: .modified(sha256: changed),
+            hasUnsavedChanges: true,
+            acknowledgedSHA256: nil,
+            recoveryOptionNames: ["reload_from_disk", "save_as"]
+        )
+        expect(
+            coreDriven.recoveryActions == [.reload, .saveAs],
+            "Core recovery options must be the presentation source of truth"
+        )
+        let rebindState = KiteDocumentExternalChangeState(
+            observation: .missing,
+            hasUnsavedChanges: false,
+            acknowledgedSHA256: nil,
+            recoveryOptionNames: ["rebind_path", "save_as"]
+        )
+        expect(
+            rebindState.recoveryActions == [.rebind, .saveAs],
+            "missing documents must expose Core rebind and save-as actions"
+        )
         expect(
             KiteDocumentExternalChangePolicy.decision(
                 for: .keepCurrent,

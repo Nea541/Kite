@@ -10,6 +10,19 @@ struct KiteDocumentExternalChangeState: Equatable {
     let observation: KiteDocumentDiskObservation
     let hasUnsavedChanges: Bool
     let acknowledgedSHA256: String?
+    let recoveryOptionNames: [String]?
+
+    init(
+        observation: KiteDocumentDiskObservation,
+        hasUnsavedChanges: Bool,
+        acknowledgedSHA256: String?,
+        recoveryOptionNames: [String]? = nil
+    ) {
+        self.observation = observation
+        self.hasUnsavedChanges = hasUnsavedChanges
+        self.acknowledgedSHA256 = acknowledgedSHA256
+        self.recoveryOptionNames = recoveryOptionNames
+    }
 
     var isAcknowledged: Bool {
         guard case let .modified(sha256) = observation, let sha256 else { return false }
@@ -17,7 +30,18 @@ struct KiteDocumentExternalChangeState: Equatable {
     }
 
     var recoveryActions: [KiteDocumentRecoveryAction] {
-        KiteDocumentExternalChangePolicy.recoveryActions(
+        if let recoveryOptionNames {
+            return recoveryOptionNames.compactMap { name in
+                switch name {
+                case "reload_from_disk": return .reload
+                case "keep_working_copy": return .keepCurrent
+                case "save_as": return .saveAs
+                case "rebind_path": return .rebind
+                default: return nil
+                }
+            }
+        }
+        return KiteDocumentExternalChangePolicy.recoveryActions(
             for: observation,
             hasUnsavedChanges: hasUnsavedChanges,
             acknowledgedSHA256: acknowledgedSHA256
@@ -29,12 +53,14 @@ enum KiteDocumentRecoveryAction: String, CaseIterable, Equatable {
     case reload
     case keepCurrent
     case saveAs
+    case rebind
 
     var title: String {
         switch self {
         case .reload: return "重新载入"
         case .keepCurrent: return "保留当前内容"
         case .saveAs: return "另存为…"
+        case .rebind: return "重新绑定…"
         }
     }
 }
@@ -43,6 +69,7 @@ enum KiteDocumentRecoveryDecision: Equatable {
     case reloadFromDisk
     case keepCurrentContent
     case chooseSaveAs
+    case rebindPath
     case unavailable
 }
 
@@ -100,6 +127,8 @@ enum KiteDocumentExternalChangePolicy {
             return .keepCurrentContent
         case .saveAs:
             return .chooseSaveAs
+        case .rebind:
+            return .rebindPath
         }
     }
 }

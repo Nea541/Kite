@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class KiteAgentReviewModel: ObservableObject {
     let core: KiteCore
+    let capability: KiteCapabilityClient
     let review: AgentReviewDto
     let appModel: KiteModel
     let taskID: String
@@ -24,6 +25,7 @@ final class KiteAgentReviewModel: ObservableObject {
         onPermissionReply: ((String) -> Void)? = nil
     ) {
         self.core = appModel.core
+        self.capability = appModel.capability
         self.review = review
         self.appModel = appModel
         self.changes = review.fileChanges
@@ -76,7 +78,7 @@ final class KiteAgentReviewModel: ObservableObject {
 
     func insertAnswerIntoEditor() {
         do {
-            let path = try core.agentMaterializeDraft(
+            let path = try capability.materializeAgentDraft(
                 text: review.answer,
                 suggestedName: "agent-result.md"
             )
@@ -141,12 +143,12 @@ final class KiteAgentReviewModel: ObservableObject {
         do {
             let overwrite = FileManager.default.fileExists(atPath: destination)
             if overwrite && !confirmOverwrite(destination) { return }
-            let outcome = try core.agentSaveAnswerAs(
-                answer: review.answer,
-                destination: destination,
+            _ = try capability.saveTextAs(
+                review.answer,
+                destinationPath: destination,
                 overwriteConfirmed: overwrite
             )
-            notice = outcome.message
+            notice = "已另存 Agent 回答：\(destination)"
             errorMessage = nil
             recordAudit(confirmed: true, outcome: .savedAs)
         } catch {
@@ -165,12 +167,12 @@ final class KiteAgentReviewModel: ObservableObject {
         do {
             let overwrite = FileManager.default.fileExists(atPath: destination)
             if overwrite && !confirmOverwrite(destination) { return }
-            let outcome = try core.agentSaveChangeAs(
-                change: change,
-                destination: destination,
+            _ = try capability.saveTextAs(
+                change.proposedText,
+                destinationPath: destination,
                 overwriteConfirmed: overwrite
             )
-            notice = outcome.message
+            notice = "已另存 Agent 修改：\(destination)"
             errorMessage = nil
             recordAudit(confirmed: true, outcome: .savedAs)
         } catch {

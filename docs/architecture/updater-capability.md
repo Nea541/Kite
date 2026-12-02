@@ -1,6 +1,6 @@
 # Kite 更新器能力契约
 
-- 状态：Core API、CLI、MCP、确定性 fixture 与 Windows 安装 helper 交接已实现（#313）；macOS production helper 与双平台 UI 迁移待 P4
+- 状态：Core API、CLI、MCP、确定性 fixture、Windows/macOS UI 与平台 helper handoff 已实现；真实 macOS app replacement/Gatekeeper/rollback 仍待物理机验收
 - 实现 Issue：[#313](https://github.com/wyz541/Kite/issues/313)
 - 父 Issue：[#276](https://github.com/wyz541/Kite/issues/276)
 - 性能观测：[#60](https://github.com/wyz541/Kite/issues/60)
@@ -1535,14 +1535,15 @@ MCP/CLI `--read-only` 是服务级模式，客户端不能通过 `_meta` 覆盖�
 
 ### 12.3 macOS
 
-当前代码路径：
+#322 后的当前实现：
 
-- `KiteModel.checkForUpdates()` 直接调用 `KiteCore.checkForUpdate()`。
-- `KiteModel.installAvailableUpdate()` 直接调用 `KiteCore.downloadUpdate()`，随后调用 `KitePlatform.installUpdate(archivePath:version:)`，并由 Swift 自己维护 `updateInProgress`、`pendingUpdate`、`updateDownload`、`updateStatusMessage`。
-- `KitePlatform.installUpdate()` 生成 Bash 脚本、执行 `ditto`、移动 `Kite.app`、启动新应用和回滚。
-- `KiteModel.startUpdateDownloadMonitor()` 直接轮询 `KiteCore.downloadProgress()`。
+- `KiteModel.checkForUpdates()` 通过共享 `KiteCapabilityClient` 调用 `updater_check`。
+- `KiteModel.installAvailableUpdate()` 依次调用 `updater_download`、`updater_status`、`updater_verify`，显式确认 artifact version/target/restart 后调用 `updater_install`。
+- Swift 只保存 operation snapshot 的展示投影；取消意图通过 `updater_cancel` 送回 Core，不再轮询全局 `downloadProgress()`。
+- Core 的 macOS `install_target_path` 解析当前 `Kite.app`，`start_platform_helper` 以参数数组启动 Bash/ditto helper；helper 等待进程退出、校验 zip、备份/替换/启动/回滚并更新 install journal。
+- `KitePlatform.installUpdate()` 和 Swift 自建 Bash 安装事务已删除。
 
-迁移目标：
+验收边界：
 
 - UniFFI 暴露与 Core 注册表一致的 `updater_*` 请求/结果；Swift 不再获得“任意 UpdateInfoDto 可直接下载/安装”的第二业务入口。
 - `KiteModel` 只持有当前 `UpdaterOperationSnapshot` 的展示投影；`updateInProgress`、`pendingUpdate` 等不得决定版本、资产或校验。
@@ -1661,7 +1662,7 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 - [ ] `kite-cli` 的六个 capability、退出码、`--read-only`、`--confirm`、`confirmed_version` 和 `updater_status` 失败查询语义通过。
 - [ ] `kite-mcp` 从同一注册表暴露六个工具；`tools/list`、`tools/call`、annotations、structuredContent 和 progress 映射通过。
 - [ ] Windows `src/app.rs` / `src/settings_window.rs` 不再直接调用 updater 领域检查、下载、进度或安装 helper；只使用 Core client 和 snapshot。
-- [ ] macOS `KiteModel.swift` 不再维护版本/资产/下载/安装状态机；`KitePlatform.installUpdate` 只作为受控 helper backend。
+- [x] macOS `KiteModel.swift` 不再维护版本/资产/下载/安装状态机；`KitePlatform.installUpdate` 已删除，平台 helper 由 Core 启动。
 - [ ] UI 边界检查删除 updater 相关直接依赖，基线只减不增；不得新增豁免。
 - [x] `updater.md`、`capability-contract.md` 迁移清单和 README 文档索引由实现 PR 更新，并把状态从“待迁移”改为有证据的“部分/完全迁移”。
 - [ ] 安装 E2E 只在受控测试构建/打包环境执行，不把真实用户安装目录作为 CI fixture。
@@ -1735,4 +1736,4 @@ P3.3 Core API 实现补充验收：
 - [x] 下载终态重新计算大小与 SHA-256；失败 partial 不发布为正式 artifact。
 - [x] install 要求 `ExecutionContext.confirmed=true` 与匹配的 `confirmed_version`，并写原子 install journal。
 - [x] 普通 download/verify operation 为进程级；install journal 可由 `updater_status` 在 registry 缺失时只读恢复。
-- [ ] Windows/macOS UI 改调 `updater_*` 并删除旧状态机；保留给 P4。
+- [x] Windows/macOS UI 改调 `updater_*` 并删除旧状态机。

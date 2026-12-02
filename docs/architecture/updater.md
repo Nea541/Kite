@@ -13,7 +13,7 @@ Kite 更新分为四层：
 平台 UI 只负责用户确认意图、快照展示和退出/重启；平台助手只作为安装执行 backend。
 Windows 与 macOS 不共享安装脚本。
 
-> 实现状态：Core API、CLI、MCP 与确定性 HTTP fixture 已落地（#313，`docs/architecture/updater-capability.md`）。Windows/macOS UI 迁移到 `updater_*` 仍是 P4 工作；在此之前，旧 UI 直连路径是明确迁移债务，不是新增实现范例。
+> 实现状态：Core API、CLI、MCP、确定性 HTTP fixture、Windows/macOS UI 与 Core 启动的平台 helper handoff 已落地。真实 macOS app replacement、Gatekeeper、rollback 与重启后 journal 仍需物理机 smoke。
 
 ## 目标
 

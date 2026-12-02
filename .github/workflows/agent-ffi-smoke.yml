@@ -11,7 +11,9 @@ on:
       - src/agent/**
       - src/ffi.rs
       - src/core_api.rs
+      - src/updater_capability.rs
       - src/lib.rs
+      - tests/core_api_updater.rs
       - apps/macos/Sources/KiteCapabilityClient.swift
       - apps/macos/Tests/KiteCapabilityClientSmoke.swift
       - apps/macos/Tests/run-kite-capability-client-smoke.sh
@@ -31,7 +33,9 @@ on:
       - src/agent/**
       - src/ffi.rs
       - src/core_api.rs
+      - src/updater_capability.rs
       - src/lib.rs
+      - tests/core_api_updater.rs
       - apps/macos/Sources/KiteCapabilityClient.swift
       - apps/macos/Tests/KiteCapabilityClientSmoke.swift
       - apps/macos/Tests/run-kite-capability-client-smoke.sh
@@ -73,3 +77,6 @@ jobs:
 
       - name: Run Swift capability client smoke test
         run: bash apps/macos/Tests/run-kite-capability-client-smoke.sh
+
+      - name: Run updater Core fixture tests
+        run: cargo test --locked --test core_api_updater

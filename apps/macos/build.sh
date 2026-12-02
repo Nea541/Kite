@@ -85,6 +85,7 @@ xcrun swiftc \
     -L "$TARGET_DIR" \
     -lkite_core \
     -framework AppKit \
+    -framework CryptoKit \
     -framework QuickLookUI \
     -framework WebKit \
     -framework Carbon \

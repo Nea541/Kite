@@ -8,11 +8,11 @@ enum KiteWorkbenchDocumentRoute: Equatable {
     case external
 
     static func resolve(
-        _ resolution: EditorResolution,
+        _ inspection: KitePreviewInspection,
         preferredProviderID: String? = nil
     ) -> KiteWorkbenchDocumentRoute {
         switch KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: resolution.providerId.value,
+            resolvedProviderID: inspection.descriptor.providerID,
             preferredProviderID: preferredProviderID
         ) {
         case .text:
@@ -61,20 +61,28 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 
     init(
         path: String,
-        resolution: EditorResolution,
+        inspection: KitePreviewInspection,
         route: KiteWorkbenchDocumentRoute,
         documentID: String?,
-        core: KiteCore
+        preferredProviderID: String?,
+        capability: KiteCapabilityClient
     ) throws {
         self.path = path
-        self.documentID = documentID ?? resolution.descriptor.documentId
+        self.documentID = documentID ?? inspection.descriptor.documentID
         self.route = route
-        self.providerID = resolution.providerId.value
+        self.providerID = route == .text
+            ? (preferredProviderID ?? inspection.descriptor.providerID)
+            : inspection.descriptor.providerID
 
         switch route {
         case .text:
-            let model = try TextEditorDocumentModel(path: path, core: core)
+            let model = try TextEditorDocumentModel(
+                path: path,
+                capability: capability,
+                providerHint: preferredProviderID
+            )
             textModel = model
+            self.documentID = model.documentID
             mindmapModel = nil
             model.objectWillChange
                 .receive(on: RunLoop.main)
@@ -161,15 +169,9 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         return true
     }
 
-    func refreshDocumentIdentity(core: KiteCore) {
-        guard let resolution = try? core.resolveEditor(
-            path: path,
-            mimeHint: nil,
-            probe: nil
-        ) else {
-            return
-        }
-        documentID = resolution.descriptor.documentId
+    @discardableResult
+    func closeDocumentSession(discardDirty: Bool) -> Bool {
+        textModel?.close(discardDirty: discardDirty) ?? true
     }
 
     func showFind(replace: Bool) {
@@ -247,13 +249,16 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         }
 
         do {
-            let resolution = try model.core.resolveEditor(
+            let inspection = try model.capability.previewInspect(
                 path: canonicalPath,
-                mimeHint: nil,
-                probe: nil
+                includeContent: false,
+                includeImageData: false,
+                maxTextChars: 1,
+                maxImageWidth: 1,
+                maxImageHeight: 1
             )
             let route = KiteWorkbenchDocumentRoute.resolve(
-                resolution,
+                inspection,
                 preferredProviderID: preferredProviderID
             )
             guard route != .external else {
@@ -269,10 +274,11 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 
             let tab = try KiteWorkbenchDocumentTab(
                 path: canonicalPath,
-                resolution: resolution,
+                inspection: inspection,
                 route: route,
                 documentID: documentID,
-                core: model.core
+                preferredProviderID: preferredProviderID,
+                capability: model.capability
             )
             tab.stateDidChange = { [weak self, weak tab] in
                 guard let self, let tab, self.activeTabID == tab.id else { return }
@@ -338,8 +344,10 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         if tab.isDirty {
             pendingCloseTab = tab
             showingCloseConfirmation = true
-        } else {
+        } else if tab.closeDocumentSession(discardDirty: false) {
             close(tab)
+        } else {
+            presentFailure("关闭文档失败", tab.saveFailureDetail)
         }
     }
 
@@ -350,6 +358,14 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             pendingCloseTab = nil
             presentFailure(
                 "保存失败",
+                "\(tab.title)：\(tab.saveFailureDetail)"
+            )
+            return
+        }
+        guard tab.closeDocumentSession(discardDirty: !save) else {
+            pendingCloseTab = nil
+            presentFailure(
+                "关闭文档失败",
                 "\(tab.title)：\(tab.saveFailureDetail)"
             )
             return
@@ -421,7 +437,6 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
                 )
                 return false
             }
-            activeTab.refreshDocumentIdentity(core: model.core)
         }
 
         failureMessage = nil
@@ -473,7 +488,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 
     func confirmCloseAll(scope: KiteWorkbenchCloseScope) -> Bool {
         let dirtyTabs = self.dirtyTabs
-        guard !dirtyTabs.isEmpty else { return true }
+        guard !dirtyTabs.isEmpty else { return closeCleanSessions() }
 
         var plan = KiteWorkbenchDirtyClosePlan(
             documents: dirtyTabs.map {
@@ -523,6 +538,15 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             let state = plan.record(decision)
             switch state {
             case .completed:
+                for tab in tabs {
+                    guard tab.closeDocumentSession(discardDirty: tab.isDirty) else {
+                        presentBlockingFailure(
+                            "关闭文档失败，已取消操作",
+                            "\(tab.title)：\(tab.saveFailureDetail)"
+                        )
+                        return false
+                    }
+                }
                 failureMessage = nil
                 return true
             case .cancelled, .saveFailed:
@@ -552,6 +576,19 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             activeTabID = tabs.first?.id
         }
         syncSession()
+    }
+
+    private func closeCleanSessions() -> Bool {
+        for tab in tabs {
+            guard tab.closeDocumentSession(discardDirty: false) else {
+                presentBlockingFailure(
+                    "关闭文档失败，已取消操作",
+                    "\(tab.title)：\(tab.saveFailureDetail)"
+                )
+                return false
+            }
+        }
+        return true
     }
 
     private func close(_ tab: KiteWorkbenchDocumentTab) {

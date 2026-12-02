@@ -20,6 +20,7 @@ xcrun swiftc \
     -Xcc -I"$WORK_DIR/Generated" \
     -L "$ROOT/target/debug" \
     -lkite_core \
+    -framework CryptoKit \
     -Xlinker -rpath \
     -Xlinker "$ROOT/target/debug" \
     "$ROOT/apps/macos/Sources/KiteCapabilityClient.swift" \
