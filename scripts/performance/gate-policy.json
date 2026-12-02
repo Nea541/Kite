@@ -96,6 +96,12 @@
       "scenario": "compress_zip",
       "max_p95_ms": 500.0,
       "reason": "Archive throughput varies on hosted Windows runners; use an absolute budget while retaining ratio gates for stable scenarios."
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_1mib",
+      "max_p95_ms": 100.0,
+      "reason": "The historical p95 is only 2.9 ms and hosted Windows variance produced a 4.6 ms sample; gate this small operation with an absolute editor-open budget."
     }
   ]
 }
