@@ -21,15 +21,17 @@ This slice establishes the UI-independent contract and shared models for Kite Ca
 | `preview.inspect` | Implemented and tested in Core | read-only |
 | `document.read` | Implemented and tested in Core | read-only |
 | `document.save` | Implemented and tested in Core with SHA-256 guard | destructive, confirmed |
+| `pin.inspect` | Persisted pin sessions are queried through Core and assets are SHA-256 verified | read-only |
+| `pin.session` | Create/update/restore/close are persisted through Core with cross-process CLI evidence | persistent state mutation |
 Unavailable platform operations return `unsupported_platform_backend` with `CoreErrorKind::Unsupported`; they do not pretend to have completed capture, OCR, recording, clipboard, or share work.
 
 ## Models
 
 - `CaptureAsset` records width/height in source pixels, scale factor, source kind/id, capture time, temporary path, image format, byte length, and SHA-256.
 - `AnnotationDocument` stores the original asset dimensions and an ordered operation list: crop, rect, ellipse, arrow, line, pen, highlight, text, number, mosaic, and blur. Undo/redo is serialized through `operations` and `redoOperations`; the original asset is never modified.
-- `OutputDestination` supports file, directory, current directory, clipboard, share, and pin kinds. `output.save` supports file/directory/current-directory output and resolves conflicts by appending `-1`, `-2`, etc. unless `conflictPolicy=error`.
+- `OutputDestination` contains file, directory, current directory, clipboard, share, and pin kinds. `output.save` only writes file/directory/current-directory artifacts; Pin is a separate session lifecycle exposed by `pin.inspect` and `pin.session`.
 - `CaptureHistoryConfig` / `CaptureHistoryEntry` enforce entry-count, total-byte, and age limits and support disabling history.
-- `PinnedImageSessionState` records pinned-image geometry, opacity, layer, open/closed state, restore, resize, and close operations.
+- `PinnedImageSessionState` records pinned-image geometry, opacity, layer, open/closed state, restore, resize, and close operations. `PinnedImageStore` copies assets into a persistent pin directory, verifies their SHA-256 before inspection/restore, and atomically updates `sessions.json`.
 - `PreviewDocument` and `DocumentReadResult` expose provider capabilities, fingerprints, line endings, encoding metadata, and bounded text reads.
 - `OcrRecognition` returns normalized text, lines, regions, nullable confidence, language, and `localOnly=true`. Region coordinates are relative to the original asset even when recognition uses a crop.
 
@@ -49,6 +51,8 @@ Unavailable platform operations return `unsupported_platform_backend` with `Core
 - `capture.long` and `recording.gif` return operation ids, progress, cancellation, and `recovery_point`. Long-capture manifests and staged frames survive a process exit; a live GIF worker is process-bound and must run inside one long-lived CLI batch, MCP, or UI process.
 - Missing arguments are validated before platform backend availability. Unsupported platform work returns `unsupported_platform_backend` rather than a fabricated success.
 - `document.save` requires the expected SHA-256 and rejects an external modification instead of overwriting it. The UI does not maintain a second conflict rule.
+- `pin.session` is the only owner of persisted pin state. Windows creates a `WindowKind::PopUp` view only after Core returns the session; drag/resize updates are coalesced into `pin.session action=update`, and close persists `closed` before destroying the native window.
+- The CLI reads `--content-file` through `document.read` instead of importing a document-domain hash helper. Capture/preview negative contracts are exercised through the shared registry for invalid arguments, read-only rejection, and expired deadlines.
 
 ## macOS backend
 
@@ -71,6 +75,9 @@ kite-cli call output.copy --args '{"text":"recognized text"}' --json
 kite-cli call output.saveText --args '{"text":"recognized text"}' --json
 kite-cli call preview.inspect --args '{"path":"README.md"}' --json
 kite-cli call document.read --args '{"path":"README.md"}' --json
+kite-cli call document.save --args '{"path":"README.md","text":"# Updated","expectedSha256":"..."}' --confirm --json
+kite-cli call pin.session --args '{"action":"create","sessionId":"pin-1","asset":{...}}' --json
+kite-cli call pin.inspect --args '{"action":"list","includeClosed":false}' --read-only --json
 kite-cli call capture.long --args-file long-capture.json --json
 ```
 
@@ -87,7 +94,8 @@ See [Capture / Preview 双平台验收](capture-acceptance.md) for the current W
 - WGC startup, first-frame waiting, and stop requests run behind bounded workers. `capture.image` uses the Core execution deadline so CLI/MCP/UI callers do not block indefinitely on `start_free_threaded`, `PrintWindow`, or `stop()`.
 - Image clipboard copies always include `CF_DIB` plus a native format matching the encoded bytes: `PNG`, `JFIF`/`image/jpeg`, or `image/webp`. The owner is a real message-only HWND even in headless CLI use.
 - Region coordinates are source-local physical pixels for display/window sources. `region:virtual-desktop` accepts signed virtual-desktop coordinates.
-- The GPUI overlay captures frozen monitor frames before it is shown, so the overlay itself is excluded. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
+- The GPUI overlay captures frozen monitor frames before it is shown and explicitly sets `WDA_EXCLUDEFROMCAPTURE`. Region/full-display commits crop the frozen frame; highlighted-window commits call native `capture.image` with `window:` so occluders and cross-display intersections are not substituted from desktop pixels. The editor sends annotation mutations and undo/redo through `annotation.edit`, and renders/outputs through Core capabilities.
+- The overlay and capture control windows cancel active long/GIF operations before closing when an operation is still cancellable. Failed long-capture sessions expose retry with the same `operationId`.
 
 ## Windows UI smoke test
 
