@@ -123,11 +123,16 @@ enum KiteWorkbenchFocus {
         let window = window ?? NSApp.keyWindow
         guard let window else { return }
         let generation = nextReleaseGeneration(for: window)
+        let departedResponder = window.firstResponder.flatMap(durableResponder)
         release(in: window)
         for delay in [0.05, 0.15, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 MainActor.assumeIsolated {
                     guard generation == releaseGeneration(for: window) else {
+                        return
+                    }
+                    guard let responder = window.firstResponder,
+                          isFocusSink(responder) || responder === departedResponder else {
                         return
                     }
                     release(in: window)

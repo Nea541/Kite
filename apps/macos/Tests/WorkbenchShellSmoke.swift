@@ -181,6 +181,15 @@ struct WorkbenchShellSmoke {
         )
         precondition(window.firstResponder === filesResponder)
 
+        precondition(window.makeFirstResponder(gitResponder))
+        KiteWorkbenchFocus.releaseSoon(in: window)
+        precondition(window.makeFirstResponder(filesResponder))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        precondition(
+            window.firstResponder === filesResponder,
+            "delayed focus release must not steal a user-selected responder"
+        )
+
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 28))
         container.addSubview(field)
         precondition(window.makeFirstResponder(field))

@@ -258,21 +258,19 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
         let normalized = uniqueCanonicalPaths(paths)
         guard !normalized.isEmpty else { return false }
 
-        guard let host = currentHost ?? hosts.values.first(where: {
-            $0.documentsWorkspace != nil
-        }), let documentsWorkspace = host.documentsWorkspace else {
+        guard let host = currentHost ?? visibleHost, let documentsWorkspace = host.documentsWorkspace else {
             pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
             return true
         }
 
-        host.shellModel?.selectMode(.documents)
+        host.shellModel?.selectMode(.documents, in: host.window)
         return documentsWorkspace.open(paths: normalized)
     }
 
     @discardableResult
     func switchMode(_ mode: KiteWorkbenchMode) -> Bool {
-        guard let shellModel = currentHost?.shellModel else { return false }
-        shellModel.selectMode(mode)
+        guard let host = currentHost, let shellModel = host.shellModel else { return false }
+        shellModel.selectMode(mode, in: host.window)
         return true
     }
 
@@ -363,16 +361,19 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     }
 
     private var currentHost: KiteWorkbenchHostContext? {
-        if let keyWindow = NSApp.keyWindow,
-           let host = hosts[ObjectIdentifier(keyWindow)] {
-            return host
+        guard let keyWindow = NSApp.keyWindow else { return nil }
+        return hosts[ObjectIdentifier(keyWindow)]
+    }
+
+    private var visibleHost: KiteWorkbenchHostContext? {
+        hosts.values.first {
+            $0.window?.isVisible == true && $0.documentsWorkspace != nil
         }
-        return hosts.values.first { $0.window?.isVisible == true }
     }
 
     private func flushPendingDocumentsIfPossible() {
         guard !pendingDocumentPaths.isEmpty else { return }
-        let host = currentHost ?? hosts.values.first { $0.documentsWorkspace != nil }
+        let host = currentHost ?? visibleHost
         guard let host, host.documentsWorkspace != nil else { return }
         let paths = pendingDocumentPaths
         pendingDocumentPaths.removeAll()

@@ -328,7 +328,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     func activate(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         guard activeTabID != id else { return }
-        KiteWorkbenchFocus.releaseSoon()
+        KiteWorkbenchFocus.releaseSoon(in: hostContext?.window)
         activeTabID = id
         syncSession()
     }
@@ -650,10 +650,10 @@ struct KiteDocumentsWorkspace: View {
             workspace.attach(hostContext: hostContext)
         }
         .onChange(of: workspace.activeTabID) { _ in
-            KiteWorkbenchFocus.releaseSoon()
+            KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
         .onDisappear {
-            KiteWorkbenchFocus.releaseSoon()
+            KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
     }
 
@@ -787,6 +787,7 @@ private struct KiteWorkbenchDocumentTabButton: View {
 
 private struct KiteWorkbenchDocumentView: View {
     @ObservedObject var tab: KiteWorkbenchDocumentTab
+    @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     let isActive: Bool
     let saveAs: () -> Void
 
@@ -807,7 +808,7 @@ private struct KiteWorkbenchDocumentView: View {
         }
         .onChange(of: isActive) { active in
             if !active {
-                KiteWorkbenchFocus.releaseSoon()
+                KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
             }
         }
     }

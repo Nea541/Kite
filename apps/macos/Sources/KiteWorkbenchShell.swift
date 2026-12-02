@@ -44,10 +44,10 @@ final class KiteWorkbenchShellModel: ObservableObject {
         self.mode = KiteWorkbenchMode(rawValue: model.activeWorkbenchTabID) ?? .files
     }
 
-    func selectMode(_ mode: KiteWorkbenchMode) {
+    func selectMode(_ mode: KiteWorkbenchMode, in hostWindow: NSWindow? = nil) {
         guard self.mode != mode else { return }
         let previousMode = self.mode
-        let window = NSApp.keyWindow
+        let window = hostWindow ?? NSApp.keyWindow
         _ = KiteWorkbenchFocus.capture(for: previousMode.rawValue, in: window)
         KiteWorkbenchFocus.release(in: window)
         self.mode = mode
@@ -153,9 +153,6 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
     }
 
     private func updateScope(for workspace: KiteGitWorkspaceModel) {
-        if let context = workspace.logModel.logContext {
-            branch = context.currentBranch
-        }
         switch workspace.logModel.scope {
         case .repository:
             scopeTitle = nil
@@ -249,7 +246,7 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             hostContext.windowTitle = windowTitle
             KiteWorkbenchCommandRouter.shared.register(hostContext)
             if shell.mode == .documents {
-                KiteWorkbenchFocus.releaseSoon()
+                KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
             }
         }
         .onChange(of: windowTitle) { title in
@@ -274,7 +271,7 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
 
                 ForEach(KiteWorkbenchMode.allCases) { item in
                     Button {
-                        shell.selectMode(item)
+                        shell.selectMode(item, in: hostContext.window)
                     } label: {
                         Label(item.title, systemImage: item.systemImage)
                             .labelStyle(.titleAndIcon)

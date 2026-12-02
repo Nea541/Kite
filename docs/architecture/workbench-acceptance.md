@@ -34,6 +34,9 @@
 - Markdown/文本只读文件以不可编辑状态打开，文档页签、上下文条和编辑器同步显示锁/只读。
 - 只读文档的 Save As 统一经过 Workbench 冲突检查；真机验证可创建不存在的新副本、源文件 hash 不变、页签路径与文档身份刷新。
 - Workbench 按窗口注册文档 workspace；双窗口下一个窗口保持 dirty 时，`Command+Q` 会阻塞并逐项处理，不再只看最后注册窗口。
+- 菜单和键盘命令只认当前 key Workbench；Git 弹窗为 key window 时，`Command+W` 关闭弹窗且保留后台文档页签。
+- 延迟焦点恢复/释放只在焦点仍停在交接 sink 或离开视图 responder 时执行，不会抢走用户快速点击的新控件。
+- Git HEAD 的 branch、detached、ahead/behind 只由同一份 `GitHeadSummaryDto` 刷新，scope 更新不再用旧 Log 缓存覆写。
 - ACP HTTP 探针夹具改为读完请求/正文后再响应，修复未读请求体导致的 TCP reset 路径。
 - `apps/macos/verify.sh` 完整通过，包括 Rust、Clippy、15 项 macOS smoke 和 release App 构建。
 
@@ -59,6 +62,8 @@
 | 只读文档真机状态 | PASS | `chmod 444` Markdown：禁编辑、禁原地保存、页签锁、上下文 Read-only、Save As 可用 |
 | 只读 Save As | PASS | 创建不存在副本成功；源文件保持 `444` 且 SHA-256 不变；页签/会话切换到副本；已打开目标被拒绝 |
 | 多窗口 dirty 保护 | PASS | 第二窗口为 key window 时，第一窗口 dirty 文档仍阻塞 `Command+Q` |
+| Key-window 命令隔离 | PASS | Git 弹窗为 key window 时，`Command+W` 关闭弹窗，后台 Workbench 文档页签保留 |
+| 延迟焦点保护 | PASS | `WorkbenchShellSmoke` 覆盖 restore/release 不抢占用户新 responder |
 
 ## 平台功能矩阵
 
