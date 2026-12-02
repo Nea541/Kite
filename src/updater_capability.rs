@@ -1606,12 +1606,28 @@ impl UpdaterCapability {
                 }
                 Ok(current)
             }
-            UpdaterTarget::MacOSArm64 => Err(updater_error(
-                "updater_install_unsupported",
-                CoreErrorKind::InvalidInput,
-                false,
-                "macOS Core helper handoff is not enabled in this implementation slice",
-            )),
+            UpdaterTarget::MacOSArm64 => {
+                let current = std::env::current_exe().map_err(|error| {
+                    updater_error(
+                        "updater_install_unsupported",
+                        CoreErrorKind::InvalidInput,
+                        false,
+                        format!("cannot resolve current Kite executable: {error}"),
+                    )
+                })?;
+                current
+                    .ancestors()
+                    .find(|path| path.extension().and_then(|value| value.to_str()) == Some("app"))
+                    .map(Path::to_path_buf)
+                    .ok_or_else(|| {
+                        updater_error(
+                            "updater_install_unsupported",
+                            CoreErrorKind::InvalidInput,
+                            false,
+                            "Core install requires a packaged Kite.app context",
+                        )
+                    })
+            }
         }
     }
 
@@ -2605,6 +2621,7 @@ fn run_install(
             &artifact.sha256,
             &artifact.version,
             &target_path,
+            &journal_path,
         )?)
     };
     let helper_pid = platform_handoff
@@ -2727,6 +2744,7 @@ fn start_platform_helper(
     expected_sha256: &str,
     version: &str,
     expected_target: &Path,
+    _journal_path: &Path,
 ) -> Result<PlatformHelperHandoff, CoreError> {
     let handoff =
         crate::updater::start_windows_update_helper(artifact_path, expected_sha256, version)
@@ -2754,12 +2772,183 @@ fn start_platform_helper(
     })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn start_platform_helper(
+    artifact_path: &Path,
+    expected_sha256: &str,
+    version: &str,
+    expected_target: &Path,
+    journal_path: &Path,
+) -> Result<PlatformHelperHandoff, CoreError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if expected_target.extension().and_then(|value| value.to_str()) != Some("app") {
+        return Err(updater_error(
+            "updater_install_unsupported",
+            CoreErrorKind::InvalidInput,
+            false,
+            "macOS updater target is not a Kite.app bundle",
+        ));
+    }
+    let support = journal_path.parent().ok_or_else(|| {
+        updater_error(
+            "updater_local_storage_unavailable",
+            CoreErrorKind::External,
+            true,
+            "updater journal has no parent directory",
+        )
+    })?;
+    fs::create_dir_all(support).map_err(|error| {
+        updater_error(
+            "updater_local_storage_unavailable",
+            CoreErrorKind::External,
+            true,
+            format!("cannot create updater helper directory: {error}"),
+        )
+    })?;
+    let log_path = support.join("update.log");
+    let script_path = support.join(format!("apply-{}-{}.sh", version, std::process::id()));
+    let script = r#"#!/bin/bash
+set -u
+
+PID="$1"
+ARCHIVE="$2"
+APP="$3"
+LOG="$4"
+SCRIPT="$5"
+JOURNAL="$6"
+EXPECTED_SHA256="$7"
+
+exec >>"$LOG" 2>&1
+echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Installing Kite update"
+
+WORK="${APP}.update-${PID}"
+BACKUP="${APP}.old-${PID}"
+NEW_APP="$WORK/Kite.app"
+
+update_journal() {
+    [ -f "$JOURNAL" ] || return 0
+    /usr/bin/plutil -replace state -string "$1" "$JOURNAL" >/dev/null 2>&1 || true
+    /usr/bin/plutil -replace launch_succeeded -bool "$2" "$JOURNAL" >/dev/null 2>&1 || true
+}
+
+restore_and_open() {
+    if [ -d "$BACKUP" ]; then
+        rm -rf "$APP"
+        mv "$BACKUP" "$APP"
+        open "$APP"
+    fi
+}
+
+while kill -0 "$PID" 2>/dev/null; do
+    sleep 0.2
+done
+
+rm -rf "$WORK" "$BACKUP"
+mkdir -p "$WORK" || exit 1
+if ! /usr/bin/ditto -x -k "$ARCHIVE" "$WORK"; then
+    echo "Cannot extract update archive"
+    rm -rf "$WORK"
+    update_journal failed NO
+    open "$APP"
+    exit 1
+fi
+if [ ! -d "$NEW_APP" ]; then
+    echo "Updated Kite.app is missing"
+    rm -rf "$WORK"
+    update_journal failed NO
+    open "$APP"
+    exit 1
+fi
+if [ -n "$EXPECTED_SHA256" ]; then
+    ACTUAL_SHA256="$(/usr/bin/shasum -a 256 "$ARCHIVE" | /usr/bin/awk '{print $1}')"
+    if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+        echo "Update archive checksum changed before install"
+        rm -rf "$WORK"
+        update_journal failed NO
+        open "$APP"
+        exit 1
+    fi
+fi
+if ! mv "$APP" "$BACKUP"; then
+    echo "Cannot move current Kite.app"
+    rm -rf "$WORK"
+    update_journal failed NO
+    open "$APP"
+    exit 1
+fi
+if ! mv "$NEW_APP" "$APP"; then
+    echo "Cannot install updated Kite.app"
+    restore_and_open
+    rm -rf "$WORK"
+    update_journal failed NO
+    exit 1
+fi
+if ! open "$APP"; then
+    echo "Updated Kite.app cannot start"
+    restore_and_open
+    rm -rf "$WORK"
+    update_journal failed NO
+    exit 1
+fi
+
+update_journal launch_succeeded YES
+sleep 2
+rm -rf "$WORK" "$BACKUP" "$ARCHIVE"
+rm -f "$SCRIPT"
+"#;
+    fs::write(&script_path, script).map_err(|error| {
+        updater_error(
+            "updater_helper_start_failed",
+            CoreErrorKind::External,
+            true,
+            format!("cannot write macOS updater helper: {error}"),
+        )
+    })?;
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).map_err(|error| {
+        updater_error(
+            "updater_helper_start_failed",
+            CoreErrorKind::External,
+            true,
+            format!("cannot make macOS updater helper executable: {error}"),
+        )
+    })?;
+    let child = std::process::Command::new("/bin/bash")
+        .arg(&script_path)
+        .arg(std::process::id().to_string())
+        .arg(artifact_path)
+        .arg(expected_target)
+        .arg(&log_path)
+        .arg(&script_path)
+        .arg(journal_path)
+        .arg(expected_sha256)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            updater_error(
+                "updater_helper_start_failed",
+                CoreErrorKind::External,
+                true,
+                format!("cannot start macOS updater helper: {error}"),
+            )
+        })?;
+    Ok(PlatformHelperHandoff {
+        pid: child.id(),
+        log_path,
+        helper_path: script_path,
+        target_path: expected_target.to_path_buf(),
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn start_platform_helper(
     _artifact_path: &Path,
     _expected_sha256: &str,
     _version: &str,
     _expected_target: &Path,
+    _journal_path: &Path,
 ) -> Result<PlatformHelperHandoff, CoreError> {
     Err(updater_error(
         "updater_install_unsupported",

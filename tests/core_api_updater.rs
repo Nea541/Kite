@@ -368,6 +368,26 @@ fn invoke_terminal(
     }
 }
 
+fn macos_zip_fixture() -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in [
+            (
+                "Kite.app/Contents/Info.plist",
+                b"<plist><dict><key>CFBundleIdentifier</key><string>com.wyz541.kite</string><key>CFBundleShortVersionString</key><string>0.6.94</string><key>CFBundleVersion</key><string>0.6.94</string></dict></plist>".as_slice(),
+            ),
+            ("Kite.app/Contents/MacOS/Kite", b"fixture-kite".as_slice()),
+        ] {
+            writer.start_file(name, options).expect("start macOS zip fixture");
+            writer.write_all(bytes).expect("write macOS zip fixture");
+        }
+        writer.finish().expect("finish macOS zip fixture");
+    }
+    cursor.into_inner()
+}
+
 fn zip_fixture() -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -555,7 +575,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         &mut api,
         "updater_verify",
         json!({
-            "artifact_path": artifact_path,
+            "artifact_path": artifact_path.clone(),
             "expected": artifact.clone(),
             "wait_ms": 0,
         }),
@@ -605,7 +625,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         &mut api,
         "updater_install",
         json!({
-            "artifact_path": artifact_path,
+            "artifact_path": artifact_path.clone(),
             "artifact": artifact,
             "confirmed_version": "0.6.94",
             "restart": true,
@@ -894,6 +914,75 @@ fn updater_download_timeout_keeps_recoverable_partial_state() {
     assert_eq!(
         timed_out.data["operation"]["recovery"]["resume_supported"],
         true
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_accepts_release_bound_macos_app_bundle_fixture() {
+    let asset = macos_zip_fixture();
+    let hash = hex_sha256(&asset);
+    let asset_name = "Kite-v0.6.94-macOS-arm64.zip";
+    let server = FixtureServer::start(asset.clone());
+    let root = temporary_root("macos-app-bundle");
+    let artifact_path = root.join("Kite-v0.6.94-macOS-arm64.zip");
+    fs::write(&artifact_path, &asset).expect("write macOS artifact");
+    let capability = UpdaterCapability::for_fixture(
+        &server.base_url,
+        root.clone(),
+        "0.6.93",
+        UpdaterTarget::MacOSArm64,
+    )
+    .expect("macOS updater capability");
+    let mut api = CoreApi::with_updater_capability(capability);
+    let artifact = json!({
+        "artifact_id": format!("kite:stable:macos-aarch64:v0.6.94:sha256:{hash}"),
+        "release_tag": "v0.6.94",
+        "version": "0.6.94",
+        "channel": "stable",
+        "target": "macos-aarch64",
+        "asset_name": asset_name,
+        "asset_url": format!("{}/releases/download/v0.6.94/{asset_name}", server.base_url),
+        "size": asset.len(),
+        "sha256": hash,
+        "release_bound": true
+    });
+    let verified = invoke_terminal(
+        &mut api,
+        "updater_verify",
+        json!({
+            "artifact_path": artifact_path.to_string_lossy(),
+            "expected": artifact.clone(),
+            "wait_ms": 0,
+        }),
+        confirmed_context("updater-verify-macos"),
+    );
+    assert_eq!(verified.data["operation"]["state"], "succeeded");
+
+    let installed = invoke_terminal(
+        &mut api,
+        "updater_install",
+        json!({
+            "artifact_path": artifact_path.to_string_lossy(),
+            "artifact": artifact,
+            "confirmed_version": "0.6.94",
+            "restart": true,
+            "wait_for_handoff_ms": 5_000,
+        }),
+        confirmed_context("updater-install-macos"),
+    );
+    assert_eq!(installed.data["operation"]["state"], "handed_off");
+    assert_eq!(
+        installed.data["operation"]["artifact"]["target"],
+        "macos-aarch64"
+    );
+    assert!(
+        Path::new(
+            installed.data["operation"]["partial"]["install_journal_path"]
+                .as_str()
+                .expect("macOS install journal")
+        )
+        .is_file()
     );
     let _ = fs::remove_dir_all(root);
 }

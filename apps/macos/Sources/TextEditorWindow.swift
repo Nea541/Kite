@@ -6,9 +6,11 @@ import WebKit
 
 @MainActor
 final class TextEditorDocumentModel: ObservableObject {
-    private let core: KiteCore
+    private let capability: KiteCapabilityClient
+    private var session: KiteDocumentSession
+    private var sessionOpen = true
+    private var statusTask: Task<Void, Never>?
     private(set) var document: TextDocumentDto
-    private var acknowledgedExternalSHA256: String?
     weak var textView: NSTextView?
 
     @Published private(set) var isDirty = false
@@ -21,20 +23,44 @@ final class TextEditorDocumentModel: ObservableObject {
     @Published private(set) var lineCount = 1
     @Published private(set) var markdownSource = ""
 
-    init(path: String, core: KiteCore = KiteCore()) throws {
-        self.core = core
-        self.document = try core.openTextDocument(path: path)
-        if document.language == "markdown" {
-            markdownSource = document.text
+    init(
+        path: String,
+        capability: KiteCapabilityClient,
+        providerHint: String? = nil
+    ) throws {
+        self.capability = capability
+        let outcome = try capability.openDocument(
+            path: path,
+            mode: "edit",
+            providerHint: providerHint,
+            includeContent: true
+        )
+        switch outcome {
+        case .opened(let opened):
+            self.session = opened
+        case .externalRequired:
+            throw KiteCapabilityClientError.operationFailed("该文件没有可编辑的文档 Provider。")
         }
-        refreshReadOnlyState()
+        let descriptor = session.descriptor
+        let content = session.content
+        self.document = TextDocumentDto(
+            path: descriptor.path ?? path,
+            text: content?.text ?? "",
+            language: descriptor.language,
+            lineEnding: content?.lineEnding ?? "lf",
+            hasBom: content?.hasBOM ?? false,
+            contentSha256: session.state.workingCopySHA256 ?? session.state.baselineLogicalSHA256,
+            byteLen: content?.byteLen ?? 0
+        )
+        markdownSource = descriptor.contentClass == "markdown" ? document.text : ""
+        apply(session)
     }
 
-    var isMarkdown: Bool { document.language == "markdown" }
-
-    var fileName: String {
-        URL(fileURLWithPath: document.path).lastPathComponent
-    }
+    var documentID: String { session.descriptor.documentID }
+    var revision: String { session.state.revision }
+    var isMarkdown: Bool { session.descriptor.contentClass == "markdown" }
+    var fileName: String { session.descriptor.displayName }
+    var canSaveAs: Bool { session.descriptor.canSaveAs }
 
     var languageLabel: String {
         switch document.language {
@@ -83,20 +109,17 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func markChanged() {
-        isDirty = true
-        message = "未保存"
-        if let externalChange {
-            self.externalChange = KiteDocumentExternalChangeState(
-                observation: externalChange.observation,
-                hasUnsavedChanges: true,
-                acknowledgedSHA256: externalChange.acknowledgedSHA256
-            )
-        }
-        if isMarkdown, let textView {
-            markdownSource = textView.string
+        guard let textView else { return }
+        let text = textView.string
+        document = projectedDocument(text: text, session: session)
+        isDirty = capability.logicalContentSHA256(text) != session.state.baselineLogicalSHA256
+        message = isDirty ? "未保存" : "已保存"
+        if isMarkdown {
+            markdownSource = text
         }
         updateStatistics()
-        textView?.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        scheduleStatusUpdate(text: text)
     }
 
     func updateCursor() {
@@ -104,7 +127,7 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func save() -> Bool {
-        refreshReadOnlyState()
+        statusTask?.cancel()
         guard !isReadOnly else {
             message = "文件是只读的，请使用另存为。"
             saveFailure = nil
@@ -116,18 +139,10 @@ final class TextEditorDocumentModel: ObservableObject {
             return false
         }
         do {
-            document = try core.saveTextDocument(
-                path: document.path,
-                text: textView.string,
-                lineEnding: document.lineEnding,
-                hasBom: document.hasBom,
-                expectedSha256: document.contentSha256
-            )
-            isDirty = false
+            let saved = try capability.saveDocument(session, text: textView.string)
+            apply(saved)
             message = "已保存"
             saveFailure = nil
-            clearExternalChange()
-            refreshReadOnlyState()
             return true
         } catch {
             let failure = error.localizedDescription
@@ -141,33 +156,38 @@ final class TextEditorDocumentModel: ObservableObject {
 
     @discardableResult
     func saveAs(to destination: URL) -> Bool {
+        statusTask?.cancel()
         guard let textView else {
             saveFailure = "编辑器尚未连接，无法另存为。"
             message = saveFailure ?? "另存为失败"
             return false
         }
-        let destinationURL = URL(fileURLWithPath: destination.path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-        let currentURL = URL(fileURLWithPath: document.path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
+        let destinationURL = destination.standardizedFileURL.resolvingSymlinksInPath()
+        let currentURL = URL(fileURLWithPath: document.path).standardizedFileURL.resolvingSymlinksInPath()
+        if destinationURL.path == currentURL.path {
+            return save()
+        }
+        var overwriteConfirmed = false
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "目标文件已存在"
+            alert.informativeText = "确认覆盖以下文件？\n\(destinationURL.path)"
+            alert.addButton(withTitle: "覆盖")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            overwriteConfirmed = true
+        }
         do {
-            let expectedSHA256 = destinationURL.path == currentURL.path
-                ? document.contentSha256
-                : ""
-            document = try core.saveTextDocument(
-                path: destinationURL.path,
+            let saved = try capability.saveDocumentAs(
+                session,
                 text: textView.string,
-                lineEnding: document.lineEnding,
-                hasBom: document.hasBom,
-                expectedSha256: expectedSHA256
+                destinationPath: destinationURL.path,
+                overwriteConfirmed: overwriteConfirmed
             )
-            isDirty = false
+            apply(saved)
             message = "已另存为"
             saveFailure = nil
-            clearExternalChange()
-            refreshReadOnlyState()
             textView.isEditable = !isReadOnly
             return true
         } catch {
@@ -193,37 +213,30 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func checkForExternalModification() {
-        refreshReadOnlyState()
-        let url = URL(fileURLWithPath: document.path)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            updateExternalChange(.missing)
-            return
-        }
         do {
-            let diskDocument = try core.openTextDocument(path: url.path)
-            updateExternalChange(
-                KiteDocumentExternalChangePolicy.observe(
-                    expectedSHA256: document.contentSha256,
-                    diskExists: true,
-                    diskSHA256: diskContentSHA256(diskDocument)
-                )
+            let current = try capability.documentStatus(
+                documentID: session.descriptor.documentID,
+                workingCopySHA256: workingCopySHA256
             )
+            apply(current)
         } catch {
-            updateExternalChange(.modified(sha256: nil))
+            message = "外部修改检查失败：\(error.localizedDescription)"
         }
     }
 
     func keepCurrentContent() {
-        guard let externalChange else { return }
-        if case let .modified(sha256) = externalChange.observation {
-            acknowledgedExternalSHA256 = sha256
+        do {
+            let kept = try capability.recoverDocument(
+                session,
+                action: "keep_working_copy",
+                includeContent: false,
+                confirmed: true
+            )
+            apply(kept)
+            message = "已保留当前内容；保存会使用明确的外部覆盖确认。"
+        } catch {
+            message = "无法保留当前内容：\(error.localizedDescription)"
         }
-        self.externalChange = KiteDocumentExternalChangeState(
-            observation: externalChange.observation,
-            hasUnsavedChanges: isDirty,
-            acknowledgedSHA256: acknowledgedExternalSHA256
-        )
-        message = "已保留当前内容；为避免覆盖外部修改，请另存为。"
     }
 
     @discardableResult
@@ -234,18 +247,23 @@ final class TextEditorDocumentModel: ObservableObject {
             return false
         }
         do {
-            let reloaded = try core.openTextDocument(path: document.path)
-            textView.string = reloaded.text
+            let reloaded = try capability.recoverDocument(
+                session,
+                action: "reload_from_disk",
+                includeContent: true,
+                confirmed: true
+            )
+            guard let content = reloaded.content else {
+                throw KiteCapabilityClientError.invalidResponse("重新载入未返回文档内容。")
+            }
+            textView.string = content.text
             textView.undoManager?.removeAllActions()
-            document = reloaded
-            isDirty = false
+            apply(reloaded)
             saveFailure = nil
-            updateExternalChange(.unchanged)
-            markdownSource = isMarkdown ? reloaded.text : ""
+            markdownSource = isMarkdown ? content.text : ""
             updateStatistics()
             textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
             message = "已从磁盘重新载入"
-            refreshReadOnlyState()
             textView.isEditable = !isReadOnly
             return true
         } catch {
@@ -256,52 +274,57 @@ final class TextEditorDocumentModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func chooseRebindPath() -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "重新绑定"
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return false }
+        do {
+            let rebound = try capability.recoverDocument(
+                session,
+                action: "rebind_path",
+                path: path,
+                includeContent: true,
+                confirmed: true
+            )
+            apply(rebound)
+            if let text = rebound.content?.text, let textView {
+                textView.string = text
+                textView.undoManager?.removeAllActions()
+            }
+            message = "已重新绑定文档路径"
+            return true
+        } catch {
+            saveFailure = error.localizedDescription
+            message = "重新绑定失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
     func clearSaveFailure() {
         saveFailure = nil
     }
 
-    private func diskContentSHA256(_ diskDocument: TextDocumentDto) -> String {
-        diskDocument.contentSha256
-    }
-
-    private func updateExternalChange(_ observation: KiteDocumentDiskObservation) {
-        guard observation != .unchanged else {
-            clearExternalChange()
-            return
-        }
-        var acknowledgedSHA256: String?
-        if case let .modified(sha256) = observation {
-            acknowledgedSHA256 = sha256 == acknowledgedExternalSHA256 ? sha256 : nil
-        }
-        acknowledgedExternalSHA256 = acknowledgedSHA256
-        let nextState = KiteDocumentExternalChangeState(
-            observation: observation,
-            hasUnsavedChanges: isDirty,
-            acknowledgedSHA256: acknowledgedSHA256
-        )
-        if externalChange != nextState {
-            externalChange = nextState
-        }
-    }
-
-    private func clearExternalChange() {
-        externalChange = nil
-        acknowledgedExternalSHA256 = nil
-    }
-
-    private func refreshReadOnlyState() {
-        let exists = FileManager.default.fileExists(atPath: document.path)
-        let writable = FileManager.default.isWritableFile(atPath: document.path)
-        let next = KiteDocumentAccessPolicy.isReadOnly(
-            fileExists: exists,
-            isWritable: writable
-        )
-        if isReadOnly != next {
-            isReadOnly = next
-            textView?.isEditable = !next
-            if next {
-                message = "只读文件；编辑请先另存为。"
+    func close(discardDirty: Bool) -> Bool {
+        guard sessionOpen else { return true }
+        do {
+            if discardDirty {
+                let current = try capability.documentStatus(
+                    documentID: session.descriptor.documentID,
+                    workingCopySHA256: workingCopySHA256
+                )
+                session = current
             }
+            try capability.closeDocument(session, discardDirty: discardDirty)
+            sessionOpen = false
+            return true
+        } catch {
+            saveFailure = error.localizedDescription
+            message = "关闭文档失败：\(error.localizedDescription)"
+            return false
         }
     }
 
@@ -319,6 +342,75 @@ final class TextEditorDocumentModel: ObservableObject {
 
     func showReplacePanel() {
         showTextFinderAction(.showReplaceInterface)
+    }
+
+    private var workingCopySHA256: String {
+        if let textView {
+            return capability.logicalContentSHA256(textView.string)
+        }
+        return session.state.workingCopySHA256 ?? session.state.baselineLogicalSHA256
+    }
+
+    private func scheduleStatusUpdate(text: String) {
+        statusTask?.cancel()
+        let capability = self.capability
+        let documentID = session.descriptor.documentID
+        let hash = capability.logicalContentSHA256(text)
+        statusTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            do {
+                let current = try await Task.detached(priority: .utility) {
+                    try capability.documentStatus(
+                        documentID: documentID,
+                        workingCopySHA256: hash
+                    )
+                }.value
+                guard let self, !Task.isCancelled else { return }
+                self.apply(current)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.message = "文档状态刷新失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func apply(_ session: KiteDocumentSession) {
+        self.session = session
+        let text = session.content?.text ?? document.text
+        self.document = projectedDocument(text: text, session: session)
+        self.isDirty = session.state.dirty
+        self.isReadOnly = session.state.readOnly
+        self.saveFailure = session.state.saveFailed ? (self.message.isEmpty ? "保存失败" : self.message) : nil
+        if session.state.externalChanged {
+            let observation: KiteDocumentDiskObservation = session.state.externalChangeKind == "missing"
+                ? .missing
+                : .modified(sha256: session.state.changeToken)
+            self.externalChange = KiteDocumentExternalChangeState(
+                observation: observation,
+                hasUnsavedChanges: session.state.dirty,
+                acknowledgedSHA256: session.state.externalChangeAcknowledged ? session.state.changeToken : nil,
+                recoveryOptionNames: session.state.recoveryOptions
+            )
+        } else {
+            self.externalChange = nil
+        }
+        if isMarkdown {
+            markdownSource = text
+        }
+        textView?.isEditable = !isReadOnly
+    }
+
+    private func projectedDocument(text: String, session: KiteDocumentSession) -> TextDocumentDto {
+        TextDocumentDto(
+            path: session.descriptor.path ?? document.path,
+            text: text,
+            language: session.descriptor.language,
+            lineEnding: session.content?.lineEnding ?? document.lineEnding,
+            hasBom: session.content?.hasBOM ?? document.hasBom,
+            contentSha256: session.state.workingCopySHA256 ?? session.state.baselineLogicalSHA256,
+            byteLen: UInt64(text.utf8.count)
+        )
     }
 
     private func showTextFinderAction(_ action: NSTextFinder.Action) {
@@ -714,6 +806,8 @@ struct TextEditorWindowView: View {
             model.keepCurrentContent()
         case .chooseSaveAs:
             requestSaveAs()
+        case .rebindPath:
+            _ = model.chooseRebindPath()
         case .unavailable:
             break
         }
@@ -921,9 +1015,9 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
     private let documentModel: TextEditorDocumentModel
     private let path: String
 
-    init(path: String) throws {
+    init(path: String, capability: KiteCapabilityClient) throws {
         self.path = URL(fileURLWithPath: path).standardizedFileURL.path
-        self.documentModel = try TextEditorDocumentModel(path: path)
+        self.documentModel = try TextEditorDocumentModel(path: path, capability: capability)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
@@ -948,7 +1042,7 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func open(path: String) throws {
+    static func open(path: String, capability: KiteCapabilityClient) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
         if let controller = controllers[normalized] {
             controller.showWindow(nil)
@@ -957,7 +1051,7 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
             return
         }
 
-        let controller = try TextEditorWindowController(path: normalized)
+        let controller = try TextEditorWindowController(path: normalized, capability: capability)
         controllers[normalized] = controller
         controller.showWindow(nil)
         controller.window?.center()
@@ -979,7 +1073,11 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard documentModel.isDirty else { return true }
+        guard documentModel.isDirty else {
+            if documentModel.close(discardDirty: false) { return true }
+            presentCloseError(documentModel.message)
+            return false
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "有未保存的更改"
@@ -990,20 +1088,26 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            if documentModel.save() {
+            if documentModel.save(), documentModel.close(discardDirty: false) {
                 return true
             }
-            let error = NSAlert()
-            error.alertStyle = .critical
-            error.messageText = "无法保存文件"
-            error.informativeText = documentModel.message
-            error.runModal()
+            presentCloseError(documentModel.message)
             return false
         case .alertThirdButtonReturn:
-            return true
+            if documentModel.close(discardDirty: true) { return true }
+            presentCloseError(documentModel.message)
+            return false
         default:
             return false
         }
+    }
+
+    private func presentCloseError(_ message: String) {
+        let error = NSAlert()
+        error.alertStyle = .critical
+        error.messageText = "无法关闭文档"
+        error.informativeText = message
+        error.runModal()
     }
 
     func windowWillClose(_ notification: Notification) {

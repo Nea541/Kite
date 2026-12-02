@@ -144,7 +144,7 @@ struct ContentView: View {
                 systemName: "rectangle.split.3x1",
                 title: "打开工作区编辑器"
             ) {
-                KitePlatform.openWorkspaceEditor(model.currentPath)
+                KitePlatform.openWorkspaceEditor(model.currentPath, capability: model.capability)
             }
             .frame(width: 38, height: KiteTheme.toolbarControlHeight)
             .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
