@@ -446,7 +446,9 @@ struct KiteMacApp: App {
 
                 Divider()
                 Button("新建页签") {
-                    model.newTab()
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.newTab()
+                    }
                 }
                 .keyboardShortcut("t", modifiers: [.command])
 
@@ -454,7 +456,11 @@ struct KiteMacApp: App {
                     if KiteWorkbenchCommandRouter.shared.closeTab() {
                         return
                     }
-                    if !model.closeActiveTab() {
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        if !model.closeActiveTab() {
+                            NSApp.keyWindow?.performClose(nil)
+                        }
+                    } else {
                         NSApp.keyWindow?.performClose(nil)
                     }
                 }
@@ -463,15 +469,25 @@ struct KiteMacApp: App {
                 Divider()
 
                 Button("下一个页签") {
-                    if !KiteWorkbenchCommandRouter.shared.nextTab() {
+                    if KiteWorkbenchCommandRouter.shared.nextTab() {
+                        return
+                    }
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
                         model.nextTab()
+                    } else {
+                        NSApp.keyWindow?.selectNextTab(nil)
                     }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control])
 
                 Button("上一个页签") {
-                    if !KiteWorkbenchCommandRouter.shared.previousTab() {
+                    if KiteWorkbenchCommandRouter.shared.previousTab() {
+                        return
+                    }
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
                         model.previousTab()
+                    } else {
+                        NSApp.keyWindow?.selectPreviousTab(nil)
                     }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])

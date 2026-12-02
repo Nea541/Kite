@@ -104,6 +104,12 @@ enum KiteDocumentExternalChangePolicy {
     }
 }
 
+enum KiteDocumentAccessPolicy {
+    static func isReadOnly(fileExists: Bool, isWritable: Bool) -> Bool {
+        fileExists && !isWritable
+    }
+}
+
 enum KiteMindmapDocumentAction: Equatable {
     case open
     case saveAs

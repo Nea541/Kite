@@ -215,7 +215,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | 界面体验 | 符合 Windows 习惯 | 符合 macOS 习惯 |
 | 分栏导航 | 已支持 | 已支持 |
 | 页签与会话恢复 | 已支持 | 已支持 |
-| Workbench Files/Git/Documents 三模式 | 已支持（本轮验收通过） | 源码已合入，待 macOS 26 / Xcode CI 验证 |
+| Workbench Files/Git/Documents 三模式 | 已支持（本轮验收通过） | 已支持（P0 功能与真机验收通过） |
 | 详细信息列 | 已支持 | 已支持 |
 | 分栏排序方向 | 已支持 | 已支持 |
 | 分栏排序字段、筛选和分组 | 已支持 | 已支持 |
@@ -252,7 +252,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | Agent 权限确认 | 已支持 | 已支持 |
 | Agent 配置管理 | 已支持 | 已支持 |
 | Agent 连接测试与钥匙串凭据 | 已支持 | 已支持 |
-| 文本编辑器 | 内置编辑器 | 系统编辑器 |
+| 文本编辑器 | 内置编辑器 | 内置编辑器（Workbench） |
 | 文件剪贴板 | Explorer | Finder |
 | 设备浏览与写入 | USB、WPD、MTP | USB、磁盘卷 |
 | 默认文件夹打开方式 | 已支持 | 受 macOS 版本限制 |
@@ -265,8 +265,8 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
-- Workbench 的 Windows 路径已完成本轮验收；macOS 源码已合入，但尚未完成 macOS 26 / Xcode 工具链、CI 和实机生命周期验证。
-- Workbench 中 DOCX/XLSX 按 ExternalOpen 交给系统程序；Markdown/文本外部修改目前以保存前哈希冲突检测为主，不承诺所有 Provider 实时自动重载。
+- Workbench 的 Windows 路径已完成本轮验收；macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。双平台最终发布签收仍按 #252 记录。
+- Workbench 中 DOCX/XLSX 与未知格式按 ExternalOpen 交给系统程序；Markdown/文本与 XMind 使用 1.25 秒外部变更轮询，保存时再校验内容哈希。
 - 分栏视图支持批量选择。列表视图仍只保留一个当前行。
 - 文件名搜索最多显示 1000 个结果。
 - 内容搜索最多显示 50 个文件。
@@ -296,7 +296,7 @@ Kite 仍处于 `0.6.x` 活跃开发阶段。
 - 增加便携设备操作进度窗口。
 - 增加拖动列顺序和自由列宽。
 - 增加跨平台文件操作回归测试。
-- 完成 macOS Workbench 编译、文档生命周期与双平台实机验收。
+- 完成 Workbench 双平台最终发布签收与 Windows 实机复核。
 - 继续完善 Windows 与 macOS 的功能矩阵。
 
 ## 安装与更新

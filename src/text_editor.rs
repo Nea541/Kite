@@ -225,7 +225,7 @@ pub fn save_text_document(
         line_ending,
         has_bom,
         (!expected_sha256.is_empty()).then_some(expected_sha256),
-        true,
+        !expected_sha256.is_empty(),
     )
 }
 
@@ -688,6 +688,26 @@ mod tests {
         assert_eq!(fs::read_to_string(&source).unwrap(), "original");
         assert_eq!(fs::read_to_string(&destination).unwrap(), "saved elsewhere");
         let _ = fs::remove_file(source);
+        let _ = fs::remove_file(destination);
+    }
+
+    #[test]
+    fn save_as_path_creates_a_new_file() {
+        let destination = temporary_path("save-as-new");
+        let saved = save_text_document(
+            &destination,
+            "first\nsecond\n",
+            TextLineEnding::CrLf,
+            true,
+            "",
+        )
+        .expect("Save As must create a new destination");
+        assert_eq!(saved.path, destination);
+        assert!(saved.has_bom);
+        assert_eq!(
+            fs::read(&destination).expect("read Save As destination"),
+            b"\xEF\xBB\xBFfirst\r\nsecond\r\n"
+        );
         let _ = fs::remove_file(destination);
     }
 

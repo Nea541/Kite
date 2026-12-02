@@ -112,6 +112,10 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         textModel?.isDirty == true || mindmapModel?.hasUnsavedChanges == true
     }
 
+    var isReadOnly: Bool {
+        textModel?.isReadOnly == true
+    }
+
     var saveFailureDetail: String {
         if let textModel, !textModel.message.isEmpty {
             return textModel.message
@@ -190,10 +194,18 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @Published var showingCloseConfirmation = false
 
     private let model: KiteModel
+    private weak var hostContext: KiteWorkbenchHostContext?
 
     init(model: KiteModel) {
         self.model = model
         restoreDocuments()
+        publishCommandContext()
+    }
+
+    func attach(hostContext: KiteWorkbenchHostContext) {
+        self.hostContext = hostContext
+        hostContext.documentsWorkspace = self
+        KiteWorkbenchCommandRouter.shared.register(hostContext)
         publishCommandContext()
     }
 
@@ -316,7 +328,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     func activate(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         guard activeTabID != id else { return }
-        KiteWorkbenchFocus.releaseSoon()
+        KiteWorkbenchFocus.releaseSoon(in: hostContext?.window)
         activeTabID = id
         syncSession()
     }
@@ -453,10 +465,10 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     }
 
     func publishCommandContext() {
-        KiteWorkbenchCommandRouter.shared.updateDocumentContext(
-            title: activeTab?.title,
-            isDirty: activeTab?.isDirty == true
-        )
+        guard let hostContext else { return }
+        hostContext.documentContextTitle = activeTab?.title
+        hostContext.documentContextIsDirty = activeTab?.isDirty == true
+        hostContext.documentContextIsReadOnly = activeTab?.isReadOnly == true
     }
 
     func confirmCloseAll(scope: KiteWorkbenchCloseScope) -> Bool {
@@ -587,6 +599,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 @MainActor
 struct KiteDocumentsWorkspace: View {
     @ObservedObject private var model: KiteModel
+    @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     @StateObject private var workspace: KiteDocumentsWorkspaceModel
 
     init(model: KiteModel) {
@@ -608,7 +621,8 @@ struct KiteDocumentsWorkspace: View {
                     ForEach(workspace.tabs) { tab in
                         KiteWorkbenchDocumentView(
                             tab: tab,
-                            isActive: workspace.activeTabID == tab.id
+                            isActive: workspace.activeTabID == tab.id,
+                            saveAs: { _ = workspace.saveAsActive() }
                         )
                         .opacity(workspace.activeTabID == tab.id ? 1 : 0)
                         .allowsHitTesting(workspace.activeTabID == tab.id)
@@ -633,13 +647,13 @@ struct KiteDocumentsWorkspace: View {
             Text("Save changes to \(workspace.pendingCloseTab?.title ?? "this document") before closing?")
         }
         .onAppear {
-            KiteWorkbenchCommandRouter.shared.register(documentsWorkspace: workspace)
+            workspace.attach(hostContext: hostContext)
         }
         .onChange(of: workspace.activeTabID) { _ in
-            KiteWorkbenchFocus.releaseSoon()
+            KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
         .onDisappear {
-            KiteWorkbenchFocus.releaseSoon()
+            KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
     }
 
@@ -723,7 +737,8 @@ private struct KiteWorkbenchDocumentTabButton: View {
     let close: () -> Void
 
     private var accessibilityLabel: String {
-        "\(tab.title), \(tab.isDirty ? "unsaved changes" : "saved")"
+        let state = tab.isDirty ? "unsaved changes" : (tab.isReadOnly ? "read only" : "saved")
+        return "\(tab.title), \(state)"
     }
 
     var body: some View {
@@ -737,6 +752,10 @@ private struct KiteWorkbenchDocumentTabButton: View {
                         Circle()
                             .fill(Color.secondary)
                             .frame(width: 5, height: 5)
+                    } else if tab.isReadOnly {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -746,7 +765,9 @@ private struct KiteWorkbenchDocumentTabButton: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("workbench.document.\(tab.documentID)")
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityValue(tab.isDirty ? "dirty" : "clean")
+            .accessibilityValue(
+                tab.isDirty ? "dirty" : (tab.isReadOnly ? "read only" : "clean")
+            )
             .accessibilityAddTraits(isActive ? .isSelected : [])
 
             Button(action: close) {
@@ -766,13 +787,19 @@ private struct KiteWorkbenchDocumentTabButton: View {
 
 private struct KiteWorkbenchDocumentView: View {
     @ObservedObject var tab: KiteWorkbenchDocumentTab
+    @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     let isActive: Bool
+    let saveAs: () -> Void
 
     @ViewBuilder
     var body: some View {
         Group {
             if let textModel = tab.textModel {
-                TextEditorWindowView(model: textModel, embedsInWorkbench: true)
+                TextEditorWindowView(
+                    model: textModel,
+                    embedsInWorkbench: true,
+                    saveAsHandler: saveAs
+                )
             } else if let mindmapModel = tab.mindmapModel {
                 KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
             } else {
@@ -781,7 +808,7 @@ private struct KiteWorkbenchDocumentView: View {
         }
         .onChange(of: isActive) { active in
             if !active {
-                KiteWorkbenchFocus.releaseSoon()
+                KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
             }
         }
     }
