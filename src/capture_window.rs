@@ -1913,7 +1913,7 @@ impl CaptureOverlayWindow {
             .into_any_element()
     }
 
-    fn render_canvas(&self) -> AnyElement {
+    fn render_canvas(&self, cx: &mut Context<Self>) -> AnyElement {
         let image_width = self.display.asset.width as f32;
         let image_height = self.display.asset.height as f32;
         let display_bounds = self.display_bounds();
@@ -1939,9 +1939,26 @@ impl CaptureOverlayWindow {
             });
         let cursor = self.cursor;
         let background = self.background.clone();
+        let view = cx.entity();
         canvas(
             move |_, _, _| (),
             move |bounds, _, window, _| {
+                // The fluent on_mouse_move/on_mouse_up handlers are hitbox-gated and stop
+                // firing once a captured drag leaves this window. Register raw listeners
+                // during paint so the originating overlay can continue tracking the drag
+                // across the virtual desktop until mouse-up.
+                let move_view = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+                    move_view.update(cx, |this, cx| {
+                        this.on_mouse_move(event, window, cx);
+                    });
+                });
+                let up_view = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, _, window, cx| {
+                    up_view.update(cx, |this, cx| {
+                        this.on_mouse_up(event, window, cx);
+                    });
+                });
                 let selection_bounds = local_selection
                     .map(|rect| image_rect_to_bounds(rect, bounds, image_width, image_height));
                 let local_highlight = highlighted
@@ -2028,7 +2045,7 @@ impl Render for CaptureOverlayWindow {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
-            .child(self.render_canvas())
+            .child(self.render_canvas(cx))
             .child(self.render_info_panel(cx))
             .child(self.render_toolbar(cx))
     }
