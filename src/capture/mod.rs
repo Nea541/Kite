@@ -11,6 +11,10 @@ pub(crate) mod long_platform;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos;
 mod model;
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) mod ocr;
 mod output;
 mod pinned;

@@ -3691,6 +3691,7 @@ impl CoreApi {
         }))
     }
 
+    #[allow(clippy::needless_return)]
     fn ocr_recognize(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let asset_path = required_string(arguments, "assetPath")?.to_string();
         let languages = arguments
@@ -3777,6 +3778,7 @@ impl CoreApi {
         }
     }
 
+    #[allow(clippy::needless_return)]
     fn ocr_languages(&self, _arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         #[cfg(target_os = "windows")]
         {
@@ -4023,16 +4025,22 @@ impl CoreApi {
             ));
         }
         if let Some(text) = text {
-            #[cfg(target_os = "windows")]
-            crate::capture::windows::copy_text_to_clipboard(text)?;
-            #[cfg(target_os = "macos")]
-            crate::capture::macos::copy_text(text)?;
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                #[cfg(target_os = "windows")]
+                crate::capture::windows::copy_text_to_clipboard(text)?;
+                #[cfg(target_os = "macos")]
+                crate::capture::macos::copy_text(text)?;
+                return Ok(json!({
+                    "copied": true,
+                    "mimeType": "text/plain",
+                }));
+            }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            return Err(unsupported_capture_capability("output.copy"));
-            return Ok(json!({
-                "copied": true,
-                "mimeType": "text/plain",
-            }));
+            {
+                let _ = text;
+                return Err(unsupported_capture_capability("output.copy"));
+            }
         }
         let asset_path = asset_path.expect("validated assetPath").to_string();
         let format =

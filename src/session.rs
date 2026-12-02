@@ -468,7 +468,7 @@ fn has_windows_path_semantics(path: &str) -> bool {
 
 fn normalize_windows_path(path: &str) -> String {
     path.replace('\\', "/")
-        .trim_end_matches(|character| character == '/' || character == '\\')
+        .trim_end_matches(['/', '\\'])
         .to_string()
 }
 

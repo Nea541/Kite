@@ -25,6 +25,7 @@ const STATUS_FILE: &str = "status.json";
 const CONTROL_FILE: &str = "control.json";
 const DRAFT_FILE: &str = "draft.gif";
 const ENCODER_QUEUE_CAPACITY: usize = 8;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const WORKER_POLL: Duration = Duration::from_millis(50);
 
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
@@ -246,23 +247,27 @@ fn start(arguments: &Map<String, Value>) -> CaptureResult<Value> {
             ));
         }
         None => {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                let source_id = source_id.ok_or_else(|| {
+                    CaptureError::invalid(
+                        "recording_source_required",
+                        "recording.gif requires sourceId or fixtureFrames",
+                    )
+                })?;
+                RecordingSource::Platform {
+                    source_id,
+                    region,
+                    include_cursor,
+                }
+            }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
+                let _ = (source_id, region, include_cursor);
                 return Err(CaptureError::unsupported(
                     "recording.gif",
                     std::env::consts::OS,
                 ));
-            }
-            let source_id = source_id.ok_or_else(|| {
-                CaptureError::invalid(
-                    "recording_source_required",
-                    "recording.gif requires sourceId or fixtureFrames",
-                )
-            })?;
-            RecordingSource::Platform {
-                source_id,
-                region,
-                include_cursor,
             }
         }
     };
@@ -473,6 +478,7 @@ fn run_fixture_operation(operation: Arc<GifOperation>) -> CaptureResult<GifRecor
     finalize_operation(operation, encoding, &sampler, started)
 }
 
+#[allow(dead_code, unused_variables, unused_mut, unreachable_code)]
 fn run_platform_operation(operation: Arc<GifOperation>) -> CaptureResult<GifRecordingStatus> {
     let RecordingSource::Platform {
         source_id,
@@ -803,6 +809,7 @@ fn mark_failed(operation: &Arc<GifOperation>, error: CaptureError) {
     });
 }
 
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 fn set_runtime_state(operation: &Arc<GifOperation>, state: GifRecordingState, message: &str) {
     let _ = update_operation_status(operation, |status| {
         status.state = state;
