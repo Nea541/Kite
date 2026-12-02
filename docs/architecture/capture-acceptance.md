@@ -28,10 +28,10 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check --locked --features windows-ui` | PASS |
-| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS 基线：595 passed / 0 failed / 13 ignored；本轮新增 preview-client 4/4、`capture.history::tests` 3/3 与 capture-focused 测试 |
+| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS：597 passed / 0 failed / 13 ignored；preview-client 4/4、`capture.history::tests` 3/3 均通过 |
 | `cargo build --locked --features windows-ui --bin kite-explorer` | PASS（2026-12-02 本地重建） |
 | `cargo test --locked --features windows-ui --bin kite-explorer` | `cargo check` PASS；同步 main 后该超大测试 crate 的 rustc 编译发生原生栈溢出，目标 capture UI 测试记录仍来自同步前 117/0/2 ignored |
-| GitHub Actions PR #315 @ `77457e2` | PASS：Linux checks、三平台 Core contracts、macOS Swift UniFFI smoke、Mindmap macOS parity/app build、Windows/macOS Startup、Performance 与 Platform parity 全部通过 |
+| GitHub Actions PR #315（最新捕获补丁 head） | PASS：Linux checks、三平台 Core contracts、macOS Swift UniFFI smoke、Mindmap macOS parity/app build、Windows/macOS Startup、Performance 与 Platform parity 全部通过；Windows GPUI 按配置跳过 |
 | `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_document --test core_api_updater` | PASS：CLI 16 / Contract 4 / Document 7 / Updater 9 |
 | `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、76 macOS UI files、586 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
@@ -76,7 +76,7 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | Issue | 当前实现 | 验收状态 | 仍未完成 |
 | --- | --- | --- | --- |
 | #262 Core API 契约 | 统一注册表、Schema、错误、长任务 envelope、UniFFI DTO、快照测试、capture/preview 负向矩阵、pin 能力 | CORE PASS | 平台 permission/TCC 的实际错误证据仍归 #272；后续能力扩展需更新快照 |
-| #263 CLI/MCP | 通用 `call`、友好命令糖、stdout/stderr/退出码、MCP 自动发现、双平台 CI matrix；CLI 不再直接导入 document 领域 hash helper | CORE PASS | 当前 head `77457e2` 的 Linux/Windows/macOS 全量 CI 已通过 |
+| #263 CLI/MCP | 通用 `call`、友好命令糖、stdout/stderr/退出码、MCP 自动发现、双平台 CI matrix；CLI 不再直接导入 document 领域 hash helper | CORE PASS | 最新捕获补丁 head 的 Linux/Windows/macOS 全量 CI 已通过 |
 | #264 资产/标注/输出/历史/贴图 | 非破坏标注、PNG/JPEG/WebP 渲染、冲突命名；`capture.history.*` 统一历史能力与自动记录；`pin.inspect`/`pin.session` 持久化并校验资产 hash；双端 Pin 源码已接入 | CORE PASS；WINDOWS DESKTOP PENDING；MACOS SOURCE ONLY | 置顶层级、跨 Space/多屏、拖动/缩放与退出恢复仍需实机手测 |
 | #265 Windows 捕获 | WGC、BitBlt/PrintWindow 边界、CF_DIB/PNG/JPEG/WebP 剪贴板、连续帧、热键/托盘生命周期、跨屏共享选区源码 | WINDOWS HEADLESS PASS | 100/150/200% 混合 DPI、DRM/UAC/受保护窗口、快捷键/托盘与跨屏选区端到端 |
 | #266 macOS 捕获 | ScreenCaptureKit helper、菜单栏、Carbon 热键、TCC recovery 源码 | MACOS SOURCE ONLY | Xcode 编译、TCC 交互、Retina/混合缩放/多屏/负坐标运行 |
