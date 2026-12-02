@@ -6,7 +6,7 @@ use crate::git_branches::{
     self, DIRTY_WORKTREE_ERROR, GitBranch, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy,
     GitRefKind, GitTag, GitWorktree,
 };
-use crate::ui_preferences;
+use crate::windows_capability_ui as ui_preferences;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};

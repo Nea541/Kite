@@ -9,8 +9,10 @@ use crate::actions::{
 use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
 use crate::documents_workspace::{DocumentsWorkspace, OpenDocumentOutcome};
 use crate::git_workspace::GitWorkspace;
-use crate::session::{self, GitClientWindowSessionDto, SessionStateDto, SessionTabDto};
-use crate::ui_preferences;
+use crate::windows_capability_ui::{
+    self as session, GitClientWindowState as GitClientWindowSessionDto,
+    SessionState as SessionStateDto, SessionTab as SessionTabDto,
+};
 use crate::workbench::{
     WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
 };
@@ -58,12 +60,14 @@ impl KiteWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let clipboard = Rc::new(RefCell::new(None));
         let launch_target = KiteApp::launch_target_override();
-        let preferences = ui_preferences::load_ui_preferences();
-        if preferences.appearance == ui_preferences::AppearancePreference::System {
+        let preferences = session::load_ui_preferences();
+        if preferences.appearance == session::AppearancePreference::System {
             Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
         }
         let restored = if launch_target.is_none() && preferences.restore_session {
-            session::load_session()
+            session::restore_session(KiteApp::default_directory())
+                .ok()
+                .flatten()
         } else {
             None
         };
@@ -212,8 +216,11 @@ impl KiteWindow {
             return;
         }
         let documents_tab = self.documents.read(cx).workbench_tab();
-        let state = SessionStateDto {
-            schema_version: session::SESSION_SCHEMA_VERSION,
+        let mut state = SessionStateDto {
+            revision: self
+                .last_persisted_session
+                .as_ref()
+                .and_then(|state| state.revision.clone()),
             active_tab: self
                 .active_files_index
                 .min(self.files_tabs.len().saturating_sub(1)) as u32,
@@ -230,10 +237,14 @@ impl KiteWindow {
             active_workbench_tab: Some(self.active_mode.stable_id().to_string()),
             git_client_windows: self.collect_git_client_windows(cx),
         };
-        if self.last_persisted_session.as_ref() == Some(&state) {
+        if self
+            .last_persisted_session
+            .as_ref()
+            .is_some_and(|previous| session_state_equal(previous, &state))
+        {
             return;
         }
-        if session::save_session(&state).is_ok() {
+        if session::save_session(&mut state).is_ok() {
             self.last_persisted_session = Some(state);
         }
     }
@@ -968,6 +979,14 @@ fn repository_key(path: &Path) -> String {
     } else {
         text.into_owned()
     }
+}
+
+fn session_state_equal(left: &SessionStateDto, right: &SessionStateDto) -> bool {
+    left.active_tab == right.active_tab
+        && left.tabs == right.tabs
+        && left.workbench_tabs == right.workbench_tabs
+        && left.active_workbench_tab == right.active_workbench_tab
+        && left.git_client_windows == right.git_client_windows
 }
 
 fn same_path_text(left: &str, right: &str) -> bool {

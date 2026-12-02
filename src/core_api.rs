@@ -3171,10 +3171,20 @@ impl CoreClient {
     }
 
     pub fn invoke_request(&self, request: CoreRequest) -> Result<CoreResult, CoreError> {
+        self.invoke_request_with_context(request, self.context.clone())
+    }
+
+    /// Invoke a typed request with a caller-supplied execution context while
+    /// retaining the client's shared CoreApi state and capability registries.
+    pub fn invoke_request_with_context(
+        &self,
+        request: CoreRequest,
+        context: ExecutionContext,
+    ) -> Result<CoreResult, CoreError> {
         let mut api = self.api.lock().map_err(|_| {
             CoreError::new("core_client_poisoned", "Core API client lock is poisoned")
         })?;
-        api.invoke_request(request, self.context.clone())
+        api.invoke_request(request, context)
     }
 
     pub fn session_snapshot(&self, session_id: &str) -> Result<AgentRuntimeSnapshot, CoreError> {

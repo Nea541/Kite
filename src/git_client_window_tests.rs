@@ -1,4 +1,4 @@
-use kite_core::git::GitOperationState;
+use crate::windows_capability_ui::GitOperationState;
 
 use crate::git_client_window::{
     GIT_CLIENT_SHORTCUTS, GitNoticeAction, GitNoticeKind, notice_for_error, operation_banner_copy,
