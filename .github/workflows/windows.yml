@@ -59,7 +59,7 @@ jobs:
     # PRs run the full build only when the ci:full label is added.
     if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -145,21 +145,17 @@ jobs:
         shell: pwsh
         run: python -m pip install --disable-pip-version-check pillow psutil pywin32
 
-      - name: Build screenshot acceptance binary
-        shell: pwsh
-        run: cargo build --locked --features windows-ui,mindmap-acceptance
+      - name: Build release acceptance binary
+        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
       - name: Capture Mindmap UI screenshots
         shell: pwsh
         run: |
           python scripts/acceptance/mindmap_screenshots.py `
             --repo-root "$PWD" `
-            --kite-exe target/debug/kite-explorer.exe `
+            --kite-exe target/release/kite-explorer.exe `
             --output-dir target/mindmap-acceptance/windows `
             --skip-xmind
-
-      - name: Build release acceptance binary
-        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
       - name: Collect Mindmap GPUI performance diagnostics
         shell: pwsh
@@ -188,9 +184,6 @@ jobs:
           path: target/mindmap-performance/windows/
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Build release binary
-        run: cargo build --locked --release --features windows-ui,mindmap-acceptance
 
       - name: Run Chrome and Edge drag upload E2E
         shell: pwsh
