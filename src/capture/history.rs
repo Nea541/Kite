@@ -425,15 +425,19 @@ impl CaptureHistoryStore {
         entries: &[CaptureHistoryEntry],
         retained: &[CaptureHistoryEntry],
     ) {
-        let assets_directory = self.assets_directory();
+        let assets_directory = dunce::canonicalize(self.assets_directory())
+            .unwrap_or_else(|_| self.assets_directory());
         let retained_paths = retained
             .iter()
             .map(|entry| entry.asset.path())
             .collect::<std::collections::HashSet<_>>();
         for entry in entries {
             let path = entry.asset.path();
-            if path.parent() == Some(assets_directory.as_path()) && !retained_paths.contains(&path)
-            {
+            let owned = path
+                .parent()
+                .and_then(|parent| dunce::canonicalize(parent).ok())
+                .is_some_and(|parent| parent == assets_directory);
+            if owned && !retained_paths.contains(&path) {
                 let _ = fs::remove_file(path);
             }
         }

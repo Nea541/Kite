@@ -7218,7 +7218,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "95750fc5741341dcde595d86c3cbfab1415510de8306fbf55b90de16d9baf444",
+            "235b89f634a4d2dfd263dee85c38317a15bdd31593948c4d8150ccc46290fb57",
         );
     }
 

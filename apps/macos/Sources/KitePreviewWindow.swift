@@ -235,7 +235,11 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
                     expectedSha256: document.contentSha256,
                     lineEnding: document.lineEnding,
                     hasBom: document.hasBom,
-                    maxBytes: nil
+                    maxBytes: nil,
+                    mode: nil,
+                    destinationPath: nil,
+                    overwrite: nil,
+                    expectedTargetDiskSha256: nil
                 )
             )
             self.document = saved
