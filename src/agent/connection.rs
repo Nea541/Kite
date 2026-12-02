@@ -813,17 +813,59 @@ mod tests {
     fn extracts_a_version_from_cli_output() {
         assert_eq!(extract_semver("agent 1.2.3"), Some("1.2.3".to_string()));
     }
+
     #[test]
     fn probes_a_local_acp_http_endpoint() {
-        use std::io::{Read as _, Write as _};
-        use std::net::TcpListener;
+        assert_local_acp_http_probe(None);
+    }
+
+    #[test]
+    fn probes_a_local_acp_http_endpoint_with_request_larger_than_one_fixture_read() {
+        // The header alone exceeds the old fixture's 4096-byte buffer, so a
+        // one-shot read cannot possibly consume this initialize request.
+        assert_local_acp_http_probe(Some("x".repeat(8192)));
+    }
+
+    fn assert_local_acp_http_probe(credential: Option<String>) {
+        use std::net::{Shutdown, TcpListener};
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture listener");
         let address = listener.local_addr().expect("fixture address");
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept fixture request");
-            let mut request = [0_u8; 4096];
-            let _ = stream.read(&mut request);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("set fixture read timeout");
+
+            // ureq writes the headers and body separately. Read the full
+            // request before closing, or unread bytes can reset the socket.
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            request.read_line(&mut line).expect("read request line");
+            assert_eq!(line, "POST /acp HTTP/1.1\r\n");
+            let mut content_length = None;
+            loop {
+                line.clear();
+                assert_ne!(
+                    request.read_line(&mut line).expect("read request header"),
+                    0
+                );
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = Some(value.trim().parse().expect("numeric content length"));
+                }
+            }
+            let mut payload = vec![0; content_length.expect("request content length")];
+            request
+                .read_exact(&mut payload)
+                .expect("read initialize body");
+            let payload: Value = serde_json::from_slice(&payload).expect("initialize JSON");
+            assert_eq!(payload, initialize_request());
+
             let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"http-fixture","title":"HTTP Fixture","version":"1.0.0"},"authMethods":[]}}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -833,6 +875,9 @@ mod tests {
             stream
                 .write_all(response.as_bytes())
                 .expect("write fixture response");
+            stream
+                .shutdown(Shutdown::Write)
+                .expect("finish fixture response");
         });
         let profile = AgentProfile {
             name: "HTTP fixture".to_string(),
@@ -842,9 +887,9 @@ mod tests {
             timeout_seconds: 5,
             ..AgentProfile::default()
         };
-        let result = test_agent_connection(profile, None);
-        server.join().expect("join fixture server");
+        let result = test_agent_connection(profile, credential);
         assert!(result.success, "{}", result.message);
+        server.join().expect("join fixture server");
         assert_eq!(result.agent_name.as_deref(), Some("HTTP Fixture"));
         assert_eq!(result.protocol_version, Some(1));
         assert!(
