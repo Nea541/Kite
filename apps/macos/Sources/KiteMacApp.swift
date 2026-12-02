@@ -132,10 +132,12 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        KiteWorkbenchCommandRouter.shared.confirmApplicationTermination()
-            ? .terminateNow
-            : .terminateCancel
+        guard KiteWorkbenchCommandRouter.shared.confirmApplicationTermination() else {
+            return .terminateCancel
+        }
+        return KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel
     }
+
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         !sender.windows.contains { $0.isVisible }
     }
@@ -149,10 +151,6 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         return true
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
