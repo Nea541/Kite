@@ -2203,20 +2203,22 @@ final class KiteModel: ObservableObject {
         let capability = self.capability
         let core = self.core
         let message = try await Task.detached(priority: .userInitiated) {
-            if case .stash = operation {
+            switch vcsShortcutDispatch(for: operation) {
+            case .legacyCancellable:
                 return try core.runVcsOperationCancellable(
                     tool: .git,
                     operation: operation,
                     path: path,
                     cancellation: cancellation
                 )
+            case .capability:
+                return try capability.runVcsShortcut(
+                    tool: .git,
+                    operation: operation,
+                    path: path,
+                    cancellation: cancellation
+                )
             }
-            return try capability.runVcsShortcut(
-                tool: .git,
-                operation: operation,
-                path: path,
-                cancellation: cancellation
-            )
         }.value
         refresh()
         return message
