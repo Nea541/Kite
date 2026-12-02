@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use crate::actions::SaveEditorAs;
 use crate::document::{EditorRegistry, PROVIDER_EXTERNAL, PROVIDER_XMIND};
 use crate::fs::{EntryKind, FileEntry};
-use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow};
+use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow, ensure_xmind_extension};
 use crate::preview_window::{PreviewDocumentEvent, PreviewWindow};
 use crate::workbench::{DocumentTab, WorkbenchTab};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,13 +69,13 @@ impl DocumentView {
         }
     }
 
-    fn save_as(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
+    fn save_as(&self, path: PathBuf, overwrite_confirmed: bool, window: &mut Window, cx: &mut App) {
         match self {
             Self::Preview(view) => {
                 view.update(cx, |view, cx| view.save_as(path, window, cx));
             }
             Self::Mindmap(view) => {
-                view.update(cx, |view, cx| view.save_as(path, cx));
+                view.update(cx, |view, cx| view.save_as(path, overwrite_confirmed, cx));
             }
         }
     }
@@ -260,6 +260,9 @@ impl DocumentsWorkspace {
                 window,
                 |this, source, event: &MindmapDocumentEvent, window, cx| {
                     match event {
+                        MindmapDocumentEvent::SaveAsRequested => {
+                            this.begin_save_as(source.entity_id(), window, cx);
+                        }
                         MindmapDocumentEvent::Saved(Ok(())) => {
                             this.error = None;
                             if this.pending_close_for(source.entity_id()) {
@@ -451,6 +454,17 @@ impl DocumentsWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_save_as(entity_id, selected_path, false, window, cx);
+    }
+
+    fn prepare_save_as(
+        &mut self,
+        entity_id: EntityId,
+        selected_path: PathBuf,
+        overwrite_confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self
             .entries
             .iter()
@@ -460,7 +474,7 @@ impl DocumentsWorkspace {
         };
         let original_path = PathBuf::from(&self.entries[index].document.path);
         let provider_id = self.entries[index].document.provider_id.clone();
-        let destination = normalize_save_as_path(&original_path, selected_path);
+        let destination = normalize_save_as_path(&original_path, selected_path, &provider_id);
         if self.entries.iter().enumerate().any(|(other_index, entry)| {
             other_index != index
                 && crate::document::paths_equal(Path::new(&entry.document.path), &destination)
@@ -482,9 +496,51 @@ impl DocumentsWorkspace {
             cx.notify();
             return;
         }
+        match destination.try_exists() {
+            Ok(true) if !overwrite_confirmed => {
+                self.confirm_save_as_overwrite(entity_id, destination, window, cx);
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.error = Some(format!("无法确认另存为目标：{error}").into());
+                cx.notify();
+                return;
+            }
+        }
         self.error = None;
-        self.entries[index].view.save_as(destination, window, cx);
+        self.entries[index]
+            .view
+            .save_as(destination, overwrite_confirmed, window, cx);
         cx.notify();
+    }
+
+    fn confirm_save_as_overwrite(
+        &mut self,
+        entity_id: EntityId,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let entity = entity.clone();
+            let path = path.clone();
+            alert
+                .title("覆盖已有文件？")
+                .description(format!("{} 已存在。继续会替换该文件。", path.display()))
+                .confirm()
+                .ok_text("覆盖")
+                .cancel_text("取消")
+                .on_ok(move |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.prepare_save_as(entity_id, path.clone(), true, window, cx);
+                        });
+                    }
+                    true
+                })
+        });
     }
 
     fn apply_saved_as(&mut self, entity_id: EntityId, path: PathBuf, cx: &mut Context<Self>) {
@@ -1102,7 +1158,10 @@ impl Render for DocumentsWorkspace {
     }
 }
 
-fn normalize_save_as_path(original: &Path, selected: PathBuf) -> PathBuf {
+fn normalize_save_as_path(original: &Path, selected: PathBuf, provider_id: &str) -> PathBuf {
+    if provider_id == PROVIDER_XMIND {
+        return ensure_xmind_extension(selected);
+    }
     if selected.extension().is_none()
         && let Some(extension) = original.extension()
     {
@@ -1131,12 +1190,37 @@ mod tests {
     #[test]
     fn save_as_preserves_extension_when_omitted() {
         assert_eq!(
-            normalize_save_as_path(Path::new("notes.md"), PathBuf::from("copy")),
+            normalize_save_as_path(
+                Path::new("notes.md"),
+                PathBuf::from("copy"),
+                PROVIDER_MARKDOWN
+            ),
             PathBuf::from("copy.md")
         );
         assert_eq!(
-            normalize_save_as_path(Path::new("notes.md"), PathBuf::from("copy.txt")),
+            normalize_save_as_path(
+                Path::new("notes.md"),
+                PathBuf::from("copy.txt"),
+                PROVIDER_MARKDOWN
+            ),
             PathBuf::from("copy.txt")
+        );
+        assert_eq!(
+            normalize_save_as_path(
+                Path::new("map.xmind"),
+                PathBuf::from("copy"),
+                PROVIDER_XMIND
+            ),
+            PathBuf::from("copy.xmind")
+        );
+        assert_eq!(
+            normalize_save_as_path(
+                Path::new("map.xmind"),
+                PathBuf::from("report.txt"),
+                PROVIDER_XMIND
+            ),
+            PathBuf::from("report.xmind"),
+            "XMind Save As must normalize before the final overwrite check"
         );
     }
 }

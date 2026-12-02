@@ -135,12 +135,14 @@ fn handle_connection(
     Ok(())
 }
 
+type RouteResponse = (u16, &'static str, Vec<u8>, Vec<(String, String)>);
+
 fn route_request(
     method: &str,
     path: &str,
     headers: &HashMap<String, String>,
     state: &Arc<Mutex<ServerState>>,
-) -> std::io::Result<(u16, &'static str, Vec<u8>, Vec<(String, String)>)> {
+) -> std::io::Result<RouteResponse> {
     if path == "/api/releases/latest" {
         let body = state.lock().unwrap().release_json.clone();
         return Ok((200, "application/json", body, Vec::new()));
@@ -237,7 +239,7 @@ fn slow_response(
     start: usize,
     delay: Duration,
     headers: Vec<(String, String)>,
-) -> std::io::Result<(u16, &'static str, Vec<u8>, Vec<(String, String)>)> {
+) -> std::io::Result<RouteResponse> {
     let _ = start;
     thread::sleep(delay);
     Ok((status, content_type, body, headers))
@@ -407,7 +409,7 @@ fn updater_check_selects_the_exact_platform_artifact() {
             },
         )
         .expect("updater check");
-    assert_eq!(result.changed, false);
+    assert!(!result.changed);
     assert_eq!(result.data["update_available"], true);
     assert_eq!(result.data["reason"], "newer");
     assert_eq!(result.data["source"], "release_api");
@@ -547,7 +549,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         .expect("reuse downloaded artifact");
     assert_eq!(reused.data["operation"]["state"], "succeeded");
     assert_eq!(reused.data["operation"]["result"]["reused_existing"], true);
-    assert_eq!(reused.changed, false);
+    assert!(!reused.changed);
 
     let verified = invoke_terminal(
         &mut api,
@@ -612,7 +614,7 @@ fn updater_download_verify_and_install_share_one_artifact_identity() {
         confirmed_context("updater-install"),
     );
     assert_eq!(installed.data["operation"]["state"], "handed_off");
-    assert_eq!(installed.changed, true);
+    assert!(installed.changed);
     let journal = installed.data["operation"]["partial"]["install_journal_path"]
         .as_str()
         .expect("install journal");
@@ -689,7 +691,7 @@ fn updater_status_maps_a_durable_install_journal_without_a_live_operation() {
             },
         )
         .expect("journal-only status");
-    assert_eq!(status.changed, false);
+    assert!(!status.changed);
     assert_eq!(status.data["journal_only"], true);
     assert_eq!(status.data["operation"]["state"], "handed_off");
     assert_eq!(

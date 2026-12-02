@@ -15,6 +15,7 @@ on:
       - src/mindmap_import/**
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
+      - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
       - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
@@ -23,14 +24,18 @@ on:
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
+      - apps/macos/Sources/MindmapCoreSceneLayout.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
+      - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
       - apps/macos/Tests/ContextMenuPlanSmoke.swift
       - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
       - scripts/acceptance/**
+      - scripts/performance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -49,6 +54,7 @@ on:
       - src/mindmap_import/**
       - src/mindmap_import_window.rs
       - src/mindmap_ui_model.rs
+      - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
       - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
@@ -57,14 +63,18 @@ on:
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
       - apps/macos/Sources/GlassSurface.swift
+      - apps/macos/Sources/MindmapCoreSceneLayout.swift
       - apps/macos/Sources/MindmapTreeCanonicalizer.swift
+      - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
+      - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
       - apps/macos/Tests/ContextMenuPlanSmoke.swift
       - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
       - scripts/acceptance/**
+      - scripts/performance/**
       - tests/fixtures/mindmap/**
       - tests/mindmap_*.rs
       - .gitattributes
@@ -98,18 +108,24 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Test Mindmap performance acceptance contract
+        run: python3 tests/mindmap_ui_perf_contract_test.py
+
       - name: Run Mindmap import and format tests
         shell: bash
         run: |
           set -euo pipefail
           cargo test --locked --lib mindmap -- --test-threads=1
-          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_windows_model             mindmap_xmind
+          for test in             mindmap_advanced_objects             mindmap_core             mindmap_ffi_format             mindmap_graph_style             mindmap_import             mindmap_import_adapters             mindmap_import_corpus             mindmap_import_docx_txt             mindmap_import_service_ffi             mindmap_markers_todo             mindmap_release_acceptance             mindmap_scene_geometry             mindmap_topic_style_date             mindmap_ui_performance             mindmap_windows_model             mindmap_xmind
           do
             cargo test --locked --test "$test" -- --test-threads=1
           done
 
       - name: Run macOS UI tree canonical parity smoke
         run: bash apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
+
+      - name: Run macOS viewport culling smoke
+        run: bash apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
 
       - name: Run macOS context-menu plan smoke
         run: bash apps/macos/Tests/run-context-menu-plan-smoke.sh
@@ -122,6 +138,11 @@ jobs:
 
       - name: Run document external-change state smoke
         run: bash apps/macos/Tests/run-kite-document-state-smoke.sh
+
+      - name: Audit committed Mindmap release evidence
+        run: |
+          python3 -m unittest tests/test_mindmap_release_gate.py -v
+          python3 scripts/acceptance/mindmap_release_gate.py audit
 
       - name: Build macOS app for screenshot acceptance
         env:

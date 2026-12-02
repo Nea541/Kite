@@ -48,6 +48,7 @@ UI_ONLY_OR_CORE_CLIENT_MODULES = {
     "control",
     "core_api",
     "mindmap_ui_model",
+    "mindmap_ui_perf",
     "perf_trace",
 }
 

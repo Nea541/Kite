@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "8192"]
 
 #[cfg(windows)]
 mod actions;
@@ -138,5 +139,5 @@ fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
     }
 }
 
-#[cfg(not(all(windows, feature = "mindmap-acceptance")))]
-fn open_mindmap_acceptance_window(_: &mut gpui_kit::App) {}
+#[cfg(all(windows, not(feature = "mindmap-acceptance")))]
+fn open_mindmap_acceptance_window<T>(_: &mut T) {}

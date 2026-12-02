@@ -181,7 +181,7 @@ struct KiteMacApp: App {
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
                        let path = environment["KITE_MINDMAP_ACCEPTANCE_PATH"] {
                         switch mode {
-                        case "editor", "editor-tabs", "editor-sheet", "editor-edit":
+                        case "editor", "editor-tabs", "editor-sheet", "editor-edit", "editor-full", "editor-advanced":
                             KiteMindmapWindowController.open(path: path)
                             if mode == "editor-tabs",
                                let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"] {
@@ -194,6 +194,9 @@ struct KiteMacApp: App {
                                 sheetIndex: sheet,
                                 beginEditing: shouldEdit
                             )
+                            if mode == "editor-full" || mode == "editor-advanced" {
+                                KiteMindmapWindowController.runReleaseAcceptanceScenario(mode: mode)
+                            }
                             KiteMindmapWindowController.scheduleAcceptanceCaptureForFrontmost()
                         case "import":
                             KiteMindmapImportWindowController.open(sourcePath: path)

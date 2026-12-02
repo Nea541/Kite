@@ -1,0 +1,262 @@
+{
+  "schema_version": 3,
+  "evidence_class": "physical-windows",
+  "release_gate_eligible": false,
+  "generated_at": "1970-01-01T00:00:00Z",
+  "environment": {
+    "os": "Windows",
+    "os_version": "<Windows edition/version>",
+    "os_build": "<build number>",
+    "architecture": "AMD64",
+    "model": "<manufacturer and model>",
+    "cpu": "<CPU>",
+    "logical_cores": 1,
+    "memory_bytes": 1,
+    "hosted_runner": false,
+    "virtual_machine": false,
+    "physical_attestation": "I confirm this is physical hardware, not a VM or hosted runner.",
+    "bios_serial_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "artifacts": {
+    "kite": {
+      "path": "target/release/kite-explorer.exe",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "build_profile": "release",
+      "version": "0.6.98"
+    },
+    "core_acceptance": {
+      "path": "target/debug/kite-mindmap-acceptance.exe",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "outputs": [
+      {
+        "role": "kite-capability-output",
+        "path": "target/mindmap-acceptance/windows-release/kite-capability-output.xmind",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "fixture_role": "capability",
+        "source_fixture_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      {
+        "role": "kite-advanced-objects-output",
+        "path": "target/mindmap-acceptance/windows-release/kite-advanced-objects-output.xmind",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "fixture_role": "advanced-objects",
+        "source_fixture_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ]
+  },
+  "fixtures": [
+    {
+      "role": "capability",
+      "path": "tests/fixtures/mindmap/kite-rust-gpui-capability.xmind",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "topics": 3019
+    },
+    {
+      "role": "advanced-objects",
+      "path": "tests/fixtures/mindmap/acceptance/kite-mindmap-advanced-objects.xmind",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "topics": 42
+    }
+  ],
+  "core_evidence": {
+    "kind": "rust-core",
+    "evidence_class": "physical-windows",
+    "status": "blocked",
+    "operations": {
+      "open": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "search": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "collapse": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "zoom": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "pan": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "edit": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "save": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "reopen": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      },
+      "advanced_objects": {
+        "status": "blocked",
+        "detail": "physical Windows run required"
+      }
+    },
+    "advanced_objects": {
+      "status": "blocked",
+      "notes": 0,
+      "hyperlinks": 0,
+      "images": 0,
+      "attachments": 0,
+      "relationships": 0,
+      "boundaries": 0,
+      "summaries": 0
+    },
+    "canonical_capability_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "canonical_advanced_objects_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "native_ui_evidence": {
+    "kind": "native-ui",
+    "evidence_class": "physical-windows",
+    "evidence_source": "windows-gpui",
+    "status": "blocked",
+    "captured_at": null,
+    "operator_attestation": "",
+    "kite_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "output_roles": [
+      "kite-capability-output",
+      "kite-advanced-objects-output"
+    ],
+    "operations": {
+      "open": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "search": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "collapse": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "zoom": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "pan": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "edit": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "save": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "reopen": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      },
+      "advanced_objects": {
+        "status": "blocked",
+        "capture_ids": [],
+        "observed_via": "gpui-interaction",
+        "artifact_roles": [
+          "kite-advanced-objects-output"
+        ],
+        "detail": "physical Windows run required"
+      }
+    }
+  },
+  "round_trip": {
+    "status": "passed",
+    "entries_preserved": true,
+    "canonical_restored": true,
+    "working_copy_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "canonical_parity": {
+    "capability_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "advanced_objects_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "rust_swift_equal": null,
+    "windows_macos_expected_equal": null
+  },
+  "captures": [
+    {
+      "id": "template-placeholder",
+      "role": "kite-ui",
+      "platform": "Windows",
+      "artifact_role": null,
+      "path": "docs/acceptance/mindmap/windows-physical/template-placeholder.png",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "width": 600,
+      "height": 400,
+      "capture_backend": "PrintWindow"
+    }
+  ],
+  "xmind": {
+    "platform": "windows",
+    "evidence_available": false,
+    "version": null,
+    "build": null,
+    "executable": null,
+    "quick_start_overlay_dismissed": false,
+    "readbacks": []
+  },
+  "missing": [
+    "This template is not evidence. Run the physical Windows collector."
+  ],
+  "performance": {
+    "capability_core_elapsed_ms": 0,
+    "advanced_core_elapsed_ms": 0
+  }
+}

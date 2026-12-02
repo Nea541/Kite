@@ -278,17 +278,8 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-fn normalized_release_tag(tag: &str, version: &Version) -> String {
-    let trimmed = tag.trim();
-    let parsed = trimmed
-        .strip_prefix('v')
-        .or_else(|| trimmed.strip_prefix('V'))
-        .unwrap_or(trimmed);
-    if Version::parse(parsed).ok().as_ref() == Some(version) {
-        format!("v{version}")
-    } else {
-        format!("v{version}")
-    }
+fn normalized_release_tag(_tag: &str, version: &Version) -> String {
+    format!("v{version}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

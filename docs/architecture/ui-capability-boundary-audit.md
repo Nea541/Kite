@@ -175,6 +175,10 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 | 平台系统集成 | `KitePlatform.swift`、`MindmapFileLifecycle.swift` | 全局 FFI 探测 + `FileManager` 原子替换/删除 | 系统交互和文件副作用交错 | 高 | #276 |
 | 纯呈现 | SwiftUI/AppKit 布局、材质、焦点、菜单呈现 | 无业务 FFI | UI-only | 低 | 保持 shell 验收 |
 
+## 显式基线更新
+
+- 2026-12-01（#308）：Mindmap advanced-object UI 新增的关系线、外框、概要 typed DTO 直接依赖已显式登记到 `ui-boundary-baseline.json`。这是一次有评审记录的临时例外，不表示 Mindmap UI 已完成能力客户端迁移；最终移除目标仍是 #276 的 `mindmap_ffi` 指纹清零。`mindmap_ui_perf` 属于纯 UI instrumentation，已加入 UI-only 模块例外。
+
 ## 迁移目标拆分
 
 ### #275：高频业务域

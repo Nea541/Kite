@@ -28,6 +28,58 @@ struct MindmapCoreSceneLayoutSmoke {
               layout.bounds.minX == -260 else {
             fail("Core scene JSON did not produce the expected left-layout viewport geometry")
         }
+
+        let canvasSize = CGSize(width: 1_000, height: 700)
+        let viewport = CGRect(origin: .zero, size: canvasSize)
+        let transformed = MindmapViewportCulling.screenPoint(
+            CGPoint(x: 100, y: 50),
+            canvasSize: canvasSize,
+            pan: CGSize(width: 20, height: -10),
+            zoom: 2
+        )
+        guard abs(transformed.x - 720) < 0.001,
+              abs(transformed.y - 440) < 0.001 else {
+            fail("Viewport culling did not use the canvas screen transform")
+        }
+
+        guard MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: CGPoint(x: -200, y: 350),
+            control: CGPoint(x: 500, y: 40),
+            end: CGPoint(x: 1_200, y: 350),
+            viewport: viewport,
+            strokeOverscan: 8
+        ) else {
+            fail("A relationship curve crossing the viewport was culled with both endpoints outside")
+        }
+
+        guard !MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: CGPoint(x: -400, y: -240),
+            control: CGPoint(x: -250, y: -160),
+            end: CGPoint(x: -300, y: -220),
+            viewport: viewport,
+            strokeOverscan: 8
+        ) else {
+            fail("A relationship curve fully outside the viewport was not culled")
+        }
+
+        let nearEdge = CGPoint(x: -3, y: 350)
+        guard !MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: nearEdge,
+            control: nearEdge,
+            end: nearEdge,
+            viewport: viewport,
+            strokeOverscan: 0
+        ),
+        MindmapViewportCulling.quadraticCurveIntersectsViewport(
+            start: nearEdge,
+            control: nearEdge,
+            end: nearEdge,
+            viewport: viewport,
+            strokeOverscan: 4
+        ) else {
+            fail("Relationship stroke overscan was not included in curve bounds")
+        }
+
         print("Mindmap Core scene layout smoke passed")
     }
 

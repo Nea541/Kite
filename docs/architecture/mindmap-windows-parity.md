@@ -28,9 +28,13 @@ ZIP entries.
 ### Editor
 
 - Independent GPUI window.
-- Searchable outline with collapse markers and marker/TODO summaries.
+- Searchable outline with collapse markers and marker/TODO summaries. Search
+  results use stable document preorder rather than opaque topic-map UUID order.
 - Canvas with selection, practical pan/zoom, fit, center, inspector toggle, and
   Zen mode.
+- The canvas owns keyboard focus after load and after canvas, node, or outline
+  selection. Inline edit, search, date, time, and inspector inputs retain their
+  own `Input` keymap so arrows and editing keys never mutate the topic tree.
 - Inline title input with IME-capable GPUI `Input`.
 - Create sibling, child, preceding sibling, and parent.
 - Delete, move up/down, copy/cut/paste topic subtrees, and paste plain text as a
@@ -90,6 +94,9 @@ Context: `KiteMindmap`.
 | Inline edit | `F2`, `Space` |
 | Delete | `Delete`, `Backspace` |
 | Reorder | `Alt+Up`, `Alt+Down` |
+| Previous/next sibling | `Up`, `Down` |
+| Parent topic | `Left` |
+| First child, then next sibling fallback | `Right` |
 | Copy/cut/paste subtree | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` |
 | Paste plain text as topic | `Ctrl+Shift+V` |
 | Copy/paste style | `Ctrl+Alt+C`, `Ctrl+Alt+V` |
@@ -99,6 +106,7 @@ Context: `KiteMindmap`.
 | Zen mode | `F8` |
 | Toggle inspector | `Ctrl+Alt+F` |
 | Search outline | `Ctrl+F` |
+| Open / new / Save As | `Ctrl+O`, `Ctrl+N`, `Ctrl+Shift+S` |
 | Save/undo/redo | `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` |
 
 Relation, boundary, summary, note, and hyperlink shortcuts are bound to explicit
@@ -128,5 +136,16 @@ dynamic-date items above remain outside this slice. The #210, #211, and
 
 ## Validation
 
-Validation status is recorded in the PR and issue. A compile-only Windows result
-must not be described as runtime or XMind visual acceptance.
+The native keyboard routing suite uses real headless GPUI windows, focused
+`Input` entities, and dispatched keystrokes rather than model-only assertions:
+
+```powershell
+cargo test --locked --features windows-ui `
+  --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+```
+
+It covers load-time canvas focus, arrow navigation, the
+`Tab -> Enter -> arrows -> F2 -> Alt+Up` chain, input-owned text navigation, and
+the `Ctrl+O`, `Ctrl+N`, and `Ctrl+Shift+S` dialogs. Windows CI runs the same
+entry point. Validation status is recorded in the PR and issue; a compile-only
+Windows result must not be described as runtime or XMind visual acceptance.

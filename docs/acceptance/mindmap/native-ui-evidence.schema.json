@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wyz541/Kite/docs/acceptance/mindmap/native-ui-evidence.schema.json",
+  "title": "Kite Mindmap native UI interaction evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "evidence_class",
+    "evidence_source",
+    "status",
+    "captured_at",
+    "operator_attestation",
+    "kite_sha256",
+    "output_roles",
+    "operations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "evidence_class": {
+      "enum": [
+        "physical-macos",
+        "physical-windows"
+      ]
+    },
+    "evidence_source": {
+      "enum": [
+        "macos-swiftui",
+        "windows-gpui"
+      ]
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "blocked"
+      ]
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "operator_attestation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kite_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "output_roles": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "kite-capability-output",
+          "kite-advanced-objects-output"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "operations": {
+      "$ref": "#/$defs/nativeOperations"
+    }
+  },
+  "$defs": {
+    "nativeCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "capture_ids",
+        "observed_via",
+        "artifact_roles"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "capture_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "observed_via": {
+          "enum": [
+            "swiftui-interaction",
+            "gpui-interaction"
+          ]
+        },
+        "artifact_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "detail": {
+          "type": [
+            "string",
+            "object",
+            "array",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "nativeAdvancedCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "capture_ids",
+        "observed_via",
+        "artifact_roles"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "capture_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "observed_via": {
+          "enum": [
+            "swiftui-interaction",
+            "gpui-interaction"
+          ]
+        },
+        "artifact_roles": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "detail": {
+          "type": [
+            "string",
+            "object",
+            "array",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "nativeOperations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "open",
+        "search",
+        "collapse",
+        "zoom",
+        "pan",
+        "edit",
+        "save",
+        "reopen",
+        "advanced_objects"
+      ],
+      "properties": {
+        "open": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "search": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "collapse": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "zoom": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "pan": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "edit": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "save": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "reopen": {
+          "$ref": "#/$defs/nativeCheck"
+        },
+        "advanced_objects": {
+          "$ref": "#/$defs/nativeAdvancedCheck"
+        }
+      }
+    }
+  }
+}
