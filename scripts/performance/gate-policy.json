@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "description": "Explicit CI performance gate policy. Ratio gates apply to scenarios with a credible v0.6.61 baseline; absolute p95 budgets replace ratio gates where the historical baseline is below timer/fixture resolution or no longer comparable.",
+  "ratio_threshold_pct": 25.0,
+  "minimum_candidate_samples": 5,
+  "absolute_overrides": [
+    {
+      "area": "File operations",
+      "scenario": "copy_large_file",
+      "max_p95_ms": 1000.0,
+      "reason": "v0.6.61 CI p95 is below 1 ms and no longer comparable to the current file-copy fixture."
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "load_session_20_tabs",
+      "max_p95_ms": 50.0,
+      "reason": "Historical CI p95 is below 1 ms; absolute budget prevents timer-resolution ratios."
+    },
+    {
+      "area": "Tabs and session restore",
+      "scenario": "save_session_20_tabs",
+      "max_p95_ms": 100.0,
+      "reason": "Session serialization semantics changed after the historical baseline; use a bounded absolute budget."
+    },
+    {
+      "area": "Global name search",
+      "scenario": "global_name_search_10000",
+      "max_p95_ms": 200.0,
+      "reason": "Search/index implementation changed after v0.6.61; use a bounded absolute budget."
+    },
+    {
+      "area": "File operations",
+      "scenario": "move_small_file_tree",
+      "max_p95_ms": 50.0,
+      "reason": "Historical CI p95 is below 1 ms; use an absolute filesystem-operation budget."
+    },
+    {
+      "area": "File operations",
+      "scenario": "copy_small_file_tree",
+      "max_p95_ms": 1500.0,
+      "reason": "Copy backend semantics changed after the historical baseline; use an absolute budget."
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "load_directory_1000_name_sort",
+      "max_p95_ms": 100.0,
+      "reason": "Directory-load semantics changed after the historical baseline; use an absolute budget."
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "load_directory_10000_name_sort",
+      "max_p95_ms": 500.0,
+      "reason": "Directory-load semantics changed after the historical baseline; use an absolute budget."
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_100mib",
+      "max_p95_ms": 100.0,
+      "reason": "Historical CI p95 is below timer resolution; this rejection path uses an absolute budget."
+    },
+    {
+      "area": "File operations",
+      "scenario": "rename_file",
+      "max_p95_ms": 50.0,
+      "reason": "Historical CI p95 is below 1 ms; use an absolute filesystem-operation budget."
+    },
+    {
+      "area": "Sidebar and devices",
+      "scenario": "volume_enumeration",
+      "max_p95_ms": 200.0,
+      "reason": "Historical CI p95 is below 1 ms; use an absolute platform-enumeration budget."
+    }
+  ]
+}

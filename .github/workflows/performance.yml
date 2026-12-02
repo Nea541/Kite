@@ -167,7 +167,7 @@ jobs:
           python scripts/performance/compare.py \
             "${{ matrix.baseline }}" \
             "target/performance/${{ matrix.platform }}-aggregate.json" \
-            --threshold 25 \
+            --policy scripts/performance/gate-policy.json \
             --fail-on-regression \
             --markdown "target/performance/${{ matrix.platform }}-comparison.md"
 

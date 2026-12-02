@@ -17,6 +17,35 @@ def load_report(path: Path) -> dict:
     return report
 
 
+def load_policy(path: Path | None) -> dict:
+    if path is None:
+        return {
+            "ratio_threshold_pct": 20.0,
+            "minimum_candidate_samples": 0,
+            "absolute_overrides": [],
+        }
+    with path.open("r", encoding="utf-8") as handle:
+        policy = json.load(handle)
+    if policy.get("schema_version") != 1:
+        raise ValueError(f"{path}: unsupported policy schema version")
+    overrides = policy.get("absolute_overrides", [])
+    if not isinstance(overrides, list):
+        raise ValueError(f"{path}: absolute_overrides must be an array")
+    seen: set[tuple[str, str]] = set()
+    for item in overrides:
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}: absolute override must be an object")
+        key = (str(item.get("area", "")), str(item.get("scenario", "")))
+        if not all(key) or not item.get("reason"):
+            raise ValueError(f"{path}: absolute override needs area, scenario, max_p95_ms, and reason")
+        if key in seen:
+            raise ValueError(f"{path}: duplicate absolute override for {key}")
+        seen.add(key)
+        if float(item.get("max_p95_ms", 0.0)) <= 0:
+            raise ValueError(f"{path}: absolute override max_p95_ms must be positive")
+    return policy
+
+
 def scenario_map(report: dict) -> dict[tuple[str, str], dict]:
     return {
         (result["area"], result["scenario"]): result
@@ -56,9 +85,14 @@ def build_rows(
     candidate: dict,
     threshold: float,
     use_baseline_noise: bool,
+    absolute_overrides: list[dict],
+    minimum_candidate_samples: int,
 ) -> list[dict]:
     baseline_results = scenario_map(baseline)
     candidate_results = scenario_map(candidate)
+    absolute_map = {
+        (item["area"], item["scenario"]): item for item in absolute_overrides
+    }
     rows = []
     for key in sorted(set(baseline_results) & set(candidate_results)):
         before = baseline_results[key]
@@ -84,6 +118,19 @@ def build_rows(
             float(before_summary.get("p50_ms", 0.0)),
             float(after_summary.get("p50_ms", 0.0)),
         )
+        candidate_n = int(after_summary.get("sample_count", 0))
+        override = absolute_map.get(key)
+        absolute_budget = float(override["max_p95_ms"]) if override else None
+        if candidate_n < minimum_candidate_samples:
+            classification = "insufficient_samples"
+        elif override:
+            classification = (
+                "above_absolute_threshold"
+                if float(after_summary.get("p95_ms", 0.0)) > absolute_budget
+                else "within_absolute_budget"
+            )
+        else:
+            classification = classify(p95_change, scenario_threshold)
         rows.append(
             {
                 "area": key[0],
@@ -95,10 +142,12 @@ def build_rows(
                 "baseline_p95": float(before_summary.get("p95_ms", 0.0)),
                 "candidate_p95": float(after_summary.get("p95_ms", 0.0)),
                 "p95_change": p95_change,
-                "comparison_threshold_pct": scenario_threshold,
-                "classification": classify(p95_change, scenario_threshold),
+                "comparison_threshold_pct": None if override else scenario_threshold,
+                "absolute_budget_ms": absolute_budget,
+                "classification": classification,
+                "absolute_reason": override.get("reason") if override else None,
                 "baseline_n": int(before_summary.get("sample_count", 0)),
-                "candidate_n": int(after_summary.get("sample_count", 0)),
+                "candidate_n": candidate_n,
             }
         )
     rows.sort(
@@ -141,7 +190,7 @@ def render_markdown(
 
     lines.extend(
         [
-            "| Area | Scenario | Boundary | Baseline p95 ms | Candidate p95 ms | p95 delta | Threshold | p50 delta | n | Result |",
+            "| Area | Scenario | Boundary | Baseline p95 ms | Candidate p95 ms | p95 delta | Threshold / absolute budget | p50 delta | n | Result |",
             "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
         ]
     )
@@ -154,7 +203,11 @@ def render_markdown(
                 baseline_p95=row["baseline_p95"],
                 candidate_p95=row["candidate_p95"],
                 p95=format_change(row["p95_change"]),
-                threshold=f"{row['comparison_threshold_pct']:.1f}%",
+                threshold=(
+                    f"{row['absolute_budget_ms']:.1f} ms absolute"
+                    if row["absolute_budget_ms"] is not None
+                    else f"{row['comparison_threshold_pct']:.1f}%"
+                ),
                 p50=format_change(row["p50_change"]),
                 n=row["baseline_n"],
                 m=row["candidate_n"],
@@ -168,7 +221,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--threshold", type=float, default=20.0)
+    parser.add_argument("--threshold", type=float)
+    parser.add_argument("--policy", type=Path)
     parser.add_argument("--markdown", type=Path)
     parser.add_argument("--use-baseline-noise", action="store_true")
     parser.add_argument("--fail-on-regression", action="store_true")
@@ -176,14 +230,23 @@ def main() -> int:
 
     baseline = load_report(args.baseline)
     candidate = load_report(args.candidate)
-    if args.threshold < 0:
+    policy = load_policy(args.policy)
+    threshold = (
+        args.threshold
+        if args.threshold is not None
+        else float(policy.get("ratio_threshold_pct", 20.0))
+    )
+    minimum_candidate_samples = int(policy.get("minimum_candidate_samples", 0))
+    if threshold < 0:
         raise SystemExit("--threshold must be zero or greater")
 
     rows = build_rows(
         baseline,
         candidate,
-        args.threshold,
+        threshold,
         args.use_baseline_noise,
+        policy.get("absolute_overrides", []),
+        minimum_candidate_samples,
     )
     if not rows:
         raise SystemExit(
@@ -194,7 +257,7 @@ def main() -> int:
         baseline,
         candidate,
         rows,
-        args.threshold,
+        threshold,
         args.use_baseline_noise,
     )
     if args.markdown:
@@ -203,21 +266,47 @@ def main() -> int:
     else:
         sys.stdout.write(markdown)
 
-    above_threshold = [
-        row for row in rows if row["classification"] == "above_threshold"
-    ]
-    compare_only = [
+    failing = [
         row
         for row in rows
-        if row["baseline_n"] < 10 or row["candidate_n"] < 10
+        if row["classification"]
+        in {"above_threshold", "above_absolute_threshold", "insufficient_samples"}
     ]
+    matched_overrides = {
+        (row["area"], row["scenario"])
+        for row in rows
+        if row["absolute_budget_ms"] is not None
+    }
+    expected_overrides = {
+        (item["area"], item["scenario"])
+        for item in policy.get("absolute_overrides", [])
+    }
+    missing_overrides = sorted(expected_overrides - matched_overrides)
     print(
-        f"Compared {len(rows)} scenarios: {len(above_threshold)} above threshold, "
-        f"{sum(row['classification'] == 'below_threshold' for row in rows)} below threshold, "
-        f"{len(compare_only)} with fewer than 10 samples.",
+        f"Compared {len(rows)} scenarios: {len(failing)} failed ratio/absolute/sample gates, "
+        f"{sum(row['classification'] == 'below_threshold' for row in rows)} improved, "
+        f"{sum(row['classification'] == 'within_absolute_budget' for row in rows)} within absolute budgets.",
         file=sys.stderr,
     )
-    if args.fail_on_regression and above_threshold:
+    if missing_overrides:
+        for area, scenario in missing_overrides:
+            print(
+                f"::error::performance policy override was not exercised: {area} / {scenario}",
+                file=sys.stderr,
+            )
+        return 1
+    if args.fail_on_regression and failing:
+        for row in failing:
+            detail = (
+                f"absolute budget {row['absolute_budget_ms']:.1f} ms"
+                if row["absolute_budget_ms"] is not None
+                else f"ratio gate {row['comparison_threshold_pct']:.1f}%"
+            )
+            print(
+                f"::error::{row['area']} / {row['scenario']} failed {detail}; "
+                f"candidate p95={row['candidate_p95']:.3f} ms, n={row['candidate_n']}",
+                file=sys.stderr,
+            )
         return 1
     return 0
 
