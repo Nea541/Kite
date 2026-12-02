@@ -112,6 +112,10 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         textModel?.isDirty == true || mindmapModel?.hasUnsavedChanges == true
     }
 
+    var isReadOnly: Bool {
+        textModel?.isReadOnly == true
+    }
+
     var saveFailureDetail: String {
         if let textModel, !textModel.message.isEmpty {
             return textModel.message
@@ -455,7 +459,8 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     func publishCommandContext() {
         KiteWorkbenchCommandRouter.shared.updateDocumentContext(
             title: activeTab?.title,
-            isDirty: activeTab?.isDirty == true
+            isDirty: activeTab?.isDirty == true,
+            isReadOnly: activeTab?.isReadOnly == true
         )
     }
 
@@ -723,7 +728,8 @@ private struct KiteWorkbenchDocumentTabButton: View {
     let close: () -> Void
 
     private var accessibilityLabel: String {
-        "\(tab.title), \(tab.isDirty ? "unsaved changes" : "saved")"
+        let state = tab.isDirty ? "unsaved changes" : (tab.isReadOnly ? "read only" : "saved")
+        return "\(tab.title), \(state)"
     }
 
     var body: some View {
@@ -737,6 +743,10 @@ private struct KiteWorkbenchDocumentTabButton: View {
                         Circle()
                             .fill(Color.secondary)
                             .frame(width: 5, height: 5)
+                    } else if tab.isReadOnly {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -746,7 +756,9 @@ private struct KiteWorkbenchDocumentTabButton: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("workbench.document.\(tab.documentID)")
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityValue(tab.isDirty ? "dirty" : "clean")
+            .accessibilityValue(
+                tab.isDirty ? "dirty" : (tab.isReadOnly ? "read only" : "clean")
+            )
             .accessibilityAddTraits(isActive ? .isSelected : [])
 
             Button(action: close) {

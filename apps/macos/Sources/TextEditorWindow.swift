@@ -15,6 +15,7 @@ final class TextEditorDocumentModel: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var externalChange: KiteDocumentExternalChangeState?
     @Published private(set) var saveFailure: String?
+    @Published private(set) var isReadOnly = false
     @Published private(set) var line = 1
     @Published private(set) var column = 1
     @Published private(set) var lineCount = 1
@@ -26,6 +27,7 @@ final class TextEditorDocumentModel: ObservableObject {
         if document.language == "markdown" {
             markdownSource = document.text
         }
+        refreshReadOnlyState()
     }
 
     var isMarkdown: Bool { document.language == "markdown" }
@@ -75,6 +77,8 @@ final class TextEditorDocumentModel: ObservableObject {
 
     func attach(_ textView: NSTextView) {
         self.textView = textView
+        textView.isEditable = !isReadOnly
+        textView.isSelectable = true
         updateStatistics()
     }
 
@@ -100,6 +104,12 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func save() -> Bool {
+        refreshReadOnlyState()
+        guard !isReadOnly else {
+            message = "文件是只读的，请使用另存为。"
+            saveFailure = nil
+            return false
+        }
         guard let textView else {
             saveFailure = "编辑器尚未连接，无法保存。"
             message = saveFailure ?? "保存失败"
@@ -117,6 +127,7 @@ final class TextEditorDocumentModel: ObservableObject {
             message = "已保存"
             saveFailure = nil
             clearExternalChange()
+            refreshReadOnlyState()
             return true
         } catch {
             let failure = error.localizedDescription
@@ -156,6 +167,8 @@ final class TextEditorDocumentModel: ObservableObject {
             message = "已另存为"
             saveFailure = nil
             clearExternalChange()
+            refreshReadOnlyState()
+            textView.isEditable = !isReadOnly
             return true
         } catch {
             let failure = error.localizedDescription
@@ -180,6 +193,7 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func checkForExternalModification() {
+        refreshReadOnlyState()
         let url = URL(fileURLWithPath: document.path)
         guard FileManager.default.fileExists(atPath: url.path) else {
             updateExternalChange(.missing)
@@ -231,6 +245,8 @@ final class TextEditorDocumentModel: ObservableObject {
             updateStatistics()
             textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
             message = "已从磁盘重新载入"
+            refreshReadOnlyState()
+            textView.isEditable = !isReadOnly
             return true
         } catch {
             let failure = error.localizedDescription
@@ -271,6 +287,22 @@ final class TextEditorDocumentModel: ObservableObject {
     private func clearExternalChange() {
         externalChange = nil
         acknowledgedExternalSHA256 = nil
+    }
+
+    private func refreshReadOnlyState() {
+        let exists = FileManager.default.fileExists(atPath: document.path)
+        let writable = FileManager.default.isWritableFile(atPath: document.path)
+        let next = KiteDocumentAccessPolicy.isReadOnly(
+            fileExists: exists,
+            isWritable: writable
+        )
+        if isReadOnly != next {
+            isReadOnly = next
+            textView?.isEditable = !next
+            if next {
+                message = "只读文件；编辑请先另存为。"
+            }
+        }
     }
 
     func undo() {
@@ -426,6 +458,9 @@ struct TextEditorWindowView: View {
                 if let externalChange = model.externalChange {
                     externalChangeBanner(externalChange)
                 }
+                if model.isReadOnly {
+                    readOnlyBanner
+                }
                 if let saveFailure = model.saveFailure {
                     saveFailureBanner(saveFailure)
                 }
@@ -488,14 +523,15 @@ struct TextEditorWindowView: View {
             } label: {
                 Label("保存", systemImage: "square.and.arrow.down")
             }
-            .disabled(!model.isDirty)
-            .help("保存 ⌘S")
+            .disabled(!model.isDirty || model.isReadOnly)
+            .help(model.isReadOnly ? "只读文件，请另存为" : "保存 ⌘S")
 
             Button {
                 model.undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
             }
+            .disabled(model.isReadOnly)
             .help("撤销 ⌘Z")
 
             Button {
@@ -503,6 +539,7 @@ struct TextEditorWindowView: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
             }
+            .disabled(model.isReadOnly)
             .help("重做 ⇧⌘Z")
 
             Divider()
@@ -520,6 +557,7 @@ struct TextEditorWindowView: View {
             } label: {
                 Label("替换", systemImage: "arrow.triangle.2.circlepath")
             }
+            .disabled(model.isReadOnly)
             .help("查找并替换 ⌥⌘F")
 
             if model.isMarkdown {
@@ -598,6 +636,30 @@ struct TextEditorWindowView: View {
         .background(Color.red.opacity(0.12))
     }
 
+    private var readOnlyBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("只读文件")
+                    .font(.caption.weight(.semibold))
+                Text("当前文件不可写；请在副本中编辑。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("另存为…") { _ = model.chooseSaveAs() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.10))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.document.read-only")
+        .accessibilityLabel("Read-only document. Save As to edit a copy.")
+    }
+
     private func externalChangeTitle(_ state: KiteDocumentExternalChangeState) -> String {
         if case .missing = state.observation {
             return "磁盘文件已不存在"
@@ -655,6 +717,10 @@ struct TextEditorWindowView: View {
         HStack(spacing: 12) {
             Text(model.isDirty ? "● 未保存" : "已保存")
                 .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
+            if model.isReadOnly {
+                Text("只读")
+                    .foregroundStyle(Color.orange)
+            }
             Text("第 \(model.line) 行，第 \(model.column) 列")
             Text("\(model.lineCount) 行")
             Spacer()

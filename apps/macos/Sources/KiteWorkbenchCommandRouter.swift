@@ -208,6 +208,7 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
 
     @Published private(set) var documentContextTitle: String?
     @Published private(set) var documentContextIsDirty = false
+    @Published private(set) var documentContextIsReadOnly = false
     @Published private(set) var windowTitle = "Kite"
 
     private weak var model: KiteModel?
@@ -242,9 +243,10 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
         mainWindow?.title = title
     }
 
-    func updateDocumentContext(title: String?, isDirty: Bool) {
+    func updateDocumentContext(title: String?, isDirty: Bool, isReadOnly: Bool) {
         documentContextTitle = title
         documentContextIsDirty = isDirty
+        documentContextIsReadOnly = isReadOnly
     }
 
     var isMainShellKey: Bool {

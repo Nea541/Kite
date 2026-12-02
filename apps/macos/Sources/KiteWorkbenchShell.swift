@@ -385,16 +385,22 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
                         identifier: "workbench.context.document",
                         priority: 4
                     )
-                    Text(commandRouter.documentContextIsDirty ? "● Unsaved" : "Saved")
+                    Text(
+                        commandRouter.documentContextIsReadOnly
+                            ? "Read-only"
+                            : (commandRouter.documentContextIsDirty ? "● Unsaved" : "Saved")
+                    )
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(
-                            commandRouter.documentContextIsDirty
+                            commandRouter.documentContextIsDirty || commandRouter.documentContextIsReadOnly
                                 ? Color.orange
                                 : Color.secondary
                         )
                         .accessibilityIdentifier("workbench.context.dirty")
                         .accessibilityValue(
-                            commandRouter.documentContextIsDirty ? "unsaved changes" : "saved"
+                            commandRouter.documentContextIsReadOnly
+                                ? "read only"
+                                : (commandRouter.documentContextIsDirty ? "unsaved changes" : "saved")
                         )
                 } else {
                     Text("No active document")
@@ -466,9 +472,9 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             if let documentTitle = commandRouter.documentContextTitle {
                 fields.append("Document \(documentTitle)")
                 fields.append(
-                    commandRouter.documentContextIsDirty
-                        ? "Unsaved changes"
-                        : "Saved"
+                    commandRouter.documentContextIsReadOnly
+                        ? "Read-only"
+                        : (commandRouter.documentContextIsDirty ? "Unsaved changes" : "Saved")
                 )
             } else {
                 fields.append("No active document")

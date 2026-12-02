@@ -98,6 +98,19 @@ struct KiteDocumentStateSmoke {
         )
 
         expect(
+            KiteDocumentAccessPolicy.isReadOnly(fileExists: true, isWritable: false),
+            "an existing non-writable file must be read-only"
+        )
+        expect(
+            !KiteDocumentAccessPolicy.isReadOnly(fileExists: true, isWritable: true),
+            "a writable file must remain editable"
+        )
+        expect(
+            !KiteDocumentAccessPolicy.isReadOnly(fileExists: false, isWritable: false),
+            "a missing file is handled by recovery rather than read-only state"
+        )
+
+        expect(
             KiteMindmapDocumentActionRouter.target(for: .open, embedsInWorkbench: true)
                 == .currentDocument,
             "embedded open must target the current Workbench document"
