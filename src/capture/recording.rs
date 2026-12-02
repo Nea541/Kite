@@ -125,6 +125,7 @@ struct FixtureFrameInput {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 enum RecordingSource {
     Fixture(Vec<FixtureFrameInput>),
     Platform {
