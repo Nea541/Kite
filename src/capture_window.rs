@@ -1340,13 +1340,17 @@ impl CaptureOverlayWindow {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if let Some(source_id) = window_source_id {
+                    let asset = if let Some(source_id) = window_source_id {
                         capture_window_asset(&core, &source_id)
                     } else if selection.is_some() {
                         capture_selection_asset(&core, &displays, crop)
                     } else {
                         crop_capture_asset(&core, asset, crop, full)
+                    };
+                    if let Ok(asset) = &asset {
+                        let _ = record_capture_history(&core, asset);
                     }
+                    asset
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1374,6 +1378,25 @@ pub(crate) fn window_capture_arguments(source_id: &str) -> Value {
         "includeCursor": false,
         "delayMs": 0,
     })
+}
+
+fn record_capture_history(core: &CoreClient, asset: &CaptureAsset) -> Result<(), String> {
+    core.invoke(
+        "capture.history",
+        json!({
+            "action": "push",
+            "entry": {
+                "entryId": asset.asset_id,
+                "asset": asset,
+                "document": null,
+                "outputPaths": [],
+                "pinned": false,
+                "createdAtUnixMs": asset.captured_at_unix_ms,
+            },
+        }),
+    )
+    .map(|_| ())
+    .map_err(core_error_message)
 }
 
 fn capture_window_asset(core: &CoreClient, source_id: &str) -> Result<CaptureAsset, String> {

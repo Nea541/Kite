@@ -516,9 +516,10 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                             "createdAtUnixMs": { "type": "integer", "minimum": 0 }
                         }
                     },
+                    "historyRecorded": { "type": "boolean" },
                     "changed": { "type": "boolean" }
                 }),
-                &["artifact", "changed"],
+                &["artifact", "historyRecorded", "changed"],
             ),
             false,
             false,
@@ -722,6 +723,73 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                     "macos",
                     "implemented",
                     "The capability owns session state; the macOS topmost window remains a UI shell concern.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "capture.history.inspect",
+            "Load the persisted recent-capture history without mutating it.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["load"] },
+                    "path": { "type": "string", "minLength": 1 }
+                }),
+                &["action"],
+            ),
+            capture_history_output_schema(),
+            true,
+            false,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            history_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Core reads a versioned manifest and verifies persisted asset identity.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Core reads a versioned manifest and verifies persisted asset identity.",
+                ),
+            ],
+        ),
+        capability_spec(
+            "capture.history",
+            "Save or mutate the persisted recent-capture history with count, byte, age, disable, and asset-integrity enforcement.",
+            schema(
+                json!({
+                    "action": { "type": "string", "enum": ["save", "push", "prune", "clear", "disable"] },
+                    "path": { "type": "string", "minLength": 1 },
+                    "history": capture_history_schema(),
+                    "entry": capture_history_entry_schema(),
+                    "nowUnixMs": { "type": "integer", "minimum": 0 }
+                }),
+                &["action"],
+            ),
+            capture_history_output_schema(),
+            false,
+            true,
+            true,
+            false,
+            false,
+            30_000,
+            None,
+            history_errors(),
+            vec![
+                platform_note(
+                    "windows",
+                    "implemented",
+                    "Core persists history with an atomic manifest, cross-process lock, and content-addressed asset copies.",
+                ),
+                platform_note(
+                    "macos",
+                    "implemented",
+                    "Core persists history with an atomic manifest, cross-process lock, and content-addressed asset copies.",
                 ),
             ],
         ),
@@ -1082,6 +1150,62 @@ fn annotation_document_schema() -> Value {
     })
 }
 
+fn capture_history_output_schema() -> Value {
+    schema(
+        json!({
+            "path": { "type": "string" },
+            "history": capture_history_schema(),
+            "removed": { "type": "array", "items": capture_history_entry_schema() },
+            "totalBytes": { "type": "integer", "minimum": 0 },
+            "changed": { "type": "boolean" }
+        }),
+        &["path", "history", "removed", "totalBytes", "changed"],
+    )
+}
+
+fn capture_history_config_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["maxEntries", "maxTotalBytes", "maxAgeMs", "enabled"],
+        "properties": {
+            "maxEntries": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "maxTotalBytes": { "type": "integer", "minimum": 0 },
+            "maxAgeMs": { "type": "integer", "minimum": 0 },
+            "enabled": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn capture_history_entry_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["entryId", "asset", "createdAtUnixMs"],
+        "properties": {
+            "entryId": { "type": "string", "minLength": 1 },
+            "asset": capture_asset_schema(),
+            "document": { "type": ["object", "null"] },
+            "outputPaths": { "type": "array", "items": { "type": "string" } },
+            "pinned": { "type": "boolean", "default": false },
+            "createdAtUnixMs": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn capture_history_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["schemaVersion", "config", "entries"],
+        "properties": {
+            "schemaVersion": { "type": "integer", "const": 1 },
+            "config": capture_history_config_schema(),
+            "entries": { "type": "array", "items": capture_history_entry_schema() }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn pinned_session_schema() -> Value {
     json!({
         "type": "object",
@@ -1216,6 +1340,28 @@ fn long_capture_output_schema() -> Value {
             "changed": { "type": "boolean" }
         }
     })
+}
+
+fn history_errors() -> Vec<ToolErrorSpec> {
+    let mut errors = standard_errors();
+    errors.extend([
+        error_spec("history_corrupt", CoreErrorKind::InvalidInput, false),
+        error_spec("history_asset_missing", CoreErrorKind::NotFound, false),
+        error_spec("history_asset_mismatch", CoreErrorKind::Conflict, false),
+        error_spec("history_store_unavailable", CoreErrorKind::External, true),
+        error_spec(
+            "unsupported_schema_version",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+        error_spec(
+            "duplicate_history_entry",
+            CoreErrorKind::InvalidInput,
+            false,
+        ),
+        error_spec("io", CoreErrorKind::External, true),
+    ]);
+    errors
 }
 
 fn standard_errors() -> Vec<ToolErrorSpec> {

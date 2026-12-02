@@ -15,6 +15,10 @@ final class KiteGlobalCaptureHotkey {
     func register(action: @escaping () -> Void) {
         unregister()
         self.action = action
+        // This is the CaptureUI startup hook available without moving pin
+        // lifecycle state into KiteMacApp. Core remains the only persistence
+        // owner; this only reconstructs native windows from pin.inspect.
+        KiteCaptureCoordinator.shared.restorePinnedWindowsIfNeeded(core: KiteCore())
 
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),

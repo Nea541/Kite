@@ -132,17 +132,30 @@ struct KiteCaptureEditorView: View {
                 }
                 .disabled(!model.canStartLiveOperation)
 
-                Button {
-                    Task { await model.copyOCRText() }
+                Menu {
+                    Button("复制识别文本") {
+                        Task { await model.copyOCRText() }
+                    }
+                    Button("打开为文本") {
+                        Task { await model.openOCRText() }
+                    }
+                    Button("保存 TXT…") {
+                        Task { await model.saveOCRText() }
+                    }
                 } label: {
-                    Label("OCR 复制", systemImage: "text.viewfinder")
+                    Label("OCR", systemImage: "text.viewfinder")
                 }
                 .disabled(model.isLoading)
 
-                Button {
-                    Task { await model.saveOCRText() }
+                Menu {
+                    Button("准备图片文件") {
+                        Task { await model.prepareImageDragOut() }
+                    }
+                    Button("准备 OCR 文本") {
+                        Task { await model.prepareOCRTextDragOut() }
+                    }
                 } label: {
-                    Label("TXT", systemImage: "doc.plaintext")
+                    Label("拖出", systemImage: "hand.draw")
                 }
                 .disabled(model.isLoading)
 
@@ -163,6 +176,13 @@ struct KiteCaptureEditorView: View {
                 .disabled(model.isLoading)
 
                 Button {
+                    Task { await model.pinCurrentImage() }
+                } label: {
+                    Label("贴图", systemImage: "pin")
+                }
+                .disabled(model.isLoading)
+
+                Button {
                     Task { await model.share() }
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
@@ -172,6 +192,10 @@ struct KiteCaptureEditorView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
+            if let payload = model.dragPayload {
+                dragTray(payload)
+            }
+
             if model.longOperation != nil || model.gifOperation != nil {
                 captureOperationStrip
             }
@@ -179,6 +203,30 @@ struct KiteCaptureEditorView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
+    }
+
+    private func dragTray(_ payload: KiteCaptureDragPayload) -> some View {
+        HStack(spacing: 8) {
+            Label("\(payload.kind.title)已准备", systemImage: payload.kind.systemImage)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            KiteCaptureDragChip(payload: payload)
+            Text(payload.fileURL.lastPathComponent)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button {
+                model.clearDragPayload()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("取消拖出准备")
+        }
+        .controlSize(.small)
     }
 
     private var captureOperationStrip: some View {
@@ -280,6 +328,27 @@ struct KiteCaptureEditorView: View {
             blue: CGFloat(color.b) / 255,
             alpha: CGFloat(color.a) / 255
         )
+    }
+}
+
+private struct KiteCaptureDragChip: View {
+    let payload: KiteCaptureDragPayload
+
+    var body: some View {
+        Label("拖到其他 App", systemImage: "arrow.up.forward.app")
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.16), in: Capsule())
+            .overlay(Capsule().stroke(Color.accentColor.opacity(0.45), lineWidth: 1))
+            .contentShape(Capsule())
+            .onDrag {
+                KiteFileDragProvider.makeProvider(
+                    paths: [payload.fileURL.path],
+                    primaryPath: payload.fileURL.path
+                )
+            }
+            .help("按住并拖到 Finder、聊天或浏览器")
     }
 }
 
@@ -899,6 +968,8 @@ final class KiteCaptureEditorWindowController: NSWindowController, NSWindowDeleg
     private static var controllers: [UUID: KiteCaptureEditorWindowController] = [:]
     private let identifier = UUID()
     private let model: KiteCaptureEditorModel
+    private var closeInProgress = false
+    private var allowClose = false
 
     init(
         asset: KiteCaptureAsset,
@@ -937,6 +1008,22 @@ final class KiteCaptureEditorWindowController: NSWindowController, NSWindowDeleg
         controller.window?.center()
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowClose { return true }
+        if closeInProgress { return false }
+        closeInProgress = true
+        Task { @MainActor [weak self, weak sender] in
+            guard let self, let sender else { return }
+            let canClose = await self.model.prepareForWindowClose()
+            self.closeInProgress = false
+            if canClose {
+                self.allowClose = true
+                sender.close()
+            }
+        }
+        return false
     }
 
     func windowWillClose(_ notification: Notification) {

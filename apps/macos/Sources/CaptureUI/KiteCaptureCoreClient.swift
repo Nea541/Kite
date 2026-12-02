@@ -224,6 +224,77 @@ final class KiteCaptureCoreClient {
         return try decode(KiteOcrLanguagePayload.self, from: data).languages
     }
 
+    func inspectPins(includeClosed: Bool = false) async throws -> [KitePinnedImageSession] {
+        let data = try await invokeCapability(
+            "pin.inspect",
+            arguments: [
+                "action": "list",
+                "includeClosed": includeClosed
+            ],
+            readOnly: true
+        )
+        return try decode(KitePinnedSessionListPayload.self, from: data).sessions
+    }
+
+    func createPin(
+        sessionID: String,
+        asset: KiteCaptureAsset,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        opacity: Double = 1,
+        layer: Int32 = 0
+    ) async throws -> KitePinnedImageSession {
+        let data = try await invokeCapability(
+            "pin.session",
+            arguments: [
+                "action": "create",
+                "sessionId": sessionID,
+                "asset": try jsonObject(asset),
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "opacity": opacity,
+                "layer": layer
+            ]
+        )
+        return try decode(KitePinnedSessionMutationPayload.self, from: data).session
+    }
+
+    func updatePin(
+        sessionID: String,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double
+    ) async throws -> KitePinnedImageSession {
+        let data = try await invokeCapability(
+            "pin.session",
+            arguments: [
+                "action": "update",
+                "sessionId": sessionID,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height
+            ]
+        )
+        return try decode(KitePinnedSessionMutationPayload.self, from: data).session
+    }
+
+    func closePin(sessionID: String) async throws -> KitePinnedImageSession {
+        let data = try await invokeCapability(
+            "pin.session",
+            arguments: [
+                "action": "close",
+                "sessionId": sessionID
+            ]
+        )
+        return try decode(KitePinnedSessionMutationPayload.self, from: data).session
+    }
+
     func share(asset: KiteCaptureAsset, documentJSON: String) async throws -> KiteCaptureSharePayload {
         let data = try await invokeCapability(
             "output.share",
@@ -317,7 +388,11 @@ final class KiteCaptureCoreClient {
         ]
     }
 
-    private func invokeCapability(_ capability: String, arguments: [String: Any]) async throws -> Data {
+    private func invokeCapability(
+        _ capability: String,
+        arguments: [String: Any],
+        readOnly: Bool = false
+    ) async throws -> Data {
         let argumentsData = try JSONSerialization.data(withJSONObject: arguments)
         guard let argumentsJSON = String(data: argumentsData, encoding: .utf8) else {
             throw KiteCaptureClientError.invalidResponse("无法编码 \(capability) 参数。")
@@ -333,7 +408,7 @@ final class KiteCaptureCoreClient {
                         actor: "kite-macos",
                         deadlineMs: nil,
                         idempotencyKey: nil,
-                        readOnly: false,
+                        readOnly: readOnly,
                         confirmed: true
                     )
                 )

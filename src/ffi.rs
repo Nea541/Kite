@@ -2068,7 +2068,13 @@ impl KiteCore {
     }
 
     pub fn capture_history_load(&self, path: String) -> Result<CaptureHistory, KiteError> {
-        CaptureHistory::load(Path::new(&path)).map_err(KiteError::from_capture)
+        let data = invoke_preview_capability(
+            self,
+            "capture.history.inspect",
+            serde_json::json!({ "action": "load", "path": path }),
+            None,
+        )?;
+        decode_capability_field(&data, "history")
     }
 
     pub fn capture_history_save(
@@ -2076,9 +2082,13 @@ impl KiteCore {
         history: CaptureHistory,
         path: String,
     ) -> Result<(), KiteError> {
-        history
-            .save(Path::new(&path))
-            .map_err(KiteError::from_capture)
+        invoke_preview_capability(
+            self,
+            "capture.history",
+            serde_json::json!({ "action": "save", "path": path, "history": history }),
+            None,
+        )?;
+        Ok(())
     }
 
     pub fn pinned_image_session_create(
@@ -5749,6 +5759,8 @@ mod tests {
             "document.save",
             "pin.inspect",
             "pin.session",
+            "capture.history.inspect",
+            "capture.history",
         ] {
             assert!(specs.contains(capability), "missing {capability}");
         }

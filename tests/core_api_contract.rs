@@ -162,12 +162,57 @@ fn capture_capabilities_are_part_of_the_shared_contract() {
         "document.save",
         "pin.inspect",
         "pin.session",
+        "capture.history.inspect",
+        "capture.history",
     ] {
         assert!(
             names.contains(capability),
             "missing capture contract: {capability}"
         );
     }
+
+    let history_inspect = tool_specs()
+        .into_iter()
+        .find(|tool| tool.name == "capture.history.inspect")
+        .expect("capture.history.inspect contract");
+    assert!(history_inspect.effects.read_only);
+    assert!(!history_inspect.effects.destructive);
+    assert_eq!(
+        history_inspect.input_schema["properties"]["action"]["enum"],
+        json!(["load"])
+    );
+    assert_eq!(
+        history_inspect.output_schema["required"],
+        json!(["path", "history", "removed", "totalBytes", "changed"])
+    );
+
+    let history = tool_specs()
+        .into_iter()
+        .find(|tool| tool.name == "capture.history")
+        .expect("capture.history contract");
+    assert!(history.effects.destructive);
+    assert!(history.effects.idempotent);
+    assert!(!history.effects.read_only);
+    assert!(
+        history
+            .errors
+            .iter()
+            .any(|error| error.code == "history_corrupt")
+    );
+    assert!(
+        history
+            .errors
+            .iter()
+            .any(|error| error.code == "history_asset_mismatch")
+    );
+    assert_eq!(
+        history.input_schema["properties"]["action"]["enum"],
+        json!(["save", "push", "prune", "clear", "disable"])
+    );
+    assert_eq!(
+        history.output_schema["required"],
+        json!(["path", "history", "removed", "totalBytes", "changed"])
+    );
 }
 #[test]
 fn cli_and_mcp_expose_the_shared_registry() {

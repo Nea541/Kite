@@ -7,8 +7,24 @@ final class KiteCaptureCoordinator {
 
     private let overlay = KiteCaptureOverlayController()
     private var busy = false
+    private var pinRestoreRequested = false
+
+    func restorePinnedWindowsIfNeeded(core: KiteCore) {
+        guard !pinRestoreRequested else { return }
+        pinRestoreRequested = true
+        let client = KiteCaptureCoreClient(core: core)
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await KitePinnedWindowController.restoreOpenSessions(client: client)
+            } catch {
+                self?.pinRestoreRequested = false
+                NSLog("Kite cannot restore pinned windows: %@", error.localizedDescription)
+            }
+        }
+    }
 
     func start(core: KiteCore) {
+        restorePinnedWindowsIfNeeded(core: core)
         guard !busy, !overlay.isActive else { return }
         guard explainPermissionOnFirstUse() else { return }
         busy = true

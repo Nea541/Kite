@@ -30,8 +30,10 @@ final class KiteCaptureEditorModel: ObservableObject {
     @Published private(set) var isLongCaptureBusy = false
     @Published private(set) var isGifRecordingStarting = false
     @Published private(set) var isGifControlBusy = false
+    @Published private(set) var dragPayload: KiteCaptureDragPayload?
 
     private var documentSession: KiteCaptureDocumentSession
+    private var isClosingForWindow = false
     private var longWorkTask: Task<Void, Never>?
     private var gifMonitorTask: Task<Void, Never>?
     private var pendingLongControl: KitePendingLongControl?
@@ -252,6 +254,7 @@ final class KiteCaptureEditorModel: ObservableObject {
         }
         ocrSelection = clipped
         ocrText = nil
+        dragPayload = nil
         message = "已选择 OCR 区域"
     }
 
@@ -259,11 +262,7 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            let result = try await client.recognize(asset: asset, region: ocrSelection)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else {
-                throw KiteCaptureClientError.invalidResponse("没有识别到文字。")
-            }
+            let text = try await recognizedOCRText()
             _ = try await client.copyText(text)
             ocrText = text
             message = "已复制 OCR 文本（\(text.count) 字）"
@@ -281,17 +280,86 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            let result = try await client.recognize(asset: asset, region: ocrSelection)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else {
-                throw KiteCaptureClientError.invalidResponse("没有识别到文字。")
-            }
+            let text = try await recognizedOCRText()
             let artifact = try await client.saveText(text, path: url.path)
             ocrText = text
             message = "OCR 文本已保存：\(artifact.path)"
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func openOCRText() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let text = try await recognizedOCRText()
+            let directory = try ensureDragDirectory()
+            let url = KiteCaptureTemporaryArtifact.fileURL(
+                prefix: "OCR",
+                fileExtension: "txt",
+                directory: directory
+            )
+            let artifact = try await client.saveText(text, path: url.path)
+            ocrText = text
+            KitePlatform.openPreview(artifact.path)
+            message = "OCR 文本已保存并打开：\(artifact.path)"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func prepareImageDragOut() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let directory = try ensureDragDirectory()
+            let url = KiteCaptureTemporaryArtifact.fileURL(
+                prefix: "Screenshot",
+                fileExtension: "png",
+                directory: directory
+            )
+            let artifact = try await client.save(
+                asset: documentSession.baseAsset,
+                documentJSON: documentJSON,
+                path: url.path,
+                format: "png"
+            )
+            dragPayload = KiteCaptureDragPayload(
+                fileURL: URL(fileURLWithPath: artifact.path),
+                kind: .image
+            )
+            message = "截图文件已准备，可拖到其他 App。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func prepareOCRTextDragOut() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let text = try await recognizedOCRText()
+            let directory = try ensureDragDirectory()
+            let url = KiteCaptureTemporaryArtifact.fileURL(
+                prefix: "OCR",
+                fileExtension: "txt",
+                directory: directory
+            )
+            let artifact = try await client.saveText(text, path: url.path)
+            ocrText = text
+            dragPayload = KiteCaptureDragPayload(
+                fileURL: URL(fileURLWithPath: artifact.path),
+                kind: .text
+            )
+            message = "OCR 文本已准备，可拖到其他 App。"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func clearDragPayload() {
+        dragPayload = nil
     }
 
     func save() async {
@@ -326,7 +394,93 @@ final class KiteCaptureEditorModel: ObservableObject {
         }
     }
 
+    func pinCurrentImage() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let sourceFrame = NSApp.keyWindow?.frame
+                ?? NSScreen.main?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1_100, height: 760)
+            let scale = CGFloat(asset.scaleFactor > 0 ? asset.scaleFactor : 1)
+            let naturalWidth = max(120, CGFloat(asset.width) / scale)
+            let naturalHeight = max(80, CGFloat(asset.height) / scale)
+            let width = min(720, naturalWidth)
+            let height = max(80, naturalHeight * width / naturalWidth)
+            let sessionID = "pin-\(UUID().uuidString.lowercased())"
+            let session = try await client.createPin(
+                sessionID: sessionID,
+                asset: asset,
+                x: Double(sourceFrame.minX + 28),
+                y: Double(sourceFrame.minY - 28),
+                width: Double(width),
+                height: Double(height),
+                opacity: 1,
+                layer: KitePinnedWindowController.nextLayer()
+            )
+            do {
+                try KitePinnedWindowController.show(session, client: client)
+                message = "已创建贴图"
+            } catch {
+                _ = try? await client.closePin(sessionID: session.sessionID)
+                throw error
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Cancels known long-running Core operations before the editor window is
+    /// allowed to close. The returned Core state is stored on the model even
+    /// though the window is about to be removed.
+    func prepareForWindowClose() async -> Bool {
+        guard !isClosingForWindow else { return false }
+        isClosingForWindow = true
+        defer { isClosingForWindow = false }
+
+        longWorkTask?.cancel()
+        gifMonitorTask?.cancel()
+        if let longWorkTask { await longWorkTask.value }
+        if let gifMonitorTask { await gifMonitorTask.value }
+        pendingLongControl = nil
+
+        let plan = closeCancellationPlan()
+        guard !plan.isEmpty else { return true }
+        var succeeded = true
+
+        if let operationID = plan.longOperationID {
+            do {
+                let operation = try await client.captureLong(
+                    action: "cancel",
+                    operationID: operationID
+                )
+                longOperation = await awaitLongTerminal(operation)
+            } catch {
+                errorMessage = "关闭前取消长截图失败：\(error.localizedDescription)"
+                succeeded = false
+            }
+        }
+
+        if let operationID = plan.gifOperationID {
+            do {
+                let operation = try await client.recordingGIF(
+                    action: "cancel",
+                    operationID: operationID
+                )
+                applyGifOperation(await awaitGifTerminal(operation))
+            } catch {
+                errorMessage = "关闭前取消 GIF 录制失败：\(error.localizedDescription)"
+                succeeded = false
+            }
+        }
+
+        isLongCaptureBusy = false
+        isGifRecordingStarting = false
+        isGifControlBusy = false
+        return succeeded
+    }
+
     func startLongCapture() {
+        guard !isClosingForWindow else { return }
         guard !isLongCaptureBusy else { return }
         guard operationTarget != nil else {
             errorMessage = "当前窗口没有可复用的屏幕选区，无法开始长截图。"
@@ -480,7 +634,9 @@ final class KiteCaptureEditorModel: ObservableObject {
     }
 
     func startGifRecording() {
-        guard !isGifRecordingStarting, !isGifControlBusy else { return }
+        guard !isClosingForWindow,
+              !isGifRecordingStarting,
+              !isGifControlBusy else { return }
         guard operationTarget != nil else {
             errorMessage = "当前窗口没有可复用的屏幕选区，无法开始 GIF 录制。"
             return
@@ -659,6 +815,7 @@ final class KiteCaptureEditorModel: ObservableObject {
     }
 
     private func applyCoreDocument(_ document: KiteAnnotationDocument) async throws {
+        dragPayload = nil
         let encoded = try KiteCaptureDocumentSession.encode(document)
         let rendered = try await client.render(
             asset: documentSession.baseAsset,
@@ -683,6 +840,65 @@ final class KiteCaptureEditorModel: ObservableObject {
         documentJSON = encoded
         asset = rendered
         previewImage = NSImage(contentsOfFile: rendered.tempPath)
+    }
+
+    private func recognizedOCRText() async throws -> String {
+        let result = try await client.recognize(asset: asset, region: ocrSelection)
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw KiteCaptureClientError.invalidResponse("没有识别到文字。")
+        }
+        return text
+    }
+
+    private func ensureDragDirectory() throws -> URL {
+        let directory = KiteCaptureTemporaryArtifact.dragDirectory()
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        return directory
+    }
+
+    private func closeCancellationPlan() -> KiteCaptureCloseCancellationPlan {
+        KiteCaptureCloseCancellationPlan(
+            longOperationID: longOperation?.operationId,
+            longIsActive: longOperation?.state.isActive == true,
+            longCanCancel: longOperation?.cancellable == true,
+            gifOperationID: gifOperation?.operationId,
+            gifIsActive: gifOperation.map { !$0.state.isTerminal } ?? false,
+            gifCanCancel: gifOperation?.cancellable == true
+        )
+    }
+
+    private func awaitLongTerminal(
+        _ initial: KiteLongCaptureOperation
+    ) async -> KiteLongCaptureOperation {
+        var operation = initial
+        for _ in 0..<20 where operation.state.isActive {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let updated = try? await client.captureLong(
+                action: "status",
+                operationID: operation.operationId
+            ) else { break }
+            operation = updated
+        }
+        return operation
+    }
+
+    private func awaitGifTerminal(
+        _ initial: KiteGifRecordingOperation
+    ) async -> KiteGifRecordingOperation {
+        var operation = initial
+        for _ in 0..<20 where !operation.state.isTerminal {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let updated = try? await client.recordingGIF(
+                action: "status",
+                operationID: operation.operationId
+            ) else { break }
+            operation = updated
+        }
+        return operation
     }
 
     private func style(for tool: KiteCaptureTool) -> KiteAnnotationStyle {

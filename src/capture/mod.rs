@@ -29,7 +29,10 @@ pub use annotation::{
     AnnotationOperationKind, AnnotationPoint, AnnotationRect, AnnotationStyle,
 };
 pub use asset::{CaptureAsset, CaptureSource, CaptureSourceKind};
-pub use history::{CaptureHistory, CaptureHistoryConfig, CaptureHistoryEntry};
+pub use history::{
+    CaptureHistory, CaptureHistoryConfig, CaptureHistoryEntry, CaptureHistoryStore,
+    default_capture_history_path,
+};
 pub use long::{
     LongCaptureArguments, LongCaptureBreakpoint, LongCaptureBreakpointPolicy, LongCaptureDirection,
     LongCaptureEngine, LongCaptureFailure, LongCaptureFixture, LongCaptureFixtureFrame,

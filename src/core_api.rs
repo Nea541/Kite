@@ -27,12 +27,13 @@ use crate::agent::{
 use crate::archive_capability::ArchiveOperationRegistry;
 use crate::capture::{
     AnnotationApplyInput, AnnotationDocument, CaptureAsset, CaptureError, CaptureErrorKind,
-    CaptureImageFormat, CaptureRect, CaptureSource, CaptureSourceKind, DocumentSaveInput,
-    LongCaptureArguments, LongCaptureEngine, LongCaptureFixture, LongCaptureStartInput,
-    OutputConflictPolicy, OutputSaveInput, OutputTextSaveInput, PinnedImageSessionState,
-    PinnedImageStore, PinnedImageUpdate, annotation_apply_with_optional_output,
-    apply_annotation_document, inspect_preview, persist_temp_image, read_document, save_document,
-    save_output, save_text_output,
+    CaptureHistory, CaptureHistoryEntry, CaptureHistoryStore, CaptureImageFormat, CaptureRect,
+    CaptureSource, CaptureSourceKind, DocumentSaveInput, LongCaptureArguments, LongCaptureEngine,
+    LongCaptureFixture, LongCaptureStartInput, OutputConflictPolicy, OutputSaveInput,
+    OutputTextSaveInput, PinnedImageSessionState, PinnedImageStore, PinnedImageUpdate,
+    annotation_apply_with_optional_output, apply_annotation_document, default_capture_history_path,
+    inspect_preview, persist_temp_image, read_document, save_document, save_output,
+    save_text_output,
 };
 use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
 use crate::files_capability::FilesOperationRegistry;
@@ -51,7 +52,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 10;
+pub const CORE_API_CONTRACT_VERSION: u32 = 11;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -72,6 +73,8 @@ pub const CAPTURE_CAPABILITIES: &[&str] = &[
     "document.save",
     "pin.inspect",
     "pin.session",
+    "capture.history.inspect",
+    "capture.history",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -2983,6 +2986,17 @@ impl CoreApi {
                     changed,
                     idempotent_replay: false,
                 }),
+            "capture.history.inspect" => self
+                .capture_history_inspect(arguments)
+                .map(DispatchOutcome::unchanged),
+            "capture.history" => {
+                self.capture_history(arguments)
+                    .map(|(data, changed)| DispatchOutcome {
+                        data,
+                        changed,
+                        idempotent_replay: false,
+                    })
+            }
             "git_status"
             | "git_diff"
             | "git_history"
@@ -4103,9 +4117,33 @@ impl CoreApi {
     }
     fn output_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         let input: OutputSaveInput = parse_tool_input(arguments, "output.save")?;
+        let history_asset_path = input.asset_path.clone();
+        let history_document = input.document.clone();
         let artifact = save_output(input)?;
+        let history_recorded = if let Some(document) = history_document {
+            CaptureAsset::from_path(
+                Path::new(&history_asset_path),
+                CaptureSource::file(),
+                1.0,
+                None,
+            )
+            .ok()
+            .and_then(|mut asset| {
+                asset.asset_id = document.asset_id.clone();
+                let mut entry = CaptureHistoryEntry::from_asset(asset, Some(document));
+                entry.output_paths.push(artifact.path.clone());
+                CaptureHistoryStore::from_environment()
+                    .push(entry, unix_ms())
+                    .ok()
+                    .map(|(_, _, changed)| changed)
+            })
+            .unwrap_or(false)
+        } else {
+            false
+        };
         Ok(json!({
             "artifact": artifact,
+            "historyRecorded": history_recorded,
             "changed": true,
         }))
     }
@@ -4179,6 +4217,87 @@ impl CoreApi {
             let _ = rendered;
             Err(unsupported_capture_capability("output.share"))
         }
+    }
+
+    fn capture_history_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let action = required_string(arguments, "action")?;
+        if action != "load" {
+            return Err(CoreError::invalid_args(
+                "capture.history.inspect action must be load",
+            ));
+        }
+        let path = optional_string(arguments, "path")?
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(default_capture_history_path);
+        let history = CaptureHistoryStore::new(path.clone()).load()?;
+        Ok(json!({
+            "path": path.to_string_lossy(),
+            "history": history,
+            "removed": [],
+            "totalBytes": history.total_bytes(),
+            "changed": false,
+        }))
+    }
+
+    fn capture_history(&self, arguments: &Map<String, Value>) -> Result<(Value, bool), CoreError> {
+        let action = required_string(arguments, "action")?;
+        let path = optional_string(arguments, "path")?
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(default_capture_history_path);
+        let store = CaptureHistoryStore::new(path.clone());
+        let now_unix_ms = optional_nonnegative_u64(arguments, "nowUnixMs")?;
+        let (history, removed, changed) = match action {
+            "save" => {
+                let history = arguments
+                    .get("history")
+                    .cloned()
+                    .ok_or_else(|| {
+                        CoreError::invalid_args("history is required for capture.history save")
+                    })
+                    .and_then(|value| {
+                        serde_json::from_value::<CaptureHistory>(value).map_err(|error| {
+                            CoreError::invalid_args(format!("invalid capture history: {error}"))
+                        })
+                    })?;
+                (store.save(history)?, Vec::new(), true)
+            }
+            "push" => {
+                let entry = arguments
+                    .get("entry")
+                    .cloned()
+                    .ok_or_else(|| {
+                        CoreError::invalid_args("entry is required for capture.history push")
+                    })
+                    .and_then(|value| {
+                        serde_json::from_value::<CaptureHistoryEntry>(value).map_err(|error| {
+                            CoreError::invalid_args(format!(
+                                "invalid capture history entry: {error}"
+                            ))
+                        })
+                    })?;
+                store.push(entry, now_unix_ms.unwrap_or_else(unix_ms))?
+            }
+            "prune" => store.prune(now_unix_ms.unwrap_or_else(unix_ms))?,
+            "clear" => store.clear()?,
+            "disable" => store.disable()?,
+            _ => {
+                return Err(CoreError::invalid_args(
+                    "capture.history action must be save, push, prune, clear, or disable",
+                ));
+            }
+        };
+        Ok((
+            json!({
+                "path": path.to_string_lossy(),
+                "history": history,
+                "removed": removed,
+                "totalBytes": history.total_bytes(),
+                "changed": changed,
+            }),
+            changed,
+        ))
     }
 
     fn pin_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -7099,7 +7218,7 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             digest,
-            "01f3f04bb8f67d9fcf268a8a7899d95bdab89eb4a5f691569aae9020e0ce777a",
+            "95750fc5741341dcde595d86c3cbfab1415510de8306fbf55b90de16d9baf444",
         );
     }
 

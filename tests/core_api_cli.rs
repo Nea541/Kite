@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kite_core::capture::{CaptureAsset, CaptureSource};
+use kite_core::capture::{AnnotationDocument, CaptureAsset, CaptureSource};
 use kite_core::core_api::tool_specs;
 use serde_json::{Value, json};
 
@@ -422,6 +422,8 @@ fn capture_and_preview_capabilities_share_a_negative_semantics_matrix() {
         "document.save",
         "pin.inspect",
         "pin.session",
+        "capture.history.inspect",
+        "capture.history",
     ];
     let specs = tool_specs();
     let mut batch = Batch::start();
@@ -518,6 +520,8 @@ fn cli_lists_and_runs_capture_capabilities_through_the_core_contract() {
         "document.save",
         "pin.inspect",
         "pin.session",
+        "capture.history.inspect",
+        "capture.history",
     ] {
         assert!(names.contains(&capability), "missing {capability}");
     }
@@ -860,6 +864,366 @@ fn cli_pin_lifecycle_persists_and_reopens_across_processes() {
     );
     assert_eq!(restored["data"]["session"]["status"], "open");
     assert!(std::path::Path::new(&pin_path).exists());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn cli_capture_history_persists_prunes_disables_and_clears() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("kite-cli-history-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).expect("create history fixture");
+    let history_path = root.join("state").join("history.json");
+    let make_asset = |name: &str, color: [u8; 4], captured_at: u64| -> Value {
+        let path = root.join(name);
+        image::RgbaImage::from_pixel(12, 9, image::Rgba(color))
+            .save(&path)
+            .expect("save history asset");
+        serde_json::to_value(
+            CaptureAsset::from_path(&path, CaptureSource::file(), 1.0, Some(captured_at))
+                .expect("history asset"),
+        )
+        .expect("asset JSON")
+    };
+    let first = make_asset("first.png", [10, 20, 30, 255], 1_000);
+    let second = make_asset("second.png", [40, 50, 60, 255], 2_000);
+    let third = make_asset("third.png", [70, 80, 90, 255], 3_000);
+    let first_id = first["assetId"].clone();
+    let first_entry = json!({
+        "entryId": first["assetId"],
+        "asset": first,
+        "createdAtUnixMs": 1_000
+    });
+    let second_entry = json!({
+        "entryId": second["assetId"],
+        "asset": second,
+        "createdAtUnixMs": 2_000
+    });
+    let third_entry = json!({
+        "entryId": third["assetId"],
+        "asset": third,
+        "createdAtUnixMs": 3_000
+    });
+    let run_write = |arguments: Value| -> Value {
+        let arguments = arguments.to_string();
+        let output = kite_cli_command()
+            .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+            .args([
+                "--confirm",
+                "call",
+                "capture.history",
+                "--args",
+                arguments.as_str(),
+                "--json",
+            ])
+            .output()
+            .expect("run capture.history CLI");
+        assert!(
+            output.status.success(),
+            "capture.history failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("capture.history CoreResult")
+    };
+    let run_load = |arguments: Value| -> Value {
+        let arguments = arguments.to_string();
+        let output = kite_cli_command()
+            .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+            .args([
+                "--read-only",
+                "call",
+                "capture.history.inspect",
+                "--args",
+                arguments.as_str(),
+                "--json",
+            ])
+            .output()
+            .expect("run capture.history.inspect CLI");
+        assert!(
+            output.status.success(),
+            "capture.history.inspect failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("capture.history.inspect CoreResult")
+    };
+    let run_error = |arguments: Value| -> Value {
+        let arguments = arguments.to_string();
+        let output = kite_cli_command()
+            .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+            .args([
+                "--confirm",
+                "call",
+                "capture.history",
+                "--args",
+                arguments.as_str(),
+                "--json",
+            ])
+            .output()
+            .expect("run invalid capture.history CLI");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        serde_json::from_slice(&output.stderr).expect("capture.history error JSON")
+    };
+
+    let saved = run_write(json!({
+        "action": "save",
+        "history": {
+            "schemaVersion": 1,
+            "config": {
+                "maxEntries": 2,
+                "maxTotalBytes": 1048576,
+                "maxAgeMs": 5000,
+                "enabled": true
+            },
+            "entries": []
+        }
+    }));
+    assert_eq!(saved["changed"], true);
+    assert_eq!(saved["data"]["history"]["config"]["maxEntries"], 2);
+    assert_eq!(
+        saved["data"]["path"],
+        history_path.to_string_lossy().as_ref()
+    );
+
+    let first_push = run_write(json!({
+        "action": "push",
+        "entry": first_entry,
+        "nowUnixMs": 1_000
+    }));
+    assert_eq!(first_push["changed"], true);
+    let second_push = run_write(json!({
+        "action": "push",
+        "entry": second_entry,
+        "nowUnixMs": 2_000
+    }));
+    assert_eq!(second_push["changed"], true);
+    let third_push = run_write(json!({
+        "action": "push",
+        "entry": third_entry,
+        "nowUnixMs": 3_000
+    }));
+    assert_eq!(third_push["changed"], true);
+    assert_eq!(
+        third_push["data"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(third_push["data"]["removed"][0]["entryId"], first_id);
+    let retained_asset = third_push["data"]["history"]["entries"][0]["asset"]["tempPath"]
+        .as_str()
+        .expect("persisted asset path")
+        .to_string();
+    assert!(PathBuf::from(&retained_asset).exists());
+
+    let pruned = run_write(json!({ "action": "prune", "nowUnixMs": 10_000 }));
+    assert_eq!(pruned["changed"], true);
+    assert_eq!(
+        pruned["data"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(pruned["data"]["removed"].as_array().unwrap().len(), 2);
+    assert!(!PathBuf::from(&retained_asset).exists());
+
+    run_write(json!({
+        "action": "save",
+        "history": {
+            "schemaVersion": 1,
+            "config": {
+                "maxEntries": 50,
+                "maxTotalBytes": 1048576,
+                "maxAgeMs": 100000,
+                "enabled": true
+            },
+            "entries": [second_entry.clone()]
+        }
+    }));
+    let cleared = run_write(json!({ "action": "clear" }));
+    assert_eq!(cleared["changed"], true);
+    assert_eq!(cleared["data"]["removed"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        cleared["data"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    run_write(json!({
+        "action": "save",
+        "history": {
+            "schemaVersion": 1,
+            "config": {
+                "maxEntries": 50,
+                "maxTotalBytes": 1048576,
+                "maxAgeMs": 100000,
+                "enabled": true
+            },
+            "entries": [second_entry.clone()]
+        }
+    }));
+    let disabled = run_write(json!({ "action": "disable" }));
+    assert_eq!(disabled["changed"], true);
+    assert_eq!(disabled["data"]["history"]["config"]["enabled"], false);
+    assert_eq!(
+        disabled["data"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let ignored = run_write(json!({
+        "action": "push",
+        "entry": second_entry,
+        "nowUnixMs": 120_000
+    }));
+    assert_eq!(ignored["changed"], false);
+    assert_eq!(
+        ignored["data"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let loaded = run_load(json!({ "action": "load" }));
+    assert_eq!(loaded["changed"], false);
+    assert_eq!(loaded["data"]["history"]["config"]["enabled"], false);
+    let unknown = run_error(json!({ "action": "unknown" }));
+    assert_eq!(unknown["kind"], "invalid_input");
+    assert_eq!(unknown["code"], "invalid_arguments");
+    let invalid = run_error(json!({ "action": "push" }));
+    assert_eq!(invalid["kind"], "invalid_input");
+    assert_eq!(invalid["code"], "invalid_arguments");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn cli_output_save_records_the_annotated_asset_in_history() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "kite-cli-output-history-{}-{unique}",
+        std::process::id()
+    ));
+    let output_directory = root.join("outputs");
+    let history_path = root.join("state").join("history.json");
+    fs::create_dir_all(&root).expect("create output-history fixture");
+    let source = root.join("source.png");
+    image::RgbaImage::from_pixel(16, 12, image::Rgba([7, 11, 13, 255]))
+        .save(&source)
+        .expect("save source");
+    let asset = CaptureAsset::from_path(&source, CaptureSource::file(), 1.0, Some(10_000))
+        .expect("source asset");
+    let document = AnnotationDocument::new(asset.asset_id.clone(), asset.width, asset.height);
+    let history_arguments = json!({
+        "action": "save",
+        "history": {
+            "schemaVersion": 1,
+            "config": {
+                "maxEntries": 50,
+                "maxTotalBytes": 1048576,
+                "maxAgeMs": 100000,
+                "enabled": true
+            },
+            "entries": []
+        }
+    })
+    .to_string();
+    let saved_history = kite_cli_command()
+        .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+        .args([
+            "--confirm",
+            "call",
+            "capture.history",
+            "--args",
+            history_arguments.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("initialize output history");
+    assert!(
+        saved_history.status.success(),
+        "initialize history failed: {}",
+        String::from_utf8_lossy(&saved_history.stderr)
+    );
+
+    let output_arguments = json!({
+        "assetPath": asset.temp_path,
+        "document": document,
+        "format": "png",
+        "destination": {
+            "kind": "directory",
+            "path": output_directory
+        },
+        "fileName": "saved.png",
+        "conflictPolicy": "error"
+    })
+    .to_string();
+    let output = kite_cli_command()
+        .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+        .args([
+            "call",
+            "output.save",
+            "--args",
+            output_arguments.as_str(),
+            "--json",
+        ])
+        .output()
+        .expect("run output.save");
+    assert!(
+        output.status.success(),
+        "output.save failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved: Value = serde_json::from_slice(&output.stdout).expect("output.save result");
+    assert_eq!(saved["changed"], true);
+    assert_eq!(saved["data"]["historyRecorded"], true);
+    let artifact_path = saved["data"]["artifact"]["path"]
+        .as_str()
+        .expect("saved artifact path")
+        .to_string();
+
+    fs::remove_file(&source).expect("remove original source");
+    let load = kite_cli_command()
+        .env("KITE_CAPTURE_HISTORY_PATH", &history_path)
+        .args([
+            "--read-only",
+            "call",
+            "capture.history.inspect",
+            "--args",
+            r#"{"action":"load"}"#,
+            "--json",
+        ])
+        .output()
+        .expect("load output history");
+    assert!(
+        load.status.success(),
+        "history load failed: {}",
+        String::from_utf8_lossy(&load.stderr)
+    );
+    let loaded: Value = serde_json::from_slice(&load.stdout).expect("history result");
+    let entries = loaded["data"]["history"]["entries"]
+        .as_array()
+        .expect("history entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["entryId"], asset.asset_id);
+    assert_eq!(entries[0]["outputPaths"][0], artifact_path);
+    let persisted_asset = entries[0]["asset"]["tempPath"]
+        .as_str()
+        .expect("persisted history asset");
+    assert!(PathBuf::from(persisted_asset).exists());
 
     let _ = fs::remove_dir_all(root);
 }
