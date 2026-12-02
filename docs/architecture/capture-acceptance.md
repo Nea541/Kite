@@ -111,6 +111,17 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 - 常见聊天/图像应用的剪贴板粘贴、拖拽和系统分享目标选择。
 - 遮罩首帧延迟、标注帧率、OCR 后台执行、长任务期间 UI 响应和退出后无残留进程/帧。
 
+## UI-only 例外登记
+
+以下能力属于系统窗口、输入法、焦点、材质或平台选择器，不作为 Core capability 机械暴露；它们仍是 #272 关闭前的实机验收项。
+
+| UI-only 例外 | Owner | Expiry | 关闭条件 |
+| --- | --- | --- | --- |
+| 截图遮罩定位、窗口高亮、焦点/键盘、遮罩自身排除 | Capture UI maintainers | #272 关闭前 | 双端实机完成遮挡、焦点、DPI、多屏与取消路径 |
+| Windows 全局热键/托盘、macOS 菜单栏/全局热键 | Capture UI maintainers | #272 关闭前 | 冲突、注销、退出清理和真实触发通过 |
+| Pin 置顶窗口、透明度、层级、拖动/缩放、跨 Space/多屏 | Capture UI maintainers | #272 关闭前 | 双端窗口层级与恢复实机通过 |
+| 系统分享面板、文件拖出、剪贴板粘贴目标 | Capture UI maintainers | #272 关闭前 | 常见聊天/图像应用真实粘贴、拖拽和分享通过 |
+| Preview/Edit 窗口几何、Tab、Markdown 布局恢复 | Preview UI maintainers | #272 关闭前 | Windows/macOS 窗口与服务重启恢复通过 |
 ## 发布说明草案
 
 > Kite 新增系统级截图、贴图、轻量 GIF 录屏、长截图、本地 OCR，以及图片、文本、代码和 Markdown 的独立 Preview/Edit 窗口。所有可脚本化能力通过同一 Core API 暴露给 CLI、MCP 和双端 UI；OCR 不上传图片，也不提供翻译。Windows 已完成 headless 捕获、Pin 跨进程和实机 GIF 验收；macOS 和桌面交互验收仍在发布前清单中。

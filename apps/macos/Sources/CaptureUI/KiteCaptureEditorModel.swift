@@ -421,7 +421,7 @@ final class KiteCaptureEditorModel: ObservableObject {
                 try KitePinnedWindowController.show(session, client: client)
                 message = "已创建贴图"
             } catch {
-                _ = try? await client.closePin(sessionID: session.sessionID)
+                _ = try? await client.closePin(sessionID: session.sessionId)
                 throw error
             }
         } catch {
