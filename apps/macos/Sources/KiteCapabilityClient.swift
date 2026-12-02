@@ -137,6 +137,7 @@ struct KiteDocumentDescriptor: Sendable {
     let contentClass: String
     let language: String
     let providerID: String
+    let viewKind: String
     let matched: String
     let canEdit: Bool
     let canSaveAs: Bool
@@ -1570,6 +1571,34 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     // MARK: - Content capabilities
 
+    func documentResolve(
+        path: String,
+        providerHint: String? = nil
+    ) throws -> KiteDocumentDescriptor {
+        do {
+            var arguments: [String: Any] = ["path": path]
+            if let providerHint, !providerHint.isEmpty {
+                arguments["provider_hint"] = providerHint
+            }
+            let result = try invoke("document_resolve", arguments: arguments, timeoutMs: 30_000)
+            return try parseDocumentDescriptor(result.object["document"])
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func documentProviders() throws -> [[String: Any]] {
+        do {
+            let result = try invoke("document_providers_list", arguments: [
+                "include_extensions": true,
+                "include_mime_types": true,
+            ], timeoutMs: 30_000)
+            return result.object["providers"] as? [[String: Any]] ?? []
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
     func logicalContentSHA256(_ text: String) -> String {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -2371,6 +2400,7 @@ private func parseDocumentDescriptor(_ value: Any?) throws -> KiteDocumentDescri
         contentClass: kiteString(object, "content_class", fallback: "external"),
         language: kiteString(object, "language", fallback: "text"),
         providerID: kiteString(object, "provider_id", fallback: "external"),
+        viewKind: kiteString(object, "view_kind", fallback: "external"),
         matched: kiteString(object, "matched", fallback: "fallback"),
         canEdit: kiteBool(capabilities, "can_edit", fallback: false),
         canSaveAs: kiteBool(capabilities, "can_save_as", fallback: false),

@@ -11,10 +11,8 @@ use crate::documents_workspace::{DocumentsWorkspace, OpenDocumentOutcome};
 use crate::git_workspace::GitWorkspace;
 use crate::windows_capability_ui::{
     self as session, GitClientWindowState as GitClientWindowSessionDto,
-    SessionState as SessionStateDto, SessionTab as SessionTabDto,
-};
-use crate::workbench::{
-    WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
+    SessionState as SessionStateDto, SessionTab as SessionTabDto, WORKBENCH_TAB_DOCUMENTS,
+    WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -1049,10 +1047,8 @@ impl Render for KiteWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_after_close, mode_from_id, next_tab_index, previous_tab_index, repository_key,
-    };
-    use crate::workbench::{
         WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTabKind,
+        active_after_close, mode_from_id, next_tab_index, previous_tab_index, repository_key,
     };
     use std::path::Path;
 

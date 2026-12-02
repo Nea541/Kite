@@ -324,6 +324,8 @@ fn mcp_document_preview_summary_does_not_copy_document_body() {
     let tools = responses[1]["result"]["tools"].as_array().expect("tools");
     let document_tools = [
         "preview_inspect",
+        "document_providers_list",
+        "document_resolve",
         "document_open",
         "document_save",
         "document_status",

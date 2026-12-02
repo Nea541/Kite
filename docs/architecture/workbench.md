@@ -1,6 +1,6 @@
 # Kite Workbench 架构
 
-- 状态：P0 规范，按子 Issue 分阶段实现
+- 状态：P0 规范；#323 已收口 Core/CLI/MCP session/document/provider 契约与双平台 Workbench 路由，Mindmap 内容宿主仍由 #251 跟踪
 - 总 Issue：[#244](https://github.com/wyz541/Kite/issues/244)
 - 设计讨论：[#192](https://github.com/wyz541/Kite/discussions/192)
 - Core：[#245](https://github.com/wyz541/Kite/issues/245)
@@ -44,10 +44,11 @@ WorkbenchTab           顶层模式，数量固定：Files / Git / Documents
 Core 负责可跨平台复用的语义与状态：
 
 - `WorkbenchTabKind`、`WorkbenchTab`、`DocumentTab`、`DocumentDescriptor`、`DocumentKind`。
-- `EditorProviderId`、`EditorCapabilities`、`EditorRegistry` 与解析打分。
-- Workbench 会话 v2 的序列化、校验、上限和 v1 迁移。
-- 文档生命周期的状态机定义：打开、保存、另存为、脏状态、外部修改、只读、路径失效。
-- 通过 UniFFI 暴露稳定 DTO。
+- `EditorProviderId`、`EditorViewKind`、`EditorCapabilities`、`EditorRegistry` 与解析打分。
+- Workbench 会话 v2 的序列化、校验、上限和 v1 迁移，统一通过 `session_get/save/restore`。
+- 文档打开、保存、脏状态、外部修改、恢复和关闭，统一通过 `document_*` capability。
+- `document_providers_list` 与 `document_resolve` 暴露统一 Provider 能力声明和路由结果。
+- 通过 UniFFI / `KiteCapabilityClient` 暴露协议形状能力入口，不新增领域形状 window bridge。
 
 Core 不包含：
 
@@ -73,15 +74,14 @@ Core 不包含：
 
 ```text
 用户操作
-  → Workbench Shell（模式页签 / 文档页签）
-  → Workbench 会话模型（Core DTO）
-  → EditorRegistry 解析
-  → Provider 视图（平台实现）
-  → 读写文件 / Git 服务（Core）
-  → 状态回写文档模型与会话
+  → Workbench Shell（模式页签 / 文档页签 / 原生焦点）
+  → document_providers_list / document_resolve（Provider 与 view_kind）
+  → document_open/status/save/recover/close（文档生命周期）
+  → Provider 原生缓冲区（GPUI / NSTextView / Mindmap 视图）
+  → session_get/save/restore（只持久化恢复身份）
 ```
 
-会话、打开和保存的语义只在一个地方判定：Core 模型。UI 只渲染判定结果。
+会话、打开、保存、dirty、冲突和恢复语义只在 Core capability 判定。UI 只渲染 CoreResult 并提交用户意图。
 
 ## 信息架构
 
@@ -198,29 +198,21 @@ pub struct DocumentDescriptor {
 }
 
 pub struct DocumentTab {
-    pub id: String,
-    pub descriptor: DocumentDescriptor,
-    pub provider_id: EditorProviderId,
-    pub dirty: bool,                 // 由 Provider 报告，Store 镜像
-    pub state: DocumentState,
-    pub view_state: Option<String>,  // Provider 自定义的滚动/光标 JSON
-}
-
-pub enum DocumentState {
-    Opened,
-    ExternalChanged,   // 磁盘内容与基线不一致且缓冲区脏
-    Missing,           // 路径被删除或移动
-    ReadOnly,
-    SaveFailed,        // 最近一次保存失败，可重试
+    pub document_id: String,        // 运行时 document_open 身份
+    pub path: String,
+    pub provider_id: String,
+    pub view_state: Option<String>, // Provider 自定义的滚动/光标 JSON
 }
 ```
 
 规则：
 
 - 同一窗口内，规范化绝对路径最多对应一个 `DocumentTab`。再次打开同一路径只激活已有页签。
-- `document_id` 在另存为后保持不变；路径变化不创建新文档身份。
-- `dirty` 只有一个来源：Provider 判断缓冲区与最后成功加载/保存的内容是否一致。任何宿主（模式页签、弹出窗口）都读同一个值。
+- 会话只持久化 `path`、`provider_id` 和安全 `view_state`。`document_id`、revision、正文、dirty、baseline、change token 和 recovery 状态不跨进程持久化。
+- 恢复顺序固定为 `session_restore → document_open → document_status`；路径和 Provider 提示只用于重新解析，不能代替 `document_open`。
+- `dirty`、只读、外部修改、保存失败和恢复按钮由 `document_status.state` 派生。UI 可缓存最近一次展示快照，但不得自行计算或持久化第二套状态机。
 - `view_state` 是不透明字符串，Core 不解释；用于恢复滚动、光标、折叠状态。
+- `document_id` 由 `document_open` 返回；同一路径跨 Workbench Tab、弹窗和预览编辑入口共享该身份。
 
 ### DocumentKind
 
@@ -275,15 +267,20 @@ pub struct EditorProviderDescriptor {
     pub mime_types: Vec<String>,
     pub capabilities: EditorCapabilities,
     pub priority: i32,                // 越大越优先
-    pub probe: Option<ProbeSpec>,     // 仅未知扩展名时使用
+    pub document_kind: DocumentKind,
+    pub view_kind: EditorViewKind,    // text / image / mindmap / external
 }
 
 pub struct EditorResolution {
+    pub descriptor: DocumentDescriptor,
     pub provider_id: EditorProviderId,
+    pub view_kind: EditorViewKind,
     pub capabilities: EditorCapabilities,
     pub matched: MatchReason,         // Extension / Mime / Probe / Fallback
 }
 ```
+
+`document_providers_list` 是能力声明事实源，返回同形状的 providers、能力布尔值和 capability schema；`document_resolve` 对单个路径返回同一 `provider_id/view_kind/capabilities`。平台 UI 不得维护额外格式表，也不得把 `view_kind` 反推成新的业务 Provider 枚举。
 
 解析顺序与打分：
 
@@ -310,6 +307,32 @@ pub struct EditorResolution {
 - Windows 视图注册在 `src/` 的编辑器注册表；缺失视图时降级到 `external`。
 - macOS 视图注册在 `KiteEditorRegistry`；缺失视图时同样降级。
 - 降级必须提示“无法在 Kite 内打开，已交给系统程序”，不得静默外部打开。
+
+## Session 与 document capability 收口（#323）
+
+| 状态 | 唯一事实源 | UI 责任 |
+|---|---|---|
+| Workbench 模式、活动文档、路径和 Provider ID | `session_get/save/restore` | 收集当前 Tab 意图、调用、展示修复/警告 |
+| Provider 目录、`view_kind`、能力等级 | `document_providers_list` / `document_resolve` / `document_open` | 选择原生视图、禁用不可用动作、显示空/只读状态 |
+| 正文缓冲区、光标、选择、Undo/Redo | 平台编辑控件 | GPUI EditorState / NSTextView / Mindmap 视图 |
+| revision、dirty、外部修改、保存失败、恢复选项 | `document_status` | 页签 `●`、窗口标题、横幅、确认框 |
+| 保存、另存为、覆盖外部修改 | `document_save` | 仅提交内容哈希、revision 和用户确认 |
+| 重新载入、保留工作副本、重绑路径 | `document_recover` | 将用户选择映射到 `action` |
+| 关闭文档会话 | `document_close` | 最后一个宿主释放时提交 `dirty_policy` |
+
+禁止事项：
+
+- 直接调用 `EditorRegistry::probe_path` 作为 Workbench 路由事实源。
+- 在 UI 中保存 revision、baseline hash、change token 或 dirty 规则。
+- 通过 `TextDocument` / Mindmap save API 绕过 `document_save`。
+- 在恢复时把旧 `document_id` 当成跨进程有效身份。
+
+当前代码状态：
+
+- Core、CLI、MCP 已有统一 provider/session/document 契约与 `core_api_workbench` 固定 fixture。
+- Windows/macOS Workbench host 已使用 `session_*`，Provider 路由已改为 `document_resolve` 的 `view_kind`，不再保留 UI 私有 Provider 路由表。
+- Windows Preview/Document 与 macOS TextEditor/Workbench 文档宿主已由 #328/#322 接入 `document_*`；Mindmap 的自动保存、内联编辑和 #251 能力边界仍是唯一未完成的内容宿主切片。
+- `src/tabs.rs` 的 6 个 `workbench` 直接依赖键、12 个调用已迁到 `windows_capability_ui` 的 DTO 边界，没有保留无说明例外。
 
 ## 格式能力矩阵
 

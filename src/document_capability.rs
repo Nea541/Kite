@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::core_api::{CoreError, CoreErrorKind};
 use crate::document::{
-    DocumentDescriptor, DocumentKind, EditorCapabilities, EditorRegistry, paths_equal,
+    DocumentDescriptor, DocumentKind, EditorCapabilities, EditorRegistry, EditorViewKind,
+    paths_equal,
 };
 use crate::text_editor::{MAX_TEXT_FILE_BYTES, TextLineEnding};
 use crate::{preview, text_editor};
@@ -36,6 +37,7 @@ const DEFAULT_MAX_IMAGE_HEIGHT: u64 = 1440;
 const MAX_IMAGE_EDGE: u64 = 8192;
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 static NEXT_UNNAMED: AtomicU64 = AtomicU64::new(1);
+static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +85,7 @@ struct DocumentSession {
     content_class: String,
     language: String,
     provider_id: String,
+    view_kind: EditorViewKind,
     matched: String,
     capabilities: EditorCapabilities,
     read_only: bool,
@@ -148,6 +151,10 @@ impl DocumentCapability {
     ) -> Result<(Value, bool), CoreError> {
         match tool {
             "preview_inspect" => self.preview_inspect(arguments).map(|data| (data, false)),
+            "document_providers_list" => self
+                .document_providers_list(arguments)
+                .map(|data| (data, false)),
+            "document_resolve" => self.document_resolve(arguments).map(|data| (data, false)),
             "document_open" => self.document_open(arguments),
             "document_status" => self.document_status(arguments).map(|data| (data, false)),
             "document_save" => self.document_save(arguments, confirmed),
@@ -158,6 +165,50 @@ impl DocumentCapability {
                 format!("unknown document capability: {tool}"),
             )),
         }
+    }
+
+    fn document_providers_list(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let include_extensions = optional_bool(arguments, "include_extensions")?.unwrap_or(true);
+        let include_mime_types = optional_bool(arguments, "include_mime_types")?.unwrap_or(true);
+        let providers = self
+            .registry
+            .providers()
+            .iter()
+            .map(|provider| {
+                let mut value = json!({
+                    "provider_id": provider.id.as_str(),
+                    "display_name": provider.display_name,
+                    "document_kind": provider.document_kind,
+                    "view_kind": provider.view_kind,
+                    "priority": provider.priority,
+                    "capabilities": provider.capabilities,
+                    "supports_untitled": matches!(provider.id.as_str(), "markdown" | "text"),
+                });
+                if include_extensions {
+                    value["extensions"] = json!(provider.extensions);
+                }
+                if include_mime_types {
+                    value["mime_types"] = json!(provider.mime_types);
+                }
+                value
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "schema_version": 1,
+            "providers": providers,
+            "view_kinds": ["text", "image", "mindmap", "external"],
+            "capability_schema": {
+                "levels": ["preview", "basic_edit", "lossless_edit", "external_open"],
+                "flags": {
+                    "can_edit": "boolean",
+                    "can_save_as": "boolean",
+                    "can_export": "boolean",
+                    "reload_on_external_change": "boolean",
+                    "max_inline_bytes": "integer|null"
+                },
+                "routing": "Use document_open for an authoritative provider_id, view_kind, capabilities, document_id, and revision. Do not derive provider routing in the UI."
+            }
+        }))
     }
 
     fn preview_inspect(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
@@ -230,6 +281,30 @@ impl DocumentCapability {
         }))
     }
 
+    fn document_resolve(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = required_string(arguments, "path")?;
+        let path = resolve_path_text(path, optional_string(arguments, "working_directory")?)?;
+        let mime_hint = optional_string(arguments, "mime_hint")?;
+        let provider_hint = optional_string(arguments, "provider_hint")?;
+        let resolution = self.resolve_existing_with_hint(&path, mime_hint, provider_hint)?;
+        let document = document_json(&path, &resolution)?;
+        let mut warnings = Vec::new();
+        if let Some(hint) = provider_hint
+            && hint != resolution.provider_id.as_str()
+        {
+            warnings.push("document_provider_re_resolved".to_string());
+        }
+        let external_required = matches!(resolution.view_kind, EditorViewKind::External);
+        Ok(json!({
+            "document": document,
+            "provider_id": resolution.provider_id.as_str(),
+            "view_kind": resolution.view_kind,
+            "capabilities": resolution.capabilities,
+            "external_required": external_required,
+            "warnings": warnings,
+        }))
+    }
+
     fn document_open(&self, arguments: &Map<String, Value>) -> Result<(Value, bool), CoreError> {
         let path = optional_string(arguments, "path")?.filter(|value| !value.is_empty());
         let mode = optional_string(arguments, "mode")?.unwrap_or("preview");
@@ -285,9 +360,13 @@ impl DocumentCapability {
                 None
             };
             let disk = disk_snapshot(&path)?;
-            let document_id = DocumentDescriptor::from_path(&path, resolution.descriptor.kind)
+            let mut document_id = DocumentDescriptor::from_path(&path, resolution.descriptor.kind)
                 .map_err(|error| document_invalid("path", error))?
                 .document_id;
+            if state.documents.contains_key(&document_id) {
+                let sequence = NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed);
+                document_id = format!("{document_id}-{sequence:x}");
+            }
             let mut warnings = Vec::new();
             if let Some(hint) = provider_hint
                 && hint != resolution.provider_id.as_str()
@@ -330,6 +409,7 @@ impl DocumentCapability {
                 content_class: content_class_for(&resolution.provider_id, &path),
                 language: language_for(&resolution.provider_id, &path),
                 provider_id: resolution.provider_id.as_str().to_string(),
+                view_kind: resolution.view_kind,
                 matched: match_reason(&resolution.matched),
                 capabilities: resolution.capabilities.clone(),
                 read_only,
@@ -437,6 +517,7 @@ impl DocumentCapability {
             content_class: untitled.content_class.clone(),
             language: untitled.language.clone(),
             provider_id: provider.id.as_str().to_string(),
+            view_kind: provider.view_kind,
             matched: "provider_hint".to_string(),
             capabilities: provider.capabilities.clone(),
             read_only,
@@ -1105,6 +1186,7 @@ impl DocumentCapability {
                     ..resolution.descriptor
                 },
                 provider_id: provider.id.clone(),
+                view_kind: provider.view_kind,
                 capabilities: provider.capabilities.clone(),
                 matched: crate::document::EditorMatchReason::Probe,
             };
@@ -1491,6 +1573,7 @@ fn document_json_from_session(session: &DocumentSession) -> Value {
         "content_class": session.content_class,
         "language": session.language,
         "provider_id": session.provider_id,
+        "view_kind": session.view_kind,
         "matched": session.matched,
         "capabilities": session.capabilities,
     })
@@ -1510,6 +1593,7 @@ fn document_json(
         "content_class": content_class_for(&resolution.provider_id, path),
         "language": language_for(&resolution.provider_id, path),
         "provider_id": resolution.provider_id.as_str(),
+        "view_kind": resolution.view_kind,
         "matched": match_reason(&resolution.matched),
         "capabilities": resolution.capabilities,
     }))

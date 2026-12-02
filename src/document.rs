@@ -27,6 +27,15 @@ pub enum DocumentKind {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorViewKind {
+    Text,
+    Image,
+    Mindmap,
+    External,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Record)]
 pub struct EditorProviderId {
     pub value: String,
@@ -161,6 +170,7 @@ pub enum EditorMatchReason {
 pub struct EditorResolution {
     pub descriptor: DocumentDescriptor,
     pub provider_id: EditorProviderId,
+    pub view_kind: EditorViewKind,
     pub capabilities: EditorCapabilities,
     pub matched: EditorMatchReason,
 }
@@ -174,6 +184,7 @@ pub struct EditorProviderDescriptor {
     pub capabilities: EditorCapabilities,
     pub priority: i32,
     pub document_kind: DocumentKind,
+    pub view_kind: EditorViewKind,
 }
 
 #[derive(Clone, Debug)]
@@ -197,6 +208,7 @@ impl EditorRegistry {
                 &["text/markdown", "text/x-markdown"],
                 EditorCapabilities::basic_edit(Some(crate::text_editor::MAX_TEXT_FILE_BYTES)),
                 DocumentKind::Markdown,
+                EditorViewKind::Text,
                 100,
             ),
             provider(
@@ -210,6 +222,7 @@ impl EditorRegistry {
                 ],
                 EditorCapabilities::lossless_edit(Some(64 * 1024 * 1024)),
                 DocumentKind::Mindmap,
+                EditorViewKind::Mindmap,
                 90,
             ),
             provider(
@@ -219,6 +232,7 @@ impl EditorRegistry {
                 &["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
                 EditorCapabilities::external_open(),
                 DocumentKind::Docx,
+                EditorViewKind::External,
                 80,
             ),
             provider(
@@ -228,6 +242,7 @@ impl EditorRegistry {
                 &["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
                 EditorCapabilities::external_open(),
                 DocumentKind::Xlsx,
+                EditorViewKind::External,
                 80,
             ),
             provider(
@@ -247,6 +262,7 @@ impl EditorRegistry {
                 ],
                 EditorCapabilities::preview(Some(256 * 1024 * 1024)),
                 DocumentKind::Image,
+                EditorViewKind::Image,
                 70,
             ),
             provider(
@@ -316,6 +332,7 @@ impl EditorRegistry {
                 &["text/plain"],
                 EditorCapabilities::basic_edit(Some(crate::text_editor::MAX_TEXT_FILE_BYTES)),
                 DocumentKind::Text,
+                EditorViewKind::Text,
                 60,
             ),
             provider(
@@ -325,6 +342,7 @@ impl EditorRegistry {
                 &[],
                 EditorCapabilities::external_open(),
                 DocumentKind::Unknown,
+                EditorViewKind::External,
                 0,
             ),
         ];
@@ -631,6 +649,7 @@ fn resolution(
             ..descriptor
         },
         provider_id: provider.id.clone(),
+        view_kind: provider.view_kind,
         capabilities: provider.capabilities.clone(),
         matched,
     }
@@ -645,6 +664,7 @@ fn stable_document_id(path: &Path) -> String {
     format!("document-{:x}", digest)[..25].to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn provider(
     id: &str,
     display_name: &str,
@@ -652,6 +672,7 @@ fn provider(
     mime_types: &[&str],
     capabilities: EditorCapabilities,
     document_kind: DocumentKind,
+    view_kind: EditorViewKind,
     priority: i32,
 ) -> EditorProviderDescriptor {
     EditorProviderDescriptor {
@@ -668,6 +689,7 @@ fn provider(
         capabilities,
         priority,
         document_kind,
+        view_kind,
     }
 }
 
@@ -782,6 +804,7 @@ mod tests {
                 &["application/x-kite-board"],
                 EditorCapabilities::basic_edit(None),
                 DocumentKind::Text,
+                EditorViewKind::Text,
                 110,
             ))
             .expect("register provider");
@@ -817,6 +840,7 @@ mod tests {
                 &["application/x-kite-board"],
                 EditorCapabilities::basic_edit(None),
                 DocumentKind::Text,
+                EditorViewKind::Text,
                 110,
             ))
             .expect("register provider");
@@ -829,6 +853,7 @@ mod tests {
                     &[],
                     EditorCapabilities::basic_edit(None),
                     DocumentKind::Text,
+                    EditorViewKind::Text,
                     110,
                 ))
                 .is_err()
@@ -842,6 +867,7 @@ mod tests {
                 &[],
                 EditorCapabilities::basic_edit(None),
                 DocumentKind::Text,
+                EditorViewKind::Text,
                 110,
             ))
             .expect("replace provider");
@@ -861,6 +887,7 @@ mod tests {
                     &[],
                     EditorCapabilities::external_open(),
                     DocumentKind::Unknown,
+                    EditorViewKind::External,
                     0,
                 ))
                 .is_err()

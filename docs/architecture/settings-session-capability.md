@@ -8,6 +8,14 @@
 - Core API：[Kite Core API 与多端外壳](core-api.md)
 - 跨平台边界：[Kite 跨平台架构](platforms.md)
 
+## #323 Workbench 消费约束
+
+- Workbench 模式和文档 Tab 的恢复身份只通过 `session_get/save/restore`；UI 不得直接读写 `session.json` 或复制 v2 schema。
+- `session_restore` 只修复路径和返回恢复计划，不打开文档、不计算正文 hash，也不持久化 dirty/revision。
+- Documents 恢复后必须按 `path + provider_id` 提示调用 `document_open`，再调用 `document_status` 获取修订和冲突状态。
+- `document_providers_list` / `document_resolve` 属于文档能力域，不是 Session 的替代；Provider 能力和 `view_kind` 不得写入 Session 业务状态。
+- 当前 `core_api_workbench` fixture 将 Session v2 与 Document capability 放在同一 CoreApi 会话中验证，后续平台 UI 验收复用同一顺序。
+
 ## 结论
 
 设置、偏好、页签、会话、导航和窗口状态必须收敛为 UI 无关的 Core API 能力。

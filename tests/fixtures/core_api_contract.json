@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 8,
+  "schemaVersion": 9,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -2057,8 +2057,76 @@
       }
     },
     {
+      "name": "document_providers_list",
+      "description": "List the authoritative EditorProvider capability declarations used for Workbench routing and document sessions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_extensions": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_mime_types": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_providers_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "document_resolve",
+      "description": "Resolve a file to the authoritative EditorProvider, view kind, and capabilities without creating a document session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "document_resolve",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "document_open",
-      "description": "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+      "description": "Open or reuse a process-scoped preview/edit document session with an authoritative provider/view kind, capabilities, revision, and hashes.",
       "inputSchema": {
         "type": "object",
         "properties": {
