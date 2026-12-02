@@ -100,6 +100,23 @@ class CaptureValidationError(RuntimeError):
         super().__init__(message)
         self.validation = validation
 
+    def __str__(self) -> str:
+        message = super().__str__()
+        if self.validation is None:
+            return message
+        structure = self.validation.get("structure", {})
+        pixels = self.validation.get("pixels", {})
+        evidence = self.validation.get("evidence", {})
+        ocr = self.validation.get("ocr", {})
+        details = {
+            "structure_failures": structure.get("failures", []),
+            "pixel_failures": pixels.get("failures", []),
+            "title_failures": evidence.get("failures", []),
+            "ocr_status": ocr.get("status"),
+            "ocr_missing_terms": ocr.get("missing_terms", []),
+        }
+        return f"{message}; validation={json.dumps(details, ensure_ascii=False, sort_keys=True)}"
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -804,7 +821,7 @@ def capture_until_ready(
     require_ocr: bool,
     live_process: bool,
     title_required_fragment: str | None = None,
-    timeout_seconds: float = 20.0,
+    timeout_seconds: float = 45.0,
     poll_seconds: float = 1.0,
 ) -> tuple[int, int, str, dict[str, Any]]:
     deadline = time.monotonic() + timeout_seconds

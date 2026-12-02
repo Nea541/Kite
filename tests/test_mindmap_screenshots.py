@@ -104,6 +104,23 @@ class ScreenshotEvidenceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_capture_validation_error_includes_actionable_details(self) -> None:
+        message = str(
+            SHOTS.CaptureValidationError(
+                "capture did not reach the expected evidence state",
+                {
+                    "structure": {"failures": ["dimensions below minimum"]},
+                    "pixels": {"failures": ["blank capture"]},
+                    "evidence": {"failures": ["title mismatch"]},
+                    "ocr": {"status": "unavailable", "missing_terms": ["Marker"]},
+                },
+            )
+        )
+        self.assertIn("dimensions below minimum", message)
+        self.assertIn("blank capture", message)
+        self.assertIn("title mismatch", message)
+        self.assertIn("\"ocr_status\": \"unavailable\"", message)
+
     def test_window_wait_timeout_reports_mode_lifecycle_and_title(self) -> None:
         message = SHOTS.describe_window_wait_failure(
             "preview",
