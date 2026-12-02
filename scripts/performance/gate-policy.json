@@ -69,6 +69,24 @@
       "scenario": "volume_enumeration",
       "max_p95_ms": 200.0,
       "reason": "Historical CI p95 is below 1 ms; use an absolute platform-enumeration budget."
+    },
+    {
+      "area": "Directory watch and refresh",
+      "scenario": "windows_notify_create_latency",
+      "max_p95_ms": 50.0,
+      "reason": "Windows notification latency is a coarse runtime signal with historical baseline under 2 ms; use an absolute latency budget."
+    },
+    {
+      "area": "Global content search",
+      "scenario": "cold_content_index_build",
+      "max_p95_ms": 5000.0,
+      "reason": "Index implementation and fixture semantics changed after v0.6.61; use an explicit cold-build absolute budget."
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_8mib",
+      "max_p95_ms": 200.0,
+      "reason": "Text-open semantics changed after the historical baseline; use an absolute editor open budget."
     }
   ]
 }
