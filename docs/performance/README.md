@@ -212,7 +212,7 @@ python scripts/performance/startup.py `
 - 两个平台上传每次原始 JSON、每次 Markdown 和聚合结果。
 - 启动工作流对相关 PR 路径运行 3 次。手工运行可以使用更多样本。
 - 默认 PR profile 的性能 workflow 会读取 `scripts/performance/gate-policy.json`：可信 baseline 超过 50% p95 即失败；低于计时/夹具分辨率或语义已变化的场景使用逐场景 absolute p95 budget。
-- 启动 workflow 使用明确的 100% p95 ratio gate、绝对 p95 budget，并至少要求 3 个样本；历史启动 baseline 只有 3 个样本，单纯 25% ratio 会把 runner 抖动误判为回归。
+- 启动 workflow 使用平台明确的 p95 ratio gate、绝对 p95 budget，并至少要求 3 个样本：macOS 为 100%，Windows 为 300%；历史启动 baseline 只有 3 个样本，较小 ratio 会把 runner 抖动误判为回归。
 - 没有可比场景、没有有效样本或预算超限都会失败，不能只上传 artifact 后视为通过。
 
 ## 9. 三次运行聚合

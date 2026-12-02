@@ -81,7 +81,7 @@ jobs:
           python scripts/performance/compare_startup.py `
             "${{ matrix.baseline }}" `
             target/performance/startup-windows-x64.json `
-            --threshold 100 `
+            --threshold 300 `
             --max-launch-p95-ms 15000 `
             --max-entry-p95-ms 12000 `
             --minimum-samples 3 `

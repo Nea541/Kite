@@ -36,7 +36,7 @@ The migration matrix currently reports 7 release-blocking capability rows. This 
 ## Verification and manual acceptance
 
 - Core CI covers formatting, Clippy, privacy scanning, feature matrix, UI boundary audit, contract snapshot, CLI, MCP, FFI, Workbench, Session, archive, files, document, search, settings, VCS, updater, Agent fixture/session, and Agent redaction.
-- Performance gates compare both platforms against committed CI baselines through `scripts/performance/gate-policy.json`: credible scenarios use a 50% p95 ratio, unstable historical scenarios use explicit absolute p95 budgets, and startup gates use a 100% p95 ratio plus absolute budgets.
+- Performance gates compare both platforms against committed CI baselines through `scripts/performance/gate-policy.json`: credible scenarios use a 50% p95 ratio, unstable historical scenarios use explicit absolute p95 budgets, and startup gates use platform-specific 100%/300% p95 ratios plus absolute budgets.
 - Windows full GPUI test/build and macOS `apps/macos/verify.sh` remain release-build gates.
 - Physical macOS acceptance still needs updater app replacement, Gatekeeper, rollback, and post-restart journal validation.
 - Windows physical acceptance still needs WPD/MTP device paths, native file pickers/dialogs, context menus, and drag/upload smoke on target hardware.
