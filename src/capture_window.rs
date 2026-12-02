@@ -2229,21 +2229,27 @@ enum EditorTool {
     Arrow,
     Line,
     Pen,
+    Highlight,
     Text,
+    Number,
     Mosaic,
+    Blur,
     Ocr,
 }
 
 impl EditorTool {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 12] = [
         Self::Crop,
         Self::Rect,
         Self::Ellipse,
         Self::Arrow,
         Self::Line,
         Self::Pen,
+        Self::Highlight,
         Self::Text,
+        Self::Number,
         Self::Mosaic,
+        Self::Blur,
         Self::Ocr,
     ];
 
@@ -2255,11 +2261,124 @@ impl EditorTool {
             Self::Arrow => "箭头",
             Self::Line => "直线",
             Self::Pen => "画笔",
+            Self::Highlight => "高亮",
             Self::Text => "文字",
+            Self::Number => "序号",
             Self::Mosaic => "马赛克",
+            Self::Blur => "模糊",
             Self::Ocr => "OCR选区",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorShortcut {
+    Undo,
+    Redo,
+    Copy,
+    Save,
+}
+
+fn editor_shortcut(key: &str, modifiers: Modifiers) -> Option<EditorShortcut> {
+    if !modifiers.secondary() || modifiers.alt || modifiers.function {
+        return None;
+    }
+    match (key.to_ascii_lowercase().as_str(), modifiers.shift) {
+        ("z", false) => Some(EditorShortcut::Undo),
+        ("z", true) | ("y", false) => Some(EditorShortcut::Redo),
+        ("c", false) => Some(EditorShortcut::Copy),
+        ("s", false) => Some(EditorShortcut::Save),
+        _ => None,
+    }
+}
+
+fn rect_tool_kind(tool: EditorTool) -> Option<AnnotationOperationKind> {
+    match tool {
+        EditorTool::Crop => Some(AnnotationOperationKind::Crop),
+        EditorTool::Rect => Some(AnnotationOperationKind::Rect),
+        EditorTool::Ellipse => Some(AnnotationOperationKind::Ellipse),
+        EditorTool::Mosaic => Some(AnnotationOperationKind::Mosaic),
+        EditorTool::Blur => Some(AnnotationOperationKind::Blur),
+        _ => None,
+    }
+}
+
+fn path_tool_kind(tool: EditorTool) -> Option<AnnotationOperationKind> {
+    match tool {
+        EditorTool::Arrow => Some(AnnotationOperationKind::Arrow),
+        EditorTool::Line => Some(AnnotationOperationKind::Line),
+        EditorTool::Pen => Some(AnnotationOperationKind::Pen),
+        EditorTool::Highlight => Some(AnnotationOperationKind::Highlight),
+        _ => None,
+    }
+}
+
+fn rect_annotation_operation(
+    tool: EditorTool,
+    rect: AnnotationRect,
+    style: AnnotationStyle,
+) -> Option<AnnotationOperation> {
+    let kind = rect_tool_kind(tool)?;
+    if !annotation_rect_positive(rect) {
+        return None;
+    }
+    let mut operation = AnnotationOperation::new(annotation_id("shape"), kind).with_rect(rect);
+    operation.style = style;
+    match kind {
+        AnnotationOperationKind::Mosaic => operation.block_size = Some(12),
+        AnnotationOperationKind::Blur => operation.blur_radius = Some(16),
+        _ => {}
+    }
+    Some(operation)
+}
+
+fn path_annotation_operation(
+    tool: EditorTool,
+    points: Vec<AnnotationPoint>,
+    mut style: AnnotationStyle,
+) -> Option<AnnotationOperation> {
+    let kind = path_tool_kind(tool)?;
+    if points.len() < 2 {
+        return None;
+    }
+    if kind == AnnotationOperationKind::Highlight {
+        style.stroke_width = style.stroke_width.max(8.0);
+        style.opacity = style.opacity.min(0.45);
+    }
+    let mut operation = AnnotationOperation::new(annotation_id("path"), kind).with_points(points);
+    operation.style = style;
+    Some(operation)
+}
+
+fn click_annotation_operation(
+    tool: EditorTool,
+    point: AnnotationPoint,
+    text: &str,
+    style: AnnotationStyle,
+    next_number: u32,
+) -> Option<AnnotationOperation> {
+    let (kind, text, font_size) = match tool {
+        EditorTool::Text => {
+            let text = text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            (AnnotationOperationKind::Text, Some(text), 24.0)
+        }
+        EditorTool::Number => (AnnotationOperationKind::Number, None, 30.0),
+        _ => return None,
+    };
+    let mut operation = AnnotationOperation::new(annotation_id("anchor"), kind)
+        .with_points([point])
+        .with_font_size(font_size);
+    if let Some(text) = text {
+        operation.text = Some(text.to_string());
+    }
+    if kind == AnnotationOperationKind::Number {
+        operation.number = Some(next_number.max(1));
+    }
+    operation.style = style;
+    Some(operation)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2271,6 +2390,33 @@ struct PinSessionView {
     y: f64,
     width: f64,
     height: f64,
+    #[serde(default = "default_pin_opacity")]
+    opacity: f64,
+    #[serde(default)]
+    layer: i32,
+}
+
+fn default_pin_opacity() -> f64 {
+    1.0
+}
+
+fn pin_window_opacity(opacity: f64) -> f32 {
+    if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    }
+}
+
+fn pin_layer_label(layer: i32, opacity: f64) -> String {
+    format!(
+        "贴图 · 层级 {layer} · 不透明度 {:.0}%",
+        f64::from(pin_window_opacity(opacity)) * 100.0
+    )
+}
+
+fn sort_pin_restore_entries<T>(entries: &mut [T], layer: impl Fn(&T) -> i32) {
+    entries.sort_by_key(layer);
 }
 
 #[derive(Clone)]
@@ -2466,19 +2612,24 @@ impl CaptureEditorWindow {
         let Some(point) = self.pointer_to_image(event.position, window) else {
             return;
         };
-        if self.tool == EditorTool::Text {
-            let text = self.text_input.read(cx).value().trim().to_string();
-            if text.is_empty() {
+        if matches!(self.tool, EditorTool::Text | EditorTool::Number) {
+            let text = self.text_input.read(cx).value().to_string();
+            if self.tool == EditorTool::Text && text.trim().is_empty() {
                 self.message = Some("请先输入文字".into());
                 cx.notify();
                 return;
             }
-            let mut operation =
-                AnnotationOperation::new(annotation_id("text"), AnnotationOperationKind::Text)
-                    .with_points([point])
-                    .with_text(text)
-                    .with_font_size(24.0);
-            operation.style = self.annotation_style();
+            let Some(operation) = click_annotation_operation(
+                self.tool,
+                point,
+                &text,
+                self.annotation_style(),
+                self.document.next_number,
+            ) else {
+                self.message = Some("无法创建当前标注".into());
+                cx.notify();
+                return;
+            };
             self.apply_edit("push", Some(operation), cx);
             return;
         }
@@ -2506,7 +2657,7 @@ impl CaptureEditorWindow {
             return;
         };
         match self.tool {
-            EditorTool::Arrow | EditorTool::Line => {
+            EditorTool::Arrow | EditorTool::Line | EditorTool::Highlight => {
                 self.pen_points = vec![start, point];
             }
             EditorTool::Pen => {
@@ -2541,50 +2692,35 @@ impl CaptureEditorWindow {
             cx.notify();
             return;
         }
-        let operation = match self.tool {
-            EditorTool::Crop | EditorTool::Rect | EditorTool::Ellipse | EditorTool::Mosaic => rect
-                .filter(|rect| annotation_rect_positive(*rect))
-                .map(|rect| {
-                    let kind = match self.tool {
-                        EditorTool::Crop => AnnotationOperationKind::Crop,
-                        EditorTool::Rect => AnnotationOperationKind::Rect,
-                        EditorTool::Ellipse => AnnotationOperationKind::Ellipse,
-                        EditorTool::Mosaic => AnnotationOperationKind::Mosaic,
-                        _ => unreachable!(),
-                    };
-                    let mut operation =
-                        AnnotationOperation::new(annotation_id("shape"), kind).with_rect(rect);
-                    operation.style = self.annotation_style();
-                    if kind == AnnotationOperationKind::Mosaic {
-                        operation.block_size = Some(12);
-                    }
-                    operation
-                }),
-            EditorTool::Arrow | EditorTool::Line => (points.len() >= 2).then(|| {
-                let kind = if self.tool == EditorTool::Arrow {
-                    AnnotationOperationKind::Arrow
-                } else {
-                    AnnotationOperationKind::Line
-                };
-                let mut operation =
-                    AnnotationOperation::new(annotation_id("line"), kind).with_points(points);
-                operation.style = self.annotation_style();
-                operation
-            }),
-            EditorTool::Pen => (points.len() >= 2).then(|| {
-                let mut operation =
-                    AnnotationOperation::new(annotation_id("pen"), AnnotationOperationKind::Pen)
-                        .with_points(points);
-                operation.style = self.annotation_style();
-                operation
-            }),
-            EditorTool::Text => None,
-            EditorTool::Ocr => unreachable!(),
-        };
+        let operation = rect
+            .and_then(|rect| rect_annotation_operation(self.tool, rect, self.annotation_style()))
+            .or_else(|| path_annotation_operation(self.tool, points, self.annotation_style()));
         if let Some(operation) = operation {
             self.apply_edit("push", Some(operation), cx);
         } else {
             cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.is_held {
+            return;
+        }
+        let Some(shortcut) =
+            editor_shortcut(event.keystroke.key.as_str(), event.keystroke.modifiers)
+        else {
+            return;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.busy {
+            return;
+        }
+        match shortcut {
+            EditorShortcut::Undo => self.apply_edit("undo", None, cx),
+            EditorShortcut::Redo => self.apply_edit("redo", None, cx),
+            EditorShortcut::Copy => self.copy(cx),
+            EditorShortcut::Save => self.save(cx),
         }
     }
 
@@ -2899,6 +3035,8 @@ impl CaptureEditorWindow {
                                 "y": y,
                                 "width": width,
                                 "height": height,
+                                "opacity": 1.0,
+                                "layer": 0,
                             }),
                         )
                         .map_err(core_error_message)?;
@@ -3248,8 +3386,10 @@ impl CaptureEditorWindow {
                         BorderStyle::default(),
                     ));
                 }
-                if matches!(tool, EditorTool::Arrow | EditorTool::Line | EditorTool::Pen)
-                    && pen_points.len() >= 2
+                if matches!(
+                    tool,
+                    EditorTool::Arrow | EditorTool::Line | EditorTool::Pen | EditorTool::Highlight
+                ) && pen_points.len() >= 2
                 {
                     let mut builder = PathBuilder::stroke(px(stroke_width as f32));
                     for (index, point) in pen_points.iter().enumerate() {
@@ -3311,6 +3451,7 @@ impl Render for CaptureEditorWindow {
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus_handle)
             .key_context("KiteCaptureEditor")
+            .capture_key_down(cx.listener(Self::on_key_down))
             .on_drag_move::<CaptureFileDrag>(|event, window, cx| {
                 let position = event.event.position;
                 let viewport = window.viewport_size();
@@ -3480,7 +3621,9 @@ fn open_pinned_window(
         titlebar: None,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(120.), px(80.))),
-        window_background: WindowBackgroundAppearance::Opaque,
+        // Pin opacity is rendered into the composition surface, so the
+        // platform window itself must not paint an opaque backing color.
+        window_background: WindowBackgroundAppearance::Transparent,
         focus: true,
         show: true,
         kind: WindowKind::PopUp,
@@ -3656,6 +3799,7 @@ impl Render for PinnedImageWindow {
         let theme = cx.theme();
         v_flex()
             .size_full()
+            .opacity(pin_window_opacity(self.session.opacity))
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
@@ -3674,7 +3818,11 @@ impl Render for PinnedImageWindow {
                             window.start_window_move();
                         }),
                     )
-                    .child(div().text_xs().child("贴图"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .child(pin_layer_label(self.session.layer, self.session.opacity)),
+                    )
                     .child(
                         Button::new("capture-pin-close")
                             .small()
@@ -3743,7 +3891,11 @@ pub(crate) fn restore_pinned_windows(cx: &mut App) {
             })
             .await;
         cx.update(|cx| match result {
-            Ok(restored) => {
+            Ok(mut restored) => {
+                // Core sorts by layer and creation time. GPUI has no public
+                // per-window z-order setter, so activate ascending layers:
+                // every later activation leaves the higher layer on top.
+                sort_pin_restore_entries(&mut restored, |(session, _)| session.layer);
                 for (session, rgba) in restored {
                     if let Err(error) = open_pinned_window(session, rgba, cx) {
                         eprintln!("cannot open pinned image window: {error}");
@@ -5322,5 +5474,130 @@ mod tests {
         for x in 2..4 {
             assert_eq!(composed.get_pixel(x, 1), &image::Rgba([0, 0, 255, 255]));
         }
+    }
+    fn test_annotation_style() -> AnnotationStyle {
+        AnnotationStyle {
+            color: AnnotationColor {
+                r: 239,
+                g: 68,
+                b: 68,
+                a: 255,
+            },
+            stroke_width: 3.0,
+            fill: false,
+            opacity: 1.0,
+        }
+    }
+    #[test]
+    fn editor_tools_map_to_supported_core_annotations() {
+        assert_eq!(EditorTool::ALL.len(), 12);
+        assert!(EditorTool::ALL.contains(&EditorTool::Highlight));
+        assert!(EditorTool::ALL.contains(&EditorTool::Blur));
+        assert!(EditorTool::ALL.contains(&EditorTool::Number));
+
+        let rect = AnnotationRect {
+            x: 10.0,
+            y: 20.0,
+            width: 80.0,
+            height: 40.0,
+        };
+        let blur = rect_annotation_operation(EditorTool::Blur, rect, test_annotation_style())
+            .expect("blur operation");
+        assert_eq!(blur.kind, AnnotationOperationKind::Blur);
+        assert_eq!(blur.blur_radius, Some(16));
+
+        let highlight = path_annotation_operation(
+            EditorTool::Highlight,
+            vec![
+                AnnotationPoint { x: 10.0, y: 20.0 },
+                AnnotationPoint { x: 80.0, y: 20.0 },
+            ],
+            test_annotation_style(),
+        )
+        .expect("highlight operation");
+        assert_eq!(highlight.kind, AnnotationOperationKind::Highlight);
+        assert!(highlight.style.stroke_width >= 8.0);
+        assert!(highlight.style.opacity <= 0.45);
+
+        let number = click_annotation_operation(
+            EditorTool::Number,
+            AnnotationPoint { x: 24.0, y: 32.0 },
+            "",
+            test_annotation_style(),
+            4,
+        )
+        .expect("number operation");
+        assert_eq!(number.kind, AnnotationOperationKind::Number);
+        assert_eq!(number.number, Some(4));
+
+        assert!(
+            click_annotation_operation(
+                EditorTool::Text,
+                AnnotationPoint { x: 0.0, y: 0.0 },
+                "   ",
+                test_annotation_style(),
+                1,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn editor_shortcuts_use_secondary_modifier_and_reject_conflicts() {
+        fn secondary(shift: bool) -> Modifiers {
+            let mut modifiers = Modifiers::default();
+            #[cfg(target_os = "macos")]
+            {
+                modifiers.platform = true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                modifiers.control = true;
+            }
+            modifiers.shift = shift;
+            modifiers
+        }
+
+        assert_eq!(
+            editor_shortcut("z", secondary(false)),
+            Some(EditorShortcut::Undo)
+        );
+        assert_eq!(
+            editor_shortcut("Z", secondary(true)),
+            Some(EditorShortcut::Redo)
+        );
+        assert_eq!(
+            editor_shortcut("y", secondary(false)),
+            Some(EditorShortcut::Redo)
+        );
+        assert_eq!(
+            editor_shortcut("c", secondary(false)),
+            Some(EditorShortcut::Copy)
+        );
+        assert_eq!(
+            editor_shortcut("s", secondary(false)),
+            Some(EditorShortcut::Save)
+        );
+
+        let mut conflicting = secondary(false);
+        conflicting.alt = true;
+        assert_eq!(editor_shortcut("s", conflicting), None);
+        assert_eq!(editor_shortcut("s", Modifiers::default()), None);
+    }
+
+    #[test]
+    fn pin_opacity_and_layer_have_explicit_window_semantics() {
+        assert_eq!(pin_window_opacity(0.65), 0.65);
+        assert_eq!(pin_window_opacity(-1.0), 0.0);
+        assert_eq!(pin_window_opacity(f64::NAN), 1.0);
+        assert_eq!(pin_layer_label(4, 0.65), "贴图 · 层级 4 · 不透明度 65%");
+
+        let mut entries = vec![(3, "created-later"), (0, "base"), (3, "created-earlier")];
+        sort_pin_restore_entries(&mut entries, |(layer, _)| *layer);
+        assert_eq!(entries[0].0, 0);
+        assert_eq!(entries[1].0, 3);
+        assert_eq!(entries[2].0, 3);
+        assert_eq!(entries[1].1, "created-later");
+        assert_eq!(entries[2].1, "created-earlier");
     }
 }

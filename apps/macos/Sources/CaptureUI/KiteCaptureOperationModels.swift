@@ -2,6 +2,7 @@ import Foundation
 
 struct KiteCaptureOperationTarget: Hashable {
     let sourceID: String
+    /// Source-local physical pixels, never AppKit logical points.
     let region: KiteCaptureRect?
     let displayName: String
 
@@ -9,7 +10,7 @@ struct KiteCaptureOperationTarget: Hashable {
         guard let region else {
             return "完整来源"
         }
-        return "\(Int(region.x)), \(Int(region.y)) · \(Int(region.width)) × \(Int(region.height)) pt"
+        return "\(Int(region.x)), \(Int(region.y)) · \(Int(region.width)) × \(Int(region.height)) px"
     }
 }
 

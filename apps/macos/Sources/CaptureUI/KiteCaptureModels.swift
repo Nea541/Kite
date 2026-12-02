@@ -241,6 +241,11 @@ struct KiteAnnotationDocument: Codable {
     var canRedo: Bool { !redoOperations.isEmpty }
 }
 
+struct KiteAnnotationEditPayload: Codable {
+    let document: KiteAnnotationDocument
+    let changed: Bool
+}
+
 enum KiteCaptureTool: String, CaseIterable, Identifiable {
     case select
     case crop

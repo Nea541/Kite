@@ -80,54 +80,35 @@ final class KiteCaptureCoreClient {
         return try decode(KiteCaptureImagePayload.self, from: data).asset
     }
 
-    func newAnnotationDocument(for asset: KiteCaptureAsset) async throws -> String {
-        let core = core
-        return try await Task.detached(priority: .userInitiated) {
-            try core.annotationDocumentNewJson(
-                assetId: asset.assetId,
-                width: UInt32(asset.width),
-                height: UInt32(asset.height)
-            )
-        }.value
+    /// `annotation.edit` has no create action, so seed only the stable document
+    /// schema. Every subsequent mutation is dispatched back through Core.
+    func newAnnotationDocument(for asset: KiteCaptureAsset) throws -> String {
+        try KiteCaptureDocumentSession.encode(
+            KiteCaptureDocumentSession.initialDocument(for: asset)
+        )
     }
 
-    func push(_ operation: KiteAnnotationOperation, onto documentJSON: String) async throws -> String {
-        let operationData = try JSONEncoder().encode(operation)
-        guard let operationJSON = String(data: operationData, encoding: .utf8) else {
-            throw KiteCaptureClientError.invalidResponse("无法编码标注操作。")
-        }
-        let core = core
-        return try await Task.detached(priority: .userInitiated) {
-            try core.annotationDocumentPushJson(
-                documentJson: documentJSON,
-                operationJson: operationJSON
-            )
-        }.value
+    func push(
+        _ operation: KiteAnnotationOperation,
+        onto documentJSON: String
+    ) async throws -> KiteAnnotationDocument {
+        try await edit(
+            action: "push",
+            operation: jsonObject(operation),
+            documentJSON: documentJSON
+        )
     }
 
-    func undo(documentJSON: String) async throws -> String {
-        let core = core
-        return try await Task.detached(priority: .userInitiated) {
-            try core.annotationDocumentUndoJson(documentJson: documentJSON)
-        }.value
+    func undo(documentJSON: String) async throws -> KiteAnnotationDocument {
+        try await edit(action: "undo", operation: nil, documentJSON: documentJSON)
     }
 
-    func redo(documentJSON: String) async throws -> String {
-        let core = core
-        return try await Task.detached(priority: .userInitiated) {
-            try core.annotationDocumentRedoJson(documentJson: documentJSON)
-        }.value
-    }
-
-    func previewPNG(assetPath: String, documentJSON: String) async throws -> Data {
-        let core = core
-        return try await Task.detached(priority: .userInitiated) {
-            try core.annotationPreviewPng(assetPath: assetPath, documentJson: documentJSON)
-        }.value
+    func redo(documentJSON: String) async throws -> KiteAnnotationDocument {
+        try await edit(action: "redo", operation: nil, documentJSON: documentJSON)
     }
 
     func crop(asset: KiteCaptureAsset, rect: CGRect) async throws -> KiteCaptureAsset {
-        let documentJSON = try await newAnnotationDocument(for: asset)
+        let documentJSON = try newAnnotationDocument(for: asset)
         let operation = KiteAnnotationOperation(
             id: UUID().uuidString,
             type: "crop",
@@ -140,11 +121,12 @@ final class KiteCaptureCoreClient {
             fontSize: nil
         )
         let croppedDocument = try await push(operation, onto: documentJSON)
+        let croppedDocumentJSON = try KiteCaptureDocumentSession.encode(croppedDocument)
         let data = try await invokeCapability(
             "annotation.apply",
             arguments: [
                 "assetPath": asset.tempPath,
-                "document": jsonObject(from: croppedDocument),
+                "document": jsonObject(from: croppedDocumentJSON),
                 "format": "png"
             ]
         )
@@ -310,6 +292,22 @@ final class KiteCaptureCoreClient {
         return try decode(KiteGifRecordingOperation.self, from: data)
     }
 
+    private func edit(
+        action: String,
+        operation: Any?,
+        documentJSON: String
+    ) async throws -> KiteAnnotationDocument {
+        var arguments: [String: Any] = [
+            "document": try jsonObject(from: documentJSON),
+            "action": action
+        ]
+        if let operation {
+            arguments["operation"] = operation
+        }
+        let data = try await invokeCapability("annotation.edit", arguments: arguments)
+        return try decode(KiteAnnotationEditPayload.self, from: data).document
+    }
+
     private static func captureRegionObject(_ region: KiteCaptureRect) -> [String: Int] {
         [
             "x": Int(region.x.rounded()),
@@ -358,6 +356,11 @@ final class KiteCaptureCoreClient {
         guard let data = json.data(using: .utf8) else {
             throw KiteCaptureClientError.invalidResponse("标注文档不是有效 UTF-8。")
         }
+        return try JSONSerialization.jsonObject(with: data)
+    }
+
+    private func jsonObject<T: Encodable>(_ value: T) throws -> Any {
+        let data = try JSONEncoder().encode(value)
         return try JSONSerialization.jsonObject(with: data)
     }
 

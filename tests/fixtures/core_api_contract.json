@@ -12068,7 +12068,7 @@
       "name": "document.save",
       "capability": "document.save",
       "schemaVersion": 1,
-      "description": "Save a document only when expectedSha256 still matches the current file.",
+      "description": "Save or save-as a document only when expectedSha256 still matches the source file and any existing destination fingerprint is confirmed.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -12105,6 +12105,38 @@
               "null"
             ],
             "minimum": 1
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "save",
+              "save_as",
+              null
+            ],
+            "default": "save"
+          },
+          "destinationPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overwrite": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": false
+          },
+          "expectedTargetDiskSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "required": [

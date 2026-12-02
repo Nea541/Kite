@@ -73,6 +73,14 @@ pub struct DocumentSaveInput {
     pub has_bom: Option<bool>,
     #[serde(default)]
     pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub destination_path: Option<String>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    #[serde(default)]
+    pub expected_target_disk_sha256: Option<String>,
 }
 
 pub fn inspect_preview(path: &Path) -> CaptureResult<PreviewDocument> {
@@ -220,6 +228,14 @@ pub fn save_document(input: DocumentSaveInput) -> CaptureResult<DocumentReadResu
             "document.save requires expectedSha256 to prevent overwriting external changes",
         ));
     }
+    let mode = input.mode.as_deref().unwrap_or("save");
+    if !matches!(mode, "save" | "save_as") {
+        return Err(CaptureError::invalid(
+            "invalid_document_save_mode",
+            "document.save mode must be save or save_as",
+        ));
+    }
+
     let document = TextDocument::open_editable(Path::new(&input.path)).map_err(map_text_error)?;
     if document.content_sha256 != input.expected_sha256 {
         return Err(CaptureError::new(
@@ -230,7 +246,46 @@ pub fn save_document(input: DocumentSaveInput) -> CaptureResult<DocumentReadResu
         .with_recovery("Read the document again and retry with its current content hash."));
     }
 
-    let saved = if !text_editor::is_packaged_document_path(Path::new(&input.path))
+    let saved = if mode == "save_as" {
+        let destination = input
+            .destination_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CaptureError::invalid(
+                    "document_destination_required",
+                    "document.save mode=save_as requires destinationPath",
+                )
+            })?;
+        let destination = Path::new(destination);
+        if destination.exists() {
+            if !input.overwrite.unwrap_or(false) {
+                return Err(CaptureError::new(
+                    CaptureErrorKind::Conflict,
+                    "document_save_target_exists",
+                    "save-as target already exists; confirm overwrite before retrying",
+                )
+                .with_recovery("Confirm overwrite or choose a different destination."));
+            }
+            if let Some(expected) = input.expected_target_disk_sha256.as_deref() {
+                let current = hash_file(destination)?;
+                if current != expected {
+                    return Err(CaptureError::new(
+                        CaptureErrorKind::Conflict,
+                        "document_target_changed",
+                        "save-as target changed outside Kite; reload the target before overwriting",
+                    )
+                    .with_recovery(
+                        "Choose another destination or refresh the target fingerprint.",
+                    ));
+                }
+            }
+        }
+        document
+            .save_as(destination, &input.text)
+            .map_err(map_text_error)?
+    } else if !text_editor::is_packaged_document_path(Path::new(&input.path))
         && (input.line_ending.is_some() || input.has_bom.is_some())
     {
         let line_ending = input
@@ -258,7 +313,6 @@ pub fn save_document(input: DocumentSaveInput) -> CaptureResult<DocumentReadResu
     }
     Ok(document_result(saved, text, truncated))
 }
-
 fn text_capabilities(markdown: bool) -> PreviewCapabilities {
     PreviewCapabilities {
         preview: true,
@@ -430,6 +484,10 @@ mod tests {
             line_ending: Some("lf".to_string()),
             has_bom: Some(false),
             max_bytes: None,
+            mode: None,
+            destination_path: None,
+            overwrite: None,
+            expected_target_disk_sha256: None,
         })
         .expect("save document");
         assert_eq!(saved.text, "updated\n");
@@ -442,6 +500,10 @@ mod tests {
             line_ending: None,
             has_bom: None,
             max_bytes: None,
+            mode: None,
+            destination_path: None,
+            overwrite: None,
+            expected_target_disk_sha256: None,
         })
         .expect_err("stale hash must conflict");
         assert_eq!(conflict.code, "document_conflict");

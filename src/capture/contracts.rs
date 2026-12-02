@@ -827,7 +827,7 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
         ),
         capability_spec(
             "document.save",
-            "Save a document only when expectedSha256 still matches the current file.",
+            "Save or save-as a document only when expectedSha256 still matches the source file and any existing destination fingerprint is confirmed.",
             schema(
                 json!({
                     "path": { "type": "string" },
@@ -835,7 +835,11 @@ pub(crate) fn tool_specs() -> Vec<ToolSpec> {
                     "expectedSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
                     "lineEnding": { "type": ["string", "null"], "enum": ["lf", "crlf", null] },
                     "hasBom": { "type": ["boolean", "null"] },
-                    "maxBytes": { "type": ["integer", "null"], "minimum": 1 }
+                    "maxBytes": { "type": ["integer", "null"], "minimum": 1 },
+                    "mode": { "type": ["string", "null"], "enum": ["save", "save_as", null], "default": "save" },
+                    "destinationPath": { "type": ["string", "null"] },
+                    "overwrite": { "type": ["boolean", "null"], "default": false },
+                    "expectedTargetDiskSha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
                 }),
                 &["path", "text", "expectedSha256"],
             ),

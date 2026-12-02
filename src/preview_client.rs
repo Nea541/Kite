@@ -12,6 +12,16 @@ use crate::capture::{DocumentReadResult, DocumentSaveInput, PreviewDocument, Pre
 use crate::core_api::{CoreClient, CoreError, CoreErrorKind, CoreRequest, CoreResult};
 use crate::preview::{PreviewImageData, load_image_preview};
 
+#[derive(Clone, Debug)]
+pub struct SaveDocumentAsRequest {
+    pub target: std::path::PathBuf,
+    pub text: String,
+    pub expected_source_sha256: String,
+    pub line_ending: Option<String>,
+    pub has_bom: Option<bool>,
+    pub overwrite_confirmed: bool,
+}
+
 #[derive(Clone)]
 pub struct PreviewClient {
     core: CoreClient,
@@ -141,32 +151,52 @@ impl PreviewClient {
     /// `document.save` as the only write path and conflict guard.
     pub fn save_document_as(
         &self,
-        target: &Path,
-        text: String,
-        line_ending: Option<String>,
-        has_bom: Option<bool>,
+        source: &Path,
+        request: SaveDocumentAsRequest,
     ) -> Result<DocumentReadResult, PreviewClientError> {
-        use std::fs::OpenOptions;
-        let created = !target.exists();
-        if created {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(target)
-                .map_err(|error| {
+        let SaveDocumentAsRequest {
+            target,
+            text,
+            expected_source_sha256,
+            line_ending,
+            has_bom,
+            overwrite_confirmed,
+        } = request;
+        let target = target.as_path();
+        let target_exists = target.exists();
+        let expected_target_disk_sha256 = if target_exists {
+            let inspection = self.core.invoke(
+                "preview.inspect",
+                serde_json::json!({ "path": target.to_string_lossy() }),
+            )?;
+            let preview: PreviewDocument = extract_field(&inspection, "preview")?;
+            preview
+                .content_sha256
+                .ok_or_else(|| {
                     PreviewClientError::internal(
                         "preview_save_as_target",
-                        format!("cannot create save-as destination: {error}"),
+                        "existing save-as target has no readable disk fingerprint",
                     )
-                })?;
-        }
-        let result = self.read_document(target).and_then(|current| {
-            self.save_document(target, text, current.content_sha256, line_ending, has_bom)
-        });
-        if result.is_err() && created {
-            let _ = std::fs::remove_file(target);
-        }
-        result
+                })?
+                .into()
+        } else {
+            None
+        };
+        let result = self.core.invoke_request(CoreRequest::CaptureDocumentSave {
+            input: DocumentSaveInput {
+                path: source.to_string_lossy().into_owned(),
+                text,
+                expected_sha256: expected_source_sha256,
+                line_ending,
+                has_bom,
+                max_bytes: None,
+                mode: Some("save_as".to_string()),
+                destination_path: Some(target.to_string_lossy().into_owned()),
+                overwrite: Some(target_exists && overwrite_confirmed),
+                expected_target_disk_sha256,
+            },
+        })?;
+        extract_field(&result, "document")
     }
 
     pub fn overwrite_document(
@@ -195,6 +225,10 @@ impl PreviewClient {
                 line_ending,
                 has_bom,
                 max_bytes: None,
+                mode: Some("save".to_string()),
+                destination_path: None,
+                overwrite: None,
+                expected_target_disk_sha256: None,
             },
         })?;
         extract_field(&result, "document")
@@ -226,7 +260,7 @@ mod tests {
 
     use crate::capture::PreviewKind;
 
-    use super::PreviewClient;
+    use super::{PreviewClient, SaveDocumentAsRequest};
 
     fn temporary_root(label: &str) -> std::path::PathBuf {
         let unique = SystemTime::now()
@@ -264,13 +298,23 @@ mod tests {
         let loaded = client.load(&source, 640, 480).expect("load source");
         let saved = client
             .save_document_as(
-                &destination,
-                "copied\n".to_string(),
-                loaded
-                    .document
-                    .as_ref()
-                    .map(|document| document.line_ending.clone()),
-                loaded.document.as_ref().map(|document| document.has_bom),
+                &source,
+                SaveDocumentAsRequest {
+                    target: destination.clone(),
+                    text: "copied\n".to_string(),
+                    expected_source_sha256: loaded
+                        .document
+                        .as_ref()
+                        .expect("source document")
+                        .content_sha256
+                        .clone(),
+                    line_ending: loaded
+                        .document
+                        .as_ref()
+                        .map(|document| document.line_ending.clone()),
+                    has_bom: loaded.document.as_ref().map(|document| document.has_bom),
+                    overwrite_confirmed: false,
+                },
             )
             .expect("save as through Core");
         assert_eq!(saved.path, destination.to_string_lossy());
@@ -282,6 +326,70 @@ mod tests {
             fs::read_to_string(&destination).expect("read destination"),
             "copied\n"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+    #[test]
+    fn save_as_requires_confirmation_and_keeps_the_source_conflict_guard() {
+        let root = temporary_root("save-as-existing");
+        let source = root.join("source.txt");
+        let destination = root.join("target.txt");
+        fs::write(&source, "original\n").expect("write source fixture");
+        fs::write(&destination, "target\n").expect("write target fixture");
+        let client = PreviewClient::new();
+        let loaded = client.load(&source, 640, 480).expect("load source");
+        let expected_source_sha256 = loaded
+            .document
+            .as_ref()
+            .expect("source document")
+            .content_sha256
+            .clone();
+        let error = client
+            .save_document_as(
+                &source,
+                SaveDocumentAsRequest {
+                    target: destination.clone(),
+                    text: "replacement\n".to_string(),
+                    expected_source_sha256: expected_source_sha256.clone(),
+                    line_ending: Some("lf".to_string()),
+                    has_bom: Some(false),
+                    overwrite_confirmed: false,
+                },
+            )
+            .expect_err("existing destination without confirmation must fail");
+        assert_eq!(error.code, "document_save_target_exists");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "target\n");
+
+        client
+            .save_document_as(
+                &source,
+                SaveDocumentAsRequest {
+                    target: destination.clone(),
+                    text: "replacement\n".to_string(),
+                    expected_source_sha256: expected_source_sha256.clone(),
+                    line_ending: Some("lf".to_string()),
+                    has_bom: Some(false),
+                    overwrite_confirmed: true,
+                },
+            )
+            .expect("confirmed overwrite should succeed");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "replacement\n");
+
+        fs::write(&source, "external\n").expect("modify source externally");
+        let conflict = client
+            .save_document_as(
+                &source,
+                SaveDocumentAsRequest {
+                    target: destination.clone(),
+                    text: "stale\n".to_string(),
+                    expected_source_sha256,
+                    line_ending: Some("lf".to_string()),
+                    has_bom: Some(false),
+                    overwrite_confirmed: true,
+                },
+            )
+            .expect_err("external source change must conflict");
+        assert!(conflict.is_conflict());
+        assert_eq!(conflict.code, "document_conflict");
         let _ = fs::remove_dir_all(root);
     }
     #[test]

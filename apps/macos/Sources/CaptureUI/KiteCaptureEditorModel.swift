@@ -31,6 +31,7 @@ final class KiteCaptureEditorModel: ObservableObject {
     @Published private(set) var isGifRecordingStarting = false
     @Published private(set) var isGifControlBusy = false
 
+    private var documentSession: KiteCaptureDocumentSession
     private var longWorkTask: Task<Void, Never>?
     private var gifMonitorTask: Task<Void, Never>?
     private var pendingLongControl: KitePendingLongControl?
@@ -46,19 +47,22 @@ final class KiteCaptureEditorModel: ObservableObject {
         client: KiteCaptureCoreClient,
         target: KiteCaptureOperationTarget? = nil
     ) {
-        self.asset = asset
+        let session = KiteCaptureDocumentSession(asset: asset)
+        self.documentSession = session
+        self.asset = session.renderedAsset
+        self.documentJSON = (try? session.documentJSON()) ?? ""
         self.client = client
         self.operationTarget = target
-        self.previewImage = NSImage(contentsOfFile: asset.tempPath)
+        self.previewImage = NSImage(contentsOfFile: session.renderedAsset.tempPath)
         Task { await prepare() }
     }
 
     var canUndo: Bool {
-        decodedDocument?.canUndo == true
+        documentSession.document.canUndo
     }
 
     var canRedo: Bool {
-        decodedDocument?.canRedo == true
+        documentSession.document.canRedo
     }
 
     var fileName: String {
@@ -81,8 +85,8 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            documentJSON = try await client.newAnnotationDocument(for: asset)
-            await renderPreview()
+            documentJSON = try documentSession.documentJSON()
+            try await renderPreview()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -195,10 +199,8 @@ final class KiteCaptureEditorModel: ObservableObject {
                 blurRadius: nil,
                 fontSize: nil
             )
-            let updatedJSON = try await client.push(operation, onto: documentJSON)
-            asset = try await client.render(asset: asset, documentJSON: updatedJSON)
-            previewImage = NSImage(contentsOfFile: asset.tempPath)
-            documentJSON = try await client.newAnnotationDocument(for: asset)
+            let edited = try await client.push(operation, onto: documentJSON)
+            try await applyCoreDocument(edited)
             ocrSelection = nil
             ocrText = nil
         } catch {
@@ -211,8 +213,8 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            documentJSON = try await client.undo(documentJSON: documentJSON)
-            await renderPreview()
+            let edited = try await client.undo(documentJSON: documentJSON)
+            try await applyCoreDocument(edited)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -223,8 +225,8 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            documentJSON = try await client.redo(documentJSON: documentJSON)
-            await renderPreview()
+            let edited = try await client.redo(documentJSON: documentJSON)
+            try await applyCoreDocument(edited)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -234,7 +236,7 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            _ = try await client.copy(asset: asset, documentJSON: documentJSON)
+            _ = try await client.copy(asset: documentSession.baseAsset, documentJSON: documentJSON)
             message = "已复制到剪贴板"
         } catch {
             errorMessage = error.localizedDescription
@@ -302,7 +304,7 @@ final class KiteCaptureEditorModel: ObservableObject {
         defer { isLoading = false }
         do {
             let artifact = try await client.save(
-                asset: asset,
+                asset: documentSession.baseAsset,
                 documentJSON: documentJSON,
                 path: url.path,
                 format: "png"
@@ -317,7 +319,7 @@ final class KiteCaptureEditorModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            _ = try await client.share(asset: asset, documentJSON: documentJSON)
+            _ = try await client.share(asset: documentSession.baseAsset, documentJSON: documentJSON)
             message = "已打开系统分享"
         } catch {
             errorMessage = error.localizedDescription
@@ -644,33 +646,43 @@ final class KiteCaptureEditorModel: ObservableObject {
         }
     }
 
-    private var decodedDocument: KiteAnnotationDocument? {
-        guard let data = documentJSON.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(KiteAnnotationDocument.self, from: data)
-    }
-
     private func push(_ operation: KiteAnnotationOperation) async {
         isLoading = true
         defer { isLoading = false }
         do {
-            documentJSON = try await client.push(operation, onto: documentJSON)
-            await renderPreview()
+            let edited = try await client.push(operation, onto: documentJSON)
+            try await applyCoreDocument(edited)
             message = "已添加\(toolName(operation.type))标注"
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func renderPreview() async {
-        do {
-            let bytes = try await client.previewPNG(assetPath: asset.tempPath, documentJSON: documentJSON)
-            guard let image = NSImage(data: bytes) else {
-                throw KiteCaptureClientError.invalidResponse("Core 标注预览无法解码。")
-            }
-            previewImage = image
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    private func applyCoreDocument(_ document: KiteAnnotationDocument) async throws {
+        let encoded = try KiteCaptureDocumentSession.encode(document)
+        let rendered = try await client.render(
+            asset: documentSession.baseAsset,
+            documentJSON: encoded
+        )
+        try documentSession.accept(document: document, renderedAsset: rendered)
+        documentJSON = encoded
+        asset = rendered
+        previewImage = NSImage(contentsOfFile: rendered.tempPath)
+    }
+
+    private func renderPreview() async throws {
+        let encoded = try documentSession.documentJSON()
+        let rendered = try await client.render(
+            asset: documentSession.baseAsset,
+            documentJSON: encoded
+        )
+        try documentSession.accept(
+            document: documentSession.document,
+            renderedAsset: rendered
+        )
+        documentJSON = encoded
+        asset = rendered
+        previewImage = NSImage(contentsOfFile: rendered.tempPath)
     }
 
     private func style(for tool: KiteCaptureTool) -> KiteAnnotationStyle {

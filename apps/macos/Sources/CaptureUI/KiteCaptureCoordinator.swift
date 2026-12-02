@@ -77,27 +77,31 @@ final class KiteCaptureCoordinator {
     }
 
     private func openFrozenRegion(_ result: KiteCaptureSelectionResult, client: KiteCaptureCoreClient) {
-        let display = result.displaySource.displayBounds
+        let source = result.displaySource
         let asset = result.snapshot.asset
-        let scaleX = CGFloat(asset.width) / max(1, display.width)
-        let scaleY = CGFloat(asset.height) / max(1, display.height)
-        let pixelRect = CGRect(
-            x: result.localRect.minX * scaleX,
-            y: result.localRect.minY * scaleY,
-            width: result.localRect.width * scaleX,
-            height: result.localRect.height * scaleY
-        ).integral.intersection(CGRect(x: 0, y: 0, width: asset.width, height: asset.height))
+        let displayBounds = source.displayBounds.cgRect
+        let globalSelection = result.localRect.offsetBy(
+            dx: displayBounds.minX,
+            dy: displayBounds.minY
+        )
+        let pixelRect = KiteCaptureCoordinateMapping.sourceLocalPixelRect(
+            globalPointRect: globalSelection,
+            displayPointBounds: displayBounds,
+            scaleFactor: source.scaleFactor,
+            sourcePixelSize: CGSize(width: CGFloat(asset.width), height: CGFloat(asset.height))
+        )
         guard pixelRect.width >= 1, pixelRect.height >= 1 else {
             present(KiteCaptureClientError.invalidResponse("选区超出截图边界。"), core: KiteCore())
             return
         }
+        let operationRegion = KiteCaptureRect(pixelRect)
         Task { @MainActor in
             do {
                 let cropped = try await client.crop(asset: asset, rect: pixelRect)
                 let target = KiteCaptureOperationTarget(
-                    sourceID: result.displaySource.id,
-                    region: KiteCaptureRect(result.localRect),
-                    displayName: result.displaySource.name
+                    sourceID: source.id,
+                    region: operationRegion,
+                    displayName: source.name
                 )
                 KiteCaptureEditorWindowController.open(asset: cropped, client: client, target: target)
             } catch {

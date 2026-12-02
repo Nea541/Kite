@@ -23,7 +23,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kite_core::capture::{DocumentReadResult, PreviewDocument, PreviewKind};
 use kite_core::preview::PreviewImageData;
-use kite_core::preview_client::{LoadedPreview, PreviewClient, PreviewClientError};
+use kite_core::preview_client::{
+    LoadedPreview, PreviewClient, PreviewClientError, SaveDocumentAsRequest,
+};
 use kite_core::session::{self, PreviewTabSessionDto, PreviewWindowSessionDto};
 
 const IMAGE_MAX_EDGE: u32 = 8_192;
@@ -769,12 +771,17 @@ impl PreviewWindow {
             )));
             return;
         };
-        let document = tab.document.clone();
+        let Some(document) = tab.document.clone() else {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "当前文档缺少可校验的磁盘指纹，请重新加载后再保存".to_string(),
+            )));
+            return;
+        };
+        let source_path = tab.path.clone();
+        let expected_source_sha256 = document.content_sha256.clone();
+        let line_ending = Some(document.line_ending);
+        let has_bom = Some(document.has_bom);
         let text = editor.read(cx).value().to_string();
-        let line_ending = document
-            .as_ref()
-            .map(|document| document.line_ending.clone());
-        let has_bom = document.as_ref().map(|document| document.has_bom);
         let client = self.client.clone();
         if let Some(tab) = self.tab_mut(id) {
             tab.saving = true;
@@ -785,7 +792,17 @@ impl PreviewWindow {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    client.save_document_as(&target, text, line_ending, has_bom)
+                    client.save_document_as(
+                        &source_path,
+                        SaveDocumentAsRequest {
+                            target,
+                            text,
+                            expected_source_sha256,
+                            line_ending,
+                            has_bom,
+                            overwrite_confirmed,
+                        },
+                    )
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
