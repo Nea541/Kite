@@ -440,7 +440,8 @@ impl CaptureHistoryStore {
     }
 
     pub fn load(&self) -> CaptureResult<CaptureHistory> {
-        let _lock = self.acquire_lock()?;
+        // Readers rely on atomic manifest replacement and do not create a lock file,
+        // keeping capture.history.inspect genuinely read-only.
         self.load_unlocked()
     }
 

@@ -2,7 +2,7 @@
 
 - 状态：#272 验收记录；尚未达到完整双平台发布验收
 - 验收日期：2026-12-02
-- 集成分支：`feat/capture-integration`，已同步 `origin/main@f007956`
+- 集成分支：`feat/capture-integration`，已同步 `origin/main@1ad46da`
 - 权威契约：[Capture / Preview Core Contract](capture-core.md)
 - 范围：截图、标注、OCR、长截图、GIF、输出、独立 Preview/Edit
 
@@ -28,22 +28,22 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check --locked --features windows-ui` | PASS |
-| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS：595 passed / 0 failed / 13 ignored（同步 `origin/main@f007956` 后，串行） |
+| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS 基线：595 passed / 0 failed / 13 ignored；本轮新增 preview-client 4/4、`capture.history::tests` 3/3 与 capture-focused 测试 |
 | `cargo build --locked --features windows-ui --bin kite-explorer` | PASS（2026-12-02 本地重建） |
 | `cargo test --locked --features windows-ui --bin kite-explorer` | `cargo check` PASS；同步 main 后该超大测试 crate 的 rustc 编译发生原生栈溢出，目标 capture UI 测试记录仍来自同步前 117/0/2 ignored |
 | GitHub Actions PR #315 @ `77457e2` | PASS：Linux checks、三平台 Core contracts、macOS Swift UniFFI smoke、Mindmap macOS parity/app build、Windows/macOS Startup、Performance 与 Platform parity 全部通过 |
-| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_document --test core_api_files --test core_api_search --test core_api_archive --test core_api_settings --test core_api_updater` | PASS：CLI 14 / Contract 4 / MCP 4 / Document 7 / Files 12 / Search 8 / Archive 14 / Settings 10 / Updater 8 |
-| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、72 macOS UI files、624 fingerprints |
+| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_document --test core_api_updater` | PASS：CLI 16 / Contract 4 / Document 7 / Updater 9 |
+| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、76 macOS UI files、586 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
 | `python .github/scripts/check-privacy.py` | PASS |
 | `bash -n apps/macos/build.sh` 与 `apps/macos/verify.sh` | PASS：仅 shell 语法 |
-| tree-sitter Swift 解析 72 个 macOS Swift 文件 | PASS：仅语法解析，不是 macOS SDK 编译 |
+| tree-sitter Swift 解析 96 个 macOS Swift 文件 | PASS：0 syntax errors；仅语法解析，不是 macOS SDK 编译 |
 | `git diff --check` | PASS |
 
 ## 契约与隐私语义
 
-- `tool_specs()` / 契约快照 version 10 包含 94 个唯一工具，未发现重复能力名。
-- 以下能力均在唯一注册表中，且 `name == capability`：`capture.sources`、`capture.image`、`annotation.apply`、`annotation.edit`、`ocr.recognize`、`ocr.languages`、`capture.long`、`recording.gif`、`output.copy`、`output.save`、`output.saveText`、`output.share`、`preview.inspect`、`document.read`、`document.save`、`pin.inspect`、`pin.session`、`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`、`updater_check`、`updater_download`、`updater_verify`、`updater_install`、`updater_status`、`updater_cancel`。
+- `tool_specs()` / 契约快照 version 11 包含 96 个唯一工具，未发现重复能力名。
+- 以下能力均在唯一注册表中，且 `name == capability`：`capture.sources`、`capture.image`、`annotation.apply`、`annotation.edit`、`ocr.recognize`、`ocr.languages`、`capture.long`、`recording.gif`、`output.copy`、`output.save`、`output.saveText`、`output.share`、`preview.inspect`、`document.read`、`document.save`、`pin.inspect`、`pin.session`、`capture.history.inspect`、`capture.history`、`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`、`updater_check`、`updater_download`、`updater_verify`、`updater_install`、`updater_status`、`updater_cancel`。
 - CLI `list-tools --compact`、MCP `tools/list` 与 `tool_specs()` 由契约测试逐字比较。
 - Windows GPUI 与 macOS SwiftUI/UniFFI 的 Capture/Preview 客户端静态调用同一 capability id；UI boundary 检查通过。
 - 注册表不存在 `translate`、`translation`、`cloud OCR`、摘要或改写能力。
@@ -67,7 +67,7 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | Preview save conflict | 保存前 SHA-256 守卫、BOM/CRLF 保留、外部修改拒绝通过测试；CLI 通过 `document.read` 获取替换文本和逻辑 hash | CORE PASS |
 | Pin 跨进程生命周期 | `pin.session create → pin.inspect get → update → close → restore` 由 5 个独立 CLI 进程完成；原始临时图删除后仍可读取持久副本 | WINDOWS HEADLESS PASS |
 | Capture negative matrix | 15 个基础 capture/preview capability 的 invalid/read-only/deadline 语义通过 CLI batch 矩阵；`pin.*` 已加入注册表与快照 | CORE PASS |
-| 最近截图与临时文件 | 数量/大小/过期上限、关闭历史、临时文件清理通过测试 | CORE PASS |
+| 最近截图与临时文件 | `capture.history.inspect` 只读加载；`capture.history` 支持 push/prune/clear/disable，具备原子 manifest、跨进程锁、内容寻址资产、数量/大小/年龄清理；`output.save` 成功后自动记录 history | CORE PASS |
 
 注意：一次性 `kite-cli call recording.gif action=start` 返回后进程退出，进程内录制 worker 随之中断。实时录制必须在同一长驻 CLI batch/MCP/UI 进程内完成；fixture GIF 可直接用一次性 CLI 完成。
 
@@ -77,14 +77,14 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | --- | --- | --- | --- |
 | #262 Core API 契约 | 统一注册表、Schema、错误、长任务 envelope、UniFFI DTO、快照测试、capture/preview 负向矩阵、pin 能力 | CORE PASS | 平台 permission/TCC 的实际错误证据仍归 #272；后续能力扩展需更新快照 |
 | #263 CLI/MCP | 通用 `call`、友好命令糖、stdout/stderr/退出码、MCP 自动发现、双平台 CI matrix；CLI 不再直接导入 document 领域 hash helper | CORE PASS | 当前 head `77457e2` 的 Linux/Windows/macOS 全量 CI 已通过 |
-| #264 资产/标注/输出/历史/贴图 | 非破坏标注、PNG/JPEG/WebP 渲染、冲突命名、历史清理；`pin.inspect`/`pin.session` 持久化并校验资产 hash；Windows 贴图窗口源码已接入 | CORE PASS；WINDOWS DESKTOP PENDING | 置顶层级、拖动/缩放、多屏与退出恢复仍需桌面手测 |
-| #265 Windows 捕获 | WGC、BitBlt/PrintWindow 边界、CF_DIB/PNG/JPEG/WebP 剪贴板、连续帧、热键/托盘源码 | WINDOWS HEADLESS PASS | 100/150/200% 混合 DPI、DRM/UAC/受保护窗口、快捷键/托盘端到端 |
+| #264 资产/标注/输出/历史/贴图 | 非破坏标注、PNG/JPEG/WebP 渲染、冲突命名；`capture.history.*` 统一历史能力与自动记录；`pin.inspect`/`pin.session` 持久化并校验资产 hash；双端 Pin 源码已接入 | CORE PASS；WINDOWS DESKTOP PENDING；MACOS SOURCE ONLY | 置顶层级、跨 Space/多屏、拖动/缩放与退出恢复仍需实机手测 |
+| #265 Windows 捕获 | WGC、BitBlt/PrintWindow 边界、CF_DIB/PNG/JPEG/WebP 剪贴板、连续帧、热键/托盘生命周期、跨屏共享选区源码 | WINDOWS HEADLESS PASS | 100/150/200% 混合 DPI、DRM/UAC/受保护窗口、快捷键/托盘与跨屏选区端到端 |
 | #266 macOS 捕获 | ScreenCaptureKit helper、菜单栏、Carbon 热键、TCC recovery 源码 | MACOS SOURCE ONLY | Xcode 编译、TCC 交互、Retina/混合缩放/多屏/负坐标运行 |
-| #267 双端编辑器 | Windows 遮罩已显式排除自身；窗口提交改走 native `capture.image window:`；加入贴图窗口、同 operation 长截图重试、长/GIF 关闭前取消；macOS SwiftUI 源码已接入 | WINDOWS DESKTOP PENDING | 两端真实鼠标/键盘/焦点/无障碍/视觉验收；跨屏单次拖选仍未实现 |
+| #267 双端编辑器 | Windows 增加跨屏共享选区、高亮/模糊/序号、快捷键与 Pin layer/opacity；macOS 增加 Pin、OCR 打开文本、文件拖出、裁剪 undo 与非破坏文档历史 | WINDOWS DESKTOP PENDING；MACOS SOURCE ONLY | 两端真实鼠标/键盘/焦点/无障碍/视觉、Pin z-order 与跨 Space/多屏验收 |
 | #268 长截图 | Core 持久 operation、自动/手动 append、重叠/重复/断点、取消、partial、恢复 | CORE PASS | Windows/macOS 实机自动滚动、焦点保持、动态页面和失败回退手测 |
-| #269 GIF | Core 编码、Windows WGC 连续帧、macOS helper 帧流、暂停/停止/取消状态 | WINDOWS HEADLESS PASS | Windows UI 控制手测；macOS ScreenCaptureKit/TCC/编码运行 |
-| #270 OCR/转发 | 本地 OCR、语言枚举、裁剪/撤销后的选区坐标回映、复制/保存 TXT、打开文本、拖出、Windows 分享包 title | WINDOWS HEADLESS PARTIAL | 中文准确率、常见聊天软件粘贴、真实拖拽、Windows 分享面板、macOS Vision/NSSharingServicePicker |
-| #271 Preview/Edit | `preview.inspect` / `document.read` / `document.save`、多 Tab、图片/文本/代码/Markdown、dirty 与冲突保护 | CORE PASS；WINDOWS DESKTOP PENDING | 两端窗口视觉、缩放/拖拽、查找替换、Tab/窗口恢复和真实文件冲突手测 |
+| #269 GIF | Core 编码、Windows WGC 连续帧、macOS helper 帧流、暂停/停止/取消状态、关闭编辑器时取消进行中任务 | WINDOWS HEADLESS PASS | Windows UI 控制手测；macOS ScreenCaptureKit/TCC/编码运行；倒计时/预估体积提示仍缺 |
+| #270 OCR/转发 | 本地 OCR、语言枚举、裁剪/撤销后的选区坐标回映、双端复制/保存 TXT/打开文本/拖出、Windows 分享包 title | WINDOWS HEADLESS PARTIAL；MACOS SOURCE ONLY | 中文准确率、常见聊天软件粘贴、真实拖拽、Windows 分享面板、macOS Vision/NSSharingServicePicker |
+| #271 Preview/Edit | `preview.inspect` / `document.read` / `document.save`、多 Tab、图片/文本/代码/Markdown、dirty 与冲突保护；save-as 不再由 UI 预创建文件 | CORE PASS；WINDOWS DESKTOP PENDING | 两端窗口视觉、缩放/拖拽、查找替换、Tab/窗口恢复和真实文件冲突手测 |
 | #272 双平台验收 | 本轮门禁与 headless 证据 | INCOMPLETE | macOS 全部 runtime，Windows 桌面交互与混合 DPI/性能/隐私手测 |
 
 ## 发布前必须补做
