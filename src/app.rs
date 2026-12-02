@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::*;
@@ -45,9 +45,10 @@ use crate::table::{
 };
 use crate::text_editor;
 use crate::vcs::{apply_statuses, load_vcs_snapshot};
+use crate::windows_capability_ui;
 use crate::windows_capability_ui::{
     self as ui_preferences, AppearancePreference, ColumnGroupPreference as ColumnGroup,
-    ColumnViewRule, UiPreferences,
+    ColumnViewRule, PreviewUiBody, UiPreferences,
 };
 use crate::workspace_window::WorkspaceWindow;
 use gpui_kit::assets::IconName;
@@ -73,8 +74,7 @@ use kite_core::agent::{
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
 use kite_core::git::{GitChangeCounts, GitPathSummary, git_path_summary};
-pub(crate) use kite_core::preview::read_log_preview;
-use kite_core::preview::{PreviewImageData, load_image_preview};
+use serde_json::Value;
 
 const SIDEBAR_WIDTH: f32 = 208.;
 const TOOLBAR_CONTROL_HEIGHT: f32 = 36.;
@@ -89,6 +89,7 @@ const PREVIEW_WIDTH: f32 = 300.;
 const AGENT_PANE_WIDTH: f32 = 360.;
 const RIGHT_PANE_OVERLAY_BREAKPOINT: f32 = 980.;
 const PREVIEW_LOAD_DEBOUNCE: Duration = Duration::from_millis(45);
+const PREVIEW_TEXT_CHAR_LIMIT: usize = 6_000;
 const PREVIEW_IMAGE_CACHE_CAPACITY: usize = 12;
 const COLUMN_PREVIEW_IMAGE_MAX_WIDTH: u32 = 640;
 const COLUMN_PREVIEW_IMAGE_MAX_HEIGHT: u32 = 960;
@@ -458,8 +459,26 @@ enum GitDialogState {
 
 #[derive(Clone)]
 struct AvailableUpdate {
-    info: crate::updater::UpdateInfo,
+    info: windows_capability_ui::UpdaterCheckUi,
     notes: crate::update_notes::UpdateNotesContent,
+    artifact_path: Option<PathBuf>,
+    verified: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct UpdateDownloadProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub active: bool,
+}
+
+impl UpdateDownloadProgress {
+    pub(crate) fn fraction(self) -> Option<f64> {
+        (self.total_bytes > 0).then(|| {
+            (self.downloaded_bytes.min(self.total_bytes) as f64 / self.total_bytes as f64)
+                .clamp(0.0, 1.0)
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -470,7 +489,9 @@ pub(crate) struct SettingsUpdateState {
     pub available_version: Option<SharedString>,
     pub current_version: Option<SharedString>,
     pub notes: Option<SharedString>,
-    pub download_progress: Option<crate::updater::UpdateDownloadProgress>,
+    pub download_progress: Option<UpdateDownloadProgress>,
+    pub operation_id: Option<SharedString>,
+    pub update_ready: bool,
 }
 
 pub(crate) type SharedClipboard = Rc<RefCell<Option<FileClipboard>>>;
@@ -1103,11 +1124,6 @@ impl PreviewImageCache {
     }
 }
 
-enum PreviewLoadResult {
-    Text(Result<String, String>),
-    Image(Result<PreviewImageData, String>),
-}
-
 #[derive(Clone)]
 struct ColumnPreviewState {
     path: PathBuf,
@@ -1183,7 +1199,8 @@ pub struct KiteApp {
     error: Option<SharedString>,
     notice: Option<SharedString>,
     update_in_progress: bool,
-    update_download_progress: Option<crate::updater::UpdateDownloadProgress>,
+    update_download_progress: Option<UpdateDownloadProgress>,
+    active_update_operation: Option<String>,
     available_update: Option<AvailableUpdate>,
     modal: Option<ModalState>,
     clipboard: SharedClipboard,
@@ -1467,6 +1484,7 @@ impl KiteApp {
             notice: None,
             update_in_progress: false,
             update_download_progress: None,
+            active_update_operation: None,
             available_update: None,
             modal: None,
             clipboard,
@@ -4149,7 +4167,7 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) {
         if self.update_in_progress {
-            self.notice = Some("正在检查或下载 Kite 更新…".into());
+            self.notice = Some("正在检查、下载或安装 Kite 更新…".into());
             cx.notify();
             return;
         }
@@ -4160,7 +4178,7 @@ impl KiteApp {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async { crate::updater::check_for_update() })
+                .background_spawn(async { windows_capability_ui::check_for_update() })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.update_in_progress = false;
@@ -4168,7 +4186,7 @@ impl KiteApp {
                     Ok(update) => this.offer_update(update, window, cx),
                     Err(error) => {
                         this.notice = None;
-                        this.error = Some(error.into());
+                        this.error = Some(error.to_string().into());
                         cx.notify();
                     }
                 }
@@ -4179,13 +4197,14 @@ impl KiteApp {
 
     fn offer_update(
         &mut self,
-        update: crate::updater::UpdateInfo,
+        update: windows_capability_ui::UpdaterCheckUi,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let notes = crate::update_notes::parse_release_notes(&update.release_notes);
         if update.update_available {
-            let readiness_error = crate::updater::windows_update_target().err();
+            let readiness_error = (!update.install_supported || update.artifact.is_none())
+                .then(|| "当前版本无法在此安装更新，请前往 Release 页面手动安装".to_string());
             self.error = readiness_error.map(SharedString::from);
             self.notice = Some(
                 format!(
@@ -4197,6 +4216,8 @@ impl KiteApp {
             self.available_update = Some(AvailableUpdate {
                 info: update,
                 notes,
+                artifact_path: None,
+                verified: false,
             });
         } else {
             self.error = None;
@@ -4231,82 +4252,239 @@ impl KiteApp {
         if self.update_in_progress {
             return;
         }
-        let Some(update) = self
-            .available_update
-            .as_ref()
-            .filter(|update| update.info.update_available)
-            .map(|update| update.info.clone())
-        else {
+        let Some(update) = self.available_update.clone() else {
             return;
         };
-        if let Err(error) = crate::updater::windows_update_target() {
+        if !update.info.update_available {
+            return;
+        }
+        if update.verified && update.artifact_path.is_some() {
+            self.prompt_install_update(window, cx);
+            return;
+        }
+        let Some(artifact) = update.info.artifact.clone() else {
             self.notice = None;
-            self.error = Some(error.into());
+            self.error = Some("更新器没有返回已绑定的 Release 资产。".into());
+            cx.notify();
+            return;
+        };
+        if !update.info.install_supported {
+            self.notice = None;
+            self.error = Some("当前版本无法在此安装更新，请前往 Release 页面手动安装。".into());
             cx.notify();
             return;
         }
 
-        let version = update.latest_version.clone();
-        let initial_progress = crate::updater::UpdateDownloadProgress {
-            downloaded_bytes: 0,
-            total_bytes: update.asset_size,
-            active: true,
-        };
+        let version = update.info.latest_version.clone();
+        let total_bytes = artifact.get("size").and_then(Value::as_u64).unwrap_or(0);
         self.update_in_progress = true;
         self.error = None;
-        self.update_download_progress = Some(initial_progress);
-        self.notice = Some(update_download_notice(&version, initial_progress).into());
+        self.update_download_progress = Some(UpdateDownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes,
+            active: true,
+        });
+        self.notice = Some(format!("正在下载 Kite {version}…").into());
         cx.notify();
 
-        let download_finished = Arc::new(AtomicBool::new(false));
-        let observed_download_finished = download_finished.clone();
-        let progress_version = update.latest_version.clone();
+        let current_operation = Arc::new(Mutex::new(None::<String>));
+        let finished = Arc::new(AtomicBool::new(false));
+        let progress_operation = current_operation.clone();
+        let progress_finished = finished.clone();
+        let progress_version = version.clone();
         let progress_entity = cx.entity();
         cx.spawn_in(window, async move |this, cx| {
             let progress_task = cx.spawn(async move |cx| {
                 loop {
-                    let progress = crate::updater::download_progress();
-                    if progress.active || progress.downloaded_bytes == 0 {
-                        progress_entity.update(cx, |this, cx| {
-                            this.update_download_progress = Some(progress);
-                            this.notice =
-                                Some(update_download_notice(&progress_version, progress).into());
-                            cx.notify();
-                        });
-                    }
-                    if observed_download_finished.load(Ordering::Relaxed) {
+                    if progress_finished.load(Ordering::Relaxed) {
                         break;
                     }
+                    let operation_id = progress_operation
+                        .lock()
+                        .ok()
+                        .and_then(|operation| operation.clone());
+                    if let Some(operation_id) = operation_id {
+                        let result = cx
+                            .background_spawn(async move {
+                                windows_capability_ui::updater_operation_status(
+                                    &operation_id,
+                                    1_000,
+                                )
+                            })
+                            .await;
+                        if let Ok(operation) = result {
+                            let version = progress_version.clone();
+                            progress_entity.update(cx, |this, cx| {
+                                this.apply_updater_operation(&operation, &version, cx);
+                            });
+                        }
+                    }
                     cx.background_executor()
-                        .timer(Duration::from_millis(120))
+                        .timer(Duration::from_millis(150))
                         .await;
                 }
             });
-
-            let download_finished_for_task = download_finished.clone();
+            let operation_slot = current_operation.clone();
             let result = cx
-                .background_spawn(async move {
-                    let download_result = update.download();
-                    download_finished_for_task.store(true, Ordering::Relaxed);
-                    let downloaded = download_result?;
-                    crate::updater::install_windows_update(
-                        &downloaded,
-                        &update.asset_sha256,
-                        &update.latest_version,
-                    )?;
-                    Ok::<String, String>(update.latest_version)
-                })
+                .background_spawn(async move { run_updater_prepare(artifact, operation_slot) })
                 .await;
-            download_finished.store(true, Ordering::Relaxed);
+            finished.store(true, Ordering::Relaxed);
             let _ = progress_task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.update_in_progress = false;
+                this.active_update_operation = None;
                 this.update_download_progress = None;
                 match result {
-                    Ok(version) => {
+                    Ok(artifact_path) => {
                         this.error = None;
                         this.notice =
-                            Some(format!("Kite {version} 已准备好，正在重启安装…").into());
+                            Some(format!("Kite {version} 已下载并完成 SHA-256 校验").into());
+                        if let Some(available) = this.available_update.as_mut() {
+                            available.artifact_path = Some(artifact_path);
+                            available.verified = true;
+                        }
+                        this.prompt_install_update(window, cx);
+                    }
+                    Err(error) => {
+                        this.notice = None;
+                        this.error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_updater_operation(
+        &mut self,
+        operation: &windows_capability_ui::UpdaterOperationUi,
+        version: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_update_operation =
+            (!operation.operation_id.is_empty()).then(|| operation.operation_id.clone());
+        self.update_download_progress = Some(UpdateDownloadProgress {
+            downloaded_bytes: operation.downloaded_bytes,
+            total_bytes: operation.total_bytes,
+            active: !operation.is_terminal(),
+        });
+        self.notice = Some(updater_operation_status_text(operation, version).into());
+        cx.notify();
+    }
+
+    fn prompt_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(update) = self.available_update.as_ref() else {
+            return;
+        };
+        if !update.verified || update.artifact_path.is_none() {
+            return;
+        }
+        let version = update.info.latest_version.clone();
+        let current = update.info.current_version.clone();
+        let message = format!("安装 Kite {version} 并重启？");
+        let detail = format!(
+            "当前版本：{current}\n目标版本：{version}\n安装由 Kite Core 校验并交给平台助手执行。应用将退出并重启。"
+        );
+        let answers = [PromptButton::ok("安装并重启"), PromptButton::cancel("取消")];
+        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else {
+                return;
+            };
+            if choice != 0 {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.install_prepared_update(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn install_prepared_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_in_progress {
+            return;
+        }
+        let Some(update) = self.available_update.clone() else {
+            return;
+        };
+        if !update.verified {
+            return;
+        }
+        let Some(artifact_path) = update.artifact_path else {
+            return;
+        };
+        let Some(artifact) = update.info.artifact.clone() else {
+            return;
+        };
+        let version = update.info.latest_version.clone();
+        self.update_in_progress = true;
+        self.error = None;
+        self.update_download_progress = Some(UpdateDownloadProgress {
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            active: true,
+        });
+        self.notice = Some(format!("正在准备安装 Kite {version}…").into());
+        cx.notify();
+
+        let current_operation = Arc::new(Mutex::new(None::<String>));
+        let finished = Arc::new(AtomicBool::new(false));
+        let progress_operation = current_operation.clone();
+        let progress_finished = finished.clone();
+        let progress_version = version.clone();
+        let progress_entity = cx.entity();
+        cx.spawn_in(window, async move |this, cx| {
+            let progress_task = cx.spawn(async move |cx| {
+                loop {
+                    if progress_finished.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let operation_id = progress_operation
+                        .lock()
+                        .ok()
+                        .and_then(|operation| operation.clone());
+                    if let Some(operation_id) = operation_id {
+                        let result = cx
+                            .background_spawn(async move {
+                                windows_capability_ui::updater_operation_status(
+                                    &operation_id,
+                                    1_000,
+                                )
+                            })
+                            .await;
+                        if let Ok(operation) = result {
+                            let version = progress_version.clone();
+                            progress_entity.update(cx, |this, cx| {
+                                this.apply_updater_operation(&operation, &version, cx);
+                            });
+                        }
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                }
+            });
+            let operation_slot = current_operation.clone();
+            let install_version = version.clone();
+            let result = cx
+                .background_spawn(async move {
+                    run_updater_install(artifact_path, artifact, install_version, operation_slot)
+                })
+                .await;
+            finished.store(true, Ordering::Relaxed);
+            let _ = progress_task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.update_in_progress = false;
+                this.active_update_operation = None;
+                this.update_download_progress = None;
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        this.notice = Some(
+                            format!("Kite {version} 已交给平台安装助手，正在退出并重启…").into(),
+                        );
                         cx.notify();
                         window.defer(cx, |_, cx| cx.quit());
                     }
@@ -4993,7 +5171,6 @@ impl KiteApp {
         let generation = self.preview_generation;
         let path = entry.path.clone();
         let load_text = !is_image_preview_entry(&entry) && is_text_preview_entry(&entry);
-        let log_preview = is_log_preview_entry(&entry);
         let image_preview = is_raster_image_preview_entry(&entry);
         let cache_key = image_preview.then(|| PreviewImageCacheKey::for_entry(&entry));
         let cached_image = cache_key
@@ -5028,61 +5205,60 @@ impl KiteApp {
             cx.background_executor().timer(PREVIEW_LOAD_DEBOUNCE).await;
             let result = cx
                 .background_spawn(async move {
-                    if load_image {
-                        PreviewLoadResult::Image(load_image_preview(
-                            &path,
-                            COLUMN_PREVIEW_IMAGE_MAX_WIDTH,
-                            COLUMN_PREVIEW_IMAGE_MAX_HEIGHT,
-                        ))
-                    } else if log_preview {
-                        PreviewLoadResult::Text(read_log_preview(&path))
-                    } else {
-                        PreviewLoadResult::Text(text_editor::read_preview_text(&path))
-                    }
+                    windows_capability_ui::inspect_preview(
+                        &path,
+                        true,
+                        load_image,
+                        PREVIEW_TEXT_CHAR_LIMIT as u64,
+                        COLUMN_PREVIEW_IMAGE_MAX_WIDTH as u64,
+                        COLUMN_PREVIEW_IMAGE_MAX_HEIGHT as u64,
+                    )
+                    .map_err(|error| error.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.preview_generation != generation {
                     return;
                 }
-                match result {
-                    PreviewLoadResult::Image(Ok(image_data)) => {
-                        let image = preview_render_image(image_data);
-                        if let Some(key) = cache_key {
-                            this.preview_image_cache.insert(key, image.clone());
-                        }
-                        if let Some(preview) = this.column_preview.as_mut() {
-                            preview.loading = false;
-                            preview.image = Some(image);
-                        }
-                    }
-                    PreviewLoadResult::Image(Err(error)) => {
-                        if let Some(preview) = this.column_preview.as_mut() {
-                            preview.loading = false;
-                            preview.error = Some(error.into());
-                        }
-                    }
-                    PreviewLoadResult::Text(result) => {
-                        let markdown_view = this
-                            .column_preview
-                            .as_ref()
-                            .and_then(|preview| preview.markdown_view.clone());
-                        if let Some(preview) = this.column_preview.as_mut() {
-                            preview.loading = false;
-                            match result {
-                                Ok(text) => {
-                                    if let Some(markdown_view) = markdown_view {
-                                        markdown_view
-                                            .update(cx, |view, cx| view.set_text(&text, cx));
-                                    } else {
-                                        preview.lines = Arc::new(preview_text_lines(&text));
-                                        preview.selection =
-                                            Some(TextSelectionHandle::new(text, cx));
-                                    }
+                let markdown_view = this
+                    .column_preview
+                    .as_ref()
+                    .and_then(|preview| preview.markdown_view.clone());
+                if let Some(preview) = this.column_preview.as_mut() {
+                    preview.loading = false;
+                    match result {
+                        Ok(inspection) => match inspection.body {
+                            PreviewUiBody::Image {
+                                image: Some(image_data),
+                                ..
+                            } => {
+                                let image = preview_render_image(image_data);
+                                if let Some(key) = cache_key {
+                                    this.preview_image_cache.insert(key, image.clone());
                                 }
-                                Err(error) => preview.error = Some(error.into()),
+                                preview.image = Some(image);
                             }
-                        }
+                            PreviewUiBody::Image { image: None, .. } => {
+                                preview.error = Some("图片预览没有可显示数据".into());
+                            }
+                            PreviewUiBody::Markdown { content, .. }
+                            | PreviewUiBody::Text { content, .. } => {
+                                if let Some(markdown_view) = markdown_view {
+                                    markdown_view
+                                        .update(cx, |view, cx| view.set_text(&content, cx));
+                                } else {
+                                    preview.lines = Arc::new(preview_text_lines(&content));
+                                    preview.selection = Some(TextSelectionHandle::new(content, cx));
+                                }
+                            }
+                            PreviewUiBody::Unsupported { reason } => {
+                                preview.error = Some(format!("暂不支持预览：{reason}").into());
+                            }
+                            PreviewUiBody::External { reason } => {
+                                preview.error = Some(format!("需要系统应用打开：{reason}").into());
+                            }
+                        },
+                        Err(error) => preview.error = Some(error.into()),
                     }
                 }
                 cx.notify();
@@ -6818,6 +6994,8 @@ impl KiteApp {
             current_version: available.map(|update| update.info.current_version.clone().into()),
             notes: available.and_then(|update| update_notes_preview(&update.notes)),
             download_progress: self.update_download_progress,
+            operation_id: self.active_update_operation.clone().map(SharedString::from),
+            update_ready: available.is_some_and(|update| update.verified),
         }
     }
 
@@ -6835,6 +7013,38 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) {
         self.start_update_download(window, cx);
+    }
+
+    pub(crate) fn cancel_update_from_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(operation_id) = self.active_update_operation.clone() else {
+            return;
+        };
+        self.notice = Some("正在取消 Kite 更新操作…".into());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    windows_capability_ui::cancel_updater_operation(&operation_id)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| match result {
+                Ok(operation) => {
+                    this.notice = Some(updater_operation_status_text(&operation, "").into());
+                    this.error = None;
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.notice = None;
+                    this.error = Some(error.to_string().into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_update_release_notes_from_settings(&mut self, cx: &mut Context<Self>) {
@@ -10870,17 +11080,117 @@ fn same_quick_links(left: &[QuickLink], right: &[QuickLink]) -> bool {
         })
 }
 
-fn update_download_notice(
+fn store_updater_operation(
+    slot: &Arc<Mutex<Option<String>>>,
+    operation: &windows_capability_ui::UpdaterOperationUi,
+) {
+    if let Ok(mut current) = slot.lock() {
+        *current = (!operation.operation_id.is_empty()).then(|| operation.operation_id.clone());
+    }
+}
+
+fn wait_for_updater_operation(
+    operation_id: &str,
+) -> Result<windows_capability_ui::UpdaterOperationUi, String> {
+    loop {
+        let operation = windows_capability_ui::updater_operation_status(operation_id, 1_000)
+            .map_err(|error| error.to_string())?;
+        if operation.is_terminal() {
+            return Ok(operation);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn run_updater_prepare(
+    artifact: Value,
+    operation_slot: Arc<Mutex<Option<String>>>,
+) -> Result<PathBuf, String> {
+    let download = windows_capability_ui::start_updater_download(artifact.clone())
+        .map_err(|error| error.to_string())?;
+    store_updater_operation(&operation_slot, &download);
+    let download = wait_for_updater_operation(&download.operation_id)?;
+    if !download.is_success() {
+        return Err(updater_operation_failure(&download));
+    }
+    let artifact_path = download
+        .artifact_path
+        .ok_or_else(|| "下载完成但更新器未返回资产路径".to_string())?;
+    let verify = windows_capability_ui::verify_updater_artifact(&artifact_path, artifact)
+        .map_err(|error| error.to_string())?;
+    store_updater_operation(&operation_slot, &verify);
+    let verify = wait_for_updater_operation(&verify.operation_id)?;
+    if !verify.is_success() {
+        return Err(updater_operation_failure(&verify));
+    }
+    Ok(artifact_path)
+}
+
+fn run_updater_install(
+    artifact_path: PathBuf,
+    artifact: Value,
+    version: String,
+    operation_slot: Arc<Mutex<Option<String>>>,
+) -> Result<(), String> {
+    let install =
+        windows_capability_ui::install_updater_artifact(&artifact_path, artifact, &version)
+            .map_err(|error| error.to_string())?;
+    store_updater_operation(&operation_slot, &install);
+    let install = wait_for_updater_operation(&install.operation_id)?;
+    if install.is_success() {
+        Ok(())
+    } else {
+        Err(updater_operation_failure(&install))
+    }
+}
+
+fn updater_operation_failure(operation: &windows_capability_ui::UpdaterOperationUi) -> String {
+    let message = operation
+        .error_message
+        .clone()
+        .unwrap_or_else(|| "更新操作未成功".to_string());
+    match operation.error_code.as_deref() {
+        Some(code) => format!("{code}：{message}"),
+        None => message,
+    }
+}
+
+fn updater_operation_status_text(
+    operation: &windows_capability_ui::UpdaterOperationUi,
     version: &str,
-    progress: crate::updater::UpdateDownloadProgress,
 ) -> String {
-    let downloaded = format_size(progress.downloaded_bytes);
-    let Some(fraction) = progress.fraction() else {
-        return format!("正在下载 Kite {version}… {downloaded}");
+    let version = if version.is_empty() {
+        String::new()
+    } else {
+        format!(" Kite {version}")
     };
-    let percent = (fraction * 100.0).round() as u32;
-    let total = format_size(progress.total_bytes);
-    format!("正在下载 Kite {version}… {percent}% · {downloaded} / {total}")
+    let percent = operation
+        .fraction()
+        .map(|fraction| (fraction * 100.0).round() as u32);
+    match operation.state.as_str() {
+        "failed" | "timed_out" => updater_operation_failure(operation),
+        "cancelled" => "更新操作已取消".to_string(),
+        "succeeded" | "handed_off" => format!("{version}更新操作已完成").trim().to_string(),
+        _ => match operation.phase.as_str() {
+            "downloading" => match percent {
+                Some(percent) => format!(
+                    "正在下载{version}… {percent}% · {} / {}",
+                    windows_capability_ui::format_size_label(operation.downloaded_bytes),
+                    windows_capability_ui::format_size_label(operation.total_bytes)
+                ),
+                None => format!("正在下载{version}…"),
+            },
+            "verifying" => format!("正在校验{version}…"),
+            "staging" => format!("正在准备安装{version}…"),
+            "waiting_for_exit" => format!("等待 Kite 退出以安装{version}…"),
+            "replacing" => format!("正在安装{version}…"),
+            "launching" => format!("正在启动{version}…"),
+            "rolling_back" => format!("安装失败，正在回滚{version}…"),
+            "cleanup" => "正在清理更新文件…".to_string(),
+            phase if !phase.is_empty() => format!("正在处理{version}：{phase}"),
+            _ => format!("正在处理{version}…"),
+        },
+    }
 }
 
 fn update_notes_preview(notes: &crate::update_notes::UpdateNotesContent) -> Option<SharedString> {
@@ -12437,43 +12747,17 @@ mod clipboard_tests {
 
 #[cfg(test)]
 mod update_ui_tests {
-    use super::{update_download_notice, update_notes_preview};
-    use crate::updater::UpdateDownloadProgress;
-
-    #[test]
-    fn download_notice_includes_percent_and_size() {
-        let notice = update_download_notice(
-            "0.6.73",
-            UpdateDownloadProgress {
-                downloaded_bytes: 1024 * 1024,
-                total_bytes: 2 * 1024 * 1024,
-                active: true,
-            },
-        );
-
-        assert!(notice.contains("50%"));
-        assert!(notice.contains("1.0 MB / 2.0 MB"));
-    }
-
-    #[test]
-    fn download_notice_handles_unknown_total_size() {
-        let notice = update_download_notice(
-            "0.6.73",
-            UpdateDownloadProgress {
-                downloaded_bytes: 1024,
-                total_bytes: 0,
-                active: true,
-            },
-        );
-
-        assert!(!notice.contains('%'));
-        assert!(notice.contains("1.0 KB"));
-    }
+    use super::update_notes_preview;
 
     #[test]
     fn settings_notes_preview_keeps_user_facing_sections() {
         let notes = crate::update_notes::parse_release_notes(
-            "## Highlights\n- Faster directory loading.\n\n## Verification\n- Windows release build.\n",
+            "## Highlights
+- Faster directory loading.
+
+## Verification
+- Windows release build.
+",
         );
         let preview = update_notes_preview(&notes).expect("preview");
 
@@ -12942,11 +13226,10 @@ mod path_bar_tests {
 mod preview_tests {
     use super::{
         is_markdown_preview_entry, is_text_preview_entry, preview_info_text, preview_text_lines,
-        read_log_preview,
     };
     use crate::fs::{EntryKind, FileEntry, VcsStatus};
+    use crate::windows_capability_ui::{self, PreviewUiBody};
     use gpui_kit::SharedString;
-    use kite_core::preview::read_text_preview;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -12997,9 +13280,16 @@ otes.{extension}"
         fs::write(&text_path, "first line\nsecond line\n").expect("write text preview");
         fs::write(&binary_path, b"text\0binary").expect("write binary preview");
 
-        let preview = read_text_preview(&text_path).expect("read text preview");
-        assert!(preview.contains("first line"));
-        assert!(read_text_preview(&binary_path).is_err());
+        let preview = windows_capability_ui::inspect_preview(&text_path, true, false, 6_000, 1, 1)
+            .expect("read text preview");
+        let PreviewUiBody::Text { content, .. } = preview.body else {
+            panic!("expected text preview");
+        };
+        assert!(content.contains("first line"));
+        assert!(
+            windows_capability_ui::inspect_preview(&binary_path, true, false, 6_000, 1, 1,)
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(root);
     }
@@ -13038,12 +13328,15 @@ otes.{extension}"
         content.push_str("\nnewest-entry\n");
         fs::write(&path, content).expect("write log preview");
 
-        let preview = read_log_preview(&path).expect("read log preview");
+        let preview = windows_capability_ui::inspect_preview(&path, true, false, 6_000, 1, 1)
+            .expect("read log preview");
+        let PreviewUiBody::Text { content, .. } = preview.body else {
+            panic!("expected log text preview");
+        };
 
-        assert!(preview.starts_with("日志末尾预览："));
-        assert!(preview.contains("newest-entry"));
-        assert!(!preview.contains("oldest-entry"));
-        assert!(preview.chars().count() < 7_000);
+        assert!(content.contains("newest-entry"));
+        assert!(!content.contains("oldest-entry"));
+        assert!(content.chars().count() < 7_000);
 
         let _ = fs::remove_dir_all(root);
     }

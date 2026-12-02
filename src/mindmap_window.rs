@@ -1342,7 +1342,7 @@ impl MindmapWindow {
 
     fn run_document_operation<F>(&mut self, operation: F, cx: &mut Context<Self>) -> bool
     where
-        F: FnOnce(String) -> Result<MindmapDocumentDto, kite_core::ffi::KiteError>,
+        F: FnOnce(String) -> Result<MindmapDocumentDto, Box<kite_core::ffi::KiteError>>,
     {
         if !self.flush_dirty(cx) {
             return false;
@@ -1636,6 +1636,7 @@ impl MindmapWindow {
                     topic_id,
                     style,
                 )
+                .map_err(Box::new)
             },
             cx,
         );
@@ -1667,6 +1668,7 @@ impl MindmapWindow {
         if !self.run_document_operation(
             |expected| {
                 mindmap_ffi::update_mindmap_document_style(path, expected, sheet_index, patch)
+                    .map_err(Box::new)
             },
             cx,
         ) {
@@ -1684,6 +1686,7 @@ impl MindmapWindow {
         self.run_document_operation(
             |expected| {
                 mindmap_ffi::set_mindmap_priority(path, expected, sheet_index, topic_id, level)
+                    .map_err(Box::new)
             },
             cx,
         );
@@ -1705,6 +1708,7 @@ impl MindmapWindow {
                     topic_id,
                     marker_id,
                 )
+                .map_err(Box::new)
             },
             cx,
         );
@@ -1720,6 +1724,7 @@ impl MindmapWindow {
         self.run_document_operation(
             |expected| {
                 mindmap_ffi::add_mindmap_marker(path, expected, sheet_index, topic_id, marker_id)
+                    .map_err(Box::new)
             },
             cx,
         );
@@ -1735,6 +1740,7 @@ impl MindmapWindow {
         self.run_document_operation(
             |expected| {
                 mindmap_ffi::remove_mindmap_marker(path, expected, sheet_index, topic_id, marker_id)
+                    .map_err(Box::new)
             },
             cx,
         );
@@ -1747,7 +1753,10 @@ impl MindmapWindow {
         let path = self.path.display().to_string();
         let sheet_index = self.sheet_index as u32;
         self.run_document_operation(
-            |expected| mindmap_ffi::toggle_mindmap_todo(path, expected, sheet_index, topic_id),
+            |expected| {
+                mindmap_ffi::toggle_mindmap_todo(path, expected, sheet_index, topic_id)
+                    .map_err(Box::new)
+            },
             cx,
         );
     }

@@ -4,7 +4,7 @@ use crate::actions::SaveEditorAs;
 use crate::document::{EditorRegistry, PROVIDER_EXTERNAL, PROVIDER_XMIND};
 use crate::fs::{EntryKind, FileEntry};
 use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow, ensure_xmind_extension};
-use crate::preview_window::{PreviewDocumentEvent, PreviewWindow};
+use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
 use crate::workbench::{DocumentTab, WorkbenchTab};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -72,7 +72,9 @@ impl DocumentView {
     fn save_as(&self, path: PathBuf, overwrite_confirmed: bool, window: &mut Window, cx: &mut App) {
         match self {
             Self::Preview(view) => {
-                view.update(cx, |view, cx| view.save_as(path, window, cx));
+                view.update(cx, |view, cx| {
+                    view.save_as(path, overwrite_confirmed, window, cx)
+                });
             }
             Self::Mindmap(view) => {
                 view.update(cx, |view, cx| view.save_as(path, overwrite_confirmed, cx));
@@ -100,6 +102,12 @@ impl DocumentView {
             Self::Mindmap(view) => {
                 view.update(cx, |view, cx| view.focus_embedded(window, cx));
             }
+        }
+    }
+
+    fn close(&self, discard_dirty: bool, cx: &mut App) {
+        if let Self::Preview(view) = self {
+            let _ = view.update(cx, |view, _| view.close_document_session(discard_dirty));
         }
     }
 
@@ -196,9 +204,13 @@ impl DocumentsWorkspace {
         match document.provider_id.as_str() {
             crate::document::PROVIDER_MARKDOWN
             | crate::document::PROVIDER_TEXT
-            | crate::document::PROVIDER_IMAGE => Some(DocumentView::Preview(
-                cx.new(|cx| PreviewWindow::new_embedded(entry, window, cx)),
-            )),
+            | crate::document::PROVIDER_IMAGE => Some(DocumentView::Preview(cx.new(|cx| {
+                PreviewWindow::new_embedded(
+                    PreviewOpenTarget::new(entry.path, entry.name),
+                    window,
+                    cx,
+                )
+            }))),
             crate::document::PROVIDER_XMIND => {
                 Some(DocumentView::Mindmap(cx.new(|cx| {
                     MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
@@ -792,6 +804,14 @@ impl DocumentsWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.close_prompt = None;
+        if let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.document_id == document_id)
+        {
+            let discard_dirty = entry.view.dirty(cx);
+            entry.view.close(discard_dirty, cx);
+        }
         self.tab.close_document(document_id);
         self.entries
             .retain(|entry| entry.document.document_id != document_id);

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -5,86 +6,244 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui_kit::*;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{
-    Icon, MouseButton as TrayMouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+    Icon, MouseButton as TrayMouseButton, MouseButtonState, TrayIcon, TrayIconBuilder,
+    TrayIconEvent,
 };
 
 use crate::capture_window;
 
 const CAPTURE_MENU_ID: &str = "kite.capture";
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(120);
 
-pub(crate) fn install(cx: &mut App) -> Result<(), String> {
-    let manager =
-        GlobalHotKeyManager::new().map_err(|error| format!("全局快捷键初始化失败：{error}"))?;
-    let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyS);
-    manager
-        .register(hotkey)
-        .map_err(|error| format!("Ctrl+Alt+S 注册失败（可能已被其它应用占用）：{error}"))?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallErrorKind {
+    AlreadyInstalled,
+    HotKeyManager,
+    HotKeyConflict,
+    TrayMenu,
+    TrayIcon,
+    TrayBuild,
+}
 
-    let tray_setup = (|| -> Result<TrayIconBuilder, String> {
-        let menu = Menu::new();
-        let capture_item = MenuItem::with_id(CAPTURE_MENU_ID, "截图…", true, None);
-        menu.append(&capture_item)
-            .map_err(|error| format!("托盘菜单创建失败：{error}"))?;
-        let icon = Icon::from_rgba(tray_icon_rgba(), 32, 32)
-            .map_err(|error| format!("托盘图标创建失败：{error}"))?;
-        Ok(TrayIconBuilder::new()
-            .with_tooltip("Kite 截图 · Ctrl+Alt+S")
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .with_icon(icon))
-    })();
-    let tray_builder = match tray_setup {
-        Ok(builder) => builder,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallError {
+    kind: InstallErrorKind,
+    detail: String,
+}
+
+impl InstallError {
+    fn new(kind: InstallErrorKind, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: detail.into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kind(&self) -> InstallErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for InstallError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            InstallErrorKind::AlreadyInstalled => {
+                formatter.write_str("截图系统集成已安装，拒绝重复安装")
+            }
+            InstallErrorKind::HotKeyManager => {
+                write!(formatter, "全局快捷键初始化失败：{}", self.detail)
+            }
+            InstallErrorKind::HotKeyConflict => {
+                write!(
+                    formatter,
+                    "Ctrl+Alt+S 注册失败（可能已被其它应用占用）：{}",
+                    self.detail
+                )
+            }
+            InstallErrorKind::TrayMenu => {
+                write!(formatter, "托盘菜单创建失败：{}", self.detail)
+            }
+            InstallErrorKind::TrayIcon => {
+                write!(formatter, "托盘图标创建失败：{}", self.detail)
+            }
+            InstallErrorKind::TrayBuild => {
+                write!(formatter, "系统托盘初始化失败：{}", self.detail)
+            }
+        }
+    }
+}
+
+impl std::error::Error for InstallError {}
+
+struct CaptureIntegration {
+    manager: Option<GlobalHotKeyManager>,
+    hotkey: HotKey,
+    tray: Option<TrayIcon>,
+    event_task: Option<Task<()>>,
+    quit_subscription: Option<Subscription>,
+}
+
+impl Global for CaptureIntegration {}
+
+impl Drop for CaptureIntegration {
+    fn drop(&mut self) {
+        // Cancel the foreground poll before releasing the OS resources it observes.
+        self.event_task.take();
+
+        if let Some(manager) = self.manager.take()
+            && let Err(error) = manager.unregister(self.hotkey)
+        {
+            eprintln!("Kite capture hotkey unregister failed: {error}");
+        }
+
+        if let Some(tray) = self.tray.take() {
+            if let Err(error) = tray.set_visible(false) {
+                eprintln!("Kite capture tray hide failed: {error}");
+            }
+            drop(tray);
+        }
+
+        // The app shutdown callback is already being drained in this path.
+        self.quit_subscription.take();
+        drain_shell_events();
+    }
+}
+
+/// Installs Kite's Windows shell integration and gives ownership to the GPUI app.
+///
+/// The hotkey manager, tray icon, event polling task and quit subscription are
+/// stored as one app global. Reinstalling is rejected before any new OS handle
+/// is created; any partial tray setup unregisters the hotkey before returning.
+pub(crate) fn install(cx: &mut App) -> Result<(), InstallError> {
+    if cx.has_global::<CaptureIntegration>() {
+        return Err(InstallError::new(
+            InstallErrorKind::AlreadyInstalled,
+            String::new(),
+        ));
+    }
+
+    // A previous failed or removed integration must not replay events into the
+    // newly installed hotkey/tray lifecycle.
+    drain_shell_events();
+
+    let manager = GlobalHotKeyManager::new()
+        .map_err(|error| InstallError::new(InstallErrorKind::HotKeyManager, error.to_string()))?;
+    let hotkey = capture_hotkey();
+    manager.register(hotkey).map_err(|error| {
+        let kind = if matches!(error, global_hotkey::Error::AlreadyRegistered(_)) {
+            InstallErrorKind::HotKeyConflict
+        } else {
+            InstallErrorKind::HotKeyManager
+        };
+        InstallError::new(kind, error.to_string())
+    })?;
+
+    let tray = match build_tray() {
+        Ok(tray) => tray,
         Err(error) => {
-            let _ = manager.unregister(hotkey);
+            rollback_hotkey(&manager, hotkey);
             return Err(error);
         }
     };
-    let tray = match tray_builder.build() {
-        Ok(tray) => tray,
-        Err(error) => {
-            let _ = manager.unregister(hotkey);
-            return Err(format!("系统托盘初始化失败：{error}"));
-        }
-    };
-    Box::leak(Box::new(manager));
-    Box::leak(Box::new(tray));
 
+    let event_task = spawn_event_loop(cx, hotkey);
+    let quit_subscription = cx.on_app_quit(|cx| {
+        shutdown(cx);
+        async {}
+    });
+
+    cx.set_global(CaptureIntegration {
+        manager: Some(manager),
+        hotkey,
+        tray: Some(tray),
+        event_task: Some(event_task),
+        quit_subscription: Some(quit_subscription),
+    });
+    Ok(())
+}
+
+/// Removes shell integration through the minimal GPUI application lifecycle hook.
+fn shutdown(cx: &mut App) {
+    if cx.has_global::<CaptureIntegration>() {
+        drop(cx.remove_global::<CaptureIntegration>());
+    }
+}
+
+fn capture_hotkey() -> HotKey {
+    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyS)
+}
+
+fn build_tray() -> Result<TrayIcon, InstallError> {
+    let menu = Menu::new();
+    let capture_item = MenuItem::with_id(CAPTURE_MENU_ID, "截图…", true, None);
+    menu.append(&capture_item)
+        .map_err(|error| InstallError::new(InstallErrorKind::TrayMenu, error.to_string()))?;
+    let icon = Icon::from_rgba(tray_icon_rgba(), 32, 32)
+        .map_err(|error| InstallError::new(InstallErrorKind::TrayIcon, error.to_string()))?;
+    TrayIconBuilder::new()
+        .with_tooltip("Kite 截图 · Ctrl+Alt+S")
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_icon(icon)
+        .build()
+        .map_err(|error| InstallError::new(InstallErrorKind::TrayBuild, error.to_string()))
+}
+
+fn spawn_event_loop(cx: &App, hotkey: HotKey) -> Task<()> {
     cx.spawn(async move |cx| {
         loop {
-            let mut requested = false;
+            let mut capture_requested = false;
             while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-                if event.id == hotkey.id() && event.state == HotKeyState::Pressed {
-                    requested = true;
+                if hotkey_event_requests_capture(event, hotkey) {
+                    capture_requested = true;
                 }
             }
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 if event.id().0 == CAPTURE_MENU_ID {
-                    requested = true;
+                    capture_requested = true;
                 }
             }
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-                if let TrayIconEvent::Click {
-                    button: TrayMouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    requested = true;
+                if tray_event_requests_capture(&event) {
+                    capture_requested = true;
                 }
             }
-            if requested {
+            if capture_requested {
                 cx.update(capture_window::open_capture_overlay);
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(120))
-                .await;
+            cx.background_executor().timer(EVENT_POLL_INTERVAL).await;
         }
     })
-    .detach();
-    Ok(())
 }
 
+fn hotkey_event_requests_capture(event: GlobalHotKeyEvent, hotkey: HotKey) -> bool {
+    event.id == hotkey.id() && event.state == HotKeyState::Pressed
+}
+
+fn tray_event_requests_capture(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: TrayMouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
+fn rollback_hotkey(manager: &GlobalHotKeyManager, hotkey: HotKey) {
+    if let Err(error) = manager.unregister(hotkey) {
+        eprintln!("Kite capture hotkey rollback failed: {error}");
+    }
+    drain_shell_events();
+}
+
+fn drain_shell_events() {
+    while GlobalHotKeyEvent::receiver().try_recv().is_ok() {}
+    while MenuEvent::receiver().try_recv().is_ok() {}
+    while TrayIconEvent::receiver().try_recv().is_ok() {}
+}
 fn tray_icon_rgba() -> Vec<u8> {
     let mut rgba = Vec::with_capacity(32 * 32 * 4);
     for y in 0..32u8 {
@@ -458,5 +617,83 @@ mod capture_operation_tests {
         gif_model.finish_action_with_error("recording.gif unavailable");
         assert!(!gif_model.busy);
         assert_eq!(gif_model.message(), "recording.gif unavailable");
+    }
+}
+
+#[cfg(test)]
+mod shell_integration_tests {
+    use super::*;
+    use tray_icon::{Rect, TrayIconId, dpi};
+
+    fn tray_click(button: TrayMouseButton, button_state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new("kite.test"),
+            position: dpi::PhysicalPosition::default(),
+            rect: Rect::default(),
+            button,
+            button_state,
+        }
+    }
+
+    #[test]
+    fn install_errors_keep_a_machine_readable_kind_and_chinese_message() {
+        let cases = [
+            (InstallErrorKind::AlreadyInstalled, "拒绝重复安装"),
+            (InstallErrorKind::HotKeyManager, "全局快捷键初始化失败"),
+            (InstallErrorKind::HotKeyConflict, "可能已被其它应用占用"),
+            (InstallErrorKind::TrayMenu, "托盘菜单创建失败"),
+            (InstallErrorKind::TrayIcon, "托盘图标创建失败"),
+            (InstallErrorKind::TrayBuild, "系统托盘初始化失败"),
+        ];
+
+        for (kind, expected) in cases {
+            let error = InstallError::new(kind, "detail");
+            assert_eq!(error.kind(), kind);
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
+    #[test]
+    fn only_the_configured_hotkey_press_requests_capture() {
+        let hotkey = capture_hotkey();
+        assert!(hotkey_event_requests_capture(
+            GlobalHotKeyEvent {
+                id: hotkey.id(),
+                state: HotKeyState::Pressed,
+            },
+            hotkey,
+        ));
+        assert!(!hotkey_event_requests_capture(
+            GlobalHotKeyEvent {
+                id: hotkey.id(),
+                state: HotKeyState::Released,
+            },
+            hotkey,
+        ));
+
+        let other_hotkey = HotKey::new(None, Code::KeyA);
+        assert!(!hotkey_event_requests_capture(
+            GlobalHotKeyEvent {
+                id: other_hotkey.id(),
+                state: HotKeyState::Pressed,
+            },
+            hotkey,
+        ));
+    }
+
+    #[test]
+    fn only_left_button_release_requests_capture() {
+        assert!(tray_event_requests_capture(&tray_click(
+            TrayMouseButton::Left,
+            MouseButtonState::Up,
+        )));
+        assert!(!tray_event_requests_capture(&tray_click(
+            TrayMouseButton::Left,
+            MouseButtonState::Down,
+        )));
+        assert!(!tray_event_requests_capture(&tray_click(
+            TrayMouseButton::Right,
+            MouseButtonState::Up,
+        )));
     }
 }

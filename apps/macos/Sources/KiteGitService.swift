@@ -184,16 +184,14 @@ final class KiteGitService: ObservableObject {
             }
 
             let request = request
-            let core = self?.core
             let capability = self?.capability
             let result: Result<KiteGitNetworkOutcome, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    guard let core, let capability else {
+                    guard let capability else {
                         throw KiteGitOperationError.busy
                     }
                     return try Self.execute(
                         request,
-                        core: core,
                         capability: capability,
                         credentials: nil,
                         monitor: monitor
@@ -279,16 +277,14 @@ final class KiteGitService: ObservableObject {
                 }
             }
             let request = request
-            let core = self?.core
             let capability = self?.capability
             let result: Result<KiteGitNetworkOutcome, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    guard let core, let capability else {
+                    guard let capability else {
                         throw KiteGitOperationError.busy
                     }
                     return try Self.execute(
                         request,
-                        core: core,
                         capability: capability,
                         credentials: credentials,
                         monitor: monitor
@@ -431,7 +427,6 @@ final class KiteGitService: ObservableObject {
 
     private nonisolated static func execute(
         _ request: KiteGitNetworkRequest,
-        core: KiteCore,
         capability: KiteCapabilityClient,
         credentials: GitCredentialsDto?,
         monitor: KiteCapabilityGitProgressMonitor
@@ -462,26 +457,12 @@ final class KiteGitService: ObservableObject {
             )
             return .message(message)
         case .clone(let url, let target, let depth):
-            monitor.update(
-                operation: [
-                    "state": "running",
-                    "progress": ["phase": "transferring"],
-                ],
-                tool: "git_clone"
-            )
-            let nativeMonitor = GitProgressMonitor()
-            defer {
-                monitor.update(
-                    operation: ["state": "succeeded"],
-                    tool: "git_clone"
-                )
-            }
-            let result = try core.gitClone(
+            let result = try capability.gitClone(
                 url: url,
                 target: target,
                 options: GitCloneOptionsDto(shallowDepth: depth),
                 credentials: credentials,
-                monitor: nativeMonitor
+                monitor: monitor
             )
             return .cloned(result.path)
         case .pullThenPush(let path, let pull, let push):

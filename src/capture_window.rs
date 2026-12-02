@@ -1,3 +1,4 @@
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,8 +18,8 @@ use gpui_kit::*;
 use image::RgbaImage;
 use kite_core::capture::{
     AnnotationColor, AnnotationDocument, AnnotationOperation, AnnotationOperationKind,
-    AnnotationPoint, AnnotationRect, AnnotationStyle, CaptureAsset, CaptureRect,
-    CaptureSourceDescriptor, CaptureSourceKind,
+    AnnotationPoint, AnnotationRect, AnnotationStyle, CaptureAsset, CaptureRect, CaptureSource,
+    CaptureSourceDescriptor, CaptureSourceKind, persist_temp_image,
 };
 use kite_core::core_api::{CoreClient, CoreError};
 use kite_core::fs::{EntryKind, FileEntry};
@@ -34,9 +35,15 @@ const HANDLE_HIT_RADIUS: f32 = 8.0;
 const EDITOR_TOOLBAR_HEIGHT: f32 = 48.0;
 const EDITOR_STATUS_HEIGHT: f32 = 28.0;
 
-static OVERLAY_WINDOWS: OnceLock<Mutex<Vec<AnyWindowHandle>>> = OnceLock::new();
+static OVERLAY_WINDOWS: OnceLock<Mutex<Vec<OverlayWindowHandle>>> = OnceLock::new();
 
-fn overlay_windows() -> &'static Mutex<Vec<AnyWindowHandle>> {
+#[derive(Clone, Copy)]
+struct OverlayWindowHandle {
+    handle: AnyWindowHandle,
+    entity_id: EntityId,
+}
+
+fn overlay_windows() -> &'static Mutex<Vec<OverlayWindowHandle>> {
     OVERLAY_WINDOWS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -51,6 +58,30 @@ struct DisplayCapture {
 struct CaptureDesktopSession {
     displays: Arc<Vec<DisplayCapture>>,
     windows: Arc<Vec<CaptureSourceDescriptor>>,
+    interaction: Arc<Mutex<OverlayInteraction>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OverlayInteraction {
+    selection: Option<CaptureRect>,
+    drag: Option<DragState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DragState {
+    Create {
+        anchor_x: i32,
+        anchor_y: i32,
+    },
+    Move {
+        origin: CaptureRect,
+        start_x: i32,
+        start_y: i32,
+    },
+    Resize {
+        origin: CaptureRect,
+        edge: ResizeEdge,
+    },
 }
 
 #[derive(Deserialize)]
@@ -146,6 +177,7 @@ fn capture_desktop(core: &CoreClient) -> Result<CaptureDesktopSession, String> {
     Ok(CaptureDesktopSession {
         displays: Arc::new(displays),
         windows: Arc::new(windows),
+        interaction: Arc::new(Mutex::new(OverlayInteraction::default())),
     })
 }
 
@@ -191,7 +223,10 @@ fn open_overlays(session: CaptureDesktopSession, cx: &mut App) -> Result<(), Str
             cx.new(|cx| CaptureOverlayWindow::new(session_for_window.clone(), index, window, cx))
         })
         .map_err(|error| format!("无法打开截图遮罩：{error}"))?;
-        handles.push(handle);
+        let entity_id = handle
+            .update(cx, |view, _, _| view.entity_id())
+            .map_err(|error| format!("无法读取截图遮罩窗口状态：{error}"))?;
+        handles.push(OverlayWindowHandle { handle, entity_id });
     }
     overlay_windows()
         .lock()
@@ -214,7 +249,24 @@ fn close_overlays(cx: &mut App) {
         .map(|mut handles| std::mem::take(&mut *handles))
         .unwrap_or_default();
     for handle in handles {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        let _ = handle
+            .handle
+            .update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+fn notify_overlays(cx: &mut App) {
+    let entity_ids = overlay_windows()
+        .lock()
+        .map(|handles| {
+            handles
+                .iter()
+                .map(|handle| handle.entity_id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for entity_id in entity_ids {
+        cx.notify(entity_id);
     }
 }
 
@@ -897,20 +949,6 @@ enum ResizeEdge {
     BottomRight,
 }
 
-enum DragMode {
-    None,
-    Create,
-    Move {
-        origin: CaptureRect,
-        start_x: f32,
-        start_y: f32,
-    },
-    Resize {
-        origin: CaptureRect,
-        edge: ResizeEdge,
-    },
-}
-
 struct CaptureOverlayWindow {
     core: CoreClient,
     session: CaptureDesktopSession,
@@ -918,9 +956,6 @@ struct CaptureOverlayWindow {
     background: Arc<RenderImage>,
     display_windows: Vec<usize>,
     highlighted_window: Option<usize>,
-    selection: Option<CaptureRect>,
-    drag_mode: DragMode,
-    anchor: Option<AnnotationPoint>,
     cursor: Option<AnnotationPoint>,
     busy: bool,
     focus_handle: FocusHandle,
@@ -963,13 +998,23 @@ impl CaptureOverlayWindow {
             background,
             display_windows,
             highlighted_window: None,
-            selection: None,
-            drag_mode: DragMode::None,
-            anchor: None,
             cursor: None,
             busy: false,
             focus_handle,
         }
+    }
+
+    fn display_bounds(&self) -> CaptureRect {
+        self.display.source.display_bounds.unwrap_or(CaptureRect {
+            x: 0,
+            y: 0,
+            width: self.display.asset.width,
+            height: self.display.asset.height,
+        })
+    }
+
+    fn desktop_bounds(&self) -> CaptureRect {
+        desktop_bounds(&self.session.displays).unwrap_or_else(|| self.display_bounds())
     }
 
     fn image_size(&self) -> (f32, f32) {
@@ -979,23 +1024,46 @@ impl CaptureOverlayWindow {
         )
     }
 
-    fn pointer_to_image(&self, position: Point<Pixels>, window: &Window) -> AnnotationPoint {
+    fn pointer_to_global(&self, position: Point<Pixels>, window: &Window) -> (i32, i32) {
         let viewport = window.viewport_size();
         let (width, height) = self.image_size();
+        pointer_to_global_physical(
+            position.x.as_f32(),
+            position.y.as_f32(),
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+            width as u32,
+            height as u32,
+            self.display_bounds(),
+        )
+    }
+
+    fn pointer_to_image(&self, position: Point<Pixels>, window: &Window) -> AnnotationPoint {
+        let (x, y) = self.pointer_to_global(position, window);
+        let bounds = self.display_bounds();
+        let (width, height) = self.image_size();
         AnnotationPoint {
-            x: (position.x.as_f32() / viewport.width.as_f32().max(1.0) * width).clamp(0.0, width)
-                as f64,
-            y: (position.y.as_f32() / viewport.height.as_f32().max(1.0) * height).clamp(0.0, height)
-                as f64,
+            x: f64::from(x.saturating_sub(bounds.x).clamp(0, bounds.width as i32))
+                .clamp(0.0, width as f64),
+            y: f64::from(y.saturating_sub(bounds.y).clamp(0, bounds.height as i32))
+                .clamp(0.0, height as f64),
         }
     }
 
     fn global_point(&self, point: AnnotationPoint) -> (i32, i32) {
-        let origin = self.display.source.display_bounds.unwrap_or_default();
+        let origin = self.display_bounds();
         (
             origin.x.saturating_add(point.x.round() as i32),
             origin.y.saturating_add(point.y.round() as i32),
         )
+    }
+
+    fn selection(&self) -> Option<CaptureRect> {
+        self.session
+            .interaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .selection
     }
 
     fn hover_window_at(&self, point: AnnotationPoint) -> Option<usize> {
@@ -1037,41 +1105,43 @@ impl CaptureOverlayWindow {
             return;
         }
         let point = self.pointer_to_image(event.position, window);
-        self.anchor = Some(point);
         self.cursor = Some(point);
-        let x = point.x.round() as i32;
-        let y = point.y.round() as i32;
-        if let Some(selection) = self.selection {
-            if let Some(edge) = hit_selection_edge(selection, x, y, HANDLE_HIT_RADIUS) {
-                self.drag_mode = DragMode::Resize {
+        let (x, y) = self.pointer_to_global(event.position, window);
+        let mut interaction = self
+            .session
+            .interaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match interaction.selection {
+            Some(selection) if hit_selection_edge(selection, x, y, HANDLE_HIT_RADIUS).is_some() => {
+                interaction.drag = Some(DragState::Resize {
                     origin: selection,
-                    edge,
-                };
-            } else if selection.contains(x, y) {
-                self.drag_mode = DragMode::Move {
+                    edge: hit_selection_edge(selection, x, y, HANDLE_HIT_RADIUS)
+                        .expect("selection edge was checked"),
+                });
+            }
+            Some(selection) if selection.contains(x, y) => {
+                interaction.drag = Some(DragState::Move {
                     origin: selection,
-                    start_x: point.x as f32,
-                    start_y: point.y as f32,
-                };
-            } else {
-                self.selection = Some(CaptureRect {
+                    start_x: x,
+                    start_y: y,
+                });
+            }
+            _ => {
+                interaction.selection = Some(CaptureRect {
                     x,
                     y,
                     width: 0,
                     height: 0,
                 });
-                self.drag_mode = DragMode::Create;
+                interaction.drag = Some(DragState::Create {
+                    anchor_x: x,
+                    anchor_y: y,
+                });
             }
-        } else {
-            self.selection = Some(CaptureRect {
-                x,
-                y,
-                width: 0,
-                height: 0,
-            });
-            self.drag_mode = DragMode::Create;
         }
-        cx.notify();
+        drop(interaction);
+        notify_overlays(cx);
     }
 
     fn on_mouse_move(
@@ -1082,67 +1152,66 @@ impl CaptureOverlayWindow {
     ) {
         let point = self.pointer_to_image(event.position, window);
         self.cursor = Some(point);
-        if !self.busy {
-            match &self.drag_mode {
-                DragMode::Create => {
-                    if let Some(anchor) = self.anchor {
-                        self.selection = Some(normalized_selection(
-                            anchor.x.round() as i32,
-                            anchor.y.round() as i32,
-                            point.x.round() as i32,
-                            point.y.round() as i32,
-                            self.display.asset.width,
-                            self.display.asset.height,
-                        ));
-                    }
-                }
-                DragMode::Move {
-                    origin,
-                    start_x,
-                    start_y,
-                } => {
-                    let dx = point.x as f32 - *start_x;
-                    let dy = point.y as f32 - *start_y;
-                    self.selection = Some(move_selection(
-                        *origin,
-                        dx.round() as i32,
-                        dy.round() as i32,
-                        self.display.asset.width,
-                        self.display.asset.height,
-                    ));
-                }
-                DragMode::Resize { origin, edge } => {
-                    self.selection = Some(resize_selection(
-                        *origin,
-                        *edge,
-                        point.x.round() as i32,
-                        point.y.round() as i32,
-                        self.display.asset.width,
-                        self.display.asset.height,
-                    ));
-                }
-                DragMode::None => {
-                    self.highlighted_window = self.hover_window_at(point);
-                }
-            }
+        if self.busy {
+            return;
         }
-        cx.notify();
+        let (x, y) = self.pointer_to_global(event.position, window);
+        let desktop = self.desktop_bounds();
+        let mut interaction = self
+            .session
+            .interaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match interaction.drag.clone() {
+            Some(DragState::Create { anchor_x, anchor_y }) => {
+                interaction.selection = Some(normalized_selection_in_bounds(
+                    anchor_x, anchor_y, x, y, desktop,
+                ));
+            }
+            Some(DragState::Move {
+                origin,
+                start_x,
+                start_y,
+            }) => {
+                interaction.selection = Some(move_selection(
+                    origin,
+                    x.saturating_sub(start_x),
+                    y.saturating_sub(start_y),
+                    desktop,
+                ));
+            }
+            Some(DragState::Resize { origin, edge }) => {
+                interaction.selection = Some(resize_selection(origin, edge, x, y, desktop));
+            }
+            None => {}
+        }
+        let hover = interaction.drag.is_none();
+        drop(interaction);
+        if hover {
+            self.highlighted_window = self.hover_window_at(point);
+        }
+        notify_overlays(cx);
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.drag_mode = DragMode::None;
-        self.anchor = None;
-        if self
+        let mut interaction = self
+            .session
+            .interaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        interaction.drag = None;
+        if interaction
             .selection
             .is_some_and(|selection| selection.width < 2 || selection.height < 2)
         {
-            self.selection = None;
+            interaction.selection = None;
         }
-        if self.selection.is_none() && self.highlighted_window.is_some() {
+        let commit_window = interaction.selection.is_none() && self.highlighted_window.is_some();
+        drop(interaction);
+        notify_overlays(cx);
+        if commit_window {
             self.commit(false, cx);
-            return;
         }
-        cx.notify();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1152,9 +1221,13 @@ impl CaptureOverlayWindow {
         match event.keystroke.key.as_str() {
             "escape" => close_overlays(cx),
             "tab" => {
-                self.selection = None;
+                self.session
+                    .interaction
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .selection = None;
                 self.cycle_window();
-                cx.notify();
+                notify_overlays(cx);
             }
             "enter" => self.commit(true, cx),
             _ => {}
@@ -1163,25 +1236,21 @@ impl CaptureOverlayWindow {
 
     fn select_full_display(&mut self, cx: &mut Context<Self>) {
         self.highlighted_window = None;
-        self.selection = Some(CaptureRect {
-            x: 0,
-            y: 0,
-            width: self.display.asset.width,
-            height: self.display.asset.height,
-        });
-        cx.notify();
+        self.session
+            .interaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .selection = Some(self.display_bounds());
+        notify_overlays(cx);
     }
 
     fn operation_target(&self) -> CaptureOperationTarget {
-        if let Some(selection) = self
-            .selection
+        if let Some(target) = self
+            .selection()
             .filter(|rect| rect.width > 1 && rect.height > 1)
+            .and_then(|selection| selection_operation_target(&self.session.displays, selection))
         {
-            return CaptureOperationTarget {
-                source_id: self.display.source.id.clone(),
-                region: Some(selection),
-                label: format!("当前选区 · {} × {} 像素", selection.width, selection.height),
-            };
+            return target;
         }
         if let Some(source) = self
             .highlighted_window
@@ -1218,6 +1287,13 @@ impl CaptureOverlayWindow {
 
     fn open_gif_capture(&mut self, cx: &mut Context<Self>) {
         let target = self.operation_target();
+        if target.source_id == "region:virtual-desktop" {
+            show_capture_error(
+                cx,
+                "跨显示器 GIF 录制暂不支持，请选择单个显示器或窗口。".to_string(),
+            );
+            return;
+        }
         cx.spawn(async move |_this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1))
@@ -1243,7 +1319,7 @@ impl CaptureOverlayWindow {
             height: self.display.asset.height,
         };
         let selection = self
-            .selection
+            .selection()
             .filter(|rect| rect.width > 1 && rect.height > 1);
         let native_window_source = if selection.is_none() {
             self.highlighted_window
@@ -1259,12 +1335,15 @@ impl CaptureOverlayWindow {
         cx.notify();
         let core = self.core.clone();
         let asset = self.display.asset.clone();
+        let displays = self.session.displays.clone();
         let window_source_id = native_window_source.map(|source| source.id);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     if let Some(source_id) = window_source_id {
                         capture_window_asset(&core, &source_id)
+                    } else if selection.is_some() {
+                        capture_selection_asset(&core, &displays, crop)
                     } else {
                         crop_capture_asset(&core, asset, crop, full)
                     }
@@ -1352,18 +1431,179 @@ fn crop_capture_asset(
     .map_err(|error| format!("无法解析裁剪资源：{error}"))
 }
 
-fn normalized_selection(
+fn capture_selection_asset(
+    core: &CoreClient,
+    displays: &[DisplayCapture],
+    selection: CaptureRect,
+) -> Result<CaptureAsset, String> {
+    match selection_display_hits(displays, selection).as_slice() {
+        [hit] => {
+            let display = displays
+                .get(hit.display_index)
+                .ok_or_else(|| "选区显示器不存在".to_string())?;
+            crop_capture_asset(
+                core,
+                display.asset.clone(),
+                hit.local,
+                CaptureRect {
+                    x: 0,
+                    y: 0,
+                    width: display.asset.width,
+                    height: display.asset.height,
+                },
+            )
+        }
+        [] => Err("选区没有覆盖任何显示器".to_string()),
+        _ => {
+            let image = composite_frozen_selection(
+                selection,
+                displays
+                    .iter()
+                    .map(|display| (display_bounds(display), Arc::clone(&display.rgba))),
+            )?;
+            let mut bytes = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .map_err(|error| format!("无法编码跨显示器截图：{error}"))?;
+            persist_temp_image(
+                bytes.get_ref(),
+                "png",
+                CaptureSource {
+                    kind: CaptureSourceKind::Region,
+                    id: Some("region:virtual-desktop".to_string()),
+                    display_name: Some("Virtual desktop selection".to_string()),
+                },
+                1.0,
+            )
+            .map_err(|error| format!("无法保存跨显示器截图：{error}"))
+        }
+    }
+}
+
+fn selection_operation_target(
+    displays: &[DisplayCapture],
+    selection: CaptureRect,
+) -> Option<CaptureOperationTarget> {
+    let hits = selection_display_hits(displays, selection);
+    match hits.as_slice() {
+        [hit] => {
+            let display = displays.get(hit.display_index)?;
+            Some(CaptureOperationTarget {
+                source_id: display.source.id.clone(),
+                region: Some(hit.local),
+                label: format!("当前选区 · {} × {} 像素", selection.width, selection.height),
+            })
+        }
+        [] => None,
+        _ => Some(CaptureOperationTarget {
+            source_id: "region:virtual-desktop".to_string(),
+            region: Some(selection),
+            label: format!(
+                "跨显示器选区 · {} × {} 像素 · {} 块屏幕",
+                selection.width,
+                selection.height,
+                hits.len()
+            ),
+        }),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DisplaySelectionHit {
+    display_index: usize,
+    local: CaptureRect,
+}
+
+fn selection_display_hits(
+    displays: &[DisplayCapture],
+    selection: CaptureRect,
+) -> Vec<DisplaySelectionHit> {
+    displays
+        .iter()
+        .enumerate()
+        .filter_map(|(display_index, display)| {
+            let bounds = display_bounds(display);
+            let global = selection.intersection(bounds)?;
+            Some(DisplaySelectionHit {
+                display_index,
+                local: CaptureRect {
+                    x: global.x.saturating_sub(bounds.x),
+                    y: global.y.saturating_sub(bounds.y),
+                    width: global.width,
+                    height: global.height,
+                },
+            })
+        })
+        .collect()
+}
+
+fn display_bounds(display: &DisplayCapture) -> CaptureRect {
+    display.source.display_bounds.unwrap_or(CaptureRect {
+        x: 0,
+        y: 0,
+        width: display.asset.width,
+        height: display.asset.height,
+    })
+}
+
+fn desktop_bounds(displays: &[DisplayCapture]) -> Option<CaptureRect> {
+    let mut left = i64::MAX;
+    let mut top = i64::MAX;
+    let mut right = i64::MIN;
+    let mut bottom = i64::MIN;
+    for display in displays {
+        let bounds = display_bounds(display);
+        left = left.min(i64::from(bounds.x));
+        top = top.min(i64::from(bounds.y));
+        right = right.max(i64::from(bounds.x) + i64::from(bounds.width));
+        bottom = bottom.max(i64::from(bounds.y) + i64::from(bounds.height));
+    }
+    let width = right.checked_sub(left)?;
+    let height = bottom.checked_sub(top)?;
+    (width > 0 && height > 0 && width <= i64::from(u32::MAX) && height <= i64::from(u32::MAX))
+        .then_some(CaptureRect {
+            x: left as i32,
+            y: top as i32,
+            width: width as u32,
+            height: height as u32,
+        })
+}
+
+fn pointer_to_global_physical(
+    local_x: f32,
+    local_y: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    image_width: u32,
+    image_height: u32,
+    display_bounds: CaptureRect,
+) -> (i32, i32) {
+    if !local_x.is_finite()
+        || !local_y.is_finite()
+        || viewport_width <= 0.0
+        || viewport_height <= 0.0
+    {
+        return (display_bounds.x, display_bounds.y);
+    }
+    let image_x = local_x / viewport_width * image_width as f32;
+    let image_y = local_y / viewport_height * image_height as f32;
+    (
+        display_bounds.x.saturating_add(image_x.round() as i32),
+        display_bounds.y.saturating_add(image_y.round() as i32),
+    )
+}
+
+fn normalized_selection_in_bounds(
     start_x: i32,
     start_y: i32,
     end_x: i32,
     end_y: i32,
-    width: u32,
-    height: u32,
+    bounds: CaptureRect,
 ) -> CaptureRect {
-    let left = start_x.min(end_x).clamp(0, width as i32);
-    let top = start_y.min(end_y).clamp(0, height as i32);
-    let right = start_x.max(end_x).clamp(0, width as i32);
-    let bottom = start_y.max(end_y).clamp(0, height as i32);
+    let left = start_x.min(end_x).clamp(bounds.x, bounds.right());
+    let top = start_y.min(end_y).clamp(bounds.y, bounds.bottom());
+    let right = start_x.max(end_x).clamp(bounds.x, bounds.right());
+    let bottom = start_y.max(end_y).clamp(bounds.y, bounds.bottom());
     CaptureRect {
         x: left,
         y: top,
@@ -1393,12 +1633,18 @@ fn hit_selection_edge(rect: CaptureRect, x: i32, y: i32, radius: f32) -> Option<
     }
 }
 
-fn move_selection(rect: CaptureRect, dx: i32, dy: i32, width: u32, height: u32) -> CaptureRect {
-    let max_x = width.saturating_sub(rect.width) as i32;
-    let max_y = height.saturating_sub(rect.height) as i32;
+fn move_selection(rect: CaptureRect, dx: i32, dy: i32, bounds: CaptureRect) -> CaptureRect {
+    let max_x = bounds.right().saturating_sub(rect.width as i32);
+    let max_y = bounds.bottom().saturating_sub(rect.height as i32);
     CaptureRect {
-        x: rect.x.saturating_add(dx).clamp(0, max_x),
-        y: rect.y.saturating_add(dy).clamp(0, max_y),
+        x: rect
+            .x
+            .saturating_add(dx)
+            .clamp(bounds.x, max_x.max(bounds.x)),
+        y: rect
+            .y
+            .saturating_add(dy)
+            .clamp(bounds.y, max_y.max(bounds.y)),
         ..rect
     }
 }
@@ -1408,8 +1654,7 @@ fn resize_selection(
     edge: ResizeEdge,
     x: i32,
     y: i32,
-    width: u32,
-    height: u32,
+    bounds: CaptureRect,
 ) -> CaptureRect {
     let mut left = rect.x;
     let mut top = rect.y;
@@ -1437,14 +1682,52 @@ fn resize_selection(
             bottom = y;
         }
     }
-    normalized_selection(
-        left.clamp(0, width as i32),
-        top.clamp(0, height as i32),
-        right.clamp(0, width as i32),
-        bottom.clamp(0, height as i32),
-        width,
-        height,
+    normalized_selection_in_bounds(
+        left.clamp(bounds.x, bounds.right()),
+        top.clamp(bounds.y, bounds.bottom()),
+        right.clamp(bounds.x, bounds.right()),
+        bottom.clamp(bounds.y, bounds.bottom()),
+        bounds,
     )
+}
+
+fn composite_frozen_selection(
+    selection: CaptureRect,
+    regions: impl IntoIterator<Item = (CaptureRect, Arc<RgbaImage>)>,
+) -> Result<RgbaImage, String> {
+    if selection.width == 0 || selection.height == 0 {
+        return Err("选区尺寸为空".to_string());
+    }
+    let mut output =
+        RgbaImage::from_pixel(selection.width, selection.height, image::Rgba([0, 0, 0, 0]));
+    let mut covered = false;
+    for (bounds, image) in regions {
+        if image.width() != bounds.width || image.height() != bounds.height {
+            return Err(format!(
+                "显示器截图尺寸 {}x{} 与边界 {}x{} 不一致",
+                image.width(),
+                image.height(),
+                bounds.width,
+                bounds.height
+            ));
+        }
+        let Some(clip) = selection.intersection(bounds) else {
+            continue;
+        };
+        let source_x = clip.x.saturating_sub(bounds.x) as u32;
+        let source_y = clip.y.saturating_sub(bounds.y) as u32;
+        let tile =
+            image::imageops::crop_imm(image.as_ref(), source_x, source_y, clip.width, clip.height)
+                .to_image();
+        let destination_x = i64::from(clip.x.saturating_sub(selection.x) as u32);
+        let destination_y = i64::from(clip.y.saturating_sub(selection.y) as u32);
+        image::imageops::replace(&mut output, &tile, destination_x, destination_y);
+        covered = true;
+    }
+    if !covered {
+        return Err("选区没有覆盖任何显示器".to_string());
+    }
+    Ok(output)
 }
 
 fn render_image_from_rgba(mut image: RgbaImage) -> Arc<RenderImage> {
@@ -1471,7 +1754,7 @@ impl CaptureOverlayWindow {
             .map(|point| self.global_point(point))
             .unwrap_or((0, 0));
         let size = self
-            .selection
+            .selection()
             .map(|rect| format!("{} × {}", rect.width, rect.height))
             .or_else(|| {
                 self.highlighted_window.and_then(|index| {
@@ -1557,9 +1840,13 @@ impl CaptureOverlayWindow {
                             .outline()
                             .label("窗口")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.selection = None;
+                                this.session
+                                    .interaction
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .selection = None;
                                 this.cycle_window();
-                                cx.notify();
+                                notify_overlays(cx);
                             })),
                     )
                     .child(
@@ -1606,46 +1893,56 @@ impl CaptureOverlayWindow {
     fn render_canvas(&self) -> AnyElement {
         let image_width = self.display.asset.width as f32;
         let image_height = self.display.asset.height as f32;
-        let selection = self.selection;
+        let display_bounds = self.display_bounds();
+        let selection = self.selection();
+        let local_selection = selection.and_then(|rect| {
+            rect.intersection(display_bounds).map(|clip| CaptureRect {
+                x: clip.x.saturating_sub(display_bounds.x),
+                y: clip.y.saturating_sub(display_bounds.y),
+                width: clip.width,
+                height: clip.height,
+            })
+        });
         let highlighted = self
             .highlighted_window
             .and_then(|index| self.session.windows.get(index))
             .and_then(|source| source.display_bounds)
-            .and_then(|bounds| {
-                self.display
-                    .source
-                    .display_bounds
-                    .and_then(|display| bounds.intersection(display))
-            })
-            .map(|bounds| {
-                let display = self.display.source.display_bounds.unwrap_or_default();
-                CaptureRect {
-                    x: bounds.x.saturating_sub(display.x),
-                    y: bounds.y.saturating_sub(display.y),
-                    width: bounds.width,
-                    height: bounds.height,
-                }
+            .and_then(|bounds| bounds.intersection(display_bounds))
+            .map(|bounds| CaptureRect {
+                x: bounds.x.saturating_sub(display_bounds.x),
+                y: bounds.y.saturating_sub(display_bounds.y),
+                width: bounds.width,
+                height: bounds.height,
             });
         let cursor = self.cursor;
         let background = self.background.clone();
         canvas(
             move |_, _, _| (),
             move |bounds, _, window, _| {
-                let local_selection = selection
+                let selection_bounds = local_selection
                     .map(|rect| image_rect_to_bounds(rect, bounds, image_width, image_height));
                 let local_highlight = highlighted
                     .map(|rect| image_rect_to_bounds(rect, bounds, image_width, image_height));
-                if let Some(selection) = local_selection {
-                    paint_dimmed_outside(bounds, selection, window);
+                if let Some(selection_bounds) = selection_bounds {
+                    paint_dimmed_outside(bounds, selection_bounds, window);
                     window.paint_quad(quad(
-                        selection,
+                        selection_bounds,
                         Corners::default(),
                         transparent_black(),
                         px(2.),
                         rgba(0x3b82f6ff),
                         BorderStyle::default(),
                     ));
-                    paint_selection_handles(selection, window);
+                    if let Some(selection) = selection {
+                        paint_selection_handles(
+                            selection,
+                            display_bounds,
+                            bounds,
+                            image_width,
+                            image_height,
+                            window,
+                        );
+                    }
                 } else {
                     window.paint_quad(fill(bounds, rgba(0x00000066)));
                 }
@@ -1780,43 +2077,48 @@ fn paint_dimmed_outside(canvas: Bounds<Pixels>, selection: Bounds<Pixels>, windo
     }
 }
 
-fn paint_selection_handles(selection: Bounds<Pixels>, window: &mut Window) {
+fn paint_selection_handles(
+    selection: CaptureRect,
+    display_bounds: CaptureRect,
+    canvas: Bounds<Pixels>,
+    image_width: f32,
+    image_height: f32,
+    window: &mut Window,
+) {
     const SIZE: f32 = 7.0;
+    let left = selection.x as f32;
+    let top = selection.y as f32;
+    let right = selection.right() as f32;
+    let bottom = selection.bottom() as f32;
+    let center_x = left + (right - left) / 2.0;
+    let center_y = top + (bottom - top) / 2.0;
     let points = [
-        (selection.origin.x.as_f32(), selection.origin.y.as_f32()),
-        (
-            selection.origin.x.as_f32() + selection.size.width.as_f32(),
-            selection.origin.y.as_f32(),
-        ),
-        (
-            selection.origin.x.as_f32(),
-            selection.origin.y.as_f32() + selection.size.height.as_f32(),
-        ),
-        (
-            selection.origin.x.as_f32() + selection.size.width.as_f32(),
-            selection.origin.y.as_f32() + selection.size.height.as_f32(),
-        ),
-        (
-            selection.origin.x.as_f32() + selection.size.width.as_f32() / 2.0,
-            selection.origin.y.as_f32(),
-        ),
-        (
-            selection.origin.x.as_f32() + selection.size.width.as_f32() / 2.0,
-            selection.origin.y.as_f32() + selection.size.height.as_f32(),
-        ),
-        (
-            selection.origin.x.as_f32(),
-            selection.origin.y.as_f32() + selection.size.height.as_f32() / 2.0,
-        ),
-        (
-            selection.origin.x.as_f32() + selection.size.width.as_f32(),
-            selection.origin.y.as_f32() + selection.size.height.as_f32() / 2.0,
-        ),
+        (left, top),
+        (right, top),
+        (left, bottom),
+        (right, bottom),
+        (center_x, top),
+        (center_x, bottom),
+        (left, center_y),
+        (right, center_y),
     ];
     for (x, y) in points {
+        if x < display_bounds.x as f32
+            || x > display_bounds.right() as f32
+            || y < display_bounds.y as f32
+            || y > display_bounds.bottom() as f32
+        {
+            continue;
+        }
+        let local_x = x - display_bounds.x as f32;
+        let local_y = y - display_bounds.y as f32;
+        let canvas_x =
+            canvas.origin.x.as_f32() + local_x / image_width.max(1.0) * canvas.size.width.as_f32();
+        let canvas_y = canvas.origin.y.as_f32()
+            + local_y / image_height.max(1.0) * canvas.size.height.as_f32();
         window.paint_quad(fill(
             Bounds {
-                origin: point(px(x - SIZE / 2.0), px(y - SIZE / 2.0)),
+                origin: point(px(canvas_x - SIZE / 2.0), px(canvas_y - SIZE / 2.0)),
                 size: size(px(SIZE), px(SIZE)),
             },
             rgb(0xffffff),
@@ -4945,4 +5247,80 @@ fn annotation_id(prefix: &str) -> String {
 
 fn annotation_color(color: AnnotationColor) -> Hsla {
     rgba(u32::from_be_bytes([color.r, color.g, color.b, color.a])).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> CaptureRect {
+        CaptureRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn pointer_mapping_crosses_mixed_dpi_displays_with_negative_origin() {
+        let left = rect(-2400, -300, 2400, 1500);
+        let right = rect(0, 0, 2560, 1440);
+
+        assert_eq!(
+            pointer_to_global_physical(960.0, 600.0, 1920.0, 1200.0, 2400, 1500, left),
+            (-1200, 450)
+        );
+        assert_eq!(
+            pointer_to_global_physical(160.0, 100.0, 2560.0 / 1.5, 1440.0 / 1.5, 2560, 1440, right),
+            (240, 150)
+        );
+
+        let desktop = rect(-2400, -300, 4960, 1740);
+        assert_eq!(
+            normalized_selection_in_bounds(-1200, 450, 240, 150, desktop),
+            rect(-1200, 150, 1440, 300)
+        );
+    }
+
+    #[test]
+    fn virtual_desktop_selection_clamps_negative_and_oversized_endpoints() {
+        let desktop = rect(-2400, -300, 4960, 1740);
+        assert_eq!(
+            normalized_selection_in_bounds(-3000, -400, 3000, 2000, desktop),
+            desktop
+        );
+    }
+
+    #[test]
+    fn moving_selection_can_cross_the_primary_display_boundary() {
+        let desktop = rect(-2400, -300, 4960, 1740);
+        let selection = rect(-100, 100, 200, 100);
+        assert_eq!(
+            move_selection(selection, 300, 0, desktop),
+            rect(200, 100, 200, 100)
+        );
+    }
+
+    #[test]
+    fn frozen_frames_compose_across_negative_and_positive_displays() {
+        let left_bounds = rect(-4, 0, 4, 3);
+        let right_bounds = rect(0, 0, 4, 3);
+        let left = Arc::new(RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255])));
+        let right = Arc::new(RgbaImage::from_pixel(4, 3, image::Rgba([0, 0, 255, 255])));
+
+        let composed = composite_frozen_selection(
+            rect(-2, 0, 4, 3),
+            [(left_bounds, left), (right_bounds, right)],
+        )
+        .expect("compose cross-display selection");
+
+        assert_eq!(composed.dimensions(), (4, 3));
+        for x in 0..2 {
+            assert_eq!(composed.get_pixel(x, 1), &image::Rgba([255, 0, 0, 255]));
+        }
+        for x in 2..4 {
+            assert_eq!(composed.get_pixel(x, 1), &image::Rgba([0, 0, 255, 255]));
+        }
+    }
 }

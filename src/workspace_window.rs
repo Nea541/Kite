@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::fs::{EntryKind, FileEntry, load_directory};
-use crate::preview_window::PreviewWindow;
+use crate::preview_window::{PreviewOpenTarget, PreviewWindow};
 use crate::shell_fs;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -69,7 +69,14 @@ impl WorkspaceWindow {
                             if let Some(row) = this.rows.iter().find(|row| row.entry.path == path) {
                                 if row.entry.kind != EntryKind::Directory {
                                     this.preview = Some(cx.new(|cx| {
-                                        PreviewWindow::new(row.entry.clone(), window, cx)
+                                        PreviewWindow::new(
+                                            PreviewOpenTarget::new(
+                                                row.entry.path.clone(),
+                                                row.entry.name.clone(),
+                                            ),
+                                            window,
+                                            cx,
+                                        )
                                     }));
                                 }
                             } else {
@@ -95,7 +102,13 @@ impl WorkspaceWindow {
         }
         self.selected = Some(row.entry.path.clone());
         let entry = row.entry;
-        self.preview = Some(cx.new(|cx| PreviewWindow::new(entry, window, cx)));
+        self.preview = Some(cx.new(|cx| {
+            PreviewWindow::new(
+                PreviewOpenTarget::new(entry.path.clone(), entry.name.clone()),
+                window,
+                cx,
+            )
+        }));
         cx.notify();
     }
 

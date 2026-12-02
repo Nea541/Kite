@@ -1,10 +1,10 @@
-# UI 能力边界审计（P4，Windows/macOS 高频域已迁移）
+# UI 能力边界审计（P4，Windows 内容域与 macOS 高频域已迁移）
 
-- 状态：Windows/macOS 搜索、设置/会话/navigation/window-state、普通文件操作、归档和 Git/SVN 高频执行已迁移；macOS 内容域、Workbench 和设备/Shell 命名空间仍在迁移
+- 状态：Windows 搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document、Updater 和 Agent review 写入已迁移；macOS 内容域、Workbench 和设备/Shell 命名空间仍在迁移
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.4 macOS 高频域（删除 29 个指纹键、51 个直接调用；基线 621 → 592，macOS 直接调用 217 → 166）
+- 最近收缩：P4.5 Windows 内容域（删除 33 个指纹键、43 个直接依赖计数；基线 592 → 559）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -15,7 +15,7 @@
 Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 macOS 的高频域已进入共享 Core API。macOS 现有 `KiteCapabilityClient` 是协议形状 facade：Swift 提交 capability id + JSON arguments，解析统一 `CoreResult`，并保留同一个 `CoreClient` 的 operation、搜索和幂等状态。UI 页面只保留展示 DTO 和 AppKit/SwiftUI 交互状态。
 
 - Windows 有 31 个被审计的 UI 入口文件。
-  其中 23 个仍直接依赖至少一个 Rust 领域模块。
+  其中 22 个仍直接依赖至少一个 Rust 领域模块。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
@@ -29,6 +29,66 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## P4.5 Windows 内容域能力迁移
+
+ 同时承担 Windows 内容域协议适配：它把 GPUI 意图转换为 typed ，解析统一 ，并投影为仅供渲染的 Document/Preview/Updater DTO。、、 和  不再持有内容域文件写入、下载校验或安装状态机。
+
+- Preview/Document： 负责只读文本、Markdown 和图片预览；可编辑窗口使用 ，输入后经  获取 dirty/external-change，保存、另存为、外部覆盖、重载和关闭分别使用  /  / 。
+- Files 右侧预览： 的文本和图片列预览改为 ，不再直接调用 、 或 。
+- Updater：检查使用 ；下载、SHA-256 校验和安装分别使用  /  / ；进度和取消使用  / 。下载和校验完成后，GPUI 仍显示绑定目标版本的显式安装确认，安装成功后只执行退出/重启。
+- Agent review：应用文件修改、另存回答或修改、写入临时草稿均通过 document/file capability 适配；UI 不再直接调用 、、、 或 。现有外部修改校验使用 Core 打开的磁盘基线。
+
+迁移后的直接边界：
+
+-  的 、、 直接指纹全部删除。
+-  的 preview 读取、updater 版本/下载/安装领域路径删除； 调用从 7 降到 5。
+-  不再直接依赖 updater 进度类型。
+-  删除文件系统导入、直接打开和直接写入路径；保留 Agent review 纯 DTO、权限与审计边界。
+
+残余边界：
+
+- Agent review 仍是多个文档 session 的顺序写入，Core 尚无跨文件原子 apply 能力；中途失败需要在后续能力中补充批量事务或显式回滚。
+- 更新安装最终仍由 Windows helper 执行；本切片负责 Core 身份校验、显式确认与 helper handoff，不重写平台安装事务。
+- 原生目录选择器、安装确认框、取消按钮和真实 Windows helper handoff 仍需人工 smoke。
+- Workbench/EditorProvider 的 session 统一仍由 #323 跟踪；本切片只完成 Preview/Document/Updater/Agent review 的 Windows 内容边界。
+
+验证覆盖：
+
+- Windows 能力适配单元测试覆盖 document revision/dirty/external-change 投影和 updater byte progress/helper boundary 投影。
+- 。
+- 。
+- UI 边界检查从 592 收缩到 559，删除 33 个指纹键，没有新增键。
+
+## P4.5 Windows 内容域能力迁移
+
+ 同时承担 Windows 内容域协议适配：它把 GPUI 意图转换为 typed ，解析统一 ，并投影为仅供渲染的 Document/Preview/Updater DTO。、、 和  不再持有内容域文件写入、下载校验或安装状态机。
+
+- Preview/Document： 负责只读文本、Markdown 和图片预览；可编辑窗口使用 ，输入后经  获取 dirty/external-change，保存、另存为、外部覆盖、重载和关闭分别使用  /  / 。
+- Files 右侧预览： 的文本和图片列预览改为 ，不再直接调用 、 或 。
+- Updater：检查使用 ；下载、SHA-256 校验和安装分别使用  /  / ；进度和取消使用  / 。下载和校验完成后，GPUI 仍显示绑定目标版本的显式安装确认，安装成功后只执行退出/重启。
+- Agent review：应用文件修改、另存回答或修改、写入临时草稿均通过 document/file capability 适配；UI 不再直接调用 、、、 或 。现有外部修改校验使用 Core 打开的磁盘基线。
+
+迁移后的直接边界：
+
+-  的 、、 直接指纹全部删除。
+-  的 preview 读取、updater 版本/下载/安装领域路径删除； 调用从 7 降到 5。
+-  不再直接依赖 updater 进度类型。
+-  删除文件系统导入、直接打开和直接写入路径；保留 Agent review 纯 DTO、权限与审计边界。
+
+残余边界：
+
+- Agent review 仍是多个文档 session 的顺序写入，Core 尚无跨文件原子 apply 能力；中途失败需要在后续能力中补充批量事务或显式回滚。
+- 更新安装最终仍由 Windows helper 执行；本切片负责 Core 身份校验、显式确认与 helper handoff，不重写平台安装事务。
+- 原生目录选择器、安装确认框、取消按钮和真实 Windows helper handoff 仍需人工 smoke。
+- Workbench/EditorProvider 的 session 统一仍由 #323 跟踪；本切片只完成 Preview/Document/Updater/Agent review 的 Windows 内容边界。
+
+验证覆盖：
+
+- Windows 能力适配单元测试覆盖 document revision/dirty/external-change 投影和 updater byte progress/helper boundary 投影。
+- 。
+- 。
+- UI 边界检查从 592 收缩到 559，删除 33 个指纹键，没有新增键。
 
 ## P4.4 macOS 高频能力迁移
 

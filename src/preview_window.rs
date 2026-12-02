@@ -7,6 +7,7 @@ use crate::actions::{CloseTab, SaveEditor};
 use crate::app::KiteApp;
 use crate::fs::{self, FileEntry};
 use crate::text_editor;
+use crate::windows_capability_ui::{self, PreviewUiImage};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -30,6 +31,46 @@ const MARKDOWN_DELAY: Duration = Duration::from_millis(150);
 const PERSIST_DELAY: Duration = Duration::from_millis(180);
 const ZOOM_MIN: f32 = 0.1;
 const ZOOM_MAX: f32 = 8.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewOpenTarget {
+    pub path: PathBuf,
+    pub display_name: String,
+}
+
+impl PreviewOpenTarget {
+    pub(crate) fn new(path: PathBuf, display_name: impl Into<String>) -> Self {
+        Self {
+            path,
+            display_name: display_name.into(),
+        }
+    }
+
+    fn into_file_entry(self) -> FileEntry {
+        let metadata = std::fs::metadata(&self.path).ok();
+        let extension = self
+            .path
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        FileEntry {
+            path: self.path,
+            name: self.display_name,
+            kind: fs::EntryKind::File,
+            size: metadata.as_ref().map_or(0, std::fs::Metadata::len),
+            modified: metadata.and_then(|metadata| metadata.modified().ok()),
+            extension,
+            git_status: None,
+            svn_status: None,
+        }
+    }
+}
+
+impl From<FileEntry> for PreviewOpenTarget {
+    fn from(entry: FileEntry) -> Self {
+        Self::new(entry.path, entry.name)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum PreviewDocumentEvent {
@@ -277,16 +318,20 @@ pub(crate) struct PreviewWindow {
     _persist_task: Task<()>,
 }
 impl PreviewWindow {
-    pub(crate) fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_session(entry, None, false, window, cx)
-    }
-
-    pub(crate) fn new_embedded(
-        entry: FileEntry,
+    pub(crate) fn new(
+        target: impl Into<PreviewOpenTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_session(entry, None, false, window, cx)
+        Self::new_with_session(target.into().into_file_entry(), None, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded(
+        target: impl Into<PreviewOpenTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_session(target.into().into_file_entry(), None, false, window, cx)
     }
     fn new_with_session(
         entry: FileEntry,
@@ -583,7 +628,7 @@ impl PreviewWindow {
         let source = editor.read(cx).value();
         view.update(cx, |view, cx| {
             view.set_text(
-                kite_core::preview::markdown_preview_source(source.as_ref()),
+                windows_capability_ui::markdown_preview_source(source.as_ref()),
                 cx,
             )
         });
@@ -696,7 +741,19 @@ impl PreviewWindow {
         cx.notify();
     }
 
-    fn save_active_as(&mut self, id: u64, target: PathBuf, cx: &mut Context<Self>) {
+    fn save_active_as(
+        &mut self,
+        id: u64,
+        target: PathBuf,
+        overwrite_confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if target.exists() && !overwrite_confirmed {
+            cx.emit(PreviewDocumentEvent::SavedAs(Err(
+                "目标文件已存在，需要确认覆盖".to_string(),
+            )));
+            return;
+        }
         let Some(tab) = self.tab(id) else {
             return;
         };
@@ -1284,20 +1341,42 @@ impl PreviewWindow {
         self.active_tab().is_some_and(|tab| tab.dirty)
     }
 
+    pub(crate) fn close_document_session(&mut self, discard_dirty: bool) -> Result<(), String> {
+        let dirty_count = self.tabs.iter().filter(|tab| tab.dirty).count();
+        if dirty_count > 0 && !discard_dirty {
+            return Err(format!(
+                "{dirty_count} document tab(s) have unsaved changes"
+            ));
+        }
+        self.tabs.clear();
+        self.active_id = None;
+        self.notice = None;
+        if self.standalone {
+            session::clear_preview_window_state();
+        }
+        Ok(())
+    }
+
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_id {
             self.save_tab(id, false, window, cx);
         }
     }
 
-    pub(crate) fn save_as(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_as(
+        &mut self,
+        path: PathBuf,
+        overwrite_confirmed: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.active_id else {
             cx.emit(PreviewDocumentEvent::SavedAs(Err(
                 "当前没有可保存的文档".to_string()
             )));
             return;
         };
-        self.save_active_as(id, path, cx);
+        self.save_active_as(id, path, overwrite_confirmed, cx);
     }
 
     pub(crate) fn overwrite_current(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2341,8 +2420,25 @@ fn image_format_for_path(path: &Path) -> Option<ImageFormat> {
     }
 }
 
-pub(crate) fn preview_render_image(data: PreviewImageData) -> Arc<RenderImage> {
-    let buffer = image::RgbaImage::from_raw(data.width, data.height, data.bgra)
+pub(crate) trait RenderablePreviewImage {
+    fn into_preview_image(self) -> (u32, u32, Vec<u8>);
+}
+
+impl RenderablePreviewImage for PreviewImageData {
+    fn into_preview_image(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.bgra)
+    }
+}
+
+impl RenderablePreviewImage for PreviewUiImage {
+    fn into_preview_image(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.bgra)
+    }
+}
+
+pub(crate) fn preview_render_image<T: RenderablePreviewImage>(data: T) -> Arc<RenderImage> {
+    let (width, height, bgra) = data.into_preview_image();
+    let buffer = image::RgbaImage::from_raw(width, height, bgra)
         .expect("preview image dimensions must match its BGRA buffer");
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
 }
@@ -2367,7 +2463,12 @@ fn centered(message: &str, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageViewState, MarkdownLayout, display_language, should_open_in_preview_window};
+    use std::path::PathBuf;
+
+    use super::{
+        ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language,
+        should_open_in_preview_window,
+    };
     use crate::fs::{EntryKind, FileEntry};
 
     fn entry(path: &str, extension: &str, size: u64) -> FileEntry {
@@ -2381,6 +2482,13 @@ mod tests {
             git_status: None,
             svn_status: None,
         }
+    }
+
+    #[test]
+    fn preview_open_target_accepts_typed_file_entries() {
+        let target: PreviewOpenTarget = entry("C:/notes.md", "md", 12).into();
+        assert_eq!(target.path, PathBuf::from("C:/notes.md"));
+        assert_eq!(target.display_name, "notes.md");
     }
 
     #[test]

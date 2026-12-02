@@ -11,11 +11,11 @@ use gpui_kit::*;
 use crate::actions::{DiffNextChange, DiffPreviousChange};
 use crate::fs::format_size;
 use crate::preview_window::preview_render_image;
+use crate::windows_capability_ui::PreviewUiImage;
 use kite_core::diff::{
     DiffContentKind, DiffEndpoint, DiffLine, DiffRow, DiffRowKind, DiffSyntaxKind, DiffSyntaxSpan,
     GitDiffDocument, GitDiffRequest, git_diff,
 };
-use kite_core::preview::PreviewImageData;
 
 const DIFF_WINDOW_WIDTH: f32 = 1080.0;
 const DIFF_WINDOW_HEIGHT: f32 = 720.0;
@@ -1146,7 +1146,7 @@ fn render_image_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    Some(preview_render_image(PreviewImageData {
+    Some(preview_render_image(PreviewUiImage {
         width,
         height,
         bgra,

@@ -330,6 +330,15 @@ final class KiteCapabilityGitProgressMonitor: @unchecked Sendable {
         return requestedCancel
     }
 
+    func update(snapshot: GitOperationProgressDto) {
+        lock.lock()
+        storedProgress = snapshot
+        if requestedCancel {
+            storedProgress.cancelled = true
+        }
+        lock.unlock()
+    }
+
     func update(operation: [String: Any], tool: String) {
         let state = kiteString(operation, "state", fallback: "")
         let progress = operation["progress"] as? [String: Any] ?? [:]
@@ -372,6 +381,60 @@ final class KiteCapabilityGitProgressMonitor: @unchecked Sendable {
         lock.lock()
         storedProgress = dto
         lock.unlock()
+    }
+}
+
+private final class KiteCapabilityGitCloneBridge: @unchecked Sendable {
+    let lowLevelMonitor = GitProgressMonitor()
+    private let capabilityMonitor: KiteCapabilityGitProgressMonitor
+    private let condition = NSCondition()
+    private var stopped = false
+    private var running = false
+
+    init(capabilityMonitor: KiteCapabilityGitProgressMonitor) {
+        self.capabilityMonitor = capabilityMonitor
+    }
+
+    func start() {
+        condition.lock()
+        running = true
+        stopped = false
+        condition.unlock()
+        let thread = Thread { [weak self] in
+            self?.run()
+        }
+        thread.name = "KiteGitCloneProgressBridge"
+        thread.start()
+    }
+
+    func stop() {
+        condition.lock()
+        stopped = true
+        while running {
+            condition.wait()
+        }
+        condition.unlock()
+    }
+
+    private func run() {
+        defer {
+            condition.lock()
+            running = false
+            condition.broadcast()
+            condition.unlock()
+        }
+        while true {
+            condition.lock()
+            let shouldStop = stopped
+            condition.unlock()
+            if shouldStop { return }
+
+            capabilityMonitor.update(snapshot: lowLevelMonitor.snapshot())
+            if capabilityMonitor.cancelRequested {
+                lowLevelMonitor.cancel()
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
 }
 
@@ -936,6 +999,32 @@ final class KiteCapabilityClient: @unchecked Sendable {
             pushError: push["error"].map { kiteMessage($0, fallback: "推送失败") },
             pushOutput: nil
         )
+    }
+
+    func gitClone(
+        url: String,
+        target: String,
+        options: GitCloneOptionsDto,
+        credentials: GitCredentialsDto?,
+        monitor: KiteCapabilityGitProgressMonitor
+    ) throws -> GitCloneResultDto {
+        let bridge = KiteCapabilityGitCloneBridge(capabilityMonitor: monitor)
+        bridge.start()
+        defer { bridge.stop() }
+        do {
+            let result = try core.gitClone(
+                url: url,
+                target: target,
+                options: options,
+                credentials: credentials,
+                monitor: bridge.lowLevelMonitor
+            )
+            monitor.update(snapshot: bridge.lowLevelMonitor.snapshot())
+            return result
+        } catch {
+            monitor.update(snapshot: bridge.lowLevelMonitor.snapshot())
+            throw error
+        }
     }
 
     func gitFetch(
