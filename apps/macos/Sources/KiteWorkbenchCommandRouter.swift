@@ -2,31 +2,16 @@ import AppKit
 import Combine
 import Foundation
 
-enum KiteWorkbenchOpenKind: Equatable {
+enum KiteWorkbenchDocumentRoute: Equatable {
     case text
     case mindmap
     case external
-}
 
-enum KiteWorkbenchOpenRouting {
-    static func kind(
-        resolvedProviderID: String,
-        preferredProviderID: String? = nil
-    ) -> KiteWorkbenchOpenKind {
-        let preferred = preferredProviderID?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let provider: String
-        if let preferred,
-           ["markdown", "text", "xmind"].contains(preferred) {
-            provider = preferred
-        } else {
-            provider = resolvedProviderID
-        }
-
-        switch provider {
-        case "markdown", "text":
+    static func resolve(viewKind: String) -> KiteWorkbenchDocumentRoute {
+        switch viewKind {
+        case "text":
             return .text
-        case "xmind":
+        case "mindmap":
             return .mindmap
         default:
             return .external

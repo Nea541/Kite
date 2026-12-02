@@ -32,8 +32,8 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | `cargo build --locked --features windows-ui --bin kite-explorer` | PASS（2026-12-02 本地重建） |
 | `cargo test --locked --features windows-ui --bin kite-explorer` | `cargo check` PASS；同步 main 后该超大测试 crate 的 rustc 编译发生原生栈溢出，目标 capture UI 测试记录仍来自同步前 117/0/2 ignored |
 | GitHub Actions PR #315（最新捕获补丁 head） | PASS：Linux checks、三平台 Core contracts、macOS Swift UniFFI smoke、Mindmap macOS parity/app build、Windows/macOS Startup、Performance 与 Platform parity 全部通过；Windows GPUI 按配置跳过 |
-| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_document --test core_api_updater` | PASS：CLI 16 / Contract 4 / Document 7 / Updater 9 |
-| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、76 macOS UI files、586 fingerprints |
+| `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_document --test core_api_session --test core_api_workbench --test core_api_updater` | PASS：CLI 16 / Contract 4 / MCP 4 / Document 8 / Session 1 / Workbench 3 / Updater 9 |
+| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、76 macOS UI files、580 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
 | `python .github/scripts/check-privacy.py` | PASS |
 | `bash -n apps/macos/build.sh` 与 `apps/macos/verify.sh` | PASS：仅 shell 语法 |
@@ -42,7 +42,7 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 
 ## 契约与隐私语义
 
-- `tool_specs()` / 契约快照 version 11 包含 96 个唯一工具，未发现重复能力名。
+- `tool_specs()` / 契约快照 version 12 包含 98 个唯一工具，未发现重复能力名。
 - 以下能力均在唯一注册表中，且 `name == capability`：`capture.sources`、`capture.image`、`annotation.apply`、`annotation.edit`、`ocr.recognize`、`ocr.languages`、`capture.long`、`recording.gif`、`output.copy`、`output.save`、`output.saveText`、`output.share`、`preview.inspect`、`document.read`、`document.save`、`pin.inspect`、`pin.session`、`capture.history.inspect`、`capture.history`、`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`、`updater_check`、`updater_download`、`updater_verify`、`updater_install`、`updater_status`、`updater_cancel`。
 - CLI `list-tools --compact`、MCP `tools/list` 与 `tool_specs()` 由契约测试逐字比较。
 - Windows GPUI 与 macOS SwiftUI/UniFFI 的 Capture/Preview 客户端静态调用同一 capability id；UI boundary 检查通过。

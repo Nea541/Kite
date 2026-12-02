@@ -204,7 +204,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。截图/录制与预览/文档能力合并后为 `8`；再与 updater 能力合并后，当前 `CORE_API_CONTRACT_VERSION=9`。
+该修正本身不改变 `CoreResult` 的 JSON 字段或输入 Schema；后续注册表变更按能力域推进契约版本。截图/录制、Preview/文档、Pin 与 CaptureHistory 合并后推进到 `11`；Workbench/EditorProvider 的 `document_providers_list`、`document_resolve` 与会话收口合并后，当前 `CORE_API_CONTRACT_VERSION=12`。
 
 ## 错误契约
 
@@ -238,7 +238,7 @@ pub struct CoreError {
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 - Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
 - Git/SVN：`git_status`、`git_diff`、`git_history`、`git_stage`、`git_unstage`、`git_commit`、`git_fetch`、`git_pull`、`git_push`、`git_clean`、`svn_status`、`svn_diff`、`svn_history`、`svn_add`、`svn_revert`、`svn_commit`、`svn_update`、`svn_cleanup`、`svn_lock`、`svn_unlock`、`vcs_operation_status`、`vcs_operation_cancel`。
-- Preview/Document：`preview_inspect`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`。文档会话为进程范围，支持 revision、逻辑/磁盘 hash、dirty、外部修改、原子保存、恢复和敏感正文输出边界。
+- Preview/Document：`preview_inspect`、`document_providers_list`、`document_resolve`、`document_open`、`document_save`、`document_status`、`document_recover`、`document_close`。Provider 目录、`view_kind` 和能力声明与文档会话共用同一注册表；会话为进程范围，支持 revision、逻辑/磁盘 hash、dirty、外部修改、原子保存、恢复和敏感正文输出边界。
 
 所有入口使用同一个命令注册表和同一组 Schema。
 
@@ -383,7 +383,8 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - 搜索的 Windows/macOS UI 映射。
 - Git/SVN 双平台 UI 对同一 capability 的映射与完整验收。
 - 压缩和解压的 Windows/macOS UI 映射；Core API、CLI 与 MCP 已迁移。
-- 预览和编辑器的双端 Workbench 与实机验收。
+- Workbench/EditorProvider 的 Core/CLI/MCP 契约与双平台路由已接入；Windows Preview/Document 和 macOS TextEditor 内容迁移已由 #328/#322 合并。Mindmap Provider 的自动保存/外部恢复边界仍由 #251 跟踪。
+- 预览和编辑器的其余平台内容路径与双端实机验收。
 - 更新器双平台 UI 映射。
 - 右键菜单的全部业务动作。
 
@@ -399,12 +400,15 @@ cargo test --locked --lib core_api::tests
 cargo test --locked --test core_api_contract
 cargo test --locked --test core_api_files
 cargo test --locked --test core_api_search
+cargo test --locked --test core_api_document
 cargo test --locked --test core_api_settings
+cargo test --locked --test core_api_session
+cargo test --locked --test core_api_workbench
 cargo test --locked --test core_api_vcs
 cargo test --locked --test core_api_updater
 cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_agent
 cargo test --locked --features windows-ui --bin kite-explorer
-cargo clippy --locked --all-targets --features windows-ui -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 

@@ -13,6 +13,14 @@
 - 跨平台边界：[Kite 跨平台架构](platforms.md)
 - UI 边界审计：[UI 能力边界审计](ui-capability-boundary-audit.md)
 
+## #323 Workbench 收口补充
+
+- `document_providers_list` 是 Provider 能力声明的只读事实源，返回 `provider_id`、扩展名/MIME、`document_kind`、`view_kind`、`EditorCapabilities` 与稳定 capability schema。
+- `document_resolve` 只解析单一路径的 Provider 和路由，不创建文档会话；用于 Workbench 打开前路由，不替代 `document_open`。
+- `document_open` 返回权威 `document_id`、`provider_id`、`view_kind`、`capabilities`、`revision` 和内容 hash；Workbench 会话只持久化 path/provider hint，恢复后必须重新 open/status。
+- 六个既有文档写/查询能力不变；新增两个只读能力仅消除 UI 私有格式表，不引入平行文档状态机。
+- `CORE_API_CONTRACT_VERSION=9`。同一临时 fixture 覆盖 providers → resolve → open → session save/restore → status(dirty) → save → close。
+
 ## 结论
 
 图片、纯文本、代码和 Markdown 的预览、打开、保存、关闭、外部修改检测与恢复必须收敛为同一组 UI 无关的 Core API 能力。

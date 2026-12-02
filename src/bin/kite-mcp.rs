@@ -173,6 +173,18 @@ fn tool_result_text(name: &str, result: &CoreResult) -> String {
                 .unwrap_or("unknown"),
             data["file"]["byte_len"].as_u64().unwrap_or(0)
         ),
+        "document_providers_list" => format!(
+            "Listed {} editor providers.",
+            data["providers"].as_array().map_or(0, Vec::len)
+        ),
+        "document_resolve" => format!(
+            "Resolved {} as {} ({}).",
+            data["document"]["display_name"]
+                .as_str()
+                .unwrap_or("<document>"),
+            data["provider_id"].as_str().unwrap_or("unknown"),
+            data["view_kind"].as_str().unwrap_or("external")
+        ),
         "document_open" => format!(
             "Document {} {} with revision {}.",
             data["document"]["document_id"]

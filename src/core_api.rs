@@ -52,7 +52,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 11;
+pub const CORE_API_CONTRACT_VERSION: u32 = 12;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -1228,6 +1228,15 @@ pub enum CoreRequest {
         #[serde(default)]
         include_image_data: Option<bool>,
     },
+    DocumentResolve {
+        path: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        #[serde(default)]
+        mime_hint: Option<String>,
+        #[serde(default)]
+        provider_hint: Option<String>,
+    },
     DocumentOpen {
         #[serde(default)]
         path: Option<String>,
@@ -2342,6 +2351,20 @@ impl CoreRequest {
                     "include_image_data": include_image_data,
                 }),
             ),
+            Self::DocumentResolve {
+                path,
+                working_directory,
+                mime_hint,
+                provider_hint,
+            } => (
+                "document_resolve",
+                json!({
+                    "path": path,
+                    "working_directory": working_directory,
+                    "mime_hint": mime_hint,
+                    "provider_hint": provider_hint,
+                }),
+            ),
             Self::DocumentOpen {
                 path,
                 mode,
@@ -3033,8 +3056,14 @@ impl CoreApi {
                     changed,
                     idempotent_replay,
                 }),
-            "preview_inspect" | "document_open" | "document_save" | "document_status"
-            | "document_recover" | "document_close" => self
+            "preview_inspect"
+            | "document_providers_list"
+            | "document_resolve"
+            | "document_open"
+            | "document_save"
+            | "document_status"
+            | "document_recover"
+            | "document_close" => self
                 .document
                 .invoke(tool, arguments, context.confirmed)
                 .map(|(data, changed)| DispatchOutcome {
@@ -5216,9 +5245,39 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             false,
         ),
+        spec(
+            "document_providers_list",
+            "List the authoritative EditorProvider capability declarations used for Workbench routing and document sessions.",
+            schema(
+                json!({
+                    "include_extensions": { "type": "boolean", "default": true },
+                    "include_mime_types": { "type": "boolean", "default": true }
+                }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "document_resolve",
+            "Resolve a file to the authoritative EditorProvider, view kind, and capabilities without creating a document session.",
+            schema(
+                json!({
+                    "path": { "type": "string", "minLength": 1 },
+                    "working_directory": { "type": ["string", "null"] },
+                    "mime_hint": { "type": ["string", "null"] },
+                    "provider_hint": { "type": ["string", "null"] }
+                }),
+                &["path"],
+            ),
+            true,
+            false,
+            false,
+        ),
         spec_with_idempotent(
             "document_open",
-            "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+            "Open or reuse a process-scoped preview/edit document session with an authoritative provider/view kind, capabilities, revision, and hashes.",
             schema(
                 json!({
                     "path": { "type": ["string", "null"], "minLength": 1 },

@@ -1,6 +1,6 @@
 # Kite Workbench 双平台验收
 
-- 状态：#252 验收记录
+- 状态：#252 验收记录；#323 Core/CLI/MCP 与双平台 Workbench 路由自动化通过，Mindmap 内容宿主仍待 #251
 - 首轮验收：2026-12-01，识别 macOS 发布阻断
 - macOS 复验：2026-12-01，修复后通过 P0 功能验收
 - macOS 最终签收：2026-12-02，shell、只读文档、Git 性能和完整门禁通过
@@ -41,6 +41,36 @@
 - `apps/macos/verify.sh` 完整通过，包括 Rust、Clippy、15 项 macOS smoke 和 release App 构建。
 
 #248 的 macOS 范围可以关闭；#245、#246、#249、#250、#251 的 macOS 验收面已完成。#244、#252 与 #247 继续作为跨平台/Windows 发布签收记录，不阻塞本 PR 的 macOS 交付。
+
+## #323 capability 收口复验
+
+复验基线：`1ad46da`（`origin/main`，PR #329 / #322 合并后）
+
+| 验收项 | 状态 | 证据 |
+|---|---|---|
+| Provider 能力声明进入统一 schema | PASS | `document_providers_list` 返回 provider、`view_kind`、`EditorCapabilities` 与 capability schema |
+| 单路径 Provider 路由进入统一 capability | PASS | `document_resolve` 返回 `provider_id/view_kind/capabilities/external_required`；macOS Workbench 删除 UI 私有 Provider 路由枚举 |
+| Workbench 会话只通过 `session_*` | PASS（Core） | `core_api_workbench` 覆盖 `session_save → session_restore` 的 Documents Tab 身份/Provider 保持 |
+| 文档生命周期只通过 `document_*` | PASS（Core） | 同一 fixture 覆盖 `document_open → status(dirty) → save → close` |
+| CLI/Core/MCP 共用 fixture | PASS | 真实 `kite-cli`、`kite-mcp` 与直接 `CoreApi` 均调用 `document_providers_list` / `document_resolve` / Workbench session/document 流程 |
+| Windows/macOS Workbench 最终内容宿主 | PARTIAL | Preview/TextEditor 已迁移；Mindmap 自动保存、外部修改和 Provider 能力边界仍由 #251 跟踪 |
+| #245–#252 关闭条件 | NOT MET | Core/UI 验收尚未同时完成，本 PR 不关闭这些 Issue |
+
+固定 fixture 顺序：
+
+```text
+document_providers_list
+  -> document_resolve(path, provider_hint)
+  -> document_open(path, mode=edit)
+  -> session_save(session v2 with documents workspace)
+  -> session_restore(mode=strict)
+  -> document_open(same path) == same document_id
+  -> document_status(working_copy_sha256) => dirty=true
+  -> document_save(expected_revision, content_sha256) => dirty=false
+  -> document_close(expected_revision, dirty_policy=error)
+```
+
+该 fixture 同时校验 `document_revision_conflict` 与 `session_revision_conflict` 的稳定错误码。`kite-cli` 验证跨进程 session 持久化，`kite-mcp` 验证同一服务进程内的 open/status/save/session/close 编排；剩余 Mindmap 内容宿主不得因此被误报为完成。
 
 ## 证据
 
@@ -93,6 +123,17 @@
 | 只读 Save As 与冲突检查 | UNVERIFIED | PASS | 新副本可创建；源文件不变；已打开目标、同路径和会话身份按 Workbench 规则处理 |
 | v1 -> v2 会话迁移 | PASS | PASS | 真机迁移且活动重复页签映射正确 |
 | 可访问性 | PASS | PARTIAL | 稳定 ID、selected trait、dirty label 已补；SwiftUI 无公开原生 tab/tablist role |
+
+## #323 能力矩阵
+
+| 能力 | Windows | macOS | 当前结论 |
+|---|---|---|---|
+| Workbench 会话 `session_*` | PASS（既有 adapter） | PASS（既有 capability client） | 统一事实源已建立 |
+| Provider 目录与能力声明 | PASS（`document_providers_list`） | PASS（`document_providers_list`） | Core/CLI/MCP 同注册表 |
+| Provider 路由 | PASS（`document_resolve`） | PASS（`document_resolve`） | UI 私有枚举已删除 |
+| 文档 open/status/save/recover/close | PASS（Markdown/Text） | PASS（Markdown/Text） | Preview/TextEditor 已接入；Mindmap 归 #251 |
+| CLI/MCP capability fixture | PASS | PASS | 真实 `kite-cli` / `kite-mcp` + `tests/core_api_workbench.rs` |
+| UI boundary `src/tabs.rs` | PASS | PASS | 删除 6 个直接依赖键、12 个调用；无新增基线 |
 
 ## macOS 真机证据
 

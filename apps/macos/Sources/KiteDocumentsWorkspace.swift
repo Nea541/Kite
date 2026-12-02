@@ -2,29 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-enum KiteWorkbenchDocumentRoute: Equatable {
-    case text
-    case mindmap
-    case external
-
-    static func resolve(
-        _ inspection: KitePreviewInspection,
-        preferredProviderID: String? = nil
-    ) -> KiteWorkbenchDocumentRoute {
-        switch KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: inspection.descriptor.providerID,
-            preferredProviderID: preferredProviderID
-        ) {
-        case .text:
-            return .text
-        case .mindmap:
-            return .mindmap
-        case .external:
-            return .external
-        }
-    }
-}
-
 enum KiteWorkbenchCloseScope {
     case window
     case application
@@ -61,18 +38,16 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 
     init(
         path: String,
-        inspection: KitePreviewInspection,
+        descriptor: KiteDocumentDescriptor,
         route: KiteWorkbenchDocumentRoute,
         documentID: String?,
         preferredProviderID: String?,
         capability: KiteCapabilityClient
     ) throws {
         self.path = path
-        self.documentID = documentID ?? inspection.descriptor.documentID
+        self.documentID = documentID ?? descriptor.documentID
         self.route = route
-        self.providerID = route == .text
-            ? (preferredProviderID ?? inspection.descriptor.providerID)
-            : inspection.descriptor.providerID
+        self.providerID = descriptor.providerID
 
         switch route {
         case .text:
@@ -249,17 +224,12 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         }
 
         do {
-            let inspection = try model.capability.previewInspect(
+            let descriptor = try model.capability.documentResolve(
                 path: canonicalPath,
-                includeContent: false,
-                includeImageData: false,
-                maxTextChars: 1,
-                maxImageWidth: 1,
-                maxImageHeight: 1
+                providerHint: preferredProviderID
             )
             let route = KiteWorkbenchDocumentRoute.resolve(
-                inspection,
-                preferredProviderID: preferredProviderID
+                viewKind: descriptor.viewKind
             )
             guard route != .external else {
                 if NSWorkspace.shared.open(URL(fileURLWithPath: canonicalPath)) {
@@ -274,7 +244,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 
             let tab = try KiteWorkbenchDocumentTab(
                 path: canonicalPath,
-                inspection: inspection,
+                descriptor: descriptor,
                 route: route,
                 documentID: documentID,
                 preferredProviderID: preferredProviderID,
@@ -560,17 +530,22 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     }
 
     private func restoreDocuments() {
+        let activePath = model.workbenchDocuments
+            .first { $0.documentID == model.activeWorkbenchDocumentID }?
+            .path
         for document in model.workbenchDocuments {
             _ = open(
                 path: document.path,
                 preferredProviderID: document.providerID,
-                documentID: document.documentID,
                 synchronizeSession: false,
                 clearFailureOnSuccess: false
             )
         }
-        if let activeDocumentID = model.activeWorkbenchDocumentID,
-           let tab = tabs.first(where: { $0.documentID == activeDocumentID }) {
+        if let activePath,
+           let tab = tabs.first(where: {
+               KiteWorkbenchPathPolicy.canonicalPath($0.path)
+                   == KiteWorkbenchPathPolicy.canonicalPath(activePath)
+           }) {
             activeTabID = tab.id
         } else {
             activeTabID = tabs.first?.id

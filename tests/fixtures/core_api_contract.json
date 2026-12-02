@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 11,
+  "schemaVersion": 12,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -2777,10 +2777,114 @@
       "platformNotes": []
     },
     {
+      "name": "document_providers_list",
+      "capability": "document_providers_list",
+      "schemaVersion": 1,
+      "description": "List the authoritative EditorProvider capability declarations used for Workbench routing and document sessions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_extensions": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_mime_types": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "document_providers_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "document_resolve",
+      "capability": "document_resolve",
+      "schemaVersion": 1,
+      "description": "Resolve a file to the authoritative EditorProvider, view kind, and capabilities without creating a document session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "document_resolve",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
       "name": "document_open",
       "capability": "document_open",
       "schemaVersion": 1,
-      "description": "Open or reuse a process-scoped preview/edit document session with provider capabilities, revision, and hashes.",
+      "description": "Open or reuse a process-scoped preview/edit document session with an authoritative provider/view kind, capabilities, revision, and hashes.",
       "inputSchema": {
         "type": "object",
         "properties": {

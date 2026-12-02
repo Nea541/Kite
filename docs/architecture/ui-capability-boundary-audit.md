@@ -1,10 +1,10 @@
 # UI 能力边界审计（P4，Windows/macOS 内容域已迁移）
 
-- 状态：Windows 与 macOS 的搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document 和 Updater 已迁移；Agent review 写入部分迁移，Workbench 和设备/Shell 命名空间仍在迁移
+- 状态：Windows 与 macOS 的搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document 和 Updater 已迁移；Agent review 写入部分迁移，Workbench session/provider 路由和 Markdown/Text 内容宿主已迁移，设备/Shell 命名空间与 Mindmap Provider 仍在迁移
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.6 macOS 内容域（删除 12 个指纹键、17 个直接调用；基线 558 → 546）
+- 最近收缩：P4.7 Workbench/EditorProvider（删除 6 个指纹键、12 个直接调用；基线 546 → 540）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -23,7 +23,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   其中 13 个仍直接依赖领域形状 UniFFI，合计 128 个指纹键、148 个调用。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 546 个直接依赖指纹。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；本次只删除、不新增。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 540 个直接依赖指纹。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；本次只删除、不新增。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -44,14 +44,15 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 - 删除 TextEditor 的 `openTextDocument` / `saveTextDocument` 和 DocumentsWorkspace 的 `resolveEditor`。
 - 删除 Updater 的 `checkForUpdate` / `downloadUpdate` / `downloadProgress`。
 - 删除 Agent review 的 `agentMaterializeDraft` / `agentSaveAnswerAs` / `agentSaveChangeAs`。
-- 基线 `558 → 546`，删除 12 个指纹键、17 个直接调用，没有新增键。
+- P4.6 macOS 内容域：基线 `558 → 546`，删除 12 个指纹键、17 个直接调用。
+- P4.7 #323 Workbench：基线 `546 → 540`，删除 `src/tabs.rs` 的 6 个 `workbench` 指纹键、12 个调用；没有新增键。Workbench DTO 通过 `windows_capability_ui` 能力适配层消费。
 
 残余边界：
 
 - Agent review 的原子多文件 apply 仍无 Core operation；不得用顺序 `document_save` 伪装原子性。
 - `renderLiveMarkdown` 仍是 Markdown 渲染 helper，属于 UI-only 展示例外。
 - macOS updater helper 的真实 app replacement、Gatekeeper、rollback 和重启后 journal 仍需要物理 macOS smoke。
-- Workbench session/EditorProvider 的跨窗口统一由 #323 跟踪；本切片不实现 #271/#315 独立 Preview 宿主、图片缩放/平移或布局恢复。
+- Workbench session/EditorProvider 路由和 DTO 边界已由 #323 统一；Mindmap Provider 的自动保存、外部恢复与 #251 能力边界仍待后续；本切片不实现 #271/#315 独立 Preview 宿主、图片缩放/平移或布局恢复。
 
 验证覆盖：
 
@@ -88,7 +89,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 验证覆盖：
 
 - `cargo test --locked --test core_api_search --test core_api_settings --test core_api_vcs --test core_api_contract --test core_api_ffi` 通过。
-- `python .github/scripts/check-ui-boundary.py` 通过：58 个 macOS UI 文件，592 个精确基线指纹。
+- `python .github/scripts/check-ui-boundary.py` 通过：31 个 Windows UI 文件、58 个 macOS UI 文件、540 个精确基线指纹。
 - `cargo fmt --all -- --check` 与 `git diff --check` 通过。
 - 新增 `KiteCapabilityClientSmoke.swift`，在 macOS CI 中编译生成的 UniFFI bindings，并通过 `files_list` 验证 capability facade 与共享 Core 客户端。
 
@@ -241,7 +242,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 | Agent 审核/写入 | `src/agent_review_window.rs` | `agent_review`、`fs` | UI 触发审核和文件写入路径 | 高 | #276 |
 | Mindmap | `src/mindmap_window.rs`、`src/mindmap_import_window.rs` | `mindmap_ffi`、`mindmap`、`ffi` | 通过独立 FFI 形状接口而非 Core API | 高 | #276 |
 | 右键菜单 | `src/context_menu/mod.rs`、`tool_registry_windows.rs`、`open_with_windows.rs` | `vcs_menu`、`tool_registry`、`archive`、`mindmap_import`、`context_menu_model` | 命令组装和业务探测混合 | 中 | #275，归档部分归 #276 |
-| 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`/`ui_preferences` 指纹已从 tabs 删除；Workbench DTO 仍为 UI 模型 | `session_*`、`navigation_resolve`、`window_state_*` 已接入 | 客户端边界 | #319 高频切片完成；#323 收口 Workbench |
+| 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`/`ui_preferences` 与 `workbench` 指纹已从 tabs 删除；DTO 经 capability adapter 消费 | `session_*`、`document_resolve`、`navigation_resolve`、`window_state_*` 已接入 | 客户端边界 | #323 已收口 Workbench 路由与 DTO 边界 |
 | Shell/设备 | `src/shell_fs.rs` | `devices`、`fs`、`platform` | Windows 系统集成，含业务文件语义 | 中 | #276 评估系统集成能力 |
 | 纯呈现 helper | `src/agent_permission_ui.rs`、`src/mindmap_ui_model.rs`、`src/control.rs` | 仅呈现/兼容层 | UI-only 或 Core API 兼容层 | 低 | 保持例外，补 shell 验收 |
 
@@ -251,7 +252,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 | 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
 | --- | --- | --- | --- | --- | --- |
-| 主模型与跨域编排 | `KiteModel.swift` | 62 个指纹键，剩余 favorites/devices、高级 Git/SVN、updater 和内容域 | files/search/settings/session/navigation/Git-SVN 高频入口已经走 `KiteCapabilityClient` | 中 | #321 完成高频切片；#322/#323 继续收口 |
+| 主模型与跨域编排 | `KiteModel.swift` | 62 个指纹键，剩余 favorites/devices、高级 Git/SVN、updater 和内容域 | files/search/settings/session/navigation/Git-SVN 高频入口已经走 `KiteCapabilityClient` | 中 | #321 完成高频切片；#322 完成内容迁移；#323 完成 Workbench/Provider 路由收口 |
 | Agent 会话 | `KiteAgentPanel.swift` | `AgentRuntime` 直接持有；`agentSessionState`、`saveAgentConversation`、profile 查询 | 并非已迁移；直接运行时生命周期仍在 Swift | 高 | #275 持久化；#276 长任务会话；#277 清理例外 |
 | Agent 设置 | `KiteAgentSettingsView.swift` | profile CRUD、连接测试、诊断、presets | 通过 UniFFI，但领域方法形状 | 中 | #275 |
 | Agent 审核/写入 | `KiteAgentReviewWindow.swift` | apply/reconfirm/materialize/audit/permission | 文件写入和审核路径直接调用 FFI | 高 | #276 |
@@ -270,6 +271,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 - 2026-12-01（#308）：Mindmap advanced-object UI 新增的关系线、外框、概要 typed DTO 直接依赖已显式登记到 `ui-boundary-baseline.json`。这是一次有评审记录的临时例外，不表示 Mindmap UI 已完成能力客户端迁移；最终移除目标仍是 #276 的 `mindmap_ffi` 指纹清零。`mindmap_ui_perf` 属于纯 UI instrumentation，已加入 UI-only 模块例外。
 - 2026-12-02（#321）：新增通用 `invokeCapability` UniFFI 边界和 `KiteCapabilityClient.swift`；checker 将其识别为客户端适配层，同时继续冻结所有领域形状 UniFFI 调用。基线删除 29 个 macOS 指纹键、51 个调用，没有新增条目。
+- 2026-12-02（#323）：`document_providers_list`、`document_resolve` 与 `view_kind` 进入统一能力契约；`src/tabs.rs` 的 6 个 `workbench` 指纹键、12 个调用迁至 Windows capability adapter。基线 `546 → 540`，没有新增键。
 
 ## 迁移目标拆分
 

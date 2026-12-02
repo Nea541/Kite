@@ -16,7 +16,10 @@ use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, Execut
 use kite_core::document_capability::logical_content_sha256;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
 use kite_core::tool_registry::ToolPolicy;
-use kite_core::workbench::{DocumentTab, WorkbenchTab, WorkbenchTabKind};
+pub use kite_core::workbench::{
+    DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
+    WorkbenchTabKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -570,6 +573,7 @@ pub struct DocumentUiDescriptor {
     pub content_class: String,
     pub language: String,
     pub provider_id: String,
+    pub view_kind: String,
     pub can_edit: bool,
     pub can_save_as: bool,
 }
@@ -647,6 +651,7 @@ fn parse_document_descriptor(value: &Value) -> Result<DocumentUiDescriptor, UiCa
         content_class: json_string(value, "content_class").unwrap_or_else(|| "external".into()),
         language: json_string(value, "language").unwrap_or_else(|| "text".into()),
         provider_id: json_string(value, "provider_id").unwrap_or_else(|| "external".into()),
+        view_kind: json_string(value, "view_kind").unwrap_or_else(|| "external".into()),
         can_edit: value
             .get("capabilities")
             .and_then(|capabilities| capabilities.get("can_edit"))
@@ -731,6 +736,61 @@ fn parse_document_session(data: &Value) -> Result<DocumentUiSession, UiCapabilit
         state,
         content: data.get("content").and_then(parse_document_content),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkbenchDocumentResolution {
+    pub descriptor: DocumentUiDescriptor,
+    pub external_required: bool,
+    pub session: Option<DocumentUiSession>,
+}
+
+pub fn resolve_workbench_document(
+    path: &Path,
+    provider_hint: Option<&str>,
+) -> Result<WorkbenchDocumentResolution, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::DocumentResolve {
+        path: path.to_string_lossy().into_owned(),
+        working_directory: None,
+        mime_hint: None,
+        provider_hint: provider_hint.map(ToOwned::to_owned),
+    })?;
+    Ok(WorkbenchDocumentResolution {
+        descriptor: parse_document_descriptor(data.get("document").ok_or_else(|| {
+            local_capability_error("document_response_invalid", "文档解析响应缺少 document")
+        })?)?,
+        external_required: data
+            .get("external_required")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        session: None,
+    })
+}
+
+pub fn open_workbench_document(
+    path: &Path,
+    provider_hint: Option<&str>,
+) -> Result<WorkbenchDocumentResolution, UiCapabilityError> {
+    let mut resolution = resolve_workbench_document(path, provider_hint)?;
+    if resolution.external_required || resolution.descriptor.view_kind == "mindmap" {
+        return Ok(resolution);
+    }
+    let mode = if resolution.descriptor.can_edit {
+        "edit"
+    } else {
+        "preview"
+    };
+    match open_document(path, mode, false)? {
+        DocumentUiOpenOutcome::Opened(session) => {
+            resolution.descriptor = session.descriptor.clone();
+            resolution.session = Some(*session);
+        }
+        DocumentUiOpenOutcome::ExternalRequired(descriptor) => {
+            resolution.descriptor = descriptor;
+            resolution.external_required = true;
+        }
+    }
+    Ok(resolution)
 }
 
 pub fn inspect_preview(
@@ -1839,9 +1899,11 @@ fn parse_session_state(session: &Value) -> Result<Option<SessionState>, String> 
                         view_state: json_string(state, "view_state"),
                     });
                 }
+                let active_document_id = json_string(workspace, "active_tab_id");
                 let mut workbench = WorkbenchTab::new(WorkbenchTabKind::Documents);
-                workbench.active_document_tab =
-                    documents.first().map(|doc| doc.document_id.clone());
+                workbench.active_document_tab = active_document_id
+                    .filter(|id| documents.iter().any(|document| document.document_id == *id))
+                    .or_else(|| documents.first().map(|doc| doc.document_id.clone()));
                 workbench.documents = documents;
                 workbench_tabs.push(workbench);
             }
@@ -2752,6 +2814,85 @@ mod tests {
         let root = Path::new("C:/repo");
         let path = Path::new("C:/repo/src/main.rs");
         assert_eq!(scope_for_path(path, root)["paths"][0], "src/main.rs");
+    }
+
+    #[test]
+    fn session_projection_preserves_active_workbench_document() {
+        let session = json!({
+            "schema_version": 2,
+            "revision": "rev_session",
+            "active_workspace_id": "workspace-documents",
+            "workspaces": [{
+                "workspace_id": "workspace-documents",
+                "kind": "documents",
+                "project_root": "C:/repo",
+                "active_tab_id": "doc-b",
+                "tabs": [
+                    {
+                        "tab_id": "doc-a",
+                        "kind": "documents",
+                        "title": "README.md",
+                        "state": {
+                            "schema": "kite.document.tab",
+                            "schema_version": 1,
+                            "path": "C:/repo/README.md",
+                            "provider_id": "markdown"
+                        }
+                    },
+                    {
+                        "tab_id": "doc-b",
+                        "kind": "documents",
+                        "title": "notes.md",
+                        "state": {
+                            "schema": "kite.document.tab",
+                            "schema_version": 1,
+                            "path": "C:/repo/notes.md",
+                            "provider_id": "markdown"
+                        }
+                    }
+                ]
+            }],
+            "git_client_windows": []
+        });
+        let projected = parse_session_state(&session)
+            .expect("parse session")
+            .expect("session present");
+        let documents = projected
+            .workbench_tabs
+            .iter()
+            .find(|tab| tab.kind == WorkbenchTabKind::Documents)
+            .expect("documents workspace");
+        assert_eq!(documents.active_document_tab.as_deref(), Some("doc-b"));
+        assert_eq!(documents.documents.len(), 2);
+        assert_eq!(documents.documents[1].provider_id, "markdown");
+    }
+
+    #[test]
+    fn workbench_provider_routing_uses_document_resolve() {
+        let root = std::env::temp_dir().join(format!(
+            "kite-workbench-provider-{}-{}",
+            std::process::id(),
+            NEXT_UI_REQUEST.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("create provider fixture");
+        let markdown = root.join("README.md");
+        let mindmap = root.join("map.xmind");
+        std::fs::write(&markdown, "# Workbench\n").expect("write markdown");
+        std::fs::write(&mindmap, "xmind fixture").expect("write mindmap");
+
+        let markdown =
+            resolve_workbench_document(&markdown, Some("markdown")).expect("resolve markdown");
+        assert_eq!(markdown.descriptor.provider_id, "markdown");
+        assert_eq!(markdown.descriptor.view_kind, "text");
+        assert!(markdown.descriptor.can_edit);
+        assert!(!markdown.external_required);
+
+        let mindmap = resolve_workbench_document(&mindmap, Some("xmind")).expect("resolve mindmap");
+        assert_eq!(mindmap.descriptor.provider_id, "xmind");
+        assert_eq!(mindmap.descriptor.view_kind, "mindmap");
+        assert!(!mindmap.external_required);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

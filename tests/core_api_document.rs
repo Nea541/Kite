@@ -273,6 +273,50 @@ fn document_open_save_preserves_bom_and_crlf_and_replays_idempotently() {
 }
 
 #[test]
+fn save_as_preserves_identity_and_reopened_source_gets_a_unique_session() {
+    let fixture = Fixture::new("save-as-identity");
+    let source = fixture.path("source.md");
+    let destination = fixture.path("copy.md");
+    fs::write(&source, "source\n").expect("write source");
+    let mut api = CoreApi::new();
+    let opened = open_text(&mut api, &source);
+    let document_id = opened["document"]["document_id"]
+        .as_str()
+        .expect("document id")
+        .to_string();
+    let revision = opened["state"]["revision"].as_str().expect("revision");
+    let content = "source\n";
+    let saved = api
+        .invoke(
+            "document_save",
+            json!({
+                "document_id": document_id,
+                "expected_revision": revision,
+                "mode": "save_as",
+                "destination_path": destination,
+                "content": content,
+                "content_sha256": logical_content_sha256(content),
+                "overwrite": false
+            }),
+            with_key(context(), "save-as-identity"),
+        )
+        .expect("save as")
+        .data;
+    assert_eq!(saved["document"]["document_id"], document_id);
+
+    let reopened = open_text(&mut api, &source);
+    assert_eq!(reopened["outcome"], "opened");
+    let reopened_id = reopened["document"]["document_id"]
+        .as_str()
+        .expect("reopened id");
+    assert_ne!(reopened_id, document_id);
+    assert_eq!(
+        reopened["document"]["path"],
+        source.to_string_lossy().to_string()
+    );
+}
+
+#[test]
 fn external_change_requires_recovery_and_explicit_overwrite() {
     let fixture = Fixture::new("external");
     let path = fixture.path("notes.md");
