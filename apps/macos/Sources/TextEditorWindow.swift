@@ -56,10 +56,6 @@ final class TextEditorDocumentModel: ObservableObject {
         apply(session)
     }
 
-    deinit {
-        statusTask?.cancel()
-    }
-
     var documentID: String { session.descriptor.documentID }
     var revision: String { session.state.revision }
     var isMarkdown: Bool { session.descriptor.contentClass == "markdown" }

@@ -51,6 +51,7 @@ final class KitePreviewContentModel: ObservableObject {
     }
 }
 
+@MainActor
 struct KitePreviewPane: View {
     @ObservedObject var model: KiteModel
     let entry: BrowserEntry
