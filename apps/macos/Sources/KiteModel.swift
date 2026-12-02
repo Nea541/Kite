@@ -1588,7 +1588,6 @@ final class KiteModel: ObservableObject {
 
                 guard generation == self.columnSearchGeneration else { return }
                 self.columnSearchLoading = false
-                guard let result else { return }
                 self.applyColumnSearchResult(result, path: path)
             } catch {
                 guard generation == self.columnSearchGeneration else { return }
@@ -1836,7 +1835,6 @@ final class KiteModel: ObservableObject {
 
                 guard generation == self.contentSearchGeneration else { return }
                 self.contentSearchLoading = false
-                guard let result else { return }
                 self.contentSearch = BrowserContentSearchState(dto: result)
                 self.errorMessage = nil
             } catch {
