@@ -21,7 +21,11 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            KiteGlassBackdrop()
+            if embedsInWorkbench {
+                Color.clear
+            } else {
+                KiteGlassBackdrop()
+            }
 
             VStack(spacing: 0) {
                 tabBarHeader
@@ -74,10 +78,14 @@ struct ContentView: View {
         .environmentObject(agent)
     }
 
+    private var chromeLeadingInset: CGFloat {
+        embedsInWorkbench ? 0 : KiteTheme.trafficLightInset
+    }
+
     private var tabBarHeader: some View {
         HStack(spacing: 0) {
             Color.clear
-                .frame(width: KiteTheme.trafficLightInset, height: 38)
+                .frame(width: chromeLeadingInset, height: 38)
                 .contentShape(Rectangle())
 
             tabBar
@@ -103,7 +111,7 @@ struct ContentView: View {
         HStack(spacing: KiteTheme.toolbarGap) {
             Color.clear
                 .frame(
-                    width: KiteTheme.trafficLightInset,
+                    width: chromeLeadingInset,
                     height: KiteTheme.toolbarControlHeight
                 )
                 .contentShape(Rectangle())

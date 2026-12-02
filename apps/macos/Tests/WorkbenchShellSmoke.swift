@@ -1,14 +1,21 @@
 import AppKit
 import Foundation
 
+private final class KiteWorkbenchSmokeResponderView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 @main
 struct WorkbenchShellSmoke {
     @MainActor
     static func main() {
         testOpenRouting()
         testPathPolicy()
+        testContextPolicy()
+        testWindowTitlePolicy()
         testDirtyClosePlan()
-        testFirstResponderRelease()
+        testFirstResponderReleaseAndRestore()
+        testNativeWindowPolicy()
         print("WorkbenchShellSmoke passed")
     }
 
@@ -47,6 +54,72 @@ struct WorkbenchShellSmoke {
         ) == nil)
     }
 
+    private static func testContextPolicy() {
+        let root = "/Users/wyz/repo/kite"
+        precondition(KiteWorkbenchContextPolicy.projectName(rootPath: root) == "kite")
+        precondition(KiteWorkbenchContextPolicy.relativeLocation(
+            currentPath: root + "/apps/macos",
+            rootPath: root
+        ) == "apps/macos")
+        precondition(KiteWorkbenchContextPolicy.relativeLocation(
+            currentPath: root,
+            rootPath: root
+        ) == ".")
+        precondition(KiteWorkbenchContextPolicy.repositoryName(rootPath: root) == "kite")
+        precondition(KiteWorkbenchContextPolicy.branchLabel(
+            branch: "main",
+            detached: false,
+            shortHash: "abc1234",
+            ahead: 2,
+            behind: 1
+        ) == "main ↑2 ↓1")
+        precondition(KiteWorkbenchContextPolicy.branchLabel(
+            branch: nil,
+            detached: true,
+            shortHash: "abc1234",
+            ahead: 0,
+            behind: 0
+        ) == "detached@abc1234")
+        precondition(KiteWorkbenchContextPolicy.scopedPathLabel(
+            kind: "file",
+            path: "apps/macos/Sources/KiteWorkbenchShell.swift"
+        ) == "File: apps/macos/Sources/KiteWorkbenchShell.swift")
+        precondition(KiteWorkbenchContextPolicy.scopedPathLabel(
+            kind: "repository",
+            path: "."
+        ) == nil)
+    }
+
+    private static func testWindowTitlePolicy() {
+        precondition(KiteWorkbenchContextPolicy.windowTitle(
+            mode: "files",
+            projectName: "kite",
+            location: "apps/macos",
+            repositoryName: "kite",
+            branch: "main",
+            documentTitle: nil,
+            isDirty: false
+        ) == "Kite — kite — apps/macos")
+        precondition(KiteWorkbenchContextPolicy.windowTitle(
+            mode: "git",
+            projectName: "kite",
+            location: ".",
+            repositoryName: "kite",
+            branch: "main ↑1",
+            documentTitle: nil,
+            isDirty: false
+        ) == "Kite — kite — Git — kite/main ↑1")
+        precondition(KiteWorkbenchContextPolicy.windowTitle(
+            mode: "documents",
+            projectName: "kite",
+            location: ".",
+            repositoryName: "kite",
+            branch: "main",
+            documentTitle: "notes.md",
+            isDirty: true
+        ) == "Kite — kite — notes.md●")
+    }
+
     private static func testDirtyClosePlan() {
         let first = KiteWorkbenchDirtyDocument(id: UUID(), title: "one.md")
         let second = KiteWorkbenchDirtyDocument(id: UUID(), title: "two.md")
@@ -69,7 +142,8 @@ struct WorkbenchShellSmoke {
     }
 
     @MainActor
-    private static func testFirstResponderRelease() {
+    private static func testFirstResponderReleaseAndRestore() {
+        KiteWorkbenchFocus.reset()
         _ = NSApplication.shared
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
@@ -78,14 +152,61 @@ struct WorkbenchShellSmoke {
             defer: false
         )
         let container = NSView(frame: window.contentView?.bounds ?? .zero)
-        let textView = NSTextView(frame: container.bounds)
-        container.addSubview(textView)
+        let filesResponder = KiteWorkbenchSmokeResponderView(frame: container.bounds)
+        let gitResponder = KiteWorkbenchSmokeResponderView(frame: container.bounds)
+        container.addSubview(filesResponder)
+        container.addSubview(gitResponder)
         window.contentView = container
-        precondition(window.makeFirstResponder(textView))
-        precondition(window.firstResponder === textView)
 
+        precondition(window.makeFirstResponder(filesResponder))
+        precondition(KiteWorkbenchFocus.capture(for: "files", in: window))
         KiteWorkbenchFocus.release(in: window)
-        precondition(window.firstResponder !== textView)
+        precondition(window.firstResponder !== filesResponder)
+
+        precondition(window.makeFirstResponder(gitResponder))
+        precondition(KiteWorkbenchFocus.capture(for: "git", in: window))
+        KiteWorkbenchFocus.release(in: window)
+        precondition(window.firstResponder !== gitResponder)
+
+        precondition(KiteWorkbenchFocus.restore(for: "files", in: window))
+        precondition(window.firstResponder === filesResponder)
+        precondition(KiteWorkbenchFocus.restore(for: "git", in: window))
+        precondition(window.firstResponder === gitResponder)
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 28))
+        container.addSubview(field)
+        precondition(window.makeFirstResponder(field))
+        precondition(KiteWorkbenchFocus.capture(for: "field", in: window))
+        KiteWorkbenchFocus.release(in: window)
+        precondition(KiteWorkbenchFocus.restore(for: "field", in: window))
+        let restoredEditor = window.firstResponder as? NSTextView
+        precondition(restoredEditor?.delegate as AnyObject? === field)
+
+        let secondWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let secondContainer = NSView(frame: secondWindow.contentView?.bounds ?? .zero)
+        let secondFilesResponder = KiteWorkbenchSmokeResponderView(
+            frame: secondContainer.bounds
+        )
+        secondContainer.addSubview(secondFilesResponder)
+        secondWindow.contentView = secondContainer
+        precondition(secondWindow.makeFirstResponder(secondFilesResponder))
+        precondition(KiteWorkbenchFocus.capture(for: "files", in: secondWindow))
+        precondition(KiteWorkbenchFocus.restore(for: "files", in: window))
+        precondition(window.firstResponder === filesResponder)
+        precondition(KiteWorkbenchFocus.restore(for: "files", in: secondWindow))
+        precondition(secondWindow.firstResponder === secondFilesResponder)
+
+        KiteWorkbenchFocus.reset()
+        secondWindow.orderOut(nil)
         window.orderOut(nil)
+    }
+
+    private static func testNativeWindowPolicy() {
+        precondition(KiteWorkbenchWindowPolicy.tabbingMode == .automatic)
     }
 }
