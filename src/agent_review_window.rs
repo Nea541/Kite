@@ -13,12 +13,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kite_core::agent_review::{
     self, AgentAuditOutcome, AgentFileChange, AgentPermissionDecision, AgentPermissionRequest,
-    AgentReview, AgentReviewError, AgentReviewErrorKind, AgentTransport,
+    AgentReview, AgentTransport,
 };
-use kite_core::fs::{EntryKind, FileEntry, open_file};
 
 use crate::app::KiteApp;
-use crate::preview_window::PreviewWindow;
+use crate::preview_window::{PreviewOpenTarget, PreviewWindow};
+use crate::windows_capability_ui;
 
 #[derive(Clone)]
 struct PendingOverwrite {
@@ -88,63 +88,46 @@ impl AgentReviewWindow {
     }
 
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { open_file(&path) }).await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        this.error = None;
-                        this.notice = Some("已交给默认应用打开".into());
-                    }
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        match open::that(path) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some("已交给默认应用打开".into());
+            }
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(format!("无法交给默认应用打开：{error}").into());
+            }
+        }
+        cx.notify();
     }
 
     fn insert_answer_into_editor(&mut self, cx: &mut Context<Self>) {
         let directory = match agent_review::default_draft_directory() {
             Ok(directory) => directory,
             Err(error) => {
-                self.error = Some(error.redacted_message().into());
+                self.error = Some(error.to_string().into());
                 cx.notify();
                 return;
             }
         };
-        let path = match agent_review::materialize_text_draft(
+        let path = match windows_capability_ui::agent_materialize_draft(
             &self.review.answer,
             &directory,
             "agent-result.md",
         ) {
             Ok(path) => path,
             Err(error) => {
-                self.error = Some(error.redacted_message().into());
+                self.error = Some(error.to_string().into());
                 cx.notify();
                 return;
             }
         };
-        let metadata = std::fs::metadata(&path).ok();
-        let entry = FileEntry {
-            path: path.clone(),
-            name: path
-                .file_name()
+        let entry = PreviewOpenTarget::new(
+            path.clone(),
+            path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Agent 结果".into()),
-            kind: EntryKind::File,
-            size: metadata.as_ref().map_or(0, std::fs::Metadata::len),
-            modified: metadata.as_ref().and_then(|value| value.modified().ok()),
-            extension: path
-                .extension()
-                .map(|value| value.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default(),
-            git_status: None,
-            svn_status: None,
-        };
+        );
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Kite 编辑器 — Agent 结果".into()),
@@ -225,22 +208,22 @@ impl AgentReviewWindow {
                     .flatten()
             });
             let result = match change_index {
-                Some(_) => {
-                    change.map(|change| agent_review::save_file_change_as(&change, &target, false))
-                }
-                None => Some(agent_review::save_answer_as(&text, &target, false)),
+                Some(_) => change.map(|change| {
+                    windows_capability_ui::agent_save_file_change_as(&change, &target, false)
+                }),
+                None => Some(windows_capability_ui::agent_save_answer_as(
+                    &text, &target, false,
+                )),
             };
             let _ = this.update_in(cx, |this, _, cx| {
                 match result {
-                    Some(Ok(outcome)) => {
+                    Some(Ok(path)) => {
                         this.record_audit(true, AgentAuditOutcome::SavedAs);
                         this.error = None;
-                        this.notice = Some(outcome.message.into());
+                        this.notice = Some(format!("已另存 Agent 文件：{}", path.display()).into());
                         this.pending_overwrite = None;
                     }
-                    Some(Err(error))
-                        if error.kind() == AgentReviewErrorKind::ConfirmationRequired =>
-                    {
+                    Some(Err(error)) if error.is_code("document_save_target_exists") => {
                         this.pending_overwrite = Some(PendingOverwrite {
                             text,
                             change_index,
@@ -251,7 +234,7 @@ impl AgentReviewWindow {
                     }
                     Some(Err(error)) => {
                         this.notice = None;
-                        this.error = Some(error.redacted_message().into());
+                        this.error = Some(error.to_string().into());
                     }
                     None => {
                         this.notice = None;
@@ -273,22 +256,28 @@ impl AgentReviewWindow {
                 .review
                 .file_changes
                 .get(index)
-                .ok_or_else(|| AgentReviewError::InvalidInput("找不到文件修改".into()))
+                .ok_or_else(|| windows_capability_ui::UiCapabilityError {
+                    code: "agent_review_change_not_found".into(),
+                    message: "找不到文件修改".into(),
+                    recovery: None,
+                })
                 .and_then(|change| {
-                    agent_review::save_file_change_as(change, &pending.target, true)
+                    windows_capability_ui::agent_save_file_change_as(change, &pending.target, true)
                 }),
-            None => agent_review::save_answer_as(&pending.text, &pending.target, true),
+            None => {
+                windows_capability_ui::agent_save_answer_as(&pending.text, &pending.target, true)
+            }
         };
         match result {
-            Ok(outcome) => {
+            Ok(path) => {
                 self.record_audit(true, AgentAuditOutcome::SavedAs);
                 self.pending_overwrite = None;
                 self.error = None;
-                self.notice = Some(outcome.message.into());
+                self.notice = Some(format!("已覆盖 Agent 文件：{}", path.display()).into());
             }
             Err(error) => {
                 self.notice = None;
-                self.error = Some(error.redacted_message().into());
+                self.error = Some(error.to_string().into());
             }
         }
         cx.notify();
@@ -305,7 +294,9 @@ impl AgentReviewWindow {
         let changes = self.review.file_changes.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { agent_review::apply_review_changes(&changes, true) })
+                .background_spawn(async move {
+                    windows_capability_ui::agent_apply_file_changes(&changes)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
@@ -328,7 +319,7 @@ impl AgentReviewWindow {
                     Err(error) => {
                         this.record_audit(true, AgentAuditOutcome::Failed);
                         this.notice = None;
-                        this.error = Some(error.redacted_message().into());
+                        this.error = Some(error.to_string().into());
                     }
                 }
                 cx.notify();
@@ -341,7 +332,7 @@ impl AgentReviewWindow {
         let Some(change) = self.review.file_changes.get(index) else {
             return;
         };
-        match agent_review::reconfirm_file_change(change) {
+        match windows_capability_ui::agent_reconfirm_file_change(change) {
             Ok(updated) => {
                 self.review.file_changes[index] = updated;
                 self.applied_changes.remove(&index);
@@ -350,7 +341,7 @@ impl AgentReviewWindow {
             }
             Err(error) => {
                 self.notice = None;
-                self.error = Some(error.redacted_message().into());
+                self.error = Some(error.to_string().into());
             }
         }
         cx.notify();
@@ -438,7 +429,7 @@ impl AgentReviewWindow {
             }
             Err(error) => {
                 self.notice = None;
-                self.error = Some(error.redacted_message().into());
+                self.error = Some(error.to_string().into());
             }
         }
         cx.notify();

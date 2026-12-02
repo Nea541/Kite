@@ -9,8 +9,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Local};
+use kite_core::agent_review::AgentFileChange;
 use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext};
+use kite_core::document_capability::logical_content_sha256;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
 use kite_core::tool_registry::ToolPolicy;
 use kite_core::workbench::{DocumentTab, WorkbenchTab, WorkbenchTabKind};
@@ -471,6 +474,916 @@ fn parse_content_results(data: &Value) -> Result<ContentSearchResults, String> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         files,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Preview and document capabilities
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiCapabilityError {
+    pub code: String,
+    pub message: String,
+    pub recovery: Option<String>,
+}
+
+impl std::fmt::Display for UiCapabilityError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.recovery.as_deref() {
+            Some(recovery) if !recovery.trim().is_empty() => {
+                write!(formatter, "{}：{}（{}）", self.code, self.message, recovery)
+            }
+            _ => write!(formatter, "{}：{}", self.code, self.message),
+        }
+    }
+}
+
+impl std::error::Error for UiCapabilityError {}
+
+impl UiCapabilityError {
+    pub fn is_code(&self, code: &str) -> bool {
+        self.code == code
+    }
+}
+
+fn capability_error(error: CoreError) -> UiCapabilityError {
+    UiCapabilityError {
+        code: error.code,
+        message: error.message,
+        recovery: error.recovery.map(Into::into),
+    }
+}
+
+fn local_capability_error(code: &str, message: impl Into<String>) -> UiCapabilityError {
+    UiCapabilityError {
+        code: code.to_string(),
+        message: message.into(),
+        recovery: None,
+    }
+}
+
+fn invoke_read_value(request: CoreRequest) -> Result<Value, UiCapabilityError> {
+    core()
+        .invoke_request_with_context(
+            request,
+            ExecutionContext {
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map(|result| result.data)
+        .map_err(capability_error)
+}
+
+fn invoke_write_value(
+    request: CoreRequest,
+    confirmed: bool,
+) -> Result<CoreResult, UiCapabilityError> {
+    core()
+        .invoke_request_with_context(
+            request,
+            ExecutionContext {
+                trace_id: next_id("windows-content-ui"),
+                idempotency_key: Some(next_id("windows-content-ui-write")),
+                confirmed,
+                ..ExecutionContext::default()
+            },
+        )
+        .map_err(capability_error)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentUiState {
+    pub revision: String,
+    pub read_only: bool,
+    pub dirty: bool,
+    pub external_changed: bool,
+    pub save_failed: bool,
+    pub external_change_acknowledged: bool,
+    pub baseline_logical_sha256: String,
+    pub baseline_disk_sha256: String,
+    pub disk_sha256: Option<String>,
+    pub working_copy_sha256: Option<String>,
+    pub change_token: Option<String>,
+    pub external_change_kind: Option<String>,
+    pub recovery_options: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentUiDescriptor {
+    pub document_id: String,
+    pub path: Option<PathBuf>,
+    pub display_name: String,
+    pub content_class: String,
+    pub language: String,
+    pub provider_id: String,
+    pub can_edit: bool,
+    pub can_save_as: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentUiContent {
+    pub text: String,
+    pub line_ending: String,
+    pub has_bom: bool,
+    pub logical_sha256: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentUiSession {
+    pub descriptor: DocumentUiDescriptor,
+    pub state: DocumentUiState,
+    pub content: Option<DocumentUiContent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentUiOpenOutcome {
+    Opened(DocumentUiSession),
+    ExternalRequired(DocumentUiDescriptor),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewUiImage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewUiBody {
+    Markdown {
+        content: String,
+        truncated: bool,
+    },
+    Text {
+        content: String,
+        truncated: bool,
+    },
+    Image {
+        image: Option<PreviewUiImage>,
+        source_width: u32,
+        source_height: u32,
+    },
+    Unsupported {
+        reason: String,
+    },
+    External {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewUiInspection {
+    pub descriptor: DocumentUiDescriptor,
+    pub disk_sha256: Option<String>,
+    pub body: PreviewUiBody,
+    pub warnings: Vec<String>,
+}
+
+fn parse_document_descriptor(value: &Value) -> Result<DocumentUiDescriptor, UiCapabilityError> {
+    let document_id = json_string(value, "document_id").ok_or_else(|| {
+        local_capability_error("document_response_invalid", "文档响应缺少 document_id")
+    })?;
+    let display_name = json_string(value, "display_name").unwrap_or_else(|| "Untitled".into());
+    let path = json_string(value, "path").map(PathBuf::from);
+    Ok(DocumentUiDescriptor {
+        document_id,
+        path,
+        display_name,
+        content_class: json_string(value, "content_class").unwrap_or_else(|| "external".into()),
+        language: json_string(value, "language").unwrap_or_else(|| "text".into()),
+        provider_id: json_string(value, "provider_id").unwrap_or_else(|| "external".into()),
+        can_edit: value
+            .get("capabilities")
+            .and_then(|capabilities| capabilities.get("can_edit"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_save_as: value
+            .get("capabilities")
+            .and_then(|capabilities| capabilities.get("can_save_as"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn parse_document_state(value: &Value) -> Result<DocumentUiState, UiCapabilityError> {
+    let baseline = value.get("baseline").unwrap_or(&Value::Null);
+    let disk = value.get("disk").unwrap_or(&Value::Null);
+    let external_change = value.get("external_change").unwrap_or(&Value::Null);
+    Ok(DocumentUiState {
+        revision: json_string(value, "revision").unwrap_or_default(),
+        read_only: value
+            .get("read_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        dirty: value.get("dirty").and_then(Value::as_bool).unwrap_or(false),
+        external_changed: value
+            .get("external_changed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        save_failed: value
+            .get("save_failed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        external_change_acknowledged: value
+            .get("external_change_acknowledged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        baseline_logical_sha256: json_string(baseline, "logical_sha256").unwrap_or_default(),
+        baseline_disk_sha256: json_string(baseline, "disk_sha256").unwrap_or_default(),
+        disk_sha256: json_string(disk, "disk_sha256"),
+        working_copy_sha256: json_string(value, "working_copy_sha256"),
+        change_token: json_string(external_change, "change_token"),
+        external_change_kind: json_string(external_change, "kind"),
+        recovery_options: value
+            .get("recovery_options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect(),
+    })
+}
+
+fn parse_document_content(value: &Value) -> Option<DocumentUiContent> {
+    if value.is_null() || json_string(value, "kind").as_deref() != Some("text") {
+        return None;
+    }
+    Some(DocumentUiContent {
+        text: json_string(value, "text").unwrap_or_default(),
+        line_ending: json_string(value, "line_ending").unwrap_or_else(|| "lf".into()),
+        has_bom: value
+            .get("has_bom")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        logical_sha256: json_string(value, "logical_sha256").unwrap_or_default(),
+        truncated: value
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn parse_document_session(data: &Value) -> Result<DocumentUiSession, UiCapabilityError> {
+    let descriptor = parse_document_descriptor(data.get("document").ok_or_else(|| {
+        local_capability_error("document_response_invalid", "文档响应缺少 document")
+    })?)?;
+    let state = parse_document_state(data.get("state").ok_or_else(|| {
+        local_capability_error("document_response_invalid", "文档响应缺少 state")
+    })?)?;
+    Ok(DocumentUiSession {
+        descriptor,
+        state,
+        content: data.get("content").and_then(parse_document_content),
+    })
+}
+
+pub fn inspect_preview(
+    path: &Path,
+    include_content: bool,
+    include_image_data: bool,
+    max_text_chars: u64,
+    max_image_width: u64,
+    max_image_height: u64,
+) -> Result<PreviewUiInspection, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::PreviewInspect {
+        path: path.to_string_lossy().into_owned(),
+        working_directory: None,
+        mime_hint: None,
+        include_content: Some(include_content),
+        max_text_chars: Some(max_text_chars),
+        max_image_width: Some(max_image_width),
+        max_image_height: Some(max_image_height),
+        include_image_data: Some(include_image_data),
+    })?;
+    let descriptor = parse_document_descriptor(data.get("document").ok_or_else(|| {
+        local_capability_error("preview_response_invalid", "预览响应缺少 document")
+    })?)?;
+    let disk_sha256 = data
+        .get("file")
+        .and_then(|file| file.get("disk_sha256"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let raw_preview = data.get("preview").unwrap_or(&Value::Null);
+    let body = match json_string(raw_preview, "mode").as_deref() {
+        Some("markdown") | Some("text") => {
+            let content = raw_preview.get("content").unwrap_or(&Value::Null);
+            let text = json_string(content, "text").unwrap_or_default();
+            let truncated = content
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if json_string(raw_preview, "mode").as_deref() == Some("markdown") {
+                PreviewUiBody::Markdown {
+                    content: text,
+                    truncated,
+                }
+            } else {
+                PreviewUiBody::Text {
+                    content: text,
+                    truncated,
+                }
+            }
+        }
+        Some("image") => {
+            let image = raw_preview.get("image").unwrap_or(&Value::Null);
+            let source_width = json_u64(image, "source_width").unwrap_or(0) as u32;
+            let source_height = json_u64(image, "source_height").unwrap_or(0) as u32;
+            let decoded = if include_image_data {
+                json_string(image, "data_png_base64")
+                    .filter(|value| !value.is_empty())
+                    .map(|encoded| decode_preview_png(&encoded))
+                    .transpose()?
+            } else {
+                None
+            };
+            PreviewUiBody::Image {
+                image: decoded,
+                source_width,
+                source_height,
+            }
+        }
+        Some("unsupported") => PreviewUiBody::Unsupported {
+            reason: json_string(raw_preview, "reason")
+                .unwrap_or_else(|| "decoder_unavailable".into()),
+        },
+        _ => PreviewUiBody::External {
+            reason: json_string(raw_preview, "reason")
+                .unwrap_or_else(|| "unsupported_format".into()),
+        },
+    };
+    let warnings = data
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect();
+    Ok(PreviewUiInspection {
+        descriptor,
+        disk_sha256,
+        body,
+        warnings,
+    })
+}
+
+fn decode_preview_png(encoded: &str) -> Result<PreviewUiImage, UiCapabilityError> {
+    let bytes = BASE64.decode(encoded).map_err(|error| {
+        local_capability_error("preview_image_decode_failed", error.to_string())
+    })?;
+    let decoded =
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|error| {
+            local_capability_error("preview_image_decode_failed", error.to_string())
+        })?;
+    let mut rgba = decoded.into_rgba8();
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(PreviewUiImage {
+        width: rgba.width(),
+        height: rgba.height(),
+        bgra: rgba.into_raw(),
+    })
+}
+
+pub fn open_document(
+    path: &Path,
+    mode: &str,
+    include_content: bool,
+) -> Result<DocumentUiOpenOutcome, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::DocumentOpen {
+            path: Some(path.to_string_lossy().into_owned()),
+            mode: Some(mode.to_string()),
+            working_directory: None,
+            mime_hint: None,
+            provider_hint: None,
+            include_content: Some(include_content),
+            untitled: None,
+        },
+        true,
+    )?;
+    parse_document_open_result(&result.data)
+}
+
+fn parse_document_open_result(data: &Value) -> Result<DocumentUiOpenOutcome, UiCapabilityError> {
+    if json_string(data, "outcome").as_deref() == Some("external_required") {
+        return Ok(DocumentUiOpenOutcome::ExternalRequired(
+            parse_document_descriptor(data.get("document").ok_or_else(|| {
+                local_capability_error("document_response_invalid", "外部打开响应缺少 document")
+            })?)?,
+        ));
+    }
+    Ok(DocumentUiOpenOutcome::Opened(parse_document_session(data)?))
+}
+
+pub fn document_status(
+    document_id: &str,
+    working_copy_sha256: Option<&str>,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::DocumentStatus {
+        document_id: document_id.to_string(),
+        working_copy_sha256: working_copy_sha256.map(ToOwned::to_owned),
+        check_external: Some(true),
+    })?;
+    parse_document_session(&data)
+}
+
+pub fn document_logical_sha256(text: &str) -> String {
+    logical_content_sha256(text)
+}
+
+pub fn markdown_preview_source(source: &str) -> &str {
+    kite_core::preview::markdown_preview_source(source)
+}
+
+pub fn save_document(
+    session: &DocumentUiSession,
+    text: &str,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let content_sha256 = logical_content_sha256(text);
+    let result = invoke_write_value(
+        CoreRequest::DocumentSave {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            mode: Some("save".into()),
+            destination_path: None,
+            working_directory: None,
+            content: text.to_string(),
+            content_sha256,
+            change_token: None,
+            expected_target_disk_sha256: None,
+            overwrite: None,
+        },
+        true,
+    )?;
+    parse_document_session(&result.data)
+}
+
+pub fn save_document_as(
+    session: &DocumentUiSession,
+    text: &str,
+    destination: &Path,
+    overwrite_confirmed: bool,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let expected_target_disk_sha256 = if destination.exists() {
+        Some(
+            inspect_preview(destination, false, false, 1, 1, 1)?
+                .disk_sha256
+                .ok_or_else(|| {
+                    local_capability_error("document_target_changed", "无法读取目标文件指纹")
+                })?,
+        )
+    } else {
+        None
+    };
+    let exists = expected_target_disk_sha256.is_some();
+    let result = invoke_write_value(
+        CoreRequest::DocumentSave {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            mode: Some("save_as".into()),
+            destination_path: Some(destination.to_string_lossy().into_owned()),
+            working_directory: None,
+            content: text.to_string(),
+            content_sha256: logical_content_sha256(text),
+            change_token: None,
+            expected_target_disk_sha256,
+            overwrite: Some(exists && overwrite_confirmed),
+        },
+        overwrite_confirmed,
+    )?;
+    parse_document_session(&result.data)
+}
+
+pub fn overwrite_external_document(
+    session: &DocumentUiSession,
+    text: &str,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let change_token = session.state.change_token.clone().ok_or_else(|| {
+        local_capability_error(
+            "document_change_token_stale",
+            "外部修改 token 缺失，请先刷新状态",
+        )
+    })?;
+    let result = invoke_write_value(
+        CoreRequest::DocumentSave {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            mode: Some("overwrite_external".into()),
+            destination_path: None,
+            working_directory: None,
+            content: text.to_string(),
+            content_sha256: logical_content_sha256(text),
+            change_token: Some(change_token),
+            expected_target_disk_sha256: None,
+            overwrite: None,
+        },
+        true,
+    )?;
+    parse_document_session(&result.data)
+}
+
+pub fn recover_document(
+    session: &DocumentUiSession,
+    action: &str,
+    path: Option<&Path>,
+    include_content: bool,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::DocumentRecover {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            action: action.to_string(),
+            change_token: session.state.change_token.clone(),
+            working_copy_sha256: session.state.working_copy_sha256.clone(),
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+            working_directory: None,
+            include_content: Some(include_content),
+        },
+        true,
+    )?;
+    parse_document_session(&result.data)
+}
+
+pub fn close_document(
+    session: &DocumentUiSession,
+    discard_dirty: bool,
+) -> Result<(), UiCapabilityError> {
+    invoke_write_value(
+        CoreRequest::DocumentClose {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            working_copy_sha256: session.state.working_copy_sha256.clone(),
+            dirty_policy: Some(if discard_dirty { "discard" } else { "error" }.into()),
+        },
+        discard_dirty,
+    )?;
+    Ok(())
+}
+
+fn untitled_provider(destination: &Path) -> (&'static str, &'static str, &'static str) {
+    if destination
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "md" | "markdown" | "mdx" | "mk"
+            )
+        })
+    {
+        ("markdown", "markdown", "markdown")
+    } else {
+        ("text", "plain_text", "text")
+    }
+}
+
+fn save_text_as_capability(
+    text: &str,
+    destination: &Path,
+    overwrite_confirmed: bool,
+) -> Result<PathBuf, UiCapabilityError> {
+    let display_name = destination
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.txt".into());
+    let (provider_hint, content_class, language) = untitled_provider(destination);
+    let open = invoke_write_value(
+        CoreRequest::DocumentOpen {
+            path: None,
+            mode: Some("edit".into()),
+            working_directory: None,
+            mime_hint: None,
+            provider_hint: Some(provider_hint.into()),
+            include_content: Some(true),
+            untitled: Some(kite_core::document_capability::UntitledDocumentRequest {
+                display_name,
+                content_class: content_class.into(),
+                language: language.into(),
+                initial_content: Some(String::new()),
+            }),
+        },
+        true,
+    )?;
+    let DocumentUiOpenOutcome::Opened(session) = parse_document_open_result(&open.data)? else {
+        return Err(local_capability_error(
+            "document_open_failed",
+            "无法创建未命名文档会话",
+        ));
+    };
+    let saved = save_document_as(&session, text, destination, overwrite_confirmed)?;
+    let _ = close_document(&saved, false);
+    Ok(destination.to_path_buf())
+}
+
+pub fn agent_apply_file_changes(
+    changes: &[AgentFileChange],
+) -> Result<Vec<PathBuf>, UiCapabilityError> {
+    let mut written = Vec::new();
+    for change in changes {
+        if change.requires_reconfirmation {
+            return Err(local_capability_error(
+                "agent_review_file_changed",
+                format!("{} 在审核后发生变化，请重新审核", change.relative_path),
+            ));
+        }
+        if change.target_exists {
+            let DocumentUiOpenOutcome::Opened(session) =
+                open_document(&change.target_path, "edit", true)?
+            else {
+                return Err(local_capability_error(
+                    "document_provider_external",
+                    "Agent 修改目标不是可编辑文档",
+                ));
+            };
+            if change
+                .current_sha256
+                .as_deref()
+                .is_some_and(|expected| session.state.disk_sha256.as_deref() != Some(expected))
+            {
+                let _ = close_document(&session, false);
+                return Err(local_capability_error(
+                    "agent_review_file_changed",
+                    format!("{} 在审核后发生变化，请重新审核", change.relative_path),
+                ));
+            }
+            let saved = save_document(&session, &change.proposed_text)?;
+            let _ = close_document(&saved, false);
+        } else {
+            save_text_as_capability(&change.proposed_text, &change.target_path, false)?;
+        }
+        written.push(change.target_path.clone());
+    }
+    Ok(written)
+}
+
+pub fn agent_save_file_change_as(
+    change: &AgentFileChange,
+    destination: &Path,
+    overwrite_confirmed: bool,
+) -> Result<PathBuf, UiCapabilityError> {
+    save_text_as_capability(&change.proposed_text, destination, overwrite_confirmed)
+}
+
+pub fn agent_save_answer_as(
+    answer: &str,
+    destination: &Path,
+    overwrite_confirmed: bool,
+) -> Result<PathBuf, UiCapabilityError> {
+    save_text_as_capability(answer, destination, overwrite_confirmed)
+}
+
+pub fn agent_materialize_draft(
+    text: &str,
+    directory: &Path,
+    suggested_name: &str,
+) -> Result<PathBuf, UiCapabilityError> {
+    std::fs::create_dir_all(directory)
+        .map_err(|error| local_capability_error("agent_draft_write_failed", error.to_string()))?;
+    let target = unique_draft_path(directory, suggested_name);
+    save_text_as_capability(text, &target, false)
+}
+
+fn unique_draft_path(directory: &Path, suggested_name: &str) -> PathBuf {
+    let candidate = directory.join(suggested_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(suggested_name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("agent-result");
+    let extension = path.extension().and_then(|value| value.to_str());
+    for index in 2..10_000u32 {
+        let name = match extension {
+            Some(extension) => format!("{stem}-{index}.{extension}"),
+            None => format!("{stem}-{index}"),
+        };
+        let candidate = directory.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    directory.join(format!("{stem}-{}.txt", unix_ms_now()))
+}
+
+pub fn agent_reconfirm_file_change(
+    change: &AgentFileChange,
+) -> Result<AgentFileChange, UiCapabilityError> {
+    kite_core::agent_review::reconfirm_file_change(change).map_err(|error| {
+        local_capability_error("agent_review_reconfirm_failed", error.redacted_message())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Updater capabilities
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdaterCheckUi {
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_url: String,
+    pub release_notes: String,
+    pub update_available: bool,
+    pub reason: String,
+    pub artifact: Option<Value>,
+    pub install_supported: bool,
+    pub install_target_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdaterOperationUi {
+    pub operation_id: String,
+    pub tool: String,
+    pub state: String,
+    pub phase: String,
+    pub current_step: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub artifact_path: Option<PathBuf>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub recovery: Option<String>,
+    pub helper_log_path: Option<PathBuf>,
+    pub install_journal_path: Option<PathBuf>,
+}
+
+impl UpdaterOperationUi {
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "succeeded" | "failed" | "cancelled" | "timed_out" | "handed_off"
+        )
+    }
+
+    pub fn is_success(&self) -> bool {
+        matches!(self.state.as_str(), "succeeded" | "handed_off")
+    }
+
+    pub fn fraction(&self) -> Option<f64> {
+        (self.total_bytes > 0).then(|| {
+            (self.downloaded_bytes.min(self.total_bytes) as f64 / self.total_bytes as f64)
+                .clamp(0.0, 1.0)
+        })
+    }
+}
+
+pub fn check_for_update() -> Result<UpdaterCheckUi, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::UpdaterCheck {
+        schema_version: Some(1),
+        channel: Some("stable".into()),
+        target: Some("auto".into()),
+        timeout_ms: Some(30_000),
+        include_release_notes: Some(true),
+    })?;
+    let current = data.get("current").unwrap_or(&Value::Null);
+    let latest = data.get("latest").unwrap_or(&Value::Null);
+    let install_support = data.get("install_support").unwrap_or(&Value::Null);
+    Ok(UpdaterCheckUi {
+        current_version: json_string(current, "version").unwrap_or_default(),
+        latest_version: json_string(latest, "version").unwrap_or_default(),
+        release_url: json_string(latest, "release_url").unwrap_or_default(),
+        release_notes: json_string(latest, "release_notes").unwrap_or_default(),
+        update_available: data
+            .get("update_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        reason: json_string(&data, "reason").unwrap_or_default(),
+        artifact: data
+            .get("artifact")
+            .cloned()
+            .filter(|value| !value.is_null()),
+        install_supported: install_support
+            .get("supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        install_target_path: json_string(install_support, "target_path").map(PathBuf::from),
+    })
+}
+
+pub fn start_updater_download(artifact: Value) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::UpdaterDownload {
+            schema_version: Some(1),
+            artifact,
+            resume_policy: Some("auto".into()),
+            wait_ms: Some(0),
+            operation_timeout_ms: None,
+        },
+        true,
+    )?;
+    parse_updater_operation(&result.data)
+}
+
+pub fn verify_updater_artifact(
+    artifact_path: &Path,
+    artifact: Value,
+) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::UpdaterVerify {
+            schema_version: Some(1),
+            artifact_path: artifact_path.to_string_lossy().into_owned(),
+            expected: artifact,
+            wait_ms: Some(0),
+            operation_timeout_ms: None,
+        },
+        true,
+    )?;
+    parse_updater_operation(&result.data)
+}
+
+pub fn install_updater_artifact(
+    artifact_path: &Path,
+    artifact: Value,
+    confirmed_version: &str,
+) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::UpdaterInstall {
+            schema_version: Some(1),
+            artifact_path: artifact_path.to_string_lossy().into_owned(),
+            artifact,
+            confirmed_version: confirmed_version.to_string(),
+            restart: true,
+            wait_for_handoff_ms: Some(30_000),
+            operation_timeout_ms: None,
+        },
+        true,
+    )?;
+    parse_updater_operation(&result.data)
+}
+
+pub fn updater_operation_status(
+    operation_id: &str,
+    wait_ms: u64,
+) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::UpdaterStatus {
+        schema_version: Some(1),
+        operation_id: operation_id.to_string(),
+        after_event_seq: Some(0),
+        wait_ms: Some(wait_ms),
+        include_events: Some(false),
+    })?;
+    parse_updater_operation(&data)
+}
+
+pub fn cancel_updater_operation(
+    operation_id: &str,
+) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::UpdaterCancel {
+            schema_version: Some(1),
+            operation_id: operation_id.to_string(),
+            reason: Some("windows-ui-cancel".into()),
+            wait_ms: Some(5_000),
+        },
+        true,
+    )?;
+    parse_updater_operation(&result.data)
+}
+
+fn parse_updater_operation(data: &Value) -> Result<UpdaterOperationUi, UiCapabilityError> {
+    let operation = data.get("operation").ok_or_else(|| {
+        local_capability_error("updater_response_invalid", "更新响应缺少 operation")
+    })?;
+    let progress = operation.get("progress").unwrap_or(&Value::Null);
+    let unit = json_string(progress, "unit").unwrap_or_default();
+    let downloaded_bytes = if unit == "bytes" {
+        json_u64(progress, "completed").unwrap_or(0)
+    } else {
+        0
+    };
+    let total_bytes = if unit == "bytes" {
+        json_u64(progress, "total").unwrap_or(0)
+    } else {
+        0
+    };
+    let partial = operation.get("partial").unwrap_or(&Value::Null);
+    let result = operation.get("result").unwrap_or(&Value::Null);
+    let error = operation.get("error").unwrap_or(&Value::Null);
+    let recovery = operation.get("recovery").unwrap_or(&Value::Null);
+    Ok(UpdaterOperationUi {
+        operation_id: json_string(operation, "operation_id").unwrap_or_default(),
+        tool: json_string(operation, "tool").unwrap_or_default(),
+        state: json_string(operation, "state").unwrap_or_default(),
+        phase: json_string(operation, "phase").unwrap_or_default(),
+        current_step: json_string(progress, "current_step").unwrap_or_default(),
+        downloaded_bytes,
+        total_bytes,
+        artifact_path: json_string(partial, "artifact_path")
+            .or_else(|| json_string(result, "artifact_path"))
+            .map(PathBuf::from),
+        error_code: json_string(error, "code"),
+        error_message: json_string(error, "message"),
+        recovery: json_string(recovery, "guidance"),
+        helper_log_path: json_string(partial, "helper_log_path").map(PathBuf::from),
+        install_journal_path: json_string(partial, "install_journal_path").map(PathBuf::from),
     })
 }
 
@@ -1852,5 +2765,90 @@ mod tests {
         let root = Path::new("C:/repo");
         let path = Path::new("C:/repo/src/main.rs");
         assert_eq!(scope_for_path(path, root)["paths"][0], "src/main.rs");
+    }
+
+    #[test]
+    fn document_response_projects_core_revision_and_conflict_state() {
+        let data = json!({
+            "document": {
+                "document_id": "document-test",
+                "path": "C:/repo/README.md",
+                "display_name": "README.md",
+                "content_class": "markdown",
+                "language": "markdown",
+                "provider_id": "markdown",
+                "capabilities": {"can_edit": true, "can_save_as": true}
+            },
+            "state": {
+                "revision": "rev_2",
+                "read_only": false,
+                "dirty": true,
+                "external_changed": true,
+                "save_failed": false,
+                "external_change_acknowledged": false,
+                "baseline": {"logical_sha256": "a", "disk_sha256": "b"},
+                "disk": {"disk_sha256": "c"},
+                "working_copy_sha256": "d",
+                "external_change": {"kind": "content_changed", "change_token": "change-1"},
+                "recovery_options": ["reload_from_disk", "keep_working_copy"]
+            },
+            "content": {
+                "kind": "text",
+                "text": "# Kite
+        ",
+                "line_ending": "lf",
+                "has_bom": false,
+                "logical_sha256": "d",
+                "truncated": false
+            }
+        });
+        let session = parse_document_session(&data).expect("document session");
+        assert_eq!(session.descriptor.document_id, "document-test");
+        assert!(session.descriptor.can_edit);
+        assert_eq!(session.state.revision, "rev_2");
+        assert!(session.state.dirty);
+        assert!(session.state.external_changed);
+        assert_eq!(session.state.change_token.as_deref(), Some("change-1"));
+        assert_eq!(
+            session.content.expect("content").text,
+            "# Kite
+"
+        );
+    }
+
+    #[test]
+    fn updater_operation_projects_byte_progress_and_helper_boundary() {
+        let data = json!({
+            "operation": {
+                "operation_id": "uop_test",
+                "tool": "updater_download",
+                "state": "running",
+                "phase": "downloading",
+                "progress": {
+                    "unit": "bytes",
+                    "completed": 512,
+                    "total": 1024,
+                    "current_step": "download"
+                },
+                "partial": {
+                    "artifact_path": "C:/temp/Kite.zip.part",
+                    "helper_log_path": "C:/temp/update.log",
+                    "install_journal_path": null
+                },
+                "result": null,
+                "error": null,
+                "recovery": {"guidance": "resume"}
+            }
+        });
+        let operation = parse_updater_operation(&data).expect("updater operation");
+        assert_eq!(operation.operation_id, "uop_test");
+        assert_eq!(operation.downloaded_bytes, 512);
+        assert_eq!(operation.total_bytes, 1024);
+        assert_eq!(operation.fraction(), Some(0.5));
+        assert_eq!(
+            operation.helper_log_path.as_deref(),
+            Some(Path::new("C:/temp/update.log"))
+        );
+        assert!(!operation.is_terminal());
     }
 }

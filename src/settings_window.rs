@@ -10,7 +10,7 @@ use kite_core::agent::{
 };
 use kite_core::tool_registry::{ToolPlatform, ToolPolicy, builtin_tool_definitions};
 
-use crate::app::{KiteApp, SettingsUpdateState};
+use crate::app::{KiteApp, SettingsUpdateState, UpdateDownloadProgress};
 use crate::windows_capability_ui::{self as ui_preferences, AppearancePreference, UiPreferences};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -3021,7 +3021,11 @@ impl SettingsWindow {
             let install = Button::new("download-update")
                 .small()
                 .primary()
-                .label("下载并安装")
+                .label(if self.update_state.update_ready {
+                    "安装并重启"
+                } else {
+                    "下载并安装"
+                })
                 .loading(update_in_progress)
                 .disabled(update_in_progress)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -3049,8 +3053,19 @@ impl SettingsWindow {
         }
 
         if let Some(progress) = self.update_state.download_progress {
+            let cancel = Button::new("cancel-update")
+                .small()
+                .outline()
+                .label("取消")
+                .disabled(self.update_state.operation_id.is_none())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.main_app.update(cx, |app, cx| {
+                        app.cancel_update_from_settings(window, cx);
+                    });
+                }))
+                .into_any_element();
             rows.push(self.separator(cx));
-            rows.push(self.update_progress_row(progress, cx));
+            rows.push(self.update_progress_row(progress, cancel, cx));
         } else if (self.update_state.available_version.is_none()
             || self.update_state.status_is_error)
             && let Some(status) = self.update_state.status.clone()
@@ -3277,7 +3292,8 @@ impl SettingsWindow {
 
     fn update_progress_row(
         &self,
-        progress: crate::updater::UpdateDownloadProgress,
+        progress: UpdateDownloadProgress,
+        cancel: AnyElement,
         cx: &App,
     ) -> AnyElement {
         let status = self
@@ -3291,17 +3307,26 @@ impl SettingsWindow {
             .gap_2()
             .px_4()
             .py_3()
-            .child(div().text_sm().child(status))
             .child(
-                Progress::new("settings-update-progress")
-                    .when_some(progress.fraction(), |this, fraction| {
-                        this.value((fraction * 100.0) as f32)
-                    })
-                    .when(progress.fraction().is_none(), |this| this.loading(true))
-                    .color(cx.theme().primary)
-                    .with_size(Size::Small)
-                    .accessibility_label("Kite 更新下载进度"),
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div().flex_1().child(
+                            Progress::new("settings-update-progress")
+                                .when_some(progress.fraction(), |this, fraction| {
+                                    this.value((fraction * 100.0) as f32)
+                                })
+                                .when(progress.fraction().is_none(), |this| this.loading(true))
+                                .color(cx.theme().primary)
+                                .with_size(Size::Small)
+                                .accessibility_label("Kite 更新操作进度"),
+                        ),
+                    )
+                    .child(cancel),
             )
+            .child(div().text_sm().child(status))
             .into_any_element()
     }
 
