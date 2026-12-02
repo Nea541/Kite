@@ -7,11 +7,46 @@ struct KiteColumnBrowser: View {
     @Binding var showsPreview: Bool
     @Binding var rightPaneMode: KiteRightPaneMode
     @EnvironmentObject private var agent: KiteAgentPanelModel
-    @AppStorage("kite.macos.column-details-visible") private var showsColumnDetails = false
-    @AppStorage("kite.macos.column-date-visible") private var showsDateColumn = true
-    @AppStorage("kite.macos.column-kind-visible") private var showsKindColumn = true
-    @AppStorage("kite.macos.column-size-visible") private var showsSizeColumn = true
-    @AppStorage("kite.macos.detailed-column-width") private var preferredColumnWidth = 416.0
+    private var showsColumnDetails: Bool {
+        get { model.preferences.columnDetailsVisible }
+        nonmutating set { model.setColumnDetailsVisible(newValue) }
+    }
+
+    private var showsDateColumn: Bool {
+        get { model.preferences.dateColumnVisible }
+        nonmutating set { model.setDateColumnVisible(newValue) }
+    }
+
+    private var showsKindColumn: Bool {
+        get { model.preferences.kindColumnVisible }
+        nonmutating set { model.setKindColumnVisible(newValue) }
+    }
+
+    private var showsSizeColumn: Bool {
+        get { model.preferences.sizeColumnVisible }
+        nonmutating set { model.setSizeColumnVisible(newValue) }
+    }
+
+    private var preferredColumnWidth: Double {
+        get { Double(model.preferences.columnWidth) }
+        nonmutating set { model.setPreferredColumnWidth(newValue) }
+    }
+
+    private var dateColumnBinding: Binding<Bool> {
+        Binding(get: { showsDateColumn }, set: { showsDateColumn = $0 })
+    }
+
+    private var kindColumnBinding: Binding<Bool> {
+        Binding(get: { showsKindColumn }, set: { showsKindColumn = $0 })
+    }
+
+    private var sizeColumnBinding: Binding<Bool> {
+        Binding(get: { showsSizeColumn }, set: { showsSizeColumn = $0 })
+    }
+
+    private var preferredColumnWidthBinding: Binding<Double> {
+        Binding(get: { preferredColumnWidth }, set: { preferredColumnWidth = $0 })
+    }
     @State private var detailedColumnWidth = KiteTheme.detailedColumnWidth
 
     var body: some View {
@@ -31,10 +66,10 @@ struct KiteColumnBrowser: View {
                                             index: index,
                                             isActive: isActive,
                                             showsDetails: showsColumnDetails && isActive,
-                                            showsDateColumn: $showsDateColumn,
-                                            showsKindColumn: $showsKindColumn,
-                                            showsSizeColumn: $showsSizeColumn,
-                                            preferredColumnWidth: $preferredColumnWidth,
+                                            showsDateColumn: dateColumnBinding,
+                                            showsKindColumn: kindColumnBinding,
+                                            showsSizeColumn: sizeColumnBinding,
+                                            preferredColumnWidth: preferredColumnWidthBinding,
                                             columnWidth: showsColumnDetails && isActive
                                                 ? detailedColumnWidth
                                                 : KiteTheme.columnWidth,

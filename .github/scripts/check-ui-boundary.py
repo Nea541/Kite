@@ -71,6 +71,10 @@ RUST_USE_RE = re.compile(
 RUST_PATH_RE = re.compile(
     r"\b(?:kite_core|crate)\s*::\s*([A-Za-z_][A-Za-z0-9_]*)\s*::\s*([A-Za-z_][A-Za-z0-9_]*)"
 )
+# The generic capability envelope is the approved client boundary. Domain-shaped
+# UniFFI methods remain fingerprinted, while this protocol-shaped entry point is
+# allowed in the dedicated Swift capability facade.
+SWIFT_CAPABILITY_METHODS = {"invokeCapability"}
 SWIFT_CORE_CALL_RE = re.compile(r"\bcore\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 SWIFT_KITECORE_CALL_RE = re.compile(
     r"\bKiteCore\s*\(\s*\)\.([A-Za-z_][A-Za-z0-9_]*)\s*\("
@@ -251,6 +255,11 @@ def add_macos_file(
     file_key = rel(path)
     for regex in (SWIFT_CORE_CALL_RE, SWIFT_KITECORE_CALL_RE):
         for match in regex.finditer(text):
+            if (
+                file_key == "apps/macos/Sources/KiteCapabilityClient.swift"
+                and match.group(1) in SWIFT_CAPABILITY_METHODS
+            ):
+                continue
             counts[f"{file_key}\tswift-ffi-method:{match.group(1)}"] += 1
     for function in sorted(free_functions):
         count = len(re.findall(rf"(?<!\.)\b{re.escape(function)}\s*\(", text))
@@ -355,6 +364,7 @@ def main() -> int:
     protected = [
         "src/agent_panel.rs",
         "apps/macos/Sources/KiteAgentPanel.swift",
+        "apps/macos/Sources/KiteCapabilityClient.swift",
     ]
     print(
         "UI capability boundary check passed: "

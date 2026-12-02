@@ -8,8 +8,19 @@ struct ContentView: View {
     @ObservedObject private var gitService = KiteGitService.shared
     @StateObject private var agent = KiteAgentPanelModel()
 
-    @AppStorage("kite.macos.sidebar-visible") private var showsSidebar = true
-    @AppStorage("kite.macos.preview-visible") private var showsPreview = true
+    private var showsSidebar: Bool {
+        get { model.preferences.sidebarVisible }
+        nonmutating set { model.setSidebarVisible(newValue) }
+    }
+
+    private var showsPreview: Bool {
+        get { model.preferences.previewVisible }
+        nonmutating set { model.setPreviewVisible(newValue) }
+    }
+
+    private var showsPreviewBinding: Binding<Bool> {
+        Binding(get: { showsPreview }, set: { showsPreview = $0 })
+    }
     @State private var rightPaneMode: KiteRightPaneMode = .preview
     @State private var isEditingAddress = false
     @FocusState private var addressFocused: Bool
@@ -21,7 +32,11 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            KiteGlassBackdrop()
+            if embedsInWorkbench {
+                Color.clear
+            } else {
+                KiteGlassBackdrop()
+            }
 
             VStack(spacing: 0) {
                 tabBarHeader
@@ -36,7 +51,7 @@ struct ContentView: View {
                     VStack(spacing: KiteTheme.contentGap) {
                         KiteColumnBrowser(
                             model: model,
-                            showsPreview: $showsPreview,
+                            showsPreview: showsPreviewBinding,
                             rightPaneMode: $rightPaneMode
                         )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -74,10 +89,14 @@ struct ContentView: View {
         .environmentObject(agent)
     }
 
+    private var chromeLeadingInset: CGFloat {
+        embedsInWorkbench ? 0 : KiteTheme.trafficLightInset
+    }
+
     private var tabBarHeader: some View {
         HStack(spacing: 0) {
             Color.clear
-                .frame(width: KiteTheme.trafficLightInset, height: 38)
+                .frame(width: chromeLeadingInset, height: 38)
                 .contentShape(Rectangle())
 
             tabBar
@@ -103,7 +122,7 @@ struct ContentView: View {
         HStack(spacing: KiteTheme.toolbarGap) {
             Color.clear
                 .frame(
-                    width: KiteTheme.trafficLightInset,
+                    width: chromeLeadingInset,
                     height: KiteTheme.toolbarControlHeight
                 )
                 .contentShape(Rectangle())
@@ -608,7 +627,7 @@ struct ContentView: View {
     }
 
     private func commitAddress() {
-        model.loadRoot(model.address)
+        model.submitAddress(model.address)
         isEditingAddress = false
         addressFocused = false
     }

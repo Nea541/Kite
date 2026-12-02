@@ -55,6 +55,104 @@ enum KiteWorkbenchPathPolicy {
     }
 }
 
+enum KiteWorkbenchContextPolicy {
+    static func projectName(rootPath: String) -> String {
+        let canonical = KiteWorkbenchPathPolicy.canonicalPath(rootPath)
+        guard !canonical.isEmpty else { return "Kite" }
+        if canonical == "/" { return "/" }
+        let name = URL(fileURLWithPath: canonical).lastPathComponent
+        return name.isEmpty ? canonical : name
+    }
+
+    static func relativeLocation(currentPath: String, rootPath: String) -> String {
+        let current = KiteWorkbenchPathPolicy.canonicalPath(currentPath)
+        let root = KiteWorkbenchPathPolicy.canonicalPath(rootPath)
+        guard !current.isEmpty else { return "" }
+        guard !root.isEmpty else { return current }
+        if current == root { return "." }
+        let prefix = root == "/" ? "/" : root + "/"
+        guard current.hasPrefix(prefix) else { return current }
+        return String(current.dropFirst(prefix.count))
+    }
+
+    static func repositoryName(rootPath: String) -> String? {
+        let name = projectName(rootPath: rootPath)
+        return name == "Kite" ? nil : name
+    }
+
+    static func branchLabel(
+        branch: String?,
+        detached: Bool,
+        shortHash: String?,
+        ahead: UInt32,
+        behind: UInt32
+    ) -> String? {
+        let trimmedBranch = branch?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let identity: String?
+        if let trimmedBranch, !trimmedBranch.isEmpty {
+            identity = trimmedBranch
+        } else if let shortHash, !shortHash.isEmpty {
+            identity = detached ? "detached@\(shortHash)" : shortHash
+        } else {
+            identity = detached ? "detached HEAD" : nil
+        }
+        guard var identity else { return nil }
+        if ahead > 0 {
+            identity += " ↑\(ahead)"
+        }
+        if behind > 0 {
+            identity += " ↓\(behind)"
+        }
+        return identity
+    }
+
+    static func scopedPathLabel(kind: String, path: String) -> String? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "." else { return nil }
+        switch kind {
+        case "directory":
+            return "Directory: \(trimmed)"
+        case "file":
+            return "File: \(trimmed)"
+        default:
+            return trimmed
+        }
+    }
+
+    static func windowTitle(
+        mode: String,
+        projectName: String,
+        location: String,
+        repositoryName: String?,
+        branch: String?,
+        documentTitle: String?,
+        isDirty: Bool
+    ) -> String {
+        let project = projectName.isEmpty ? "Kite" : projectName
+        switch mode {
+        case "files":
+            if location.isEmpty || location == "." {
+                return "Kite — \(project)"
+            }
+            return "Kite — \(project) — \(location)"
+        case "git":
+            let repository = repositoryName.flatMap { $0.isEmpty ? nil : $0 } ?? "Repository"
+            let branchName = branch.flatMap { $0.isEmpty ? nil : $0 }
+            if let branchName {
+                return "Kite — \(project) — Git — \(repository)/\(branchName)"
+            }
+            return "Kite — \(project) — Git — \(repository)"
+        case "documents":
+            if let documentTitle, !documentTitle.isEmpty {
+                return "Kite — \(project) — \(documentTitle)\(isDirty ? "●" : "")"
+            }
+            return "Kite — \(project) — Documents"
+        default:
+            return "Kite — \(project)"
+        }
+    }
+}
+
 struct KiteWorkbenchDirtyDocument: Identifiable, Equatable {
     let id: UUID
     let title: String
@@ -105,48 +203,49 @@ struct KiteWorkbenchDirtyClosePlan {
 
 #if !KITE_WORKBENCH_SMOKE
 @MainActor
+final class KiteWorkbenchHostContext: ObservableObject {
+    let id = UUID()
+
+    weak var model: KiteModel?
+    weak var shellModel: KiteWorkbenchShellModel?
+    weak var documentsWorkspace: KiteDocumentsWorkspaceModel?
+    weak var window: NSWindow?
+
+    @Published var documentContextTitle: String?
+    @Published var documentContextIsDirty = false
+    @Published var documentContextIsReadOnly = false
+    @Published var windowTitle = "Kite"
+
+    var allowNextWindowClose = false
+}
+
+@MainActor
 final class KiteWorkbenchCommandRouter: ObservableObject {
     static let shared = KiteWorkbenchCommandRouter()
 
-    @Published private(set) var documentContextTitle: String?
-    @Published private(set) var documentContextIsDirty = false
-
-    private weak var model: KiteModel?
-    private weak var shellModel: KiteWorkbenchShellModel?
-    private weak var documentsWorkspace: KiteDocumentsWorkspaceModel?
-    private weak var mainWindow: NSWindow?
+    private var hosts: [ObjectIdentifier: KiteWorkbenchHostContext] = [:]
     private var pendingDocumentPaths: [String] = []
-    private var allowNextMainWindowClose = false
 
     private init() {}
 
-    func register(model: KiteModel, shellModel: KiteWorkbenchShellModel) {
-        self.model = model
-        self.shellModel = shellModel
+    func register(_ host: KiteWorkbenchHostContext) {
+        guard let window = host.window else { return }
+        hosts[ObjectIdentifier(window)] = host
+        window.title = host.windowTitle
         flushPendingDocumentsIfPossible()
     }
 
-    func register(documentsWorkspace: KiteDocumentsWorkspaceModel) {
-        self.documentsWorkspace = documentsWorkspace
-        flushPendingDocumentsIfPossible()
-        documentsWorkspace.publishCommandContext()
-    }
-
-    func register(mainWindow: NSWindow) {
-        self.mainWindow = mainWindow
-    }
-
-    func updateDocumentContext(title: String?, isDirty: Bool) {
-        documentContextTitle = title
-        documentContextIsDirty = isDirty
+    func unregister(_ host: KiteWorkbenchHostContext) {
+        guard let window = host.window else { return }
+        hosts.removeValue(forKey: ObjectIdentifier(window))
     }
 
     var isMainShellKey: Bool {
-        mainWindow?.isKeyWindow == true
+        currentHost != nil
     }
 
     var isDocumentsActive: Bool {
-        isMainShellKey && shellModel?.mode == .documents
+        currentHost?.shellModel?.mode == .documents
     }
 
     /// Unified document-open entry point for platform open actions.
@@ -159,26 +258,26 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
         let normalized = uniqueCanonicalPaths(paths)
         guard !normalized.isEmpty else { return false }
 
-        guard let documentsWorkspace else {
+        guard let host = currentHost ?? visibleHost, let documentsWorkspace = host.documentsWorkspace else {
             pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
             return true
         }
 
-        shellModel?.selectMode(.documents)
+        host.shellModel?.selectMode(.documents, in: host.window)
         return documentsWorkspace.open(paths: normalized)
     }
 
     @discardableResult
     func switchMode(_ mode: KiteWorkbenchMode) -> Bool {
-        guard isMainShellKey, let shellModel else { return false }
-        shellModel.selectMode(mode)
+        guard let host = currentHost, let shellModel = host.shellModel else { return false }
+        shellModel.selectMode(mode, in: host.window)
         return true
     }
 
     @discardableResult
     func save() -> Bool {
         guard isDocumentsActive,
-              let documentsWorkspace,
+              let documentsWorkspace = currentHost?.documentsWorkspace,
               documentsWorkspace.activeTab != nil else {
             return false
         }
@@ -188,7 +287,7 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     @discardableResult
     func saveAs() -> Bool {
         guard isDocumentsActive,
-              let documentsWorkspace,
+              let documentsWorkspace = currentHost?.documentsWorkspace,
               documentsWorkspace.activeTab != nil else {
             return false
         }
@@ -198,7 +297,7 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     @discardableResult
     func showFind(replace: Bool) -> Bool {
         guard isDocumentsActive,
-              let documentsWorkspace,
+              let documentsWorkspace = currentHost?.documentsWorkspace,
               documentsWorkspace.activeTab != nil else {
             return false
         }
@@ -208,7 +307,8 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
 
     @discardableResult
     func nextTab() -> Bool {
-        guard isDocumentsActive, let documentsWorkspace else {
+        guard isDocumentsActive,
+              let documentsWorkspace = currentHost?.documentsWorkspace else {
             return false
         }
         documentsWorkspace.nextTab()
@@ -217,7 +317,8 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
 
     @discardableResult
     func previousTab() -> Bool {
-        guard isDocumentsActive, let documentsWorkspace else {
+        guard isDocumentsActive,
+              let documentsWorkspace = currentHost?.documentsWorkspace else {
             return false
         }
         documentsWorkspace.previousTab()
@@ -227,7 +328,7 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     @discardableResult
     func closeTab() -> Bool {
         guard isDocumentsActive,
-              let documentsWorkspace,
+              let documentsWorkspace = currentHost?.documentsWorkspace,
               documentsWorkspace.activeTab != nil else {
             return false
         }
@@ -236,28 +337,44 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     }
 
     func confirmApplicationTermination() -> Bool {
-        let allowed = documentsWorkspace?.confirmCloseAll(scope: .application) ?? true
-        if allowed {
+        let documentHosts = hosts.values.filter { $0.documentsWorkspace != nil }
+        for host in documentHosts {
+            guard host.documentsWorkspace?.confirmCloseAll(scope: .application) ?? true else {
+                return false
+            }
+        }
+        for host in documentHosts {
             // NSApplication closes windows after termination approval. Do not
             // ask about the same dirty documents again in windowShouldClose.
-            allowNextMainWindowClose = true
+            host.allowNextWindowClose = true
         }
-        return allowed
+        return true
     }
 
     func shouldCloseMainWindow(_ window: NSWindow) -> Bool {
-        if let mainWindow, mainWindow !== window {
+        guard let host = hosts[ObjectIdentifier(window)] else { return true }
+        if host.allowNextWindowClose {
+            host.allowNextWindowClose = false
             return true
         }
-        if allowNextMainWindowClose {
-            allowNextMainWindowClose = false
-            return true
+        return host.documentsWorkspace?.confirmCloseAll(scope: .window) ?? true
+    }
+
+    private var currentHost: KiteWorkbenchHostContext? {
+        guard let keyWindow = NSApp.keyWindow else { return nil }
+        return hosts[ObjectIdentifier(keyWindow)]
+    }
+
+    private var visibleHost: KiteWorkbenchHostContext? {
+        hosts.values.first {
+            $0.window?.isVisible == true && $0.documentsWorkspace != nil
         }
-        return documentsWorkspace?.confirmCloseAll(scope: .window) ?? true
     }
 
     private func flushPendingDocumentsIfPossible() {
-        guard documentsWorkspace != nil, !pendingDocumentPaths.isEmpty else { return }
+        guard !pendingDocumentPaths.isEmpty else { return }
+        let host = currentHost ?? visibleHost
+        guard let host, host.documentsWorkspace != nil else { return }
         let paths = pendingDocumentPaths
         pendingDocumentPaths.removeAll()
         _ = openDocuments(paths)

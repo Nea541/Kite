@@ -678,45 +678,36 @@ struct KiteSettingsView: View {
 
     private var restoreSessionBinding: Binding<Bool> {
         Binding(
-            get: {
-                UserDefaults.standard.object(forKey: KiteModel.restoreSessionDefaultsKey) as? Bool ?? true
-            },
-            set: {
-                UserDefaults.standard.set($0, forKey: KiteModel.restoreSessionDefaultsKey)
-            }
+            get: { model.preferences.restoreSession },
+            set: { model.setRestoreSessionEnabled($0) }
         )
     }
 
     private var appearanceBinding: Binding<KiteAppearance> {
         Binding(
-            get: {
-                KiteAppearance(rawValue: UserDefaults.standard.string(forKey: KiteModel.appearanceDefaultsKey) ?? "")
-                    ?? .system
-            },
-            set: {
-                UserDefaults.standard.set($0.rawValue, forKey: KiteModel.appearanceDefaultsKey)
-            }
+            get: { KiteAppearance(rawValue: model.preferences.appearance) ?? .system },
+            set: { model.setAppearance($0) }
         )
     }
 
     private var sidebarBinding: Binding<Bool> {
         Binding(
-            get: { UserDefaults.standard.object(forKey: "kite.macos.sidebar-visible") as? Bool ?? true },
-            set: { UserDefaults.standard.set($0, forKey: "kite.macos.sidebar-visible") }
+            get: { model.preferences.sidebarVisible },
+            set: { model.setSidebarVisible($0) }
         )
     }
 
     private var previewBinding: Binding<Bool> {
         Binding(
-            get: { UserDefaults.standard.object(forKey: "kite.macos.preview-visible") as? Bool ?? true },
-            set: { UserDefaults.standard.set($0, forKey: "kite.macos.preview-visible") }
+            get: { model.preferences.previewVisible },
+            set: { model.setPreviewVisible($0) }
         )
     }
 
     private var columnDetailsBinding: Binding<Bool> {
         Binding(
-            get: { UserDefaults.standard.object(forKey: "kite.macos.column-details-visible") as? Bool ?? false },
-            set: { UserDefaults.standard.set($0, forKey: "kite.macos.column-details-visible") }
+            get: { model.preferences.columnDetailsVisible },
+            set: { model.setColumnDetailsVisible($0) }
         )
     }
 

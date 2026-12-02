@@ -2,7 +2,7 @@
 
 - 状态：#272 验收记录；尚未达到完整双平台发布验收
 - 验收日期：2026-12-02
-- 集成分支：`feat/capture-integration`，已同步 `origin/main@ebd58fc`
+- 集成分支：`feat/capture-integration`，已同步 `origin/main@f007956`
 - 权威契约：[Capture / Preview Core Contract](capture-core.md)
 - 范围：截图、标注、OCR、长截图、GIF、输出、独立 Preview/Edit
 
@@ -27,14 +27,14 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check --locked --features windows-ui` | PASS |
-| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS：593 passed / 0 failed / 13 ignored（同步 `origin/main@ebd58fc` 后，串行） |
+| `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS：595 passed / 0 failed / 13 ignored（同步 `origin/main@f007956` 后，串行） |
 | `cargo test --locked --features windows-ui --bin kite-explorer` | `cargo check` PASS；同步 main 后该超大测试 crate 的 rustc 编译发生原生栈溢出，目标 capture UI 测试记录仍来自同步前 117/0/2 ignored |
 | `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_document --test core_api_files --test core_api_search --test core_api_archive --test core_api_settings --test core_api_updater` | PASS：CLI 14 / Contract 4 / MCP 4 / Document 7 / Files 12 / Search 8 / Archive 14 / Settings 10 / Updater 8 |
-| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、71 macOS UI files、653 fingerprints |
+| `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、72 macOS UI files、624 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
 | `python .github/scripts/check-privacy.py` | PASS |
 | `bash -n apps/macos/build.sh` 与 `apps/macos/verify.sh` | PASS：仅 shell 语法 |
-| tree-sitter Swift 解析 70 个 macOS Swift 文件 | PASS：仅语法解析，不是 macOS SDK 编译 |
+| tree-sitter Swift 解析 72 个 macOS Swift 文件 | PASS：仅语法解析，不是 macOS SDK 编译 |
 | `git diff --check` | PASS |
 
 ## 契约与隐私语义

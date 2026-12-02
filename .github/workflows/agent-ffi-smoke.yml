@@ -10,7 +10,11 @@ on:
       - rust-toolchain.toml
       - src/agent/**
       - src/ffi.rs
+      - src/core_api.rs
       - src/lib.rs
+      - apps/macos/Sources/KiteCapabilityClient.swift
+      - apps/macos/Tests/KiteCapabilityClientSmoke.swift
+      - apps/macos/Tests/run-kite-capability-client-smoke.sh
       - apps/macos/Sources/KiteAgentPermissionPresentation.swift
       - apps/macos/Tests/AgentPermissionPresentationSmoke.swift
       - apps/macos/Tests/AgentProfileStoreSmoke.swift
@@ -26,7 +30,11 @@ on:
       - rust-toolchain.toml
       - src/agent/**
       - src/ffi.rs
+      - src/core_api.rs
       - src/lib.rs
+      - apps/macos/Sources/KiteCapabilityClient.swift
+      - apps/macos/Tests/KiteCapabilityClientSmoke.swift
+      - apps/macos/Tests/run-kite-capability-client-smoke.sh
       - apps/macos/Sources/KiteAgentPermissionPresentation.swift
       - apps/macos/Tests/AgentPermissionPresentationSmoke.swift
       - apps/macos/Tests/AgentProfileStoreSmoke.swift
@@ -62,3 +70,6 @@ jobs:
 
       - name: Run Swift agent permission presentation smoke test
         run: bash apps/macos/Tests/run-agent-permission-presentation-smoke.sh
+
+      - name: Run Swift capability client smoke test
+        run: bash apps/macos/Tests/run-kite-capability-client-smoke.sh

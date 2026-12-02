@@ -719,6 +719,7 @@ impl VcsOperationRegistry {
         validate_allowed_keys(
             arguments,
             &[
+                "schema_version",
                 "operation_id",
                 "after_event_seq",
                 "wait_ms",
@@ -737,7 +738,10 @@ impl VcsOperationRegistry {
     }
 
     fn cancel(&self, arguments: &Map<String, Value>) -> Result<(Value, bool), CoreError> {
-        validate_allowed_keys(arguments, &["operation_id", "reason", "wait_ms"])?;
+        validate_allowed_keys(
+            arguments,
+            &["schema_version", "operation_id", "reason", "wait_ms"],
+        )?;
         let request: OperationCancelRequest = parse_value(Value::Object(arguments.clone()))?;
         let operation =
             self.operation(required_nonempty(&request.operation_id, "operation_id")?)?;
@@ -2603,6 +2607,8 @@ fn parse_unified_diff(bytes: &[u8], max_bytes: u64, max_lines: u64) -> ParsedDif
     let mut current: Option<Value> = None;
     let mut current_hunks = Vec::new();
     let mut current_hunk: Option<Value> = None;
+    let mut old_line_cursor = 0_u64;
+    let mut new_line_cursor = 0_u64;
     let mut added = 0_u64;
     let mut removed = 0_u64;
     let mut binary = 0_u64;
@@ -2695,6 +2701,8 @@ fn parse_unified_diff(bytes: &[u8], max_bytes: u64, max_lines: u64) -> ParsedDif
                 current_hunks.push(hunk);
             }
             let (old_start, old_count, new_start, new_count) = parse_hunk_header(header);
+            old_line_cursor = old_start;
+            new_line_cursor = new_start;
             current_hunk = Some(
                 json!({"index": current_hunks.len(), "header": format!("@@ {header}"),
                 "old_start": old_start, "old_count": old_count, "new_start": new_start,
@@ -2716,13 +2724,31 @@ fn parse_unified_diff(bytes: &[u8], max_bytes: u64, max_lines: u64) -> ParsedDif
             if kind == "removed" {
                 removed += 1;
             }
+            let (old_line, new_line) = match kind {
+                "context" => {
+                    let lines = (Some(old_line_cursor), Some(new_line_cursor));
+                    old_line_cursor = old_line_cursor.saturating_add(1);
+                    new_line_cursor = new_line_cursor.saturating_add(1);
+                    lines
+                }
+                "removed" => {
+                    let lines = (Some(old_line_cursor), None);
+                    old_line_cursor = old_line_cursor.saturating_add(1);
+                    lines
+                }
+                _ => {
+                    let lines = (None, Some(new_line_cursor));
+                    new_line_cursor = new_line_cursor.saturating_add(1);
+                    lines
+                }
+            };
             let hunk_object = hunk.as_object_mut().expect("hunk object");
             let lines = hunk_object
                 .get_mut("lines")
                 .and_then(Value::as_array_mut)
                 .expect("hunk lines");
             lines.push(json!({"kind": kind, "text": line.get(1..).unwrap_or(""),
-                "old_line": null, "new_line": null, "word_ranges": []}));
+                "old_line": old_line, "new_line": new_line, "word_ranges": []}));
         }
     }
     if let Some(hunk) = current_hunk.take() {

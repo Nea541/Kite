@@ -1,0 +1,60 @@
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kite_core::ffi::{KiteCore, KiteError};
+
+fn fixture_dir(label: &str) -> std::path::PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path =
+        std::env::temp_dir().join(format!("kite-ffi-{label}-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&path).expect("create fixture");
+    path
+}
+
+#[test]
+fn capability_facade_retains_core_registry_and_json_envelope() {
+    let root = fixture_dir("files-list");
+    fs::write(root.join("alpha.txt"), b"alpha").expect("write fixture file");
+    let core = KiteCore::new();
+    let result = core
+        .invoke_capability(
+            "files_list".to_string(),
+            serde_json::json!({ "path": root, "sort_by": "name", "ascending": true }).to_string(),
+            None,
+            false,
+            Some(5_000),
+        )
+        .expect("files_list capability");
+    assert!(!result.changed);
+    assert!(!result.idempotent_replay);
+    let data: serde_json::Value =
+        serde_json::from_str(&result.data_json).expect("decode capability data");
+    assert_eq!(data["path"], root.to_string_lossy().as_ref());
+    assert_eq!(data["entries"][0]["name"], "alpha.txt");
+    assert!(data.get("git_available").is_some());
+    fs::remove_dir_all(root).expect("remove fixture");
+}
+
+#[test]
+fn capability_facade_preserves_structured_core_errors() {
+    let core = KiteCore::new();
+    let error = core
+        .invoke_capability(
+            "not_a_capability".to_string(),
+            "{}".to_string(),
+            None,
+            false,
+            None,
+        )
+        .expect_err("unknown capability");
+    match error {
+        KiteError::Capability { code, kind, .. } => {
+            assert_eq!(code, "unknown_tool");
+            assert_eq!(kind, "not_found");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
