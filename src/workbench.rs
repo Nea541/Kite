@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::mindmap::path_identity::paths_refer_to_same_file;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
@@ -98,7 +99,7 @@ impl DocumentTab {
     }
 
     pub fn same_path(&self, other: &Self) -> bool {
-        paths_equal(Path::new(&self.path), Path::new(&other.path))
+        document_paths_equal(Path::new(&self.path), Path::new(&other.path))
     }
 
     /// Rebinds this tab to a successfully saved path without replacing the
@@ -146,6 +147,13 @@ impl WorkbenchTab {
     }
 
     pub fn normalized(&self, registry: &EditorRegistry) -> Self {
+        self.normalized_with_diagnostics(registry).0
+    }
+
+    /// Normalizes a restored tab while retaining the paths that could not be
+    /// reopened. Session restore uses this to explain data loss instead of
+    /// silently persisting the reduced tab set.
+    pub fn normalized_with_diagnostics(&self, registry: &EditorRegistry) -> (Self, Vec<String>) {
         let id = self.kind.stable_id().to_string();
         let title = if self.title.trim().is_empty() {
             self.kind.default_title().to_string()
@@ -153,17 +161,23 @@ impl WorkbenchTab {
             self.title.trim().to_string()
         };
         let mut documents = Vec::new();
+        let mut dropped_documents = Vec::new();
         if self.kind == WorkbenchTabKind::Documents {
             for document in &self.documents {
-                let Some(document) = document.normalized(registry) else {
+                let Some(normalized) = document.normalized(registry) else {
+                    let path = document.path.trim();
+                    if !path.is_empty() {
+                        dropped_documents.push(path.to_string());
+                    }
                     continue;
                 };
                 if documents.iter().any(|existing: &DocumentTab| {
-                    existing.document_id == document.document_id || existing.same_path(&document)
+                    existing.document_id == normalized.document_id
+                        || existing.same_path(&normalized)
                 }) {
                     continue;
                 }
-                documents.push(document);
+                documents.push(normalized);
             }
         }
         let active_document_tab = self
@@ -180,14 +194,17 @@ impl WorkbenchTab {
                     .first()
                     .map(|document| document.document_id.clone())
             });
-        Self {
-            id,
-            kind: self.kind,
-            title,
-            closable: false,
-            documents,
-            active_document_tab,
-        }
+        (
+            Self {
+                id,
+                kind: self.kind,
+                title,
+                closable: false,
+                documents,
+                active_document_tab,
+            },
+            dropped_documents,
+        )
     }
 
     pub fn open_document(&mut self, document: DocumentTab) -> usize {
@@ -283,9 +300,18 @@ pub fn normalize_workbench_tabs(
     tabs: &[WorkbenchTab],
     registry: &EditorRegistry,
 ) -> Vec<WorkbenchTab> {
+    normalize_workbench_tabs_with_diagnostics(tabs, registry).0
+}
+
+pub fn normalize_workbench_tabs_with_diagnostics(
+    tabs: &[WorkbenchTab],
+    registry: &EditorRegistry,
+) -> (Vec<WorkbenchTab>, Vec<String>) {
     let mut normalized = Vec::new();
+    let mut dropped_documents = Vec::new();
     for tab in tabs {
-        let tab = tab.normalized(registry);
+        let (tab, dropped) = tab.normalized_with_diagnostics(registry);
+        dropped_documents.extend(dropped);
         if normalized
             .iter()
             .any(|existing: &WorkbenchTab| existing.id == tab.id || existing.kind == tab.kind)
@@ -294,20 +320,37 @@ pub fn normalize_workbench_tabs(
         }
         normalized.push(tab);
     }
-    normalized
+    (normalized, dropped_documents)
 }
 
 pub fn ensure_builtin_workbench_tabs(
     tabs: &[WorkbenchTab],
     registry: &EditorRegistry,
 ) -> Vec<WorkbenchTab> {
-    let mut normalized = normalize_workbench_tabs(tabs, registry);
+    ensure_builtin_workbench_tabs_with_diagnostics(tabs, registry).0
+}
+
+pub fn ensure_builtin_workbench_tabs_with_diagnostics(
+    tabs: &[WorkbenchTab],
+    registry: &EditorRegistry,
+) -> (Vec<WorkbenchTab>, Vec<String>) {
+    let (mut normalized, dropped_documents) =
+        normalize_workbench_tabs_with_diagnostics(tabs, registry);
     for builtin in builtin_workbench_tabs() {
         if !normalized.iter().any(|tab| tab.kind == builtin.kind) {
             normalized.push(builtin);
         }
     }
-    normalized
+    (normalized, dropped_documents)
+}
+
+/// Compare document paths by stable file identity where available.
+///
+/// Canonical string comparison covers ordinary aliases and missing
+/// destinations; `same-file` adds hard-link identity and platform-native file
+/// identity so the same document cannot create two editable tabs on Windows.
+pub fn document_paths_equal(left: &Path, right: &Path) -> bool {
+    paths_equal(left, right) || paths_refer_to_same_file(left, right).unwrap_or(false)
 }
 
 pub fn active_workbench_tab<'a>(
@@ -372,6 +415,53 @@ mod tests {
         assert_eq!(tab.active_document_tab.as_deref(), Some(first_id.as_str()));
         assert_eq!(tab.documents[0].provider_id, PROVIDER_MARKDOWN);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn opening_a_hard_link_deduplicates_by_file_identity() {
+        let path = temp_file("source.xmind", "xmind");
+        let alias = path.parent().expect("parent").join("same-file-alias.xmind");
+        fs::hard_link(&path, &alias).expect("create hard link");
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+
+        let first = tab
+            .open_document_path(&path, &registry)
+            .expect("open source");
+        let first_id = tab.documents[first].document_id.clone();
+        let alias_index = tab
+            .open_document_path(&alias, &registry)
+            .expect("open hard-link alias");
+
+        assert_eq!(alias_index, first);
+        assert_eq!(tab.documents.len(), 1, "hard links are the same document");
+        assert_eq!(tab.active_document_tab.as_deref(), Some(first_id.as_str()));
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opening_a_windows_case_alias_deduplicates_by_file_identity() {
+        let path = temp_file("CaseIdentity.xmind", "xmind");
+        let alias = std::path::PathBuf::from(path.to_string_lossy().to_ascii_uppercase());
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+
+        tab.open_document_path(&path, &registry)
+            .expect("open canonical case");
+        tab.open_document_path(&alias, &registry)
+            .expect("open case alias");
+
+        assert_eq!(tab.documents.len(), 1);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn different_missing_save_as_destination_is_not_a_document_conflict() {
+        let source = temp_file("source.xmind", "xmind");
+        let destination = source.parent().expect("parent").join("new-copy.xmind");
+        assert!(!document_paths_equal(&source, &destination));
+        let _ = fs::remove_dir_all(source.parent().expect("parent"));
     }
 
     #[test]

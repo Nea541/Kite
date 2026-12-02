@@ -1803,7 +1803,17 @@ pub struct SessionState {
     pub active_workbench_tab: Option<String>,
     pub git_client_windows: Vec<GitClientWindowState>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoredSession {
+    pub state: SessionState,
+    pub warnings: Vec<String>,
+}
 pub fn restore_session(fallback_directory: PathBuf) -> Result<Option<SessionState>, String> {
+    Ok(restore_session_with_diagnostics(fallback_directory)?.map(|restored| restored.state))
+}
+pub fn restore_session_with_diagnostics(
+    fallback_directory: PathBuf,
+) -> Result<Option<RestoredSession>, String> {
     let data = read(CoreRequest::SessionRestore {
         mode: Some("repair".to_string()),
         missing_path_policy: Some("parent".to_string()),
@@ -1811,10 +1821,71 @@ pub fn restore_session(fallback_directory: PathBuf) -> Result<Option<SessionStat
         fallback_directory: Some(fallback_directory.to_string_lossy().into_owned()),
         include_git_client_windows: Some(true),
     })?;
+    let warnings = restore_session_warnings(&data);
     let Some(session) = data.get("session").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    parse_session_state(session)
+    let state = parse_session_state(session)?;
+    Ok(state.map(|state| RestoredSession { state, warnings }))
+}
+fn restore_session_warnings(data: &Value) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for warning in data
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(warning) = warning.as_str() else {
+            continue;
+        };
+        let message = match warning {
+            "session_default_workspace" => "未找到会话，已恢复默认工作区".to_string(),
+            "session_fallback_workspace" => "会话路径不可用，已恢复默认工作区".to_string(),
+            other => format!("会话恢复警告：{other}"),
+        };
+        warnings.push(message);
+    }
+    for skipped in data
+        .get("skipped")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = skipped
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("item");
+        let label = match kind {
+            "workspace" => "工作区",
+            "tab" => "标签页",
+            "git_client_window" => "Git 窗口",
+            other => other,
+        };
+        let path = skipped
+            .get("path")
+            .or_else(|| skipped.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("未知路径");
+        let reason = skipped
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        warnings.push(format!("未恢复{label}：{path}（{reason}）"));
+    }
+    warnings.sort();
+    warnings.dedup();
+    warnings
+}
+pub fn restore_warning_message(warnings: &[String]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "会话恢复时发现 {} 项未恢复：{}",
+        warnings.len(),
+        warnings.join("；")
+    ))
 }
 pub fn save_session(state: &mut SessionState) -> Result<(), String> {
     let value = json!({ "schema_version": SESSION_SCHEMA_VERSION, "active_tab": state.active_tab, "tabs": state.tabs, "workbench_tabs": state.workbench_tabs, "active_workbench_tab": state.active_workbench_tab, "git_client_windows": state.git_client_windows });

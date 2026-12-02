@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "xmind": {
+    "required_version": "27.01.05089",
+    "required_build": "2026111606400"
+  },
+  "captures": [
+    {
+      "id": "windows-conversion-preview",
+      "role": "kite-ui",
+      "mode": "preview",
+      "fixture": "tests/fixtures/mindmap/import/markdown-normal.md",
+      "window_title_terms": [
+        "Mindmap 转换"
+      ],
+      "input_name_in_title": true,
+      "expected_titles": [
+        "markdown-normal.md"
+      ],
+      "issue_markers": [
+        "Import Corpus",
+        "UnsupportedElement"
+      ],
+      "minimum_width": 900,
+      "minimum_height": 600,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-text-preview",
+      "role": "kite-ui",
+      "mode": "preview",
+      "fixture": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
+      "window_title_terms": [
+        "Mindmap 转换"
+      ],
+      "input_name_in_title": true,
+      "expected_titles": [
+        "low-confidence.txt"
+      ],
+      "issue_markers": [
+        "structureConfidence",
+        "Body"
+      ],
+      "minimum_width": 900,
+      "minimum_height": 600,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-mindmap-editor",
+      "role": "kite-ui",
+      "mode": "editor",
+      "fixture": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "window_title_terms": [
+        "Kite Mindmap"
+      ],
+      "input_name_in_title": true,
+      "expected_titles": [
+        "Kite XMind Round Trip Audit"
+      ],
+      "issue_markers": [
+        "Structure & Marker Target",
+        "Styled child",
+        "INSPECTOR"
+      ],
+      "minimum_width": 1200,
+      "minimum_height": 700,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-capability-editor",
+      "role": "kite-ui",
+      "mode": "editor",
+      "artifact_role": "kite-capability-output",
+      "fixture": "tests/fixtures/mindmap/kite-rust-gpui-capability.xmind",
+      "window_title_terms": [
+        "Kite Mindmap"
+      ],
+      "input_name_in_title": true,
+      "expected_titles": [
+        "Rust GPUI"
+      ],
+      "issue_markers": [
+        "OUTLINE"
+      ],
+      "minimum_width": 1200,
+      "minimum_height": 700,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-advanced-objects-editor",
+      "role": "kite-ui",
+      "mode": "editor",
+      "artifact_role": "kite-advanced-objects-output",
+      "fixture": "tests/fixtures/mindmap/acceptance/kite-mindmap-advanced-objects.xmind",
+      "window_title_terms": [
+        "Kite Mindmap"
+      ],
+      "input_name_in_title": true,
+      "expected_titles": [
+        "acceptance.txt"
+      ],
+      "issue_markers": [
+        "floating test",
+        "INSPECTOR"
+      ],
+      "minimum_width": 1200,
+      "minimum_height": 700,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-xmind-capability",
+      "role": "xmind-readback",
+      "mode": "xmind",
+      "artifact_role": "kite-capability-output",
+      "fixture": "tests/fixtures/mindmap/kite-rust-gpui-capability.xmind",
+      "window_title_terms": [],
+      "input_name_in_title": false,
+      "xmind_input_stem_in_title": true,
+      "expected_titles": [
+        "Rust GPUI"
+      ],
+      "issue_markers": [
+        "Rust GPUI"
+      ],
+      "minimum_width": 1400,
+      "minimum_height": 800,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "windows-xmind-advanced-objects",
+      "role": "xmind-readback",
+      "mode": "xmind",
+      "artifact_role": "kite-advanced-objects-output",
+      "fixture": "tests/fixtures/mindmap/acceptance/kite-mindmap-advanced-objects.xmind",
+      "window_title_terms": [],
+      "input_name_in_title": false,
+      "xmind_input_stem_in_title": true,
+      "expected_titles": [
+        "acceptance.txt"
+      ],
+      "issue_markers": [
+        "floating test"
+      ],
+      "minimum_width": 1400,
+      "minimum_height": 800,
+      "required_for_acceptance": true
+    },
+    {
+      "id": "xmind27-readback",
+      "role": "xmind-readback",
+      "mode": "xmind",
+      "fixture": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "window_title_terms": [],
+      "input_name_in_title": false,
+      "xmind_input_stem_in_title": true,
+      "expected_titles": [
+        "Structure & Marker Target"
+      ],
+      "issue_markers": [
+        "Styled child"
+      ],
+      "minimum_width": 1400,
+      "minimum_height": 800,
+      "required_for_acceptance": false
+    }
+  ]
+}

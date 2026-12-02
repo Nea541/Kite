@@ -9,6 +9,9 @@ mod agent_review_window;
 mod mindmap_actions;
 
 #[cfg(windows)]
+mod mindmap_content_ui;
+
+#[cfg(windows)]
 mod agent_panel;
 #[cfg(windows)]
 mod agent_window;

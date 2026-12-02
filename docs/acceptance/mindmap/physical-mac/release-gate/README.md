@@ -1,27 +1,20 @@
-# Physical macOS release-gate partial evidence
+# Historical physical-macOS release-gate claim (not accepted)
 
-This directory contains real, hash-recorded evidence collected on the physical
-Mac described by `evidence.json`.
+Status: **unverified; not release-gate eligible.**
 
-## Verified here
+`evidence.json` and the PNGs in this directory are historical self-reported
+artifacts. They may be useful for investigation, but they do not satisfy the
+current acceptance contract:
 
-- Rust Core accepted both release fixtures through the executable acceptance CLI.
-- The 3,019-topic capability fixture opened, searched, collapsed/expanded,
-  changed zoom and pan transforms, edited a leaf, saved, reopened and restored
-  the canonical tree.
-- Advanced-object fixture counts: notes, hyperlinks, images, attachments,
-  relationship, boundary and summary are all non-zero.
-- XMind `27.01.05089` build `2026111606400` opened both fixtures. The committed
-  PNGs are clean window captures with the quick-start overlay excluded.
-
-## Not proven here
-
-- The new SwiftUI `editor-full` and `editor-advanced` report scenarios were not
-  executed in this collection window.
+- `release_gate_eligible` is `false`.
+- `acceptance_validated` is `false`.
+- The XMind `27.01.05089` claim has not been re-verified by the hardened capture
+  flow.
+- The clean readbacks are not tied to both Kite-written release outputs with
+  OCR/issue-marker assertions and schema-v2 evidence.
 - Physical Windows evidence is absent.
-- Cross-platform canonical equality therefore remains open.
-- Human visual review of every marker, TODO, date, font, connector, boundary,
-  relationship and summary field remains open.
+- Cross-platform canonical equality remains open.
+- Human visual review of every marker, TODO, date, font, connector, note,
+  hyperlink, relationship, boundary, and summary remains open.
 
-`release_gate_eligible` is intentionally `false`. Do not close #299 from this
-directory alone.
+Do not close #299 or describe Mindmap as XMind 1:1 complete from this directory.

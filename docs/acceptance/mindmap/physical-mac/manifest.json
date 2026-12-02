@@ -24,7 +24,8 @@
     "build": "2026111606400",
     "app_sha256": "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369",
     "dmg_sha256": "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382",
-    "quick_start_overlay_dismissed": true
+    "quick_start_overlay_dismissed": true,
+    "evidence_status": "unverified historical claim; not accepted by hardened gate"
   },
   "fixtures": [
     {
@@ -91,5 +92,21 @@
   },
   "evidence_class": "physical-macos",
   "release_gate_eligible": false,
-  "release_gate_note": "Physical macOS and XMind 27.01 readback exist, but the open gate also requires the 3,019-node lifecycle, advanced-object fixture, cross-platform canonical equality, and physical Windows evidence."
+  "release_gate_note": "Physical macOS and XMind 27.01 readback exist, but the open gate also requires the 3,019-node lifecycle, advanced-object fixture, cross-platform canonical equality, and physical Windows evidence.",
+  "acceptance_validated": false,
+  "validation": {
+    "status": "unverified",
+    "passed": false,
+    "accepted": false,
+    "failures": [],
+    "limitations": [
+      "Historical self-reported capture predates the hardened schema-v2 OCR/title/DPI/tool evidence contract.",
+      "No independently reproduced clean XMind 27.01.05089 readback tied to both Kite-written release outputs.",
+      "Physical Windows evidence is absent and cross-platform canonical equality remains open."
+    ]
+  },
+  "not_yet_proven": [
+    "The historical XMind 27.01.05089 claim has not been re-verified by the hardened capture flow.",
+    "A clean XMind readback for both Kite-written release outputs is not established."
+  ]
 }

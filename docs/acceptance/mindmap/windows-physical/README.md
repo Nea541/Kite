@@ -11,9 +11,21 @@ for `physical-windows` evidence.
 - Windows 10/11 x64 with a local interactive desktop session.
 - Rust stable and Visual Studio C++ build tools.
 - Python 3.11+.
-- XMind desktop `27.01.05089`, build `2026111606400`.
+- XMind desktop exactly `27.01.05089`, build `2026111606400`.
 - The first-run XMind license/quick-start overlay has been dismissed once.
-- Checkout of the exact PR commit under review.
+- Tesseract OCR on `PATH` or supplied with `--ocr-command`.
+
+> The current development machine has XMind `27.01.05088`
+> (`27.1.5088.202611110744`). It is not acceptable release evidence. The
+> capture script fails closed when the detected version or build does not
+> match exactly. A declared `--xmind-version` never substitutes for missing
+> executable detection.
+>
+> There is currently no repository-pinned Windows XMind executable SHA-256.
+> Acceptance records this as a limitation and refuses to claim complete
+> executable binding until a reviewed pin is added.
+- Checkout of the exact PR commit under review with a clean worktree
+  (`git status --porcelain` empty) when acceptance is attempted.
 
 Verify the machine is not virtual:
 
@@ -80,6 +92,7 @@ target\debug\kite-mindmap-acceptance.exe `
 
 ```powershell
 python -m pip install pillow psutil pywin32
+# Install Tesseract separately and replace this path as needed.
 python scripts/acceptance/mindmap_screenshots.py `
   --repo-root "$PWD" `
   --kite-exe target\release\kite-explorer.exe `
@@ -90,7 +103,10 @@ python scripts/acceptance/mindmap_screenshots.py `
   --xmind-version 27.01.05089 `
   --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
-  --evidence-class physical-windows `
+  --capture-mode acceptance `
+  --capture-environment physical `
+  --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner." `
+  --ocr-command C:\tools\tesseract\tesseract.exe `
   --xmind-close-existing
 ```
 
@@ -100,7 +116,10 @@ Required screenshots:
 - `windows-advanced-objects-editor.png`: advanced-object fixture.
 - Conversion preview screenshots remain useful CI regression evidence.
 
-Do not crop or retouch screenshots. Record native dimensions and SHA-256.
+Do not crop or retouch screenshots. Record native dimensions and SHA-256. The
+capture script writes OCR sidecars, uniqueness checks, structural/pixel metrics,
+and a false manifest to a sibling `*.rejected-*` directory if any acceptance
+assertion fails. A rejected run never replaces previously published evidence.
 
 ## 4. Verify XMind 27.01 readback
 
@@ -206,7 +225,12 @@ visually confirm on the physical Windows screenshots:
 - Collapse/expand, zoom, pan and selection work.
 - Inline edit, save and reopen preserve the edit.
 - Markers, TODO completion, dates, fonts, connectors and styles render.
-- Note, hyperlink, image badge, attachment badge, relationship curve, boundary
-  and summary badge are visible.
-- XMind 27.01 displays the same hierarchy and does not show a compatibility
-  warning or repair prompt.
+- Markers, TODO completion, dates, fonts, connectors and styles render in the
+  implemented editor surface.
+- XMind `27.01.05089` displays the same hierarchy and does not show a
+  compatibility warning or repair prompt.
+
+Relationship, boundary, summary, rich-note, and hyperlink editing are current
+Windows UI gaps. Do not mark them as visually accepted unless the editor surface
+and corresponding native interaction evidence are actually implemented and
+captured.

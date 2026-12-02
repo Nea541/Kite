@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -20,7 +21,7 @@ import sys
 import tempfile
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -399,6 +400,23 @@ def fixture_manifest_audit() -> dict[str, Any]:
     }
 
 
+def resolve_artifact_relative_evidence(
+    artifact_dir: Path, value: Any, *, label: str
+) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} is missing")
+    windows_path = PureWindowsPath(value)
+    if windows_path.is_absolute() or windows_path.drive or windows_path.root:
+        raise ValueError(f"{label} must be artifact-relative: {value!r}")
+    if ".." in windows_path.parts:
+        raise ValueError(f"{label} must not contain '..': {value!r}")
+    root = artifact_dir.resolve()
+    resolved = (root / Path(value)).resolve(strict=False)
+    if resolved == root or root not in resolved.parents:
+        raise ValueError(f"{label} escapes artifact directory: {value!r}")
+    return resolved
+
+
 def manifest_capture_audit(manifest_path: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for capture in manifest.get("captures", []):
@@ -417,7 +435,26 @@ def manifest_capture_audit(manifest_path: Path, manifest: dict[str, Any]) -> lis
         path_value = capture.get("path")
         if not path_value:
             continue
-        path = (REPO_ROOT / str(path_value)).resolve()
+        try:
+            if manifest.get("schema_version") == 2:
+                path = resolve_artifact_relative_evidence(
+                    manifest_path.parent, path_value, label=f"{manifest_path}: capture path"
+                )
+            else:
+                path = (REPO_ROOT / str(path_value)).resolve()
+        except ValueError as error:
+            rows.append(
+                {
+                    "manifest": manifest_path.as_posix(),
+                    "path": path_value,
+                    "exists": False,
+                    "expected_sha256": capture.get("sha256"),
+                    "actual_sha256": None,
+                    "passed": False,
+                    "error": str(error),
+                }
+            )
+            continue
         exists = path.is_file()
         actual = sha256_file(path) if exists else None
         expected = capture.get("sha256")
@@ -432,6 +469,30 @@ def manifest_capture_audit(manifest_path: Path, manifest: dict[str, Any]) -> lis
             }
         )
     return rows
+
+
+def audit_screenshot_manifest_v2(path: Path) -> dict[str, Any]:
+    module_path = REPO_ROOT / "scripts/acceptance/mindmap_screenshots.py"
+    module_name = "mindmap_screenshots_for_release_audit"
+    module = sys.modules.get(module_name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(module_name, module_path)
+        if spec is None or spec.loader is None:
+            return {"failures": ["cannot import mindmap_screenshots.py"]}
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    manifest = read_json(path)
+    require_acceptance = (
+        manifest.get("validation_class") == "acceptance"
+        and manifest.get("acceptance_validated") is True
+    )
+    return module.audit_capture_manifest(
+        path,
+        repo_root=REPO_ROOT,
+        expectations_path=REPO_ROOT / module.EXPECTATIONS_PATH,
+        require_acceptance=require_acceptance,
+    )
 
 
 def evidence_manifest_paths(root: Path = REPO_ROOT) -> list[Path]:
@@ -484,6 +545,15 @@ def audit_evidence_manifest(path: Path) -> tuple[dict[str, Any], list[str]]:
                 require_eligible=manifest.get("release_gate_eligible") is True,
             )
             failures = validation["failures"]
+    elif schema_version == 2:
+        validation = audit_screenshot_manifest_v2(path)
+        failures.extend(validation.get("failures", []))
+        if manifest.get("release_gate_eligible"):
+            failures.append(
+                f"{path}: screenshot manifests cannot be release-gate eligible by themselves"
+            )
+        if manifest.get("acceptance_validated") and not validation.get("accepted"):
+            failures.append(f"{path}: acceptance_validated is not supported by evidence")
     elif schema_version == 1:
         if evidence_class not in EVIDENCE_CLASSES:
             failures.append(f"{path}: missing/unknown evidence_class")
@@ -513,7 +583,7 @@ def audit_command(args: argparse.Namespace) -> int:
         row, manifest_failures = audit_evidence_manifest(path)
         manifest_rows.append(row)
         failures.extend(manifest_failures)
-        if isinstance(manifest, dict) and manifest.get("schema_version") == 1:
+        if isinstance(manifest, dict) and manifest.get("schema_version") in (1, 2):
             capture_rows.extend(manifest_capture_audit(path, manifest))
 
     fixtures = fixture_manifest_audit()
@@ -1423,8 +1493,10 @@ def screenshot_captures(
     output_dir: Path,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
+    screenshots_context: dict[str, Any] = {}
     if screenshots_manifest is not None:
         manifest = read_json(screenshots_manifest)
+        screenshots_context = manifest
         raw_captures = manifest.get("captures", [])
         if not isinstance(raw_captures, list):
             raise RuntimeError("screenshots manifest captures must be an array")
@@ -1436,7 +1508,12 @@ def screenshot_captures(
     for index, raw in enumerate(raw_captures):
         if not isinstance(raw, dict) or not raw.get("path"):
             continue
-        source = evidence_path(str(raw["path"]))
+        if screenshots_context.get("schema_version") == 2:
+            source = resolve_artifact_relative_evidence(
+                screenshots_manifest.parent, raw["path"], label="screenshot path"
+            )
+        else:
+            source = evidence_path(str(raw["path"]))
         if not source.is_file():
             raise FileNotFoundError(source)
         destination = output_dir / f"windows-ui-{index + 1}-{source.name}"

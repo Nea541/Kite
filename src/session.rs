@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::EditorRegistry;
 use crate::workbench::{
     WORKBENCH_TAB_FILES, WorkbenchTab, WorkbenchTabKind, builtin_workbench_tabs,
-    ensure_builtin_workbench_tabs,
+    ensure_builtin_workbench_tabs_with_diagnostics,
 };
 
 pub const SESSION_SCHEMA_VERSION: u32 = 2;
@@ -69,9 +69,19 @@ struct SessionV1Dto {
     git_client_windows: Vec<GitClientWindowSessionDto>,
 }
 
+pub struct SessionLoadDiagnostics {
+    pub state: SessionStateDto,
+    pub warnings: Vec<String>,
+}
+
 pub fn load_session() -> Option<SessionStateDto> {
     let path = session_path()?;
     load_session_at(&path)
+}
+
+pub fn load_session_with_diagnostics() -> Option<SessionLoadDiagnostics> {
+    let path = session_path()?;
+    load_session_at_with_diagnostics(&path)
 }
 
 pub fn save_session(state: &SessionStateDto) -> Result<(), String> {
@@ -124,14 +134,21 @@ fn session_path() -> Option<PathBuf> {
 }
 
 fn normalize_state(state: &SessionStateDto) -> Option<SessionStateDto> {
+    normalize_state_with_diagnostics(state).map(|(state, _)| state)
+}
+
+fn normalize_state_with_diagnostics(
+    state: &SessionStateDto,
+) -> Option<(SessionStateDto, Vec<String>)> {
     match state.schema_version {
         1 => normalize_v1_state(&SessionV1Dto {
             schema_version: 1,
             active_tab: state.active_tab,
             tabs: state.tabs.clone(),
             git_client_windows: state.git_client_windows.clone(),
-        }),
-        SESSION_SCHEMA_VERSION => normalize_v2_state(state),
+        })
+        .map(|state| (state, Vec::new())),
+        SESSION_SCHEMA_VERSION => normalize_v2_state_with_diagnostics(state),
         _ => None,
     }
 }
@@ -159,7 +176,9 @@ fn normalize_v1_state(state: &SessionV1Dto) -> Option<SessionStateDto> {
     })
 }
 
-fn normalize_v2_state(state: &SessionStateDto) -> Option<SessionStateDto> {
+fn normalize_v2_state_with_diagnostics(
+    state: &SessionStateDto,
+) -> Option<(SessionStateDto, Vec<String>)> {
     if state.schema_version != SESSION_SCHEMA_VERSION {
         return None;
     }
@@ -173,7 +192,17 @@ fn normalize_v2_state(state: &SessionStateDto) -> Option<SessionStateDto> {
     let (tabs, active_tab) = normalize_file_tabs(&state.tabs, state.active_tab);
     let git_client_windows = normalize_git_client_windows(&state.git_client_windows);
 
-    let mut workbench_tabs = ensure_builtin_workbench_tabs(&state.workbench_tabs, &registry);
+    let (mut workbench_tabs, warnings) =
+        ensure_builtin_workbench_tabs_with_diagnostics(&state.workbench_tabs, &registry);
+    let mut unique_warnings: Vec<String> = Vec::new();
+    for warning in warnings {
+        if !unique_warnings
+            .iter()
+            .any(|existing| same_path_text(existing, &warning))
+        {
+            unique_warnings.push(warning);
+        }
+    }
 
     for tab in &mut workbench_tabs {
         tab.documents.truncate(MAX_DOCUMENT_TABS);
@@ -210,14 +239,35 @@ fn normalize_v2_state(state: &SessionStateDto) -> Option<SessionStateDto> {
         return None;
     }
 
-    Some(SessionStateDto {
-        schema_version: SESSION_SCHEMA_VERSION,
-        active_tab,
-        tabs,
-        workbench_tabs,
-        active_workbench_tab,
-        git_client_windows,
-    })
+    Some((
+        SessionStateDto {
+            schema_version: SESSION_SCHEMA_VERSION,
+            active_tab,
+            tabs,
+            workbench_tabs,
+            active_workbench_tab,
+            git_client_windows,
+        },
+        unique_warnings,
+    ))
+}
+
+pub fn restore_warning_message(warnings: &[String]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    let shown = warnings.iter().take(3).cloned().collect::<Vec<_>>();
+    let remainder = warnings.len().saturating_sub(shown.len());
+    let suffix = if remainder == 0 {
+        String::new()
+    } else {
+        format!("；另有 {remainder} 个路径")
+    };
+    Some(format!(
+        "恢复会话时有 {} 个路径已失效，未恢复：{}{suffix}。文件可能已被移动或删除，请重新打开或恢复它们。",
+        warnings.len(),
+        shown.join("、")
+    ))
 }
 
 fn normalize_file_tabs(tabs: &[SessionTabDto], active_tab: u32) -> (Vec<SessionTabDto>, u32) {
@@ -346,6 +396,10 @@ fn same_path_text(left: &str, right: &str) -> bool {
 }
 
 fn load_session_at(path: &Path) -> Option<SessionStateDto> {
+    load_session_at_with_diagnostics(path).map(|loaded| loaded.state)
+}
+
+fn load_session_at_with_diagnostics(path: &Path) -> Option<SessionLoadDiagnostics> {
     let backup = backup_path(path);
     for candidate in [path, backup.as_path()] {
         let Ok(metadata) = fs::metadata(candidate) else {
@@ -364,17 +418,18 @@ fn load_session_at(path: &Path) -> Option<SessionStateDto> {
         let state = match probe.schema_version {
             1 => serde_json::from_slice::<SessionV1Dto>(&bytes)
                 .ok()
-                .and_then(|state| normalize_v1_state(&state)),
+                .and_then(|state| normalize_v1_state(&state))
+                .map(|state| (state, Vec::new())),
             SESSION_SCHEMA_VERSION => serde_json::from_slice::<SessionStateDto>(&bytes)
                 .ok()
-                .and_then(|state| normalize_state(&state)),
+                .and_then(|state| normalize_state_with_diagnostics(&state)),
             _ => return None,
         };
-        if let Some(state) = state {
+        if let Some((state, warnings)) = state {
             if migrated_v1 && candidate == path {
                 let _ = save_session_at(path, &state);
             }
-            return Some(state);
+            return Some(SessionLoadDiagnostics { state, warnings });
         }
     }
     None
@@ -786,6 +841,70 @@ mod tests {
         .normalized(&registry);
         assert_eq!(tab.documents.len(), 1);
         let _ = fs::remove_dir_all(path.parent().expect("document parent"));
+    }
+
+    #[test]
+    fn missing_restored_documents_are_reported_instead_of_silently_dropped() {
+        let path = temp_session_path("missing-document-warning");
+        let document_path = temp_document_path("missing-warning");
+        let missing_path = document_path.with_extension("missing");
+        let registry = EditorRegistry::builtin();
+        let valid = DocumentTab::from_path(&document_path, &registry).expect("valid document");
+        let missing = DocumentTab {
+            document_id: "missing-document".to_string(),
+            path: missing_path.to_string_lossy().into_owned(),
+            provider_id: PROVIDER_MARKDOWN.to_string(),
+            view_state: None,
+        };
+        let mut documents = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        documents.open_document(valid);
+        documents.open_document(missing);
+        let state = SessionStateDto {
+            schema_version: SESSION_SCHEMA_VERSION,
+            active_tab: 0,
+            tabs: Vec::new(),
+            workbench_tabs: vec![
+                WorkbenchTab::new(WorkbenchTabKind::Files),
+                WorkbenchTab::new(WorkbenchTabKind::Git),
+                documents,
+            ],
+            active_workbench_tab: Some(WORKBENCH_TAB_DOCUMENTS.to_string()),
+            git_client_windows: Vec::new(),
+        };
+
+        fs::create_dir_all(path.parent().expect("session parent")).expect("create session parent");
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&state).expect("serialize raw session"),
+        )
+        .expect("write raw session with stale document path");
+        let loaded = load_session_at_with_diagnostics(&path).expect("load session");
+        let warnings = loaded.warnings;
+
+        assert_eq!(
+            loaded
+                .state
+                .workbench_tabs
+                .iter()
+                .find(|tab| tab.kind == WorkbenchTabKind::Documents)
+                .expect("documents tab")
+                .documents
+                .len(),
+            1,
+            "the inaccessible document tab is not restored"
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&missing_path.to_string_lossy().into_owned()));
+        let message = restore_warning_message(&warnings).expect("restore warning message");
+        assert!(message.contains("未恢复"));
+        assert!(message.contains(&missing_path.to_string_lossy().into_owned()));
+        let _ = fs::remove_dir_all(document_path.parent().expect("document parent"));
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn valid_restore_without_warnings_has_no_visible_warning() {
+        assert!(restore_warning_message(&[]).is_none());
     }
 
     #[test]

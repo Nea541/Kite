@@ -49,7 +49,10 @@ the canonical baseline presence. It scans both legacy `manifest.json` files and
 generated `release-manifest.json` files. Schema-3 release manifests are checked
 against `release-manifest.schema.json`, including artifact and capture hashes,
 capture roles, native UI evidence, XMind readback bindings and contradiction
-state. It fails if a hosted Windows manifest claims release-gate eligibility.
+state. Schema-2 screenshot manifests are checked against
+`screenshot-manifest.schema.json` and re-run structural, pixel, OCR-sidecar,
+duplicate-hash, title, and file-hash assertions. It fails if a hosted Windows
+manifest claims release-gate eligibility.
 
 ### Canonical baseline
 
@@ -133,7 +136,10 @@ python scripts/acceptance/mindmap_screenshots.py `
   --xmind-version 27.01.05089 `
   --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
-  --evidence-class physical-windows `
+  --capture-mode acceptance `
+  --capture-environment physical `
+  --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner." `
+  --ocr-command C:\tools\tesseract\tesseract.exe `
   --xmind-close-existing
 
 python scripts/acceptance/mindmap_release_gate.py windows `
@@ -172,17 +178,24 @@ Windows evidence is rejected even if CI is green.
 
 ## Current evidence status
 
-As of the initial #299 infrastructure change:
+As of the hardened evidence audit:
 
-- The repository has physical macOS screenshots for smaller scenarios and an
-  older clean XMind 27.01 readback.
-- Those older manifests are explicitly `release_gate_eligible: false` because
-  they do not cover the 3,019-topic lifecycle and advanced-object parity as one
-  signed-off gate.
-- The legacy Windows capture is classified `hosted-windows` because it does not
-  prove physical-machine provenance.
-- Physical Windows execution and the new XMind 27.01 full-fixture readbacks
-  remain required before #299 can close.
+- The local Windows XMind package is `27.01.05088`, not required
+  `27.01.05089`.
+- No repository-pinned Windows XMind executable SHA-256 exists yet. The
+  collector therefore records `executable_pin_status: unpinned`, adds a
+  limitation, and cannot claim complete executable binding.
+- Acceptance requires a clean worktree at the captured commit
+  (`git.working_tree_dirty: false`).
+- The legacy Windows captures are diagnostic-only. They used weak non-black
+  pixel checks, contain a first-run XMind overlay, have no OCR/title binding,
+  and are explicitly `acceptance_validated: false`.
+- No hardened physical-Windows evidence exists.
+- No independently validated physical-macOS XMind `27.01.05089` clean
+  readback exists. Older physical-mac files are historical self-reported
+  artifacts with `release_gate_eligible: false` and are not accepted by the
+  current evidence contract.
+- The repository therefore has no current manifest that can close #299.
 
 ## Gate closure rule
 
@@ -191,7 +204,10 @@ Do not close #299 or re-label Mindmap as XMind 1:1 complete until:
 1. `audit` passes.
 2. Physical macOS collector produces `release_gate_eligible: true`.
 3. Physical Windows collector produces `release_gate_eligible: true`.
-4. Both XMind 27.01 readback screenshots exist and are hash-recorded.
-5. `validate` reports `status: passed`.
-6. Screenshots show the real OS, Kite build and XMind build, with no first-run
-   overlay hiding the canvas.
+4. Both physical collectors use exactly XMind `27.01.05089` and record the
+   executable hash/version/build plus clean readbacks for both Kite-written
+   outputs.
+5. Every screenshot passes OCR title/marker, structure, pixel, uniqueness,
+   manifest-hash, DPI and provenance assertions.
+6. `validate` reports `status: passed`.
+7. Screenshots show the real OS and Kite/XMind builds with no first-run overlay.
