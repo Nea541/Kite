@@ -33,7 +33,7 @@ import tempfile
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
@@ -56,6 +56,8 @@ MIN_FOREGROUND_RATIO = 0.008
 MIN_EDGE_RATIO = 0.0008
 MIN_LUMINANCE_STDDEV = 4.0
 MIN_QUANTIZED_COLORS = 16
+DIAGNOSTIC_MIN_WIDTH = 900
+DIAGNOSTIC_MIN_HEIGHT = 600
 WM_CLOSE = 0x0010
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
@@ -93,6 +95,19 @@ class CaptureExpectation:
     @property
     def required_ocr_terms(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys((*self.expected_titles, *self.issue_markers)))
+
+
+def effective_capture_expectation(
+    expectation: CaptureExpectation,
+    validation_class: str,
+) -> CaptureExpectation:
+    if validation_class != "diagnostic":
+        return expectation
+    return replace(
+        expectation,
+        minimum_width=min(expectation.minimum_width, DIAGNOSTIC_MIN_WIDTH),
+        minimum_height=min(expectation.minimum_height, DIAGNOSTIC_MIN_HEIGHT),
+    )
 
 
 class CaptureValidationError(RuntimeError):
@@ -1125,12 +1140,19 @@ def capture_kite_window(
     ocr_command: str,
     ocr_language: str,
 ) -> dict[str, Any]:
-    process = launch_kite(kite_exe, expectation.mode, input_path, working_directory)
+    effective_expectation = effective_capture_expectation(
+        expectation, validation_class
+    )
+    process = launch_kite(
+        kite_exe, effective_expectation.mode, input_path, working_directory
+    )
     try:
         try:
             window = wait_for_window(
                 lambda candidate: candidate.pid == process.pid
-                and title_matches_expectation(candidate.title, expectation, input_path)
+                and title_matches_expectation(
+                    candidate.title, effective_expectation, input_path
+                )
             )
         except TimeoutError as error:
             expected_image = str(kite_exe.resolve()).lower()
@@ -1153,7 +1175,7 @@ def capture_kite_window(
         width, height, digest, validation = capture_until_ready(
             window.hwnd,
             output_path,
-            expectation,
+            effective_expectation,
             actual_window_title=window.title,
             window_class=window.class_name,
             dpi=dpi,
@@ -1239,6 +1261,9 @@ def capture_xmind(
     ocr_language: str,
     timeout_seconds: float,
 ) -> dict[str, Any]:
+    effective_expectation = effective_capture_expectation(
+        expectation, validation_class
+    )
     existing_hwnds = {window.hwnd for window in enumerate_windows()}
     existing_pids = current_executable_pids(xmind_exe)
     process = subprocess.Popen(
@@ -1261,7 +1286,7 @@ def capture_xmind(
         width, height, digest, validation = capture_until_ready(
             window.hwnd,
             output_path,
-            expectation,
+            effective_expectation,
             actual_window_title=window.title,
             window_class=window.class_name,
             dpi=dpi,
@@ -1725,7 +1750,9 @@ def evaluate_manifest(
         verified = _verify_capture_record(
             record,
             artifact_dir,
-            expectation,
+            effective_capture_expectation(
+                expectation, str(validation_class)
+            ),
             require_acceptance=require_acceptance,
         )
         failures.extend(verified["failures"])

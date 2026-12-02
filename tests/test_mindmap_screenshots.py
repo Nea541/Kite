@@ -104,6 +104,22 @@ class ScreenshotEvidenceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_diagnostic_bounds_do_not_weaken_acceptance_bounds(self) -> None:
+        diagnostic = SHOTS.effective_capture_expectation(
+            replace(self.expectation, minimum_width=1200, minimum_height=700),
+            "diagnostic",
+        )
+        acceptance = SHOTS.effective_capture_expectation(
+            replace(self.expectation, minimum_width=1200, minimum_height=700),
+            "acceptance",
+        )
+        self.assertEqual(
+            (diagnostic.minimum_width, diagnostic.minimum_height), (900, 600)
+        )
+        self.assertEqual(
+            (acceptance.minimum_width, acceptance.minimum_height), (1200, 700)
+        )
+
     def test_capture_validation_error_includes_actionable_details(self) -> None:
         message = str(
             SHOTS.CaptureValidationError(
