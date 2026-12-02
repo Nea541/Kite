@@ -462,12 +462,26 @@ final class KiteGitService: ObservableObject {
             )
             return .message(message)
         case .clone(let url, let target, let depth):
+            monitor.update(
+                operation: [
+                    "state": "running",
+                    "progress": ["phase": "transferring"],
+                ],
+                tool: "git_clone"
+            )
+            let nativeMonitor = GitProgressMonitor()
+            defer {
+                monitor.update(
+                    operation: ["state": "succeeded"],
+                    tool: "git_clone"
+                )
+            }
             let result = try core.gitClone(
                 url: url,
                 target: target,
                 options: GitCloneOptionsDto(shallowDepth: depth),
                 credentials: credentials,
-                monitor: monitor
+                monitor: nativeMonitor
             )
             return .cloned(result.path)
         case .pullThenPush(let path, let pull, let push):
