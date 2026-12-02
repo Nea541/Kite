@@ -2,12 +2,12 @@ use std::path::{Path, PathBuf};
 
 use crate::git_client_window::open_git_client_window_for_entity;
 use crate::git_log_window::{GitLogWindow, scope_for_path};
+use crate::windows_capability_ui::GitClientWindowState as GitClientWindowSessionDto;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::*;
 use kite_core::git::GitService;
-use kite_core::session::GitClientWindowSessionDto;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GitWorkspaceView {

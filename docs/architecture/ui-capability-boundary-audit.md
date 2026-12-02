@@ -1,10 +1,10 @@
-# UI 能力边界审计（P4，Windows 归档与文件操作已迁移）
+# UI 能力边界审计（P4，Windows 高频域已迁移）
 
-- 状态：Windows 归档与普通本地文件操作已迁移；设备/Shell 命名空间和其余能力迁移进行中
+- 状态：Windows 搜索、设置/会话/navigation/window-state、普通文件操作、归档和 Git/SVN 高频执行已迁移；内容域、macOS 和设备/Shell 命名空间仍在迁移
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.2 Windows 文件操作（删除 15 个直接依赖指纹；累计 701 → 679）
+- 最近收缩：P4.3 Windows 高频域（删除 68 个 Windows 直接依赖指纹；最新 main 基线 689 → 621）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -12,10 +12,10 @@
 
 ## 结论
 
-Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归档和普通本地文件操作已经完成长任务能力迁移。
+Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 搜索、设置、会话、导航、Git/SVN 高频执行、归档和普通本地文件操作已经进入共享 Core API。
 
 - Windows 有 31 个被审计的 UI 入口文件。
-  其中 24 个仍直接依赖至少一个 Rust 领域模块。
+  其中 23 个仍直接依赖至少一个 Rust 领域模块。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
@@ -25,11 +25,42 @@ Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 归�
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`。
   `KiteArchiveProgressWindow.swift` 仍直接创建 `ArchiveProgressMonitor`。
   这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 679 个直接依赖指纹。
-  P4.1 将 Windows 归档相关基线条目从 701 个收缩到 694 个；P4.2 再将 Windows 文件操作相关条目收缩到 679 个，两次均只删除、不新增。
+- 静态门禁当前冻结 621 个直接依赖指纹。
+  P4.1 将 Windows 归档相关基线条目从 701 个收缩到 694 个；P4.2 再将 Windows 文件操作相关条目收缩到 679 个；P4.3 以最新 main 的 689 项基线为起点，将 Windows 搜索、设置、会话/导航和 Git/SVN 高频执行收缩到 621 个，本次只删除、不新增。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## P4.3 Windows 高频能力迁移
+
+`src/windows_capability_ui.rs` 是 Windows binary 的 Core API 适配层：所有窗口共享一个进程内 `CoreClient`，通过 typed `CoreRequest` 读取或写入能力，并把 JSON 结果投影成 GPUI 展示模型。它不扫描桌面 UI 领域依赖，GPUI 文件只依赖这个适配层和纯呈现类型。
+
+- 搜索：`src/global_search_window.rs` 只发送 `search_names`、`search_content`、`search_cancel` 和 `search_rebuild`。结果分组仍可做纯展示折叠，但匹配、排序、过滤、截断和覆盖率全部来自 Core。
+- 设置：主窗口、设置窗口、表格排序和工具策略通过 `settings_get` / `settings_update` 读写 `ui.json`；UI 不再直接读取或写入领域偏好文件。
+- 会话：页签与 Workbench 状态通过 `session_restore` / `session_save` 持久化；`navigation_resolve` 负责地址栏路径解析；Git 客户端几何通过 `window_state_get` / `window_state_update` 保存。
+- Git/SVN：Git 客户端的 status/diff、fetch、pull、push、commit、stage、unstage/cancel 和右键菜单高频动作通过 `git_*` / `svn_*` / `vcs_operation_*` 执行。尚未定义 Core capability 的 branch/rebase/stash/discard/ignore 等动作保持显式缺口，不用错误能力别名伪装。
+
+迁移后的直接边界：
+
+- `src/global_search_window.rs` 的 15 个直接领域指纹全部删除。
+- `src/app.rs` 删除 `ui_preferences`、`session`、legacy VCS operation/query 和部分 GitService 指纹。
+- `src/tabs.rs` 删除 session 与 preferences 指纹。
+- `src/git_client_window.rs` 只保留 Core 尚未定义的 Git recovery control 和 diff presentation endpoint 依赖。
+- `src/context_menu/mod.rs` 仍用共享 VCS menu snapshot 组装菜单；菜单动作的实际执行已由 app 分发到 Core API。
+
+残余边界：
+
+- Git commit/branches/rebase/tools 窗口中的高级选项和未定义能力仍保留领域依赖；需要后续独立 capability，不得把 `git_clean` 当 `git_discard`，也不得伪造 stash/rebase 能力。
+- 右键菜单仍直接构建菜单快照和工具目录；这属于待迁移的查询投影，不是动作执行事实源。
+- Windows 设备/Shell 命名空间文件操作仍是平台边界。
+- 本切片没有自动化 GPUI 桌面点击测试覆盖原生目录选择器、确认框和取消按钮；适配层请求映射与 JSON 投影有单元测试。
+
+验证覆盖：
+
+- `windows_capability_ui` 单元测试覆盖搜索过滤映射、设置文档投影和 repository-relative Git scope。
+- `cargo test --locked --features windows-ui --bin kite-explorer`。
+- Core 搜索、设置、VCS 契约回归。
+- UI 边界检查在最新 main 上从 689 收缩到 621，删除 68 个 Windows 指纹，没有新增。
 
 ## P4.2 Windows 文件操作迁移
 
@@ -133,7 +164,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 ## Windows 清单
 
-审计结果：31 个入口文件中 25 个存在直接领域指纹。
+审计结果：31 个入口文件中 23 个存在直接领域指纹。
 `src/agent_window.rs`、`src/context_menu/windows.rs`、`src/control.rs`、`src/explorer_integration.rs`、`src/file_clipboard.rs` 当前没有命中直接领域模块指纹；其中 `control.rs` 是 `core_api` 兼容 re-export。
 
 | 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
@@ -142,14 +173,14 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 | 主壳与跨域编排 | `src/app.rs` | `fs`、`shell_fs`、`vcs`、`git`、`session`、`preview`、`updater` 等仍直接导入 | 最重的绕过点；归档和普通本地文件操作入口已改由进度窗口适配器发起 Core API，设备/Shell 命名空间保留回退 | 高 | #275 / #276 分域拆除 |
 | 文件操作进度 | `src/file_operation_window.rs`、`src/app.rs` | 窗口无直接领域指纹；`app.rs` 仅在设备/Shell 命名空间回退中直接调用 `shell_fs` | 普通本地 copy/move/delete/rename 已迁移到 `files_*`；设备路径保留平台例外 | 客户端边界 / 中 | #279 已完成本地切片；设备能力另立 |
 | 压缩/解压进度 | `src/archive_progress_window.rs` | 无直接领域导入 | 已迁移到 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`；窗口只渲染快照、显示阶段和请求取消 | 客户端边界 | #305 已完成；#277 维持门禁 |
-| 搜索 | `src/global_search_window.rs` | `global_name_search`、`indexed_search`、`content_search`、`search_filters`、`fs` | 双搜索实现直接进入 UI | 高 | #275 |
-| Git/SVN 窗口 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs` | `git`、`git_changes`、`git_ops`、`git_rebase`、`vcs`、`diff` | 多个窗口直接执行查询和变更 | 高 | #275 |
-| 设置与偏好 | `src/settings_window.rs` | `agent`、`tool_registry`、`ui_preferences`、`updater` | 配置持久化和 Agent 连接仍直接调用领域函数 | 高 | #275，更新器部分归 #276 |
+| 搜索 | `src/global_search_window.rs` | 无直接领域指纹 | 已迁移到 `search_names` / `search_content` / `search_cancel` / `search_rebuild` | 客户端边界 | #319 已完成 |
+| Git/SVN 窗口 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs` | Git 客户端高频 status/diff/operation 指纹已删除；高级与未定义能力仍保留 `git`/`git_ops`/`git_rebase` | Git 客户端和菜单执行已迁移；branch/rebase/stash/discard 等待独立 capability | 中 | #319 高频切片完成；后续按能力补洞 |
+| 设置与偏好 | `src/settings_window.rs`、`src/app.rs`、`src/table.rs` | `ui_preferences` 指纹已删除；Agent/updater 部分不在本切片 | 持久偏好统一通过 `settings_*` | 客户端边界 | #319 偏好切片完成；Agent/updater 归后续 |
 | 预览/编辑/Diff | `src/preview_window.rs`、`src/diff_viewer_window.rs`、`src/text_editor` 相关 UI | `preview`、`diff`、`text_editor`、`fs` | 内容处理和呈现混用 | 中 | #276 |
 | Agent 审核/写入 | `src/agent_review_window.rs` | `agent_review`、`fs` | UI 触发审核和文件写入路径 | 高 | #276 |
 | Mindmap | `src/mindmap_window.rs`、`src/mindmap_import_window.rs` | `mindmap_ffi`、`mindmap`、`ffi` | 通过独立 FFI 形状接口而非 Core API | 高 | #276 |
 | 右键菜单 | `src/context_menu/mod.rs`、`tool_registry_windows.rs`、`open_with_windows.rs` | `vcs_menu`、`tool_registry`、`archive`、`mindmap_import`、`context_menu_model` | 命令组装和业务探测混合 | 中 | #275，归档部分归 #276 |
-| 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`、`ui_preferences`、`fs` | UI 保存和恢复状态 | 中 | #275 |
+| 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`/`ui_preferences` 指纹已从 tabs 删除；Workbench DTO 仍为 UI 模型 | `session_*`、`navigation_resolve`、`window_state_*` 已接入 | 客户端边界 | #319 高频切片完成；#323 收口 Workbench |
 | Shell/设备 | `src/shell_fs.rs` | `devices`、`fs`、`platform` | Windows 系统集成，含业务文件语义 | 中 | #276 评估系统集成能力 |
 | 纯呈现 helper | `src/agent_permission_ui.rs`、`src/mindmap_ui_model.rs`、`src/control.rs` | 仅呈现/兼容层 | UI-only 或 Core API 兼容层 | 低 | 保持例外，补 shell 验收 |
 

@@ -1,0 +1,1856 @@
+//! Windows-only presentation adapter over the shared Core API.
+//!
+//! GPUI windows own focus, dialogs, layout, and native pickers. Business state
+//! and persistence are read and written through typed `CoreRequest`s here.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::{DateTime, Local};
+use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext};
+use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
+use kite_core::tool_registry::ToolPolicy;
+use kite_core::workbench::{DocumentTab, WorkbenchTab, WorkbenchTabKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub use kite_core::fs::SortSpec;
+pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference, ColumnViewRule};
+
+static UI_CORE: OnceLock<CoreClient> = OnceLock::new();
+static NEXT_UI_REQUEST: AtomicU64 = AtomicU64::new(1);
+
+fn core() -> &'static CoreClient {
+    UI_CORE.get_or_init(CoreClient::new)
+}
+fn next_id(prefix: &str) -> String {
+    let sequence = NEXT_UI_REQUEST.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{}-{sequence}", std::process::id())
+}
+fn error_text(error: CoreError) -> String {
+    match error.recovery.as_deref() {
+        Some(recovery) if !recovery.trim().is_empty() => {
+            format!("{}：{}（{}）", error.code, error.message, recovery)
+        }
+        _ => format!("{}：{}", error.code, error.message),
+    }
+}
+fn read(request: CoreRequest) -> Result<Value, String> {
+    core()
+        .invoke_request_with_context(
+            request,
+            ExecutionContext {
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map(|result| result.data)
+        .map_err(error_text)
+}
+fn write(request: CoreRequest) -> Result<CoreResult, String> {
+    core()
+        .invoke_request_with_context(
+            request,
+            ExecutionContext {
+                trace_id: next_id("windows-ui"),
+                idempotency_key: Some(next_id("windows-ui-write")),
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map_err(error_text)
+}
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn timestamp_label(value: Option<u64>) -> String {
+    value
+        .and_then(|value| UNIX_EPOCH.checked_add(Duration::from_millis(value)))
+        .map(|value| {
+            let value: DateTime<Local> = value.into();
+            value.format("%Y/%m/%d %H:%M").to_string()
+        })
+        .unwrap_or_else(|| "未知".to_string())
+}
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut size = bytes as f64;
+    let mut unit = 0usize;
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+fn extension_for(path: &Path) -> String {
+    path.extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+fn type_label(path: &Path, is_dir: bool) -> String {
+    if is_dir {
+        return "文件夹".to_string();
+    }
+    let extension = extension_for(path);
+    if extension.is_empty() {
+        "文件".to_string()
+    } else {
+        format!("{} 文件", extension.to_uppercase())
+    }
+}
+fn json_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+}
+fn json_u64(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_u64)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchKindFilter {
+    #[default]
+    All,
+    Folders,
+    Documents,
+    SourceCode,
+    Markdown,
+    Images,
+    Media,
+}
+impl SearchKindFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Folders => "folders",
+            Self::Documents => "documents",
+            Self::SourceCode => "source_code",
+            Self::Markdown => "markdown",
+            Self::Images => "images",
+            Self::Media => "media",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部项目",
+            Self::Folders => "文件夹",
+            Self::Documents => "文档",
+            Self::SourceCode => "源代码",
+            Self::Markdown => "Markdown",
+            Self::Images => "图片",
+            Self::Media => "媒体",
+        }
+    }
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::All => "类型",
+            Self::Folders => "文件夹",
+            Self::Documents => "文档",
+            Self::SourceCode => "代码",
+            Self::Markdown => "MD",
+            Self::Images => "图片",
+            Self::Media => "媒体",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchTimeFilter {
+    #[default]
+    Any,
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+}
+impl SearchTimeFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Any => "任意时间",
+            Self::Last24Hours => "最近 24 小时",
+            Self::Last7Days => "最近 7 天",
+            Self::Last30Days => "最近 30 天",
+        }
+    }
+    pub fn compact_label(self) -> &'static str {
+        match self {
+            Self::Any => "时间",
+            Self::Last24Hours => "24小时",
+            Self::Last7Days => "7天",
+            Self::Last30Days => "30天",
+        }
+    }
+    fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Any => None,
+            Self::Last24Hours => Some(86400),
+            Self::Last7Days => Some(604800),
+            Self::Last30Days => Some(2592000),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    pub kind: SearchKindFilter,
+    pub modified: SearchTimeFilter,
+}
+impl SearchFilters {
+    pub fn is_default(self) -> bool {
+        self.kind == SearchKindFilter::All && self.modified == SearchTimeFilter::Any
+    }
+    pub fn summary(self) -> Option<String> {
+        (!self.is_default()).then(|| format!("{} · {}", self.kind.label(), self.modified.label()))
+    }
+    fn request(self) -> SearchFiltersRequest {
+        SearchFiltersRequest {
+            kind: Some(self.kind.as_str().to_string()),
+            modified_within_seconds: self.modified.seconds(),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct SearchFileEntry {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub relative_path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub extension: String,
+    pub size: u64,
+    pub modified_unix_ms: Option<u64>,
+}
+impl SearchFileEntry {
+    pub fn size_label(&self) -> String {
+        if self.is_dir {
+            String::new()
+        } else {
+            format_size(self.size)
+        }
+    }
+    pub fn modified_label(&self) -> String {
+        timestamp_label(self.modified_unix_ms)
+    }
+    pub fn type_label(&self) -> String {
+        type_label(&self.path, self.is_dir)
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct SearchNameResults {
+    pub query: String,
+    pub entries: Vec<SearchFileEntry>,
+    pub total_entries: usize,
+    pub truncated: bool,
+    pub partial: bool,
+}
+#[derive(Clone, Debug)]
+pub struct ContentSnippet {
+    pub line_number: u64,
+    pub column_start: Option<u64>,
+    pub column_end: Option<u64>,
+    pub text: String,
+}
+#[derive(Clone, Debug)]
+pub struct ContentFileMatch {
+    pub path: PathBuf,
+    pub name: String,
+    pub relative_path: String,
+    pub size: u64,
+    pub kind_label: String,
+    pub match_count: u64,
+    pub snippets: Vec<ContentSnippet>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct ContentSearchResults {
+    pub query: String,
+    pub files: Vec<ContentFileMatch>,
+    pub total_matches: u64,
+    pub partial: bool,
+    pub truncated: bool,
+}
+
+pub fn search_names(
+    request_id: &str,
+    roots: Vec<PathBuf>,
+    query: &str,
+    filters: SearchFilters,
+) -> Result<SearchNameResults, String> {
+    let data = read(CoreRequest::SearchNames {
+        request_id: Some(request_id.to_string()),
+        scope: SearchScopeRequest {
+            roots: roots
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        },
+        query: query.to_string(),
+        query_mode: Some("literal".to_string()),
+        case_sensitive: Some(false),
+        filters: Some(filters.request()),
+        limit: Some(1000),
+        wait_ms: Some(30_000),
+    })?;
+    parse_name_results(&data)
+}
+pub fn search_content(
+    request_id: &str,
+    roots: Vec<PathBuf>,
+    query: &str,
+    filters: SearchFilters,
+) -> Result<ContentSearchResults, String> {
+    let data = read(CoreRequest::SearchContent {
+        request_id: Some(request_id.to_string()),
+        scope: SearchScopeRequest {
+            roots: roots
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        },
+        query: query.to_string(),
+        query_mode: Some("literal".to_string()),
+        case_sensitive: Some(false),
+        filters: Some(filters.request()),
+        max_files: Some(50),
+        wait_ms: Some(30_000),
+    })?;
+    parse_content_results(&data)
+}
+pub fn format_size_label(bytes: u64) -> String {
+    format_size(bytes)
+}
+
+pub fn rebuild_search_index(roots: Vec<PathBuf>) -> Result<(), String> {
+    let request_id = next_id("windows-search-rebuild");
+    let result = write(CoreRequest::SearchRebuild {
+        roots: roots
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        request_id: Some(request_id.clone()),
+        indices: Some(vec!["name".to_string(), "content".to_string()]),
+        mode: Some("incremental".to_string()),
+        wait_ms: Some(0),
+    })?;
+    let _ = result;
+    Ok(())
+}
+
+pub fn cancel_search(request_id: &str) -> Result<(), String> {
+    write(CoreRequest::SearchCancel {
+        request_id: request_id.to_string(),
+    })
+    .map(|_| ())
+}
+pub fn search_progress_summary(request_id: &str) -> Option<String> {
+    let data = read(CoreRequest::SearchStatus {
+        roots: None,
+        indices: None,
+        request_id: Some(request_id.to_string()),
+        include_request_result: Some(false),
+    })
+    .ok()?;
+    let progress = data.get("request")?.get("progress")?;
+    Some(format!(
+        "{} · {}",
+        json_string(progress, "phase").unwrap_or_else(|| "running".into()),
+        json_u64(progress, "processed").unwrap_or(0)
+    ))
+}
+fn parse_name_results(data: &Value) -> Result<SearchNameResults, String> {
+    let state = json_string(data, "state").unwrap_or_default();
+    if state == "failed" {
+        return Err(
+            json_string(data.get("error").unwrap_or(&Value::Null), "message")
+                .unwrap_or_else(|| "搜索失败".into()),
+        );
+    }
+    let result = data
+        .get("result")
+        .ok_or_else(|| "搜索尚未完成".to_string())?;
+    let entries = result
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = PathBuf::from(json_string(entry, "path")?);
+            Some(SearchFileEntry {
+                root: PathBuf::from(json_string(entry, "root").unwrap_or_default()),
+                relative_path: json_string(entry, "relative_path").unwrap_or_default(),
+                name: json_string(entry, "name")?,
+                is_dir: json_string(entry, "kind").as_deref() == Some("directory"),
+                extension: json_string(entry, "extension").unwrap_or_default(),
+                size: json_u64(entry, "size_bytes").unwrap_or(0),
+                modified_unix_ms: entry
+                    .get("modified_at_unix_ms")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| u64::try_from(v).ok()),
+                path,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(SearchNameResults {
+        query: json_string(result, "query").unwrap_or_default(),
+        total_entries: entries.len(),
+        truncated: result
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        partial: result
+            .get("partial")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        entries,
+    })
+}
+fn parse_content_results(data: &Value) -> Result<ContentSearchResults, String> {
+    let state = json_string(data, "state").unwrap_or_default();
+    if state == "failed" {
+        return Err(
+            json_string(data.get("error").unwrap_or(&Value::Null), "message")
+                .unwrap_or_else(|| "内容搜索失败".into()),
+        );
+    }
+    let result = data
+        .get("result")
+        .ok_or_else(|| "内容搜索尚未完成".to_string())?;
+    let files = result
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let path = PathBuf::from(json_string(file, "path")?);
+            let name = json_string(file, "name").unwrap_or_else(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let snippets = file
+                .get("snippets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|snippet| {
+                    Some(ContentSnippet {
+                        line_number: json_u64(snippet, "line_number")?,
+                        column_start: json_u64(snippet, "column_start"),
+                        column_end: json_u64(snippet, "column_end"),
+                        text: json_string(snippet, "text")?,
+                    })
+                })
+                .collect();
+            Some(ContentFileMatch {
+                kind_label: type_label(&path, false),
+                size: json_u64(file, "size_bytes").unwrap_or(0),
+                match_count: json_u64(file, "match_count").unwrap_or(0),
+                relative_path: json_string(file, "relative_path").unwrap_or_default(),
+                name,
+                path,
+                snippets,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(ContentSearchResults {
+        query: json_string(result, "query").unwrap_or_default(),
+        total_matches: json_u64(result, "total_matches").unwrap_or(0),
+        partial: result
+            .get("partial")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        truncated: result
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        files,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiPreferences {
+    pub revision: String,
+    pub restore_session: bool,
+    pub appearance: AppearancePreference,
+    pub sidebar_visible: bool,
+    pub preview_visible: bool,
+    pub column_details_visible: bool,
+    pub date_column_visible: bool,
+    pub kind_column_visible: bool,
+    pub size_column_visible: bool,
+    pub column_width: u16,
+    pub git_auto_fetch: bool,
+    pub git_auto_fetch_minutes: u32,
+    pub default_column_rule: ColumnViewRule,
+    pub column_rules: BTreeMap<String, ColumnViewRule>,
+    pub git_branch_favorites: BTreeMap<String, BTreeSet<String>>,
+    pub git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
+    pub tool_policy: ToolPolicy,
+    pub warnings: Vec<String>,
+}
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            revision: "rev_default".to_string(),
+            restore_session: true,
+            appearance: AppearancePreference::System,
+            sidebar_visible: true,
+            preview_visible: true,
+            column_details_visible: false,
+            date_column_visible: true,
+            kind_column_visible: true,
+            size_column_visible: true,
+            column_width: 320,
+            git_auto_fetch: false,
+            git_auto_fetch_minutes: 15,
+            default_column_rule: ColumnViewRule::default(),
+            column_rules: BTreeMap::new(),
+            git_branch_favorites: BTreeMap::new(),
+            git_protected_patterns: BTreeMap::new(),
+            tool_policy: ToolPolicy::default(),
+            warnings: Vec::new(),
+        }
+    }
+}
+impl UiPreferences {
+    pub fn column_view_rule(&self, path: &Path) -> ColumnViewRule {
+        self.column_rules
+            .get(&preference_path_key(path))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut rule = self.default_column_rule.clone();
+                rule.collapsed_groups.clear();
+                rule
+            })
+    }
+    fn settings_value(&self) -> Value {
+        json!({
+            "startup": { "restore_session": self.restore_session }, "appearance": self.appearance,
+            "layout": { "sidebar_visible": self.sidebar_visible, "preview_visible": self.preview_visible, "column_details_visible": self.column_details_visible, "date_column_visible": self.date_column_visible, "kind_column_visible": self.kind_column_visible, "size_column_visible": self.size_column_visible, "column_width": self.column_width },
+            "columns": { "default_rule": self.default_column_rule, "rules": self.column_rules },
+            "git": { "auto_fetch": self.git_auto_fetch, "auto_fetch_minutes": self.git_auto_fetch_minutes, "branch_favorites": self.git_branch_favorites, "protected_patterns": self.git_protected_patterns },
+            "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids },
+        })
+    }
+}
+#[derive(Deserialize)]
+struct SettingsWire {
+    #[serde(default)]
+    revision: String,
+    #[serde(default)]
+    startup: StartupWire,
+    #[serde(default)]
+    appearance: AppearancePreference,
+    #[serde(default)]
+    layout: LayoutWire,
+    #[serde(default)]
+    columns: ColumnsWire,
+    #[serde(default)]
+    git: GitWire,
+    #[serde(default)]
+    tools: ToolsWire,
+}
+#[derive(Default, Deserialize)]
+struct StartupWire {
+    #[serde(default = "default_true")]
+    restore_session: bool,
+}
+#[derive(Deserialize)]
+struct LayoutWire {
+    #[serde(default = "default_true")]
+    sidebar_visible: bool,
+    #[serde(default = "default_true")]
+    preview_visible: bool,
+    #[serde(default)]
+    column_details_visible: bool,
+    #[serde(default = "default_true")]
+    date_column_visible: bool,
+    #[serde(default = "default_true")]
+    kind_column_visible: bool,
+    #[serde(default = "default_true")]
+    size_column_visible: bool,
+    #[serde(default = "default_column_width")]
+    column_width: u16,
+}
+impl Default for LayoutWire {
+    fn default() -> Self {
+        Self {
+            sidebar_visible: true,
+            preview_visible: true,
+            column_details_visible: false,
+            date_column_visible: true,
+            kind_column_visible: true,
+            size_column_visible: true,
+            column_width: 320,
+        }
+    }
+}
+#[derive(Default, Deserialize)]
+struct ColumnsWire {
+    #[serde(default)]
+    default_rule: ColumnViewRule,
+    #[serde(default)]
+    rules: BTreeMap<String, ColumnViewRule>,
+}
+#[derive(Deserialize)]
+struct GitWire {
+    #[serde(default)]
+    auto_fetch: bool,
+    #[serde(default = "default_git_minutes")]
+    auto_fetch_minutes: u32,
+    #[serde(default)]
+    branch_favorites: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    protected_patterns: BTreeMap<String, BTreeSet<String>>,
+}
+impl Default for GitWire {
+    fn default() -> Self {
+        Self {
+            auto_fetch: false,
+            auto_fetch_minutes: 15,
+            branch_favorites: BTreeMap::new(),
+            protected_patterns: BTreeMap::new(),
+        }
+    }
+}
+#[derive(Default, Deserialize)]
+struct ToolsWire {
+    #[serde(default)]
+    pinned: Vec<String>,
+    #[serde(default)]
+    hidden: Vec<String>,
+    #[serde(default)]
+    order: Vec<String>,
+    #[serde(default)]
+    recent: Vec<String>,
+}
+fn default_true() -> bool {
+    true
+}
+fn default_column_width() -> u16 {
+    320
+}
+fn default_git_minutes() -> u32 {
+    15
+}
+fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
+    let settings = data
+        .get("settings")
+        .cloned()
+        .ok_or_else(|| "settings_get 未返回设置文档".to_string())?;
+    let wire: SettingsWire =
+        serde_json::from_value(settings).map_err(|error| format!("设置文档无效：{error}"))?;
+    let warnings = data
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect();
+    Ok(UiPreferences {
+        revision: wire.revision,
+        restore_session: wire.startup.restore_session,
+        appearance: wire.appearance,
+        sidebar_visible: wire.layout.sidebar_visible,
+        preview_visible: wire.layout.preview_visible,
+        column_details_visible: wire.layout.column_details_visible,
+        date_column_visible: wire.layout.date_column_visible,
+        kind_column_visible: wire.layout.kind_column_visible,
+        size_column_visible: wire.layout.size_column_visible,
+        column_width: wire.layout.column_width,
+        git_auto_fetch: wire.git.auto_fetch,
+        git_auto_fetch_minutes: wire.git.auto_fetch_minutes,
+        default_column_rule: wire.columns.default_rule,
+        column_rules: wire.columns.rules,
+        git_branch_favorites: wire.git.branch_favorites,
+        git_protected_patterns: wire.git.protected_patterns,
+        tool_policy: ToolPolicy {
+            pinned_tool_ids: wire.tools.pinned,
+            hidden_tool_ids: wire.tools.hidden,
+            user_order: wire.tools.order,
+            recent_tool_ids: wire.tools.recent,
+        },
+        warnings,
+    })
+}
+pub fn load_ui_preferences() -> UiPreferences {
+    read(CoreRequest::SettingsGet {
+        include_defaults: Some(true),
+    })
+    .and_then(|data| preferences_from_value(&data))
+    .unwrap_or_default()
+}
+pub fn save_ui_preferences(preferences: &mut UiPreferences) -> Result<(), String> {
+    let result = write(CoreRequest::SettingsUpdate {
+        expected_revision: Some(preferences.revision.clone()),
+        mode: Some("merge".to_string()),
+        settings: preferences.settings_value(),
+    })?;
+    if let Ok(updated) = preferences_from_value(&result.data) {
+        *preferences = updated;
+    }
+    Ok(())
+}
+fn preference_path_key(path: &Path) -> String {
+    let key = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
+    }
+}
+pub fn save_column_view_rule(path: &Path, rule: ColumnViewRule) -> Result<(), String> {
+    let mut preferences = load_ui_preferences();
+    let mut default_rule = rule.clone();
+    default_rule.collapsed_groups.clear();
+    preferences.default_column_rule = default_rule;
+    preferences
+        .column_rules
+        .insert(preference_path_key(path), rule);
+    save_ui_preferences(&mut preferences)
+}
+pub fn save_default_column_sort(sort: SortSpec) -> Result<(), String> {
+    let mut preferences = load_ui_preferences();
+    preferences.default_column_rule.sort = sort;
+    save_ui_preferences(&mut preferences)
+}
+#[derive(Clone, Debug, Default)]
+pub struct GitRepositoryPreferences {
+    pub favorites: BTreeSet<String>,
+    pub protected_patterns: BTreeSet<String>,
+}
+pub fn load_git_repository_preferences(path: &Path) -> GitRepositoryPreferences {
+    let preferences = load_ui_preferences();
+    let key = canonical_preference_key(path);
+    GitRepositoryPreferences {
+        favorites: preferences
+            .git_branch_favorites
+            .get(&key)
+            .cloned()
+            .unwrap_or_default(),
+        protected_patterns: preferences
+            .git_protected_patterns
+            .get(&key)
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+pub fn save_git_branch_favorite(
+    repository_root: &Path,
+    name: &str,
+    favorite: bool,
+) -> Result<(), String> {
+    let mut preferences = load_ui_preferences();
+    let key = canonical_preference_key(repository_root);
+    if favorite {
+        preferences
+            .git_branch_favorites
+            .entry(key)
+            .or_default()
+            .insert(name.to_string());
+    } else if let Some(favorites) = preferences.git_branch_favorites.get_mut(&key) {
+        favorites.remove(name);
+        if favorites.is_empty() {
+            preferences.git_branch_favorites.remove(&key);
+        }
+    }
+    save_ui_preferences(&mut preferences)
+}
+pub fn save_git_protected_pattern(
+    repository_root: &Path,
+    pattern: &str,
+    protected: bool,
+) -> Result<(), String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Err("受保护分支规则不能为空".to_string());
+    }
+    let mut preferences = load_ui_preferences();
+    let key = canonical_preference_key(repository_root);
+    if protected {
+        preferences
+            .git_protected_patterns
+            .entry(key)
+            .or_default()
+            .insert(pattern.to_string());
+    } else if let Some(patterns) = preferences.git_protected_patterns.get_mut(&key) {
+        patterns.remove(pattern);
+        if patterns.is_empty() {
+            preferences.git_protected_patterns.remove(&key);
+        }
+    }
+    save_ui_preferences(&mut preferences)
+}
+fn canonical_preference_key(path: &Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+pub fn record_tool_use(tool_id: &str) {
+    let mut preferences = load_ui_preferences();
+    preferences.tool_policy.record_recent(tool_id);
+    let _ = save_ui_preferences(&mut preferences);
+}
+
+// ---------------------------------------------------------------------------
+// Session, navigation, and window state
+// ---------------------------------------------------------------------------
+
+pub const SESSION_SCHEMA_VERSION: u32 = 2;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTab {
+    pub current_directory: String,
+    pub view_mode: String,
+    pub show_path_bar: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitClientWindowState {
+    pub repository_root: String,
+    pub width: u32,
+    pub height: u32,
+    pub changes_ratio_bp: u16,
+    pub details_ratio_bp: u16,
+    pub console_ratio_bp: u16,
+    pub console_expanded: bool,
+    pub last_view: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionState {
+    pub revision: Option<String>,
+    pub active_tab: u32,
+    pub tabs: Vec<SessionTab>,
+    pub workbench_tabs: Vec<WorkbenchTab>,
+    pub active_workbench_tab: Option<String>,
+    pub git_client_windows: Vec<GitClientWindowState>,
+}
+pub fn restore_session(fallback_directory: PathBuf) -> Result<Option<SessionState>, String> {
+    let data = read(CoreRequest::SessionRestore {
+        mode: Some("repair".to_string()),
+        missing_path_policy: Some("parent".to_string()),
+        path_replacements: BTreeMap::new(),
+        fallback_directory: Some(fallback_directory.to_string_lossy().into_owned()),
+        include_git_client_windows: Some(true),
+    })?;
+    let Some(session) = data.get("session").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    parse_session_state(session)
+}
+pub fn save_session(state: &mut SessionState) -> Result<(), String> {
+    let value = json!({ "schema_version": SESSION_SCHEMA_VERSION, "active_tab": state.active_tab, "tabs": state.tabs, "workbench_tabs": state.workbench_tabs, "active_workbench_tab": state.active_workbench_tab, "git_client_windows": state.git_client_windows });
+    let result = write(CoreRequest::SessionSave {
+        expected_revision: state.revision.clone(),
+        session: value,
+    })?;
+    state.revision = result
+        .data
+        .get("session")
+        .and_then(|session| session.get("revision"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    Ok(())
+}
+fn parse_session_state(session: &Value) -> Result<Option<SessionState>, String> {
+    let revision = json_string(session, "revision");
+    let active_workspace = json_string(session, "active_workspace_id");
+    let mut tabs = Vec::new();
+    let mut active_tab = 0u32;
+    let mut workbench_tabs = Vec::new();
+    let mut active_workbench_tab = None;
+    for workspace in session
+        .get("workspaces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = json_string(workspace, "kind").unwrap_or_default();
+        let workspace_id = json_string(workspace, "workspace_id").unwrap_or_default();
+        if active_workspace.as_deref() == Some(workspace_id.as_str()) {
+            active_workbench_tab = Some(kind.clone());
+        }
+        match kind.as_str() {
+            "files" => {
+                let active_id = json_string(workspace, "active_tab_id");
+                for (index, tab) in workspace
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let tab_id = json_string(tab, "tab_id").unwrap_or_default();
+                    let state = tab.get("state").unwrap_or(&Value::Null);
+                    if active_id.as_deref() == Some(tab_id.as_str()) {
+                        active_tab = index as u32;
+                    }
+                    tabs.push(SessionTab {
+                        current_directory: json_string(state, "current_directory")
+                            .unwrap_or_default(),
+                        view_mode: json_string(state, "view_mode")
+                            .unwrap_or_else(|| "columns".into()),
+                        show_path_bar: state
+                            .get("show_path_bar")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true),
+                    });
+                }
+            }
+            "documents" => {
+                let mut documents = Vec::new();
+                for tab in workspace
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let state = tab.get("state").unwrap_or(&Value::Null);
+                    let Some(path) = json_string(state, "path") else {
+                        continue;
+                    };
+                    documents.push(DocumentTab {
+                        document_id: json_string(tab, "tab_id").unwrap_or(path.clone()),
+                        path,
+                        provider_id: json_string(state, "provider_id")
+                            .unwrap_or_else(|| "text".into()),
+                        view_state: json_string(state, "view_state"),
+                    });
+                }
+                let mut workbench = WorkbenchTab::new(WorkbenchTabKind::Documents);
+                workbench.active_document_tab =
+                    documents.first().map(|doc| doc.document_id.clone());
+                workbench.documents = documents;
+                workbench_tabs.push(workbench);
+            }
+            "git" => workbench_tabs.push(WorkbenchTab::new(WorkbenchTabKind::Git)),
+            _ => {}
+        }
+    }
+    if !workbench_tabs
+        .iter()
+        .any(|tab| tab.kind == WorkbenchTabKind::Files)
+    {
+        workbench_tabs.insert(0, WorkbenchTab::new(WorkbenchTabKind::Files));
+    }
+    if !workbench_tabs
+        .iter()
+        .any(|tab| tab.kind == WorkbenchTabKind::Documents)
+    {
+        workbench_tabs.push(WorkbenchTab::new(WorkbenchTabKind::Documents));
+    }
+    let git_client_windows: Vec<GitClientWindowState> = session
+        .get("git_client_windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|window| {
+            Some(GitClientWindowState {
+                repository_root: json_string(window, "repository_root")?,
+                width: json_u64(window, "width")? as u32,
+                height: json_u64(window, "height")? as u32,
+                changes_ratio_bp: json_u64(window, "changes_ratio_bp")? as u16,
+                details_ratio_bp: json_u64(window, "details_ratio_bp")? as u16,
+                console_ratio_bp: json_u64(window, "console_ratio_bp")? as u16,
+                console_expanded: window
+                    .get("console_expanded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                last_view: json_string(window, "last_view").unwrap_or_else(|| "changes".into()),
+            })
+        })
+        .collect();
+    if tabs.is_empty() && git_client_windows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(SessionState {
+        revision,
+        active_tab,
+        tabs,
+        workbench_tabs,
+        active_workbench_tab,
+        git_client_windows,
+    }))
+}
+pub fn load_git_client_window_state(repository_root: &Path) -> Option<GitClientWindowState> {
+    let state = restore_session(
+        repository_root
+            .parent()
+            .unwrap_or(repository_root)
+            .to_path_buf(),
+    )
+    .ok()
+    .flatten()?;
+    let mut window = state
+        .git_client_windows
+        .iter()
+        .find(|window| same_path_text(&window.repository_root, repository_root))
+        .cloned()?;
+    if let Ok(data) = read_window_state(&git_window_key(repository_root)) {
+        if let Some(geometry) = data.get("state").and_then(|state| state.get("geometry")) {
+            window.width = json_u64(geometry, "width").unwrap_or(window.width as u64) as u32;
+            window.height = json_u64(geometry, "height").unwrap_or(window.height as u64) as u32;
+        }
+    }
+    Some(window)
+}
+pub fn save_git_client_window_state(window: &GitClientWindowState) -> Result<(), String> {
+    let root = PathBuf::from(&window.repository_root);
+    let mut state = restore_session(root.parent().unwrap_or(&root).to_path_buf())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| SessionState {
+            revision: None,
+            active_tab: 0,
+            tabs: Vec::new(),
+            workbench_tabs: Vec::new(),
+            active_workbench_tab: None,
+            git_client_windows: Vec::new(),
+        });
+    if let Some(existing) = state
+        .git_client_windows
+        .iter_mut()
+        .find(|existing| same_path_text(&existing.repository_root, &root))
+    {
+        *existing = window.clone();
+    } else {
+        state.git_client_windows.push(window.clone());
+    }
+    save_session(&mut state)?;
+    save_window_state(
+        &git_window_key(&root),
+        "git_workspace",
+        window.width,
+        window.height,
+    )
+}
+fn git_window_key(repository_root: &Path) -> String {
+    format!("git:{}", canonical_preference_key(repository_root))
+}
+fn same_path_text(left: &str, right: &Path) -> bool {
+    let left = canonical_preference_key(Path::new(left));
+    let right = canonical_preference_key(right);
+    if cfg!(windows) {
+        left.eq_ignore_ascii_case(&right)
+    } else {
+        left == right
+    }
+}
+#[derive(Clone, Debug)]
+pub struct NavigationTarget {
+    pub resolved_directory: PathBuf,
+    pub selected_file: Option<PathBuf>,
+    pub history_effect: String,
+}
+pub fn resolve_navigation(
+    input: String,
+    working_directory: PathBuf,
+    allow_file: bool,
+) -> Result<NavigationTarget, String> {
+    let data = read(CoreRequest::NavigationResolve {
+        input,
+        working_directory: Some(working_directory.to_string_lossy().into_owned()),
+        intent: Some("path_input".into()),
+        allow_file: Some(allow_file),
+        must_exist: Some(true),
+        fallback_paths: Vec::new(),
+        allow_shell_namespace: Some(false),
+    })?;
+    let resolved_directory = json_string(&data, "resolved_directory")
+        .map(PathBuf::from)
+        .ok_or_else(|| "navigation_resolve 未返回目录".to_string())?;
+    Ok(NavigationTarget {
+        resolved_directory,
+        selected_file: json_string(&data, "selected_file").map(PathBuf::from),
+        history_effect: json_string(&data, "history_effect").unwrap_or_else(|| "push".into()),
+    })
+}
+fn read_window_state(window_key: &str) -> Result<Value, String> {
+    read(CoreRequest::WindowStateGet {
+        window_key: window_key.to_string(),
+        surface: Some("git_workspace".into()),
+        display_bounds: None,
+    })
+}
+pub fn save_window_state(
+    window_key: &str,
+    surface: &str,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let previous = read(CoreRequest::WindowStateGet {
+        window_key: window_key.to_string(),
+        surface: Some(surface.to_string()),
+        display_bounds: None,
+    })
+    .ok();
+    let revision = previous
+        .as_ref()
+        .and_then(|data| data.get("revision"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let existing = previous
+        .as_ref()
+        .and_then(|data| data.get("state"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let state = json!({"window_key":window_key,"surface":surface,"geometry":{"x":existing.pointer("/geometry/x").and_then(Value::as_i64).unwrap_or(100),"y":existing.pointer("/geometry/y").and_then(Value::as_i64).unwrap_or(100),"width":width,"height":height,"maximized":existing.pointer("/geometry/maximized").and_then(Value::as_bool).unwrap_or(false),"fullscreen":existing.pointer("/geometry/fullscreen").and_then(Value::as_bool).unwrap_or(false),"display_id":existing.pointer("/geometry/display_id").cloned().unwrap_or(Value::Null)}});
+    write(CoreRequest::WindowStateUpdate {
+        expected_revision: revision,
+        state,
+    })
+    .map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Git/SVN
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitChangeGroup {
+    Staged,
+    Unstaged,
+    Conflicted,
+    Untracked,
+    Ignored,
+}
+impl GitChangeGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Staged => "已暂存",
+            Self::Unstaged => "工作区",
+            Self::Conflicted => "冲突",
+            Self::Untracked => "未跟踪",
+            Self::Ignored => "已忽略",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VcsStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    Ignored,
+    Conflicted,
+    PropertyModified,
+    Missing,
+    External,
+    TypeChanged,
+    Copied,
+}
+impl VcsStatus {
+    fn from_core(value: &str) -> Self {
+        match value {
+            "added" => Self::Added,
+            "deleted" => Self::Deleted,
+            "renamed" => Self::Renamed,
+            "untracked" => Self::Untracked,
+            "ignored" => Self::Ignored,
+            "conflicted" => Self::Conflicted,
+            "property_modified" => Self::PropertyModified,
+            "missing" => Self::Missing,
+            "external" => Self::External,
+            "type_changed" => Self::TypeChanged,
+            "copied" => Self::Copied,
+            _ => Self::Modified,
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Modified => "M",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+            Self::Untracked => "?",
+            Self::Ignored => "!",
+            Self::Conflicted => "C",
+            Self::PropertyModified => "P",
+            Self::Missing => "!",
+            Self::External => "X",
+            Self::TypeChanged => "T",
+            Self::Copied => "C",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitOperationState {
+    Rebasing,
+    Merging,
+    CherryPicking,
+    Reverting,
+    Bisecting,
+}
+impl GitOperationState {
+    fn from_core(value: &str) -> Option<Self> {
+        match value {
+            "rebase" | "rebasing" => Some(Self::Rebasing),
+            "merge" | "merging" => Some(Self::Merging),
+            "cherry_pick" | "cherry-picking" => Some(Self::CherryPicking),
+            "revert" | "reverting" => Some(Self::Reverting),
+            "bisect" | "bisecting" => Some(Self::Bisecting),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rebasing => "变基",
+            Self::Merging => "合并",
+            Self::CherryPicking => "拣选",
+            Self::Reverting => "还原",
+            Self::Bisecting => "二分查找",
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct GitFileChange {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: VcsStatus,
+    pub group: GitChangeGroup,
+    pub submodule: bool,
+}
+#[derive(Clone, Debug)]
+pub struct GitRepositoryChanges {
+    pub repository_root: PathBuf,
+    pub branch: Option<String>,
+    pub head_short_hash: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub operation: Option<GitOperationState>,
+    pub files: Vec<GitFileChange>,
+    pub crlf_warning: Option<String>,
+}
+impl GitRepositoryChanges {
+    pub fn count(&self, group: GitChangeGroup) -> usize {
+        self.files.iter().filter(|file| file.group == group).count()
+    }
+    pub fn is_clean(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+pub fn git_status(
+    repository: &Path,
+    include_ignored: bool,
+) -> Result<GitRepositoryChanges, String> {
+    let data = read(CoreRequest::GitStatus {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope: None,
+        include_ignored: Some(include_ignored),
+        include_untracked: Some(true),
+        include_gitlinks: Some(true),
+    })?;
+    let repository_value = data.get("repository").unwrap_or(&Value::Null);
+    let changes = data.get("changes").unwrap_or(&Value::Null);
+    let mut files = Vec::new();
+    for (group_name, group) in [
+        ("staged", GitChangeGroup::Staged),
+        ("unstaged", GitChangeGroup::Unstaged),
+        ("conflicted", GitChangeGroup::Conflicted),
+        ("untracked", GitChangeGroup::Untracked),
+        ("ignored", GitChangeGroup::Ignored),
+    ] {
+        for entry in changes
+            .get(group_name)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(path) = json_string(entry, "path") else {
+                continue;
+            };
+            files.push(GitFileChange {
+                path,
+                old_path: json_string(entry, "old_path"),
+                status: VcsStatus::from_core(&json_string(entry, "status").unwrap_or_default()),
+                group,
+                submodule: entry
+                    .get("submodule")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    let head = repository_value.get("head").unwrap_or(&Value::Null);
+    Ok(GitRepositoryChanges {
+        repository_root: PathBuf::from(
+            json_string(repository_value, "work_tree").unwrap_or_default(),
+        ),
+        branch: json_string(head, "name"),
+        head_short_hash: json_string(head, "short_oid"),
+        upstream: json_string(repository_value, "upstream"),
+        ahead: json_u64(repository_value, "ahead").unwrap_or(0) as u32,
+        behind: json_u64(repository_value, "behind").unwrap_or(0) as u32,
+        operation: json_string(repository_value, "operation")
+            .as_deref()
+            .and_then(GitOperationState::from_core),
+        files,
+        crlf_warning: data
+            .get("warnings")
+            .and_then(Value::as_array)
+            .and_then(|w| w.first())
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    })
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitDiffScope {
+    Staged,
+    Unstaged,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GitLineSelection {
+    pub hunk_index: u32,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHunkLineKind {
+    Context,
+    Added,
+    Removed,
+}
+#[derive(Clone, Debug)]
+pub struct GitHunkLine {
+    pub kind: GitHunkLineKind,
+    pub text: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+}
+#[derive(Clone, Debug)]
+pub struct GitDiffHunk {
+    pub index: u32,
+    pub header: String,
+    pub lines: Vec<GitHunkLine>,
+}
+#[derive(Clone, Debug)]
+pub struct GitFileChangesDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub scope: GitDiffScope,
+    pub binary: bool,
+    pub truncated: bool,
+    pub selection_token: Option<String>,
+    pub hunks: Vec<GitDiffHunk>,
+    pub line_ending_warning: Option<String>,
+}
+impl GitFileChangesDiff {
+    pub fn selection_units_for_hunk(&self, hunk_index: u32) -> Vec<GitLineSelection> {
+        self.hunks
+            .iter()
+            .find(|hunk| hunk.index == hunk_index)
+            .map(|hunk| {
+                hunk.lines
+                    .iter()
+                    .filter(|line| line.kind != GitHunkLineKind::Context)
+                    .map(|line| GitLineSelection {
+                        hunk_index,
+                        old_line: line.old_line,
+                        new_line: line.new_line,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn all_selection_units(&self) -> Vec<GitLineSelection> {
+        self.hunks
+            .iter()
+            .flat_map(|hunk| self.selection_units_for_hunk(hunk.index))
+            .collect()
+    }
+}
+pub fn git_diff(
+    repository: &Path,
+    path: &str,
+    scope: GitDiffScope,
+) -> Result<GitFileChangesDiff, String> {
+    let compare = match scope {
+        GitDiffScope::Staged => {
+            json!({"old":{"kind":"treeish","revision":"HEAD"},"new":{"kind":"index"}})
+        }
+        GitDiffScope::Unstaged => json!({"old":{"kind":"index"},"new":{"kind":"worktree"}}),
+    };
+    let data = read(CoreRequest::GitDiff {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope: Some(json!({"kind":"paths","paths":[path]})),
+        compare: Some(compare),
+        context_lines: Some(3),
+        ignore_whitespace: Some(false),
+        include_word_ranges: Some(false),
+        max_bytes: None,
+        max_lines: None,
+        wait_ms: Some(30_000),
+        operation_timeout_ms: None,
+    })?;
+    let file = data
+        .get("files")
+        .and_then(Value::as_array)
+        .and_then(|files| files.first())
+        .ok_or_else(|| "没有可显示的差异".to_string())?;
+    let hunks = file
+        .get("hunks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|hunk| GitDiffHunk {
+            index: json_u64(hunk, "index").unwrap_or(0) as u32,
+            header: json_string(hunk, "header").unwrap_or_default(),
+            lines: hunk
+                .get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|line| GitHunkLine {
+                    kind: match json_string(line, "kind").as_deref() {
+                        Some("added") => GitHunkLineKind::Added,
+                        Some("removed") => GitHunkLineKind::Removed,
+                        _ => GitHunkLineKind::Context,
+                    },
+                    text: json_string(line, "text").unwrap_or_default(),
+                    old_line: json_u64(line, "old_line").map(|v| v as u32),
+                    new_line: json_u64(line, "new_line").map(|v| v as u32),
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(GitFileChangesDiff {
+        path: json_string(file, "path").unwrap_or_else(|| path.to_string()),
+        old_path: json_string(file, "old_path"),
+        scope,
+        binary: file.get("binary").and_then(Value::as_bool).unwrap_or(false),
+        truncated: file
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        selection_token: json_string(file, "selection_token"),
+        hunks,
+        line_ending_warning: data
+            .get("warnings")
+            .and_then(Value::as_array)
+            .and_then(|w| w.first())
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    })
+}
+#[derive(Clone, Debug)]
+pub struct VcsOperationTicket {
+    pub operation_id: String,
+}
+fn start_vcs(request: CoreRequest) -> Result<VcsOperationTicket, String> {
+    let result = write(request)?;
+    let operation_id = result
+        .data
+        .get("operation")
+        .and_then(|o| o.get("operation_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "VCS 能力未返回 operation_id".to_string())?
+        .to_string();
+    Ok(VcsOperationTicket { operation_id })
+}
+pub fn start_git_stage(
+    repository: &Path,
+    targets: Vec<Value>,
+) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitStage {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        targets,
+        expected_state_revision: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_unstage(
+    repository: &Path,
+    targets: Vec<Value>,
+) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitUnstage {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        targets,
+        expected_state_revision: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_fetch(repository: &Path, all_remotes: bool) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitFetch {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        remote: None,
+        all_remotes: Some(all_remotes),
+        prune: Some(true),
+        include_tags: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_pull(repository: &Path) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitPull {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        strategy: Some("fast_forward_only".into()),
+        auto_stash: Some(true),
+        remote: None,
+        branch: None,
+        expected_head_oid: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_push(repository: &Path) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitPush {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        remote: None,
+        branch: None,
+        include_tags: Some(false),
+        force_with_lease: Some(false),
+        up_to_commit: None,
+        set_upstream: Some(false),
+        expected_local_oid: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_commit(repository: &Path, message: String) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitCommit {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        message,
+        amend: Some(false),
+        signoff: Some(false),
+        signing: None,
+        skip_hooks: Some(false),
+        author: None,
+        expected_head_oid: None,
+        push_after: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_git_clean(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::GitClean {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope: Some(scope),
+        include_ignored: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+
+pub fn start_svn_add(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnAdd {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope,
+        depth: None,
+        no_ignore: Some(true),
+        force: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_revert(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnRevert {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope,
+        depth: None,
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_commit(
+    repository: &Path,
+    scope: Value,
+    message: String,
+) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnCommit {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope,
+        message,
+        expected_working_copy_revision: None,
+        include_unversioned: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_update(repository: &Path) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnUpdate {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope: None,
+        revision: None,
+        depth: None,
+        ignore_externals: Some(true),
+        force: Some(false),
+        conflict_policy: Some("postpone".into()),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_cleanup(repository: &Path) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnCleanup {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        remove_unversioned: Some(false),
+        remove_ignored: Some(false),
+        fix_recorded_timestamps: Some(true),
+        vacuum_pristines: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_lock(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnLock {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope,
+        comment: None,
+        steal: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn start_svn_unlock(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
+    start_vcs(CoreRequest::SvnUnlock {
+        schema_version: Some(1),
+        repository: repository.to_string_lossy().into_owned(),
+        scope,
+        break_lock: Some(false),
+        wait_ms: Some(0),
+        operation_timeout_ms: None,
+    })
+}
+pub fn cancel_vcs_operation(operation_id: &str) -> Result<(), String> {
+    write(CoreRequest::VcsOperationCancel {
+        schema_version: Some(1),
+        operation_id: operation_id.to_string(),
+        reason: Some("windows-ui-cancel".into()),
+        wait_ms: Some(250),
+    })
+    .map(|_| ())
+}
+pub fn wait_vcs_operation(operation_id: &str) -> Result<String, String> {
+    loop {
+        let data = read(CoreRequest::VcsOperationStatus {
+            schema_version: Some(1),
+            operation_id: operation_id.to_string(),
+            after_event_seq: None,
+            wait_ms: Some(1_000),
+            include_events: Some(false),
+        })?;
+        let operation = data
+            .get("operation")
+            .ok_or_else(|| "VCS 操作快照缺失".to_string())?;
+        let state = json_string(operation, "state").unwrap_or_default();
+        match state.as_str() {
+            "succeeded" => {
+                let result = operation.get("result").cloned().unwrap_or(Value::Null);
+                return Ok(if result.is_null() {
+                    "操作已完成".into()
+                } else {
+                    result.to_string()
+                });
+            }
+            "partial" | "failed" | "cancelled" | "timed_out" => {
+                let error = operation
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("VCS 操作未成功");
+                return Err(format!("{state}：{error}"));
+            }
+            _ => std::thread::sleep(Duration::from_millis(150)),
+        }
+    }
+}
+pub fn run_git_fetch(repository: &Path, all_remotes: bool) -> Result<String, String> {
+    let ticket = start_git_fetch(repository, all_remotes)?;
+    wait_vcs_operation(&ticket.operation_id)
+}
+pub fn run_git_pull(repository: &Path) -> Result<String, String> {
+    let ticket = start_git_pull(repository)?;
+    wait_vcs_operation(&ticket.operation_id)
+}
+pub fn run_git_push(repository: &Path) -> Result<String, String> {
+    let ticket = start_git_push(repository)?;
+    wait_vcs_operation(&ticket.operation_id)
+}
+pub fn run_git_commit(repository: &Path, message: String) -> Result<String, String> {
+    let ticket = start_git_commit(repository, message)?;
+    wait_vcs_operation(&ticket.operation_id)
+}
+pub fn scope_for_path(path: &Path, root: &Path) -> Value {
+    let relative = path
+        .strip_prefix(root)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .filter(|path| !path.is_empty());
+    match relative {
+        Some(path) => json!({"kind":"paths","paths":[path]}),
+        None => json!({"kind":"repository"}),
+    }
+}
+
+pub fn run_svn_add(repository: &Path, scope: Value) -> Result<String, String> {
+    let t = start_svn_add(repository, scope)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_revert(repository: &Path, scope: Value) -> Result<String, String> {
+    let t = start_svn_revert(repository, scope)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_commit(repository: &Path, scope: Value, message: String) -> Result<String, String> {
+    let t = start_svn_commit(repository, scope, message)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_update(repository: &Path) -> Result<String, String> {
+    let t = start_svn_update(repository)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_cleanup(repository: &Path) -> Result<String, String> {
+    let t = start_svn_cleanup(repository)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_lock(repository: &Path, scope: Value) -> Result<String, String> {
+    let t = start_svn_lock(repository, scope)?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_svn_unlock(repository: &Path, scope: Value) -> Result<String, String> {
+    let t = start_svn_unlock(repository, scope)?;
+    wait_vcs_operation(&t.operation_id)
+}
+fn all_path_target(path: String) -> Value {
+    json!({"path":path,"selection":{"kind":"all"}})
+}
+pub fn run_git_stage_all(repository: &Path, path: &Path) -> Result<String, String> {
+    let t = start_git_stage(
+        repository,
+        vec![all_path_target(path.to_string_lossy().replace('\\', "/"))],
+    )?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_git_unstage_all(repository: &Path, path: &Path) -> Result<String, String> {
+    let t = start_git_unstage(
+        repository,
+        vec![all_path_target(path.to_string_lossy().replace('\\', "/"))],
+    )?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn run_git_clean_path(repository: &Path, path: &Path) -> Result<String, String> {
+    let t = start_git_clean(repository, scope_for_path(path, repository))?;
+    wait_vcs_operation(&t.operation_id)
+}
+pub fn vcs_diff_text(tool: &str, repository: &Path, path: &Path) -> Result<String, String> {
+    let scope = Some(scope_for_path(path, repository));
+    let data = match tool {
+        "git" => read(CoreRequest::GitDiff {
+            schema_version: Some(1),
+            repository: repository.to_string_lossy().into_owned(),
+            scope,
+            compare: None,
+            context_lines: Some(3),
+            ignore_whitespace: Some(false),
+            include_word_ranges: Some(false),
+            max_bytes: None,
+            max_lines: None,
+            wait_ms: Some(30_000),
+            operation_timeout_ms: None,
+        })?,
+        "svn" => read(CoreRequest::SvnDiff {
+            schema_version: Some(1),
+            repository: repository.to_string_lossy().into_owned(),
+            scope,
+            compare: None,
+            ignore_whitespace: Some(false),
+            include_properties: Some(true),
+            max_bytes: None,
+            max_lines: None,
+            wait_ms: Some(30_000),
+            operation_timeout_ms: None,
+        })?,
+        _ => return Err("unsupported VCS".into()),
+    };
+    Ok(data.to_string())
+}
+pub fn vcs_history_text(tool: &str, repository: &Path, path: &Path) -> Result<String, String> {
+    let scope = Some(scope_for_path(path, repository));
+    let data = match tool {
+        "git" => read(CoreRequest::GitHistory {
+            schema_version: Some(1),
+            repository: repository.to_string_lossy().into_owned(),
+            scope,
+            filters: None,
+            include_graph: Some(false),
+            limit: Some(200),
+            cursor: None,
+            wait_ms: Some(30_000),
+            operation_timeout_ms: None,
+        })?,
+        "svn" => read(CoreRequest::SvnHistory {
+            schema_version: Some(1),
+            repository: repository.to_string_lossy().into_owned(),
+            scope,
+            revision_range: None,
+            author: None,
+            limit: Some(200),
+            cursor: None,
+            include_changed_paths: Some(true),
+            wait_ms: Some(30_000),
+            operation_timeout_ms: None,
+        })?,
+        _ => return Err("unsupported VCS".into()),
+    };
+    Ok(data.to_string())
+}
+
+pub fn current_unix_ms() -> u64 {
+    unix_ms_now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_filters_map_to_core_contract_values() {
+        let request = SearchFilters {
+            kind: SearchKindFilter::SourceCode,
+            modified: SearchTimeFilter::Last7Days,
+        }
+        .request();
+        assert_eq!(request.kind.as_deref(), Some("source_code"));
+        assert_eq!(request.modified_within_seconds, Some(604800));
+    }
+    #[test]
+    fn ui_preferences_serialize_to_settings_document_groups() {
+        let value = UiPreferences::default().settings_value();
+        assert_eq!(value["startup"]["restore_session"], true);
+        assert_eq!(value["layout"]["sidebar_visible"], true);
+        assert_eq!(value["appearance"], "system");
+    }
+    #[test]
+    fn git_scope_uses_repository_relative_paths() {
+        let root = Path::new("C:/repo");
+        let path = Path::new("C:/repo/src/main.rs");
+        assert_eq!(scope_for_path(path, root)["paths"][0], "src/main.rs");
+    }
+}

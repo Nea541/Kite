@@ -15,7 +15,7 @@ use kite_core::tool_registry::{
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-use crate::ui_preferences;
+use crate::windows_capability_ui as ui_preferences;
 
 static DISCOVERED: OnceLock<Mutex<Option<Vec<DiscoveredTool>>>> = OnceLock::new();
 
