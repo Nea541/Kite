@@ -782,15 +782,13 @@ struct KiteWorkbenchDocumentSession: Identifiable, Equatable {
 
 @MainActor
 final class KiteModel: ObservableObject {
-    static let restoreSessionDefaultsKey = "kite.macos.restore-session"
-    static let appearanceDefaultsKey = "kite.macos.appearance"
-    static let gitAutoFetchDefaultsKey = "kite.macos.git-auto-fetch"
     private static let sessionSchemaVersion: UInt32 = 2
     private static let columnSearchDebounceNanoseconds: UInt64 = 180_000_000
-    private static let columnViewRulesDefaultsKey = "kite.macos.column-view-rules-v1"
     private static let maxStoredColumnRules = 512
 
     let core: KiteCore
+    let capability: KiteCapabilityClient
+    @Published private(set) var preferences: KiteSettingsSnapshot = .fallback
     private var storedColumnViewRules: StoredColumnViewRules
     private var columnSearchGeneration: UInt64 = 0
     private var globalSearchGeneration: UInt64 = 0
@@ -845,10 +843,16 @@ final class KiteModel: ObservableObject {
 
     init(core: KiteCore = KiteCore()) {
         PerformanceTrace.mark("macos.model_start")
-        let storedColumnViewRules = Self.loadStoredColumnViewRules()
+        let capability = KiteCapabilityClient(core: core)
+        let preferences = (try? capability.settingsGet()) ?? .fallback
         self.core = core
-        self.storedColumnViewRules = storedColumnViewRules
-        self.gitAutoFetchEnabled = UserDefaults.standard.bool(forKey: Self.gitAutoFetchDefaultsKey)
+        self.capability = capability
+        self.preferences = preferences
+        self.storedColumnViewRules = StoredColumnViewRules(
+            defaultRule: preferences.defaultColumnRule.withoutCollapsedGroups,
+            rules: preferences.columnRules
+        )
+        self.gitAutoFetchEnabled = preferences.gitAutoFetch
         self.favorites = core.favorites()
         self.volumes = core.devices().volumes
         restoreOrCreateTabs()
@@ -881,9 +885,98 @@ final class KiteModel: ObservableObject {
     }
 
     func setGitAutoFetchEnabled(_ enabled: Bool) {
-        gitAutoFetchEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.gitAutoFetchDefaultsKey)
+        updatePreferences { $0.gitAutoFetch = enabled }
+        gitAutoFetchEnabled = preferences.gitAutoFetch
         scheduleGitAutoFetch()
+    }
+
+    func setRestoreSessionEnabled(_ enabled: Bool) {
+        updatePreferences { $0.restoreSession = enabled }
+    }
+
+    func setAppearance(_ appearance: KiteAppearance) {
+        updatePreferences { $0.appearance = appearance.rawValue }
+    }
+
+    func setSidebarVisible(_ visible: Bool) {
+        updatePreferences { $0.sidebarVisible = visible }
+    }
+
+    func setPreviewVisible(_ visible: Bool) {
+        updatePreferences { $0.previewVisible = visible }
+    }
+
+    func setColumnDetailsVisible(_ visible: Bool) {
+        updatePreferences { $0.columnDetailsVisible = visible }
+    }
+
+    func setDateColumnVisible(_ visible: Bool) {
+        updatePreferences { $0.dateColumnVisible = visible }
+    }
+
+    func setKindColumnVisible(_ visible: Bool) {
+        updatePreferences { $0.kindColumnVisible = visible }
+    }
+
+    func setSizeColumnVisible(_ visible: Bool) {
+        updatePreferences { $0.sizeColumnVisible = visible }
+    }
+
+    func setPreferredColumnWidth(_ width: Double) {
+        updatePreferences { $0.columnWidth = UInt16(clamping: Int(width.rounded())) }
+    }
+
+    func gitBranchFavorites(repositoryRoot: String) -> Set<String> {
+        preferences.branchFavorites[normalizedRulePath(repositoryRoot)] ?? []
+    }
+
+    func toggleGitBranchFavorite(repositoryRoot: String, referenceID: String) {
+        let key = normalizedRulePath(repositoryRoot)
+        updatePreferences { settings in
+            var values = settings.branchFavorites[key] ?? []
+            if values.contains(referenceID) {
+                values.remove(referenceID)
+            } else {
+                values.insert(referenceID)
+            }
+            if values.isEmpty {
+                settings.branchFavorites.removeValue(forKey: key)
+            } else {
+                settings.branchFavorites[key] = values
+            }
+        }
+    }
+
+    func gitProtectedPatterns(repositoryRoot: String) -> Set<String> {
+        preferences.protectedPatterns[normalizedRulePath(repositoryRoot)] ?? []
+    }
+
+    func toggleGitProtectedPattern(repositoryRoot: String, pattern: String) {
+        let key = normalizedRulePath(repositoryRoot)
+        updatePreferences { settings in
+            var values = settings.protectedPatterns[key] ?? []
+            if values.contains(pattern) {
+                values.remove(pattern)
+            } else {
+                values.insert(pattern)
+            }
+            if values.isEmpty {
+                settings.protectedPatterns.removeValue(forKey: key)
+            } else {
+                settings.protectedPatterns[key] = values
+            }
+        }
+    }
+
+    private func updatePreferences(_ update: (inout KiteSettingsSnapshot) -> Void) {
+        var next = preferences
+        update(&next)
+        do {
+            preferences = try capability.settingsUpdate(next)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func updateGitOperationStatus(_ message: String) {
@@ -906,18 +999,12 @@ final class KiteModel: ObservableObject {
                 guard !Task.isCancelled, let self else { return }
                 guard KiteGitService.shared.operation == nil else { continue }
                 let path = self.currentPath
-                let core = self.core
+                let capability = self.capability
                 _ = await Task.detached(priority: .utility) {
-                    guard let repository = try? core.gitRepository(path: path) else {
+                    guard let repository = capability.gitRepositoryRoot(path: path) else {
                         return
                     }
-                    let monitor = GitProgressMonitor()
-                    _ = try? core.gitFetch(
-                        path: repository.root,
-                        options: GitFetchOptionsDto(remote: nil, allRemotes: false, prune: true),
-                        credentials: nil,
-                        monitor: monitor
-                    )
+                    _ = try? capability.runVcsShortcut(tool: .git, operation: .fetch, path: repository)
                 }.value
                 guard !Task.isCancelled else { return }
                 self.refresh()
@@ -1041,6 +1128,24 @@ final class KiteModel: ObservableObject {
         activeTabID = tabs[(index + tabs.count - 1) % tabs.count].id
     }
 
+    func submitAddress(_ input: String) {
+        do {
+            let target = try capability.resolveNavigation(
+                input: input,
+                workingDirectory: currentPath,
+                allowFile: true
+            )
+            if let file = target.selectedFile {
+                KitePlatform.open(file)
+            } else {
+                loadRoot(target.resolvedDirectory)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func loadRoot(_ path: String) {
         cancelPendingDirectoryNavigation()
         guard let index = activeTabIndex else {
@@ -1110,10 +1215,10 @@ final class KiteModel: ObservableObject {
         errorMessage = nil
         PerformanceTrace.mark("macos.directory_navigation_start")
 
-        let core = self.core
+        let capability = self.capability
         directoryNavigationTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try core.listDirectory(path: path) }
+                Result { try capability.filesList(path: path, sortBy: "name", ascending: true) }
             }.value
 
             guard let self else { return }
@@ -1469,12 +1574,12 @@ final class KiteModel: ObservableObject {
         resetColumnSearchRequest()
         let generation = columnSearchGeneration
         columnSearchLoading = true
-        let core = self.core
+        let capability = self.capability
 
         Task {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try core.searchDirectory(path: path, query: query)
+                    try capability.searchDirectory(path: path, query: query)
                 }.value
 
                 guard generation == self.columnSearchGeneration else { return }
@@ -1657,40 +1762,29 @@ final class KiteModel: ObservableObject {
             errorMessage = "当前搜索范围没有可搜索的文件夹"
             return
         }
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
+        capability.cancelAllSearches()
         globalSearchLoading = true
         contentSearchLoading = false
         globalSearch = nil
         contentSearch = nil
         errorMessage = nil
-        let core = self.core
+        let capability = self.capability
         let filters = searchFilters
 
         Task {
             do {
-                let indexedResult = try await Task.detached(priority: .userInitiated) {
-                    try core.searchIndexedNames(paths: roots, query: query, filters: filters)
-                }.value
-
-                guard generation == self.globalSearchGeneration, self.globalSearchLoading else { return }
-                if let indexedResult {
-                    self.globalSearch = BrowserGlobalSearchState(dto: indexedResult)
-                }
-            } catch {
-                return
-            }
-        }
-
-        Task {
-            do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try core.searchDirectories(paths: roots, query: query, filters: filters)
+                    try capability.searchNames(
+                        roots: roots,
+                        query: query,
+                        kind: filters.kind.capabilityValue,
+                        modifiedWithinSeconds: filters.modified.capabilitySeconds,
+                        limit: 1_000
+                    )
                 }.value
 
                 guard generation == self.globalSearchGeneration else { return }
                 self.globalSearchLoading = false
-                guard let result else { return }
                 self.globalSearch = BrowserGlobalSearchState(dto: result)
                 self.errorMessage = nil
             } catch {
@@ -1715,29 +1809,24 @@ final class KiteModel: ObservableObject {
 
         contentSearchGeneration &+= 1
         let generation = contentSearchGeneration
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
-        core.noteContentSearchInteraction()
+        capability.cancelAllSearches()
         globalSearchLoading = false
         contentSearchLoading = true
         globalSearch = nil
         contentSearch = nil
         errorMessage = nil
-        let core = self.core
+        let capability = self.capability
         let filters = searchFilters
 
         Task {
             do {
-                try await Task.detached(priority: .utility) {
-                    try core.prepareContentSearch(roots: roots)
-                }.value
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try core.searchContent(
+                    try capability.searchContent(
                         roots: roots,
                         query: query,
-                        regex: false,
-                        maxFiles: 50,
-                        filters: filters
+                        kind: filters.kind.capabilityValue,
+                        modifiedWithinSeconds: filters.modified.capabilitySeconds,
+                        maxFiles: 50
                     )
                 }.value
 
@@ -1758,8 +1847,7 @@ final class KiteModel: ObservableObject {
         cancelGlobalSearchDebounce()
         globalSearchGeneration &+= 1
         contentSearchGeneration &+= 1
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
+        capability.cancelAllSearches()
         globalSearchLoading = false
         contentSearchLoading = false
         globalSearch = nil
@@ -1775,8 +1863,7 @@ final class KiteModel: ObservableObject {
         cancelGlobalSearchDebounce()
         globalSearchGeneration &+= 1
         contentSearchGeneration &+= 1
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
+        capability.cancelAllSearches()
         globalSearchLoading = false
         contentSearchLoading = false
         globalSearch = nil
@@ -1800,8 +1887,7 @@ final class KiteModel: ObservableObject {
         cancelGlobalSearchDebounce()
         globalSearchGeneration &+= 1
         contentSearchGeneration &+= 1
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
+        capability.cancelAllSearches()
         globalSearchLoading = false
         contentSearchLoading = false
         globalSearch = nil
@@ -1821,7 +1907,7 @@ final class KiteModel: ObservableObject {
     }
 
     func noteContentSearchInteraction() {
-        core.noteContentSearchInteraction()
+        // Search capability lifecycle is owned by Core; UI only schedules requests.
     }
 
     private func prepareContentIndex() {
@@ -1829,9 +1915,9 @@ final class KiteModel: ObservableObject {
         updateContentSearchPowerPolicy()
         let roots = searchRoots()
         guard !roots.isEmpty else { return }
-        let core = self.core
+        let capability = self.capability
         Task.detached(priority: .utility) {
-            try? core.prepareContentSearch(roots: roots)
+            try? capability.rebuildSearch(roots: roots)
         }
     }
 
@@ -1890,8 +1976,7 @@ final class KiteModel: ObservableObject {
         cancelGlobalSearchDebounce()
         globalSearchGeneration &+= 1
         contentSearchGeneration &+= 1
-        core.cancelDirectorySearch()
-        core.cancelContentSearch()
+        capability.cancelAllSearches()
         globalSearchLoading = false
         contentSearchLoading = false
         globalSearch = nil
@@ -1933,7 +2018,7 @@ final class KiteModel: ObservableObject {
     private func resetColumnSearchRequest() {
         columnSearchGeneration &+= 1
         columnSearchLoading = false
-        core.cancelDirectorySearch()
+        capability.cancelAllSearches()
     }
 
     private func resetColumnSearchUI() {
@@ -1994,7 +2079,7 @@ final class KiteModel: ObservableObject {
 
         let tabID = tabs[tabIndex].id
         let paths = tabs[tabIndex].columns.map(\.path)
-        let core = self.core
+        let capability = self.capability
         columnAutoRefreshGeneration &+= 1
         let generation = columnAutoRefreshGeneration
         columnAutoRefreshTask?.cancel()
@@ -2004,7 +2089,7 @@ final class KiteModel: ObservableObject {
 
             let listings = await Task.detached(priority: .utility) {
                 paths.map { path in
-                    try? core.listDirectory(path: path)
+                    try? capability.filesList(path: path, sortBy: "name", ascending: true)
                 }
             }.value
             guard !Task.isCancelled,
@@ -2081,19 +2166,19 @@ final class KiteModel: ObservableObject {
     }
 
     func gitRepositoryRoot(path: String) async -> String? {
-        let core = self.core
-        return try? await Task.detached(priority: .utility) {
-            try core.gitRepositoryRoot(path: path)
+        let capability = self.capability
+        return await Task.detached(priority: .utility) {
+            capability.gitRepositoryRoot(path: path)
         }.value
     }
 
     func loadGitClientWindowState(repositoryRoot: String) -> GitClientWindowSessionDto? {
-        core.loadGitClientWindowState(repositoryRoot: repositoryRoot)
+        capability.loadGitClientWindowState(repositoryRoot: repositoryRoot)
     }
 
     func saveGitClientWindowState(_ state: GitClientWindowSessionDto) {
         do {
-            try core.saveGitClientWindowState(state: state)
+            try capability.saveGitClientWindowState(state)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -2114,9 +2199,18 @@ final class KiteModel: ObservableObject {
         path: String,
         cancellation: VcsCancellation
     ) async throws -> String {
+        let capability = self.capability
         let core = self.core
         let message = try await Task.detached(priority: .userInitiated) {
-            try core.runVcsOperationCancellable(
+            if case .stash = operation {
+                return try core.runVcsOperationCancellable(
+                    tool: .git,
+                    operation: operation,
+                    path: path,
+                    cancellation: cancellation
+                )
+            }
+            return try capability.runVcsShortcut(
                 tool: .git,
                 operation: operation,
                 path: path,
@@ -2142,9 +2236,9 @@ final class KiteModel: ObservableObject {
     }
 
     func gitCommit(options: GitCommitOptionsDto) async throws -> GitCommitResultDto {
-        let core = self.core
+        let capability = self.capability
         let result = try await Task.detached(priority: .userInitiated) {
-            try core.gitCommit(options: options)
+            try capability.gitCommit(options: options)
         }.value
         errorMessage = nil
         refresh()
@@ -2155,9 +2249,9 @@ final class KiteModel: ObservableObject {
         path: String,
         includeIgnored: Bool
     ) async throws -> GitRepositoryChangesDto {
-        let core = self.core
+        let capability = self.capability
         return try await Task.detached(priority: .userInitiated) {
-            try core.gitRepositoryChanges(path: path, includeIgnored: includeIgnored)
+            try capability.gitStatus(repository: path, includeIgnored: includeIgnored)
         }.value
     }
 
@@ -2166,9 +2260,9 @@ final class KiteModel: ObservableObject {
         path: String,
         scope: GitDiffScopeDto
     ) async throws -> GitFileChangesDiffDto {
-        let core = self.core
+        let capability = self.capability
         return try await Task.detached(priority: .userInitiated) {
-            try core.gitChangesDiff(
+            try capability.gitChangesDiff(
                 repositoryRoot: repositoryRoot,
                 path: path,
                 scope: scope
@@ -2231,9 +2325,9 @@ final class KiteModel: ObservableObject {
         repositoryRoot: String,
         paths: [String]
     ) async throws -> GitChangeOperationResultDto {
-        let core = self.core
+        let capability = self.capability
         let result = try await Task.detached(priority: .userInitiated) {
-            try core.gitStagePaths(repositoryRoot: repositoryRoot, paths: paths)
+            try capability.gitStagePaths(repositoryRoot: repositoryRoot, paths: paths)
         }.value
         refresh()
         return result
@@ -2243,9 +2337,9 @@ final class KiteModel: ObservableObject {
         repositoryRoot: String,
         paths: [String]
     ) async throws -> GitChangeOperationResultDto {
-        let core = self.core
+        let capability = self.capability
         let result = try await Task.detached(priority: .userInitiated) {
-            try core.gitUnstagePaths(repositoryRoot: repositoryRoot, paths: paths)
+            try capability.gitUnstagePaths(repositoryRoot: repositoryRoot, paths: paths)
         }.value
         refresh()
         return result
@@ -2297,10 +2391,10 @@ final class KiteModel: ObservableObject {
         operation: VcsOperationDto,
         path: String
     ) async -> String {
-        let core = self.core
+        let capability = self.capability
         do {
             let message = try await Task.detached(priority: .userInitiated) {
-                try core.runVcsOperation(tool: tool, operation: operation, path: path)
+                try capability.runVcsShortcut(tool: tool, operation: operation, path: path)
             }.value
             errorMessage = nil
             refresh()
@@ -2452,9 +2546,9 @@ final class KiteModel: ObservableObject {
     }
 
     func gitLogText(path: String) async throws -> String {
-        let core = self.core
+        let capability = self.capability
         return try await Task.detached(priority: .userInitiated) {
-            try core.runVcsQuery(tool: .git, query: .log, path: path)
+            try capability.vcsQueryText(tool: .git, path: path, query: .log)
         }.value
     }
 
@@ -2729,10 +2823,10 @@ final class KiteModel: ObservableObject {
     /// Writes the log to a temporary file and opens it, matching the Windows
     /// fallback when no external log viewer is installed.
     func openVcsLog(tool: VcsToolDto, path: String) async {
-        let core = self.core
+        let capability = self.capability
         do {
             let text = try await Task.detached(priority: .userInitiated) {
-                try core.runVcsQuery(tool: tool, query: .log, path: path)
+                try capability.vcsQueryText(tool: tool, path: path, query: .log)
             }.value
             let label = tool == .git ? "git" : "svn"
             let file = FileManager.default.temporaryDirectory
@@ -2746,10 +2840,10 @@ final class KiteModel: ObservableObject {
     }
 
     func openVcsDiff(tool: VcsToolDto, path: String) async {
-        let core = self.core
+        let capability = self.capability
         do {
             let text = try await Task.detached(priority: .userInitiated) {
-                try core.runVcsQuery(tool: tool, query: .diff, path: path)
+                try capability.vcsQueryText(tool: tool, path: path, query: .diff)
             }.value
             let label = tool == .git ? "git" : "svn"
             let file = FileManager.default.temporaryDirectory
@@ -2899,13 +2993,29 @@ final class KiteModel: ObservableObject {
     ) {
         let state = KiteFileOperationWindowController.show(request: request)
         let monitor = state.monitor
-        let core = self.core
+        let capability = self.capability
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                request.run(core: core, monitor: monitor)
-            }.value
-            state.finish(.success(result))
-            completion(result)
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try request.run(capability: capability, monitor: monitor)
+                }.value
+                state.finish(.success(result))
+                completion(result)
+            } catch {
+                state.finish(.failure(message: error.localizedDescription))
+                let failed = FileOperationResultDto(
+                    cancelled: false,
+                    items: request.paths.map {
+                        FileOperationItemDto(
+                            source: $0,
+                            destination: request.destination,
+                            status: .failed,
+                            error: error.localizedDescription
+                        )
+                    }
+                )
+                completion(failed)
+            }
         }
     }
 
@@ -2952,6 +3062,7 @@ final class KiteModel: ObservableObject {
 
         let tabID = tabs[tabIndex].id
         let paths = tabs[tabIndex].columns.map(\.path)
+        let capability = self.capability
         let core = self.core
         columnRefreshGeneration &+= 1
         let generation = columnRefreshGeneration
@@ -2962,7 +3073,9 @@ final class KiteModel: ObservableObject {
             let result: Result<([DirectoryListingDto], [VolumeDto]), Error> =
                 await Task.detached(priority: .utility) {
                     Result {
-                        let listings = try paths.map { try core.listDirectory(path: $0) }
+                        let listings = try paths.map {
+                            try capability.filesList(path: $0, sortBy: "name", ascending: true)
+                        }
                         return (listings, core.devices().volumes)
                     }
                 }.value
@@ -3419,7 +3532,9 @@ final class KiteModel: ObservableObject {
             ),
         ]
         let activeTab = UInt32(activeTabIndex ?? 0)
-        let gitClientWindows = core.loadSession()?.gitClientWindows ?? []
+        let parent = URL(fileURLWithPath: currentPath).deletingLastPathComponent().path
+        let gitClientWindows = (try? capability.restoreSession(fallbackDirectory: parent))?
+            .gitClientWindows ?? []
         let state = SessionStateDto(
             schemaVersion: Self.sessionSchemaVersion,
             activeTab: activeTab,
@@ -3429,7 +3544,7 @@ final class KiteModel: ObservableObject {
             gitClientWindows: gitClientWindows
         )
         do {
-            try core.saveSession(state: state)
+            _ = try capability.saveSession(state)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -3473,10 +3588,9 @@ final class KiteModel: ObservableObject {
                 errorMessage = error.localizedDescription
             }
         }
-        let restoresSession = UserDefaults.standard.object(
-            forKey: Self.restoreSessionDefaultsKey
-        ) as? Bool ?? true
-        if restoresSession, let state = core.loadSession() {
+        let restoresSession = preferences.restoreSession
+        if restoresSession,
+           let state = try? capability.restoreSession(fallbackDirectory: fallbackPath) {
             restoreWorkbenchState(from: state)
             let requestedIndex = min(Int(state.activeTab), max(state.tabs.count - 1, 0))
             var restoredTabs: [BrowserTab] = []
@@ -3508,11 +3622,11 @@ final class KiteModel: ObservableObject {
     }
 
     private func makeTab(path: String, id: UUID = UUID()) throws -> BrowserTab {
-        let currentListing = try core.listDirectory(path: path)
+        let currentListing = try capability.filesList(path: path, sortBy: "name", ascending: true)
         var restoredColumns: [BrowserColumn] = []
 
         for ancestor in ancestorPaths(for: currentListing.path).dropLast() {
-            if let listing = try? core.listDirectory(path: ancestor) {
+            if let listing = try? capability.filesList(path: ancestor, sortBy: "name", ascending: true) {
                 restoredColumns.append(column(from: listing))
             }
         }
@@ -3578,7 +3692,14 @@ final class KiteModel: ObservableObject {
         storedColumnViewRules.rules[normalizedRulePath(column.path)] = rule
         storedColumnViewRules.defaultRule = rule.withoutCollapsedGroups
         pruneStoredColumnViewRules()
-        saveStoredColumnViewRules()
+        var next = preferences
+        next.defaultColumnRule = storedColumnViewRules.defaultRule
+        next.columnRules = storedColumnViewRules.rules
+        do {
+            preferences = try capability.settingsUpdate(next)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func normalizedRulePath(_ path: String) -> String {
@@ -3590,24 +3711,6 @@ final class KiteModel: ObservableObject {
         guard overflow > 0 else { return }
         for key in storedColumnViewRules.rules.keys.sorted().prefix(overflow) {
             storedColumnViewRules.rules.removeValue(forKey: key)
-        }
-    }
-
-    private static func loadStoredColumnViewRules() -> StoredColumnViewRules {
-        guard let data = UserDefaults.standard.data(forKey: columnViewRulesDefaultsKey),
-              var rules = try? JSONDecoder().decode(StoredColumnViewRules.self, from: data) else {
-            return .default
-        }
-        rules.defaultRule = rules.defaultRule.withoutCollapsedGroups
-        return rules
-    }
-
-    private func saveStoredColumnViewRules() {
-        do {
-            let data = try JSONEncoder().encode(storedColumnViewRules)
-            UserDefaults.standard.set(data, forKey: Self.columnViewRulesDefaultsKey)
-        } catch {
-            errorMessage = "无法保存分栏显示规则：\(error.localizedDescription)"
         }
     }
 

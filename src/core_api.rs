@@ -2989,15 +2989,16 @@ impl CoreApi {
         };
         let snapshot =
             load_directory(&path, sort).map_err(|error| CoreError::new("files_list", error))?;
-        let entries = snapshot
-            .entries
-            .iter()
-            .map(file_entry_value)
-            .collect::<Vec<_>>();
+        let vcs = crate::vcs::load_vcs_snapshot(&snapshot.path);
+        let mut entries = snapshot.entries;
+        crate::vcs::apply_statuses(&mut entries, &snapshot.path, &vcs);
+        let entries = entries.iter().map(file_entry_value).collect::<Vec<_>>();
         Ok(json!({
             "path": snapshot.path,
             "entries": entries,
             "skipped": snapshot.skipped,
+            "git_available": vcs.git_available(),
+            "svn_available": vcs.svn_available(),
         }))
     }
 
@@ -3139,6 +3140,12 @@ pub struct CoreClient {
     context: ExecutionContext,
 }
 
+impl fmt::Debug for CoreClient {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("CoreClient").finish_non_exhaustive()
+    }
+}
+
 impl Default for CoreClient {
     fn default() -> Self {
         Self::new()
@@ -3164,10 +3171,24 @@ impl CoreClient {
     }
 
     pub fn invoke(&self, tool: &str, arguments: Value) -> Result<CoreResult, CoreError> {
+        self.invoke_with_context(tool, arguments, self.context.clone())
+    }
+
+    /// Invoke a registry tool with a caller-supplied execution context while
+    /// retaining the client's shared capability registries.
+    ///
+    /// This is the bridge used by native shells that submit protocol-shaped
+    /// capability payloads instead of rebuilding domain-specific state machines.
+    pub fn invoke_with_context(
+        &self,
+        tool: &str,
+        arguments: Value,
+        context: ExecutionContext,
+    ) -> Result<CoreResult, CoreError> {
         let mut api = self.api.lock().map_err(|_| {
             CoreError::new("core_client_poisoned", "Core API client lock is poisoned")
         })?;
-        api.invoke(tool, arguments, self.context.clone())
+        api.invoke(tool, arguments, context)
     }
 
     pub fn invoke_request(&self, request: CoreRequest) -> Result<CoreResult, CoreError> {

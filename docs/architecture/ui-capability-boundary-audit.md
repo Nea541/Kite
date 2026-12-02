@@ -1,10 +1,10 @@
-# UI 能力边界审计（P4，Windows 高频域已迁移）
+# UI 能力边界审计（P4，Windows/macOS 高频域已迁移）
 
-- 状态：Windows 搜索、设置/会话/navigation/window-state、普通文件操作、归档和 Git/SVN 高频执行已迁移；内容域、macOS 和设备/Shell 命名空间仍在迁移
+- 状态：Windows/macOS 搜索、设置/会话/navigation/window-state、普通文件操作、归档和 Git/SVN 高频执行已迁移；macOS 内容域、Workbench 和设备/Shell 命名空间仍在迁移
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.3 Windows 高频域（删除 68 个 Windows 直接依赖指纹；最新 main 基线 689 → 621）
+- 最近收缩：P4.4 macOS 高频域（删除 29 个指纹键、51 个直接调用；基线 621 → 592，macOS 直接调用 217 → 166）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -12,24 +12,55 @@
 
 ## 结论
 
-Kite 的双端 UI 还没有完成统一能力客户端迁移，但 Windows 搜索、设置、会话、导航、Git/SVN 高频执行、归档和普通本地文件操作已经进入共享 Core API。
+Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 macOS 的高频域已进入共享 Core API。macOS 现有 `KiteCapabilityClient` 是协议形状 facade：Swift 提交 capability id + JSON arguments，解析统一 `CoreResult`，并保留同一个 `CoreClient` 的 operation、搜索和幂等状态。UI 页面只保留展示 DTO 和 AppKit/SwiftUI 交互状态。
 
 - Windows 有 31 个被审计的 UI 入口文件。
   其中 23 个仍直接依赖至少一个 Rust 领域模块。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
-- macOS 有 53 个被审计的 Swift 文件。
-  其中 16 个依赖当前 UniFFI 客户端面，合计 214 个文件/调用指纹。
-  当前 UniFFI 面仍以 `git_*`、`search_*`、`agent_*` 等领域形状方法为主，不是统一的 Core API request/result 形状。
+- macOS 有 58 个被审计的 Swift 文件。
+  其中 15 个仍直接依赖领域形状 UniFFI，合计 141 个指纹键、166 个调用。
+  已迁移的高频域不再直接调用 `files_*`、搜索、settings/session、navigation/window-state 或 Git/SVN 高频领域方法，而是经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`。
   `KiteArchiveProgressWindow.swift` 仍直接创建 `ArchiveProgressMonitor`。
   这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 621 个直接依赖指纹。
-  P4.1 将 Windows 归档相关基线条目从 701 个收缩到 694 个；P4.2 再将 Windows 文件操作相关条目收缩到 679 个；P4.3 以最新 main 的 689 项基线为起点，将 Windows 搜索、设置、会话/导航和 Git/SVN 高频执行收缩到 621 个，本次只删除、不新增。
+- 静态门禁当前冻结 592 个直接依赖指纹、800 个调用。P4.4 将 macOS files/search/settings/session/navigation/window-state 与 Git/SVN 高频路径从 217 个直接调用收缩到 166 个，本次只删除、不新增；通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
+
+## P4.4 macOS 高频能力迁移
+
+`apps/macos/Sources/KiteCapabilityClient.swift` 是 macOS binary 的 Core API 适配层。它把 capability id 和 JSON arguments 提交给 `KiteCore.invokeCapability`，解析统一 `CoreResult`，并将结果投影为现有 SwiftUI/AppKit 展示 DTO。Rust 侧 `KiteCore` 持有共享 `CoreClient`，因此搜索 request、files/VCS operation、settings/session revision 和 idempotency 不会被每个 Swift 调用重新创建。
+
+- 文件：`filesList` 使用 `files_list`；普通复制、移动和回收站删除使用 `files_copy` / `files_move` / `files_delete`，进度与取消轮询 `files_operation_status` / `files_operation_cancel`。`KiteFileOperationWindow.swift` 已没有直接领域指纹。
+- 搜索：列搜索、全局名称/内容搜索、索引重建与取消统一使用 `search_names` / `search_content` / `search_rebuild` / `search_cancel`。
+- 设置与布局：恢复会话、外观、侧边栏、预览、列详情、日期/类型/大小列、列宽、Git 自动获取、分支收藏、受保护分支规则和列视图规则通过 `settings_get` / `settings_update` 读写；该切片移除了 SwiftUI 中对应 `@AppStorage` 的业务偏好事实源。
+- 会话/导航/窗口：启动恢复与保存使用 `session_restore` / `session_save`，地址栏提交使用 `navigation_resolve`，Git 窗口几何使用 `window_state_get` / `window_state_update`。
+- Git/SVN：仓库状态、文件 diff、整路径 stage/unstage、commit、fetch/pull/push、SVN add/revert/commit/update/cleanup/lock/unlock 及 diff/log 查询使用对应 `git_*` / `svn_*` capability。网络操作保留 `GIT_TERMINAL_PROMPT=0`，凭据由系统 credential helper / SSH agent 提供，不再在应用内维护第二套交互凭据流程。
+
+迁移后的直接边界：
+
+- `KiteModel.swift` 的直接领域调用从 110 个收缩到 67 个。
+- `KiteGitService.swift` 的 fetch/pull/push 指纹删除，保留 clone、partial-clone、remote 管理、push preview 等尚未定义的独立 Git 能力。
+- `KiteFileOperationWindow.swift` 的 copy/move/recycle 指纹全部删除。
+- `KiteCapabilityClient.swift` 被加入 checker 保护清单；generic `invokeCapability` 被识别为客户端边界，而领域形状 UniFFI 方法仍会新增指纹。
+
+残余边界：
+
+- Git branch/rebase/stash/discard/line-selection、push preview、remote 管理和 clone/partial-clone 仍未纳入当前 VCS capability；UI 保留显式领域 FFI，不能用 `git_clean` 等错误别名伪装。
+- Context menu 的 snapshot 组装、revision revalidation 和 operation continue/skip/abort 仍缺少 Core capability；动作执行中可映射的 add/unstage/commit/fetch/pull/push/clean/update/lock/unlock 已走 Core。
+- `KiteToolPolicyStore` 仍使用 macOS UI-local `UserDefaults` 保存工具固定/隐藏/排序；工具目录本身属于后续 Agent/context-menu 能力域，不能把这次 settings 迁移误报为已完成。
+- Archive、preview/document、updater、Agent review 和 Mindmap 属后续内容域切片。
+- 当前没有 macOS 实机 UI 点击回归；本机为 Windows，已生成 UniFFI Swift bindings 并通过 tree-sitter 语法检查，运行时 Swift 编译与 smoke 由 `agent-ffi-smoke.yml` 的 macOS job 验证。
+
+验证覆盖：
+
+- `cargo test --locked --test core_api_search --test core_api_settings --test core_api_vcs --test core_api_contract --test core_api_ffi` 通过。
+- `python .github/scripts/check-ui-boundary.py` 通过：58 个 macOS UI 文件，592 个精确基线指纹。
+- `cargo fmt --all -- --check` 与 `git diff --check` 通过。
+- 新增 `KiteCapabilityClientSmoke.swift`，在 macOS CI 中编译生成的 UniFFI bindings，并通过 `files_list` 验证 capability facade 与共享 Core 客户端。
 
 ## P4.3 Windows 高频能力迁移
 
@@ -186,18 +217,17 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 ## macOS 清单
 
-审计结果：15 个 Swift 文件依赖当前 UniFFI 面。
-现有 Swift 调用没有统一进入 `CoreApi::invoke` 形状；`KiteCore` 是 UniFFI 客户端边界，但 API 仍按领域拆散。
+审计结果：15 个 Swift 文件仍直接依赖领域形状 UniFFI；高频域已统一进入 `KiteCapabilityClient.invoke`，但高级 Git、Agent、Archive、Mindmap 和内容域仍保留显式迁移债务。
 
 | 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
 | --- | --- | --- | --- | --- | --- |
-| 主模型与跨域编排 | `KiteModel.swift` | 85 个文件/方法指纹，覆盖 files、search、Git/SVN、session、favorites、updater | 大部分业务入口集中在单一 model | 高 | #275 / #276 分域拆 capability request |
+| 主模型与跨域编排 | `KiteModel.swift` | 62 个指纹键，剩余 favorites/devices、高级 Git/SVN、updater 和内容域 | files/search/settings/session/navigation/Git-SVN 高频入口已经走 `KiteCapabilityClient` | 中 | #321 完成高频切片；#322/#323 继续收口 |
 | Agent 会话 | `KiteAgentPanel.swift` | `AgentRuntime` 直接持有；`agentSessionState`、`saveAgentConversation`、profile 查询 | 并非已迁移；直接运行时生命周期仍在 Swift | 高 | #275 持久化；#276 长任务会话；#277 清理例外 |
 | Agent 设置 | `KiteAgentSettingsView.swift` | profile CRUD、连接测试、诊断、presets | 通过 UniFFI，但领域方法形状 | 中 | #275 |
 | Agent 审核/写入 | `KiteAgentReviewWindow.swift` | apply/reconfirm/materialize/audit/permission | 文件写入和审核路径直接调用 FFI | 高 | #276 |
-| 文件操作 | `KiteFileOperationWindow.swift` | copy/move/recycle progress | 通过 FFI，但 capability envelope 未统一 | 高 | #275 |
+| 文件操作 | `KiteFileOperationWindow.swift` | 无直接领域指纹 | copy/move/recycle 通过 `files_*` capability 与 operation snapshot | 客户端边界 | #321 已完成 |
 | 归档 | `KiteArchiveProgressWindow.swift` | compress/extract + `ArchiveProgressMonitor` | 直接持有进度对象 | 高 | #276 |
-| Git/SVN | `KiteModel.swift`、`KiteGitService.swift`、`KiteGitRebaseWindow.swift`、`KiteGitClientWindow.swift`、`KiteGitBranches.swift`、`KiteGitLogWindow.swift`、`KiteGitToolsWindow.swift` | 大量 `git_*`、`runVcs*` 方法 | 查询、变更、取消和进度各自成方法 | 高 | #275 |
+| Git/SVN | `KiteModel.swift`、`KiteGitService.swift`、`KiteGitRebaseWindow.swift`、`KiteGitClientWindow.swift`、`KiteGitBranches.swift`、`KiteGitLogWindow.swift`、`KiteGitToolsWindow.swift` | status/diff/stage/unstage/commit/fetch/pull/push 已走 capability；branch/rebase/stash/discard/remote 等仍是领域 FFI | 高频执行已迁移，高级能力等待独立契约 | 中 | #321 高频切片完成；后续按能力补洞 |
 | 搜索 | `KiteModel.swift`、`KiteGlobalSearchWindow.swift` | name/content/indexed search、cancel、pause | 搜索状态和取消直接散落在 UI model | 高 | #275 |
 | Diff/编辑器/预览 | `KiteDiffViewerWindow.swift`、`TextEditorWindow.swift`、`KitePreviewPane.swift` | `gitDiff`、`openTextDocument`、`saveTextDocument`、自由 FFI preview 函数 | 内容处理分歧 | 中 | #276 |
 | 更新器 | `KiteModel.swift` | check/download/progress | 更新状态机在 Swift model 编排 | 高 | #276 |
@@ -209,6 +239,7 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 ## 显式基线更新
 
 - 2026-12-01（#308）：Mindmap advanced-object UI 新增的关系线、外框、概要 typed DTO 直接依赖已显式登记到 `ui-boundary-baseline.json`。这是一次有评审记录的临时例外，不表示 Mindmap UI 已完成能力客户端迁移；最终移除目标仍是 #276 的 `mindmap_ffi` 指纹清零。`mindmap_ui_perf` 属于纯 UI instrumentation，已加入 UI-only 模块例外。
+- 2026-12-02（#321）：新增通用 `invokeCapability` UniFFI 边界和 `KiteCapabilityClient.swift`；checker 将其识别为客户端适配层，同时继续冻结所有领域形状 UniFFI 调用。基线删除 29 个 macOS 指纹键、51 个调用，没有新增条目。
 
 ## 迁移目标拆分
 

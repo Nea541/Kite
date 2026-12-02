@@ -161,7 +161,6 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
 struct KiteMacApp: App {
     @StateObject private var model = KiteModel()
     @NSApplicationDelegateAdaptor(KiteAppDelegate.self) private var appDelegate
-    @AppStorage(KiteModel.appearanceDefaultsKey) private var appearance = KiteAppearance.system.rawValue
 
     var body: some Scene {
         WindowGroup {
@@ -517,6 +516,6 @@ struct KiteMacApp: App {
     }
 
     private var preferredColorScheme: ColorScheme? {
-        KiteAppearance(rawValue: appearance)?.colorScheme
+        KiteAppearance(rawValue: model.preferences.appearance)?.colorScheme
     }
 }

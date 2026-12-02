@@ -81,7 +81,7 @@ fn operation_id(result: &kite_core::core_api::CoreResult) -> String {
 fn wait(api: &mut CoreApi, id: &str) -> Value {
     api.invoke(
         "vcs_operation_status",
-        json!({"operation_id": id, "wait_ms": 30_000, "include_events": true}),
+        json!({"schema_version": 1, "operation_id": id, "wait_ms": 30_000, "include_events": true}),
         ExecutionContext {
             trace_id: "vcs-test-wait".to_string(),
             ..ExecutionContext::default()
@@ -148,6 +148,14 @@ fn git_status_diff_history_stage_unstage_and_commit_are_deterministic() {
     assert_eq!(diff["files"][0]["path"], "hello.txt");
     assert!(diff["files"][0]["selection_token"].as_str().is_some());
     assert!(diff["totals"]["added_lines"].as_u64().unwrap_or(0) >= 1);
+    let diff_lines = diff["files"][0]["hunks"][0]["lines"]
+        .as_array()
+        .expect("diff lines");
+    assert!(
+        diff_lines
+            .iter()
+            .any(|line| { line["kind"] == "added" && line["new_line"].as_u64().is_some() })
+    );
 
     let staged = api
         .invoke(
@@ -567,4 +575,14 @@ fn typed_core_request_serializes_vcs_capability_ids() {
     let value = serde_json::to_value(request).expect("serialize CoreRequest");
     assert_eq!(value["tool"], "vcs_operation_cancel");
     assert_eq!(value["arguments"]["operation_id"], "vcop_demo");
+
+    let mut api = CoreApi::new();
+    let error = api
+        .invoke(
+            "vcs_operation_cancel",
+            json!({"schema_version": 1, "operation_id": "missing"}),
+            write_context("vcs-cancel-missing", false),
+        )
+        .expect_err("missing operation must be reported after schema validation");
+    assert_eq!(error.code, "vcs_operation_not_found");
 }

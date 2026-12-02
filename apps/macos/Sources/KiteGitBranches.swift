@@ -128,6 +128,7 @@ private struct KiteGitReference: Identifiable {
     let path: String?
 }
 
+@MainActor
 struct KiteGitBranchesView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var model: KiteModel
@@ -149,13 +150,8 @@ struct KiteGitBranchesView: View {
     init(model: KiteModel, repositoryRoot: String) {
         self.model = model
         self.repositoryRoot = repositoryRoot
-        let defaults = UserDefaults.standard
-        _favorites = State(
-            initialValue: Set(defaults.stringArray(forKey: "kite.macos.git-favorites.\(repositoryRoot)") ?? [])
-        )
-        _protectedPatterns = State(
-            initialValue: Set(defaults.stringArray(forKey: "kite.macos.git-protected.\(repositoryRoot)") ?? [])
-        )
+        _favorites = State(initialValue: model.gitBranchFavorites(repositoryRoot: repositoryRoot))
+        _protectedPatterns = State(initialValue: model.gitProtectedPatterns(repositoryRoot: repositoryRoot))
     }
 
     private var references: [KiteGitReference] {
@@ -561,28 +557,14 @@ private extension KiteGitBranchesView {
     }
 
     func toggleFavorite(_ reference: KiteGitReference) {
-        if favorites.contains(reference.id) {
-            favorites.remove(reference.id)
-        } else {
-            favorites.insert(reference.id)
-        }
-        UserDefaults.standard.set(
-            favorites.sorted(),
-            forKey: "kite.macos.git-favorites.\(repositoryRoot)"
-        )
+        model.toggleGitBranchFavorite(repositoryRoot: repositoryRoot, referenceID: reference.id)
+        favorites = model.gitBranchFavorites(repositoryRoot: repositoryRoot)
     }
 
     func toggleProtection(_ reference: KiteGitReference) {
         guard reference.kind == .local else { return }
-        if protectedPatterns.contains(reference.name) {
-            protectedPatterns.remove(reference.name)
-        } else {
-            protectedPatterns.insert(reference.name)
-        }
-        UserDefaults.standard.set(
-            protectedPatterns.sorted(),
-            forKey: "kite.macos.git-protected.\(repositoryRoot)"
-        )
+        model.toggleGitProtectedPattern(repositoryRoot: repositoryRoot, pattern: reference.name)
+        protectedPatterns = model.gitProtectedPatterns(repositoryRoot: repositoryRoot)
     }
 }
 extension KiteGitBranchesView {
