@@ -648,11 +648,84 @@ private final class KiteCapabilityGitCloneBridge: @unchecked Sendable {
     }
 }
 
+final class KiteSearchCancellationRegistry: @unchecked Sendable {
+    private struct Entry {
+        let epoch: UInt64
+        var cancelled: Bool
+        var submitted: Bool
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var epoch: UInt64 = 0
+
+    func register(_ requestID: String) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let currentEpoch = epoch
+        entries[requestID] = Entry(epoch: currentEpoch, cancelled: false, submitted: false)
+        return currentEpoch
+    }
+
+    func markSubmitted(_ requestID: String, epoch: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = entries[requestID], entry.epoch == epoch else { return }
+        entry.submitted = true
+        entries[requestID] = entry
+    }
+
+    func isCurrent(_ requestID: String, epoch: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[requestID] else { return false }
+        return self.epoch == epoch && entry.epoch == epoch && !entry.cancelled
+    }
+
+    /// Marks a request cancelled and returns whether Core already owns it.
+    @discardableResult
+    func cancel(_ requestID: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = entries[requestID] else { return false }
+        entry.cancelled = true
+        entries[requestID] = entry
+        return entry.submitted
+    }
+
+    /// Invalidates the current generation and returns the submitted requests
+    /// whose Core cancellation still needs to be sent.
+    func cancelAll() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        epoch &+= 1
+        var submitted: [String] = []
+        for requestID in Array(entries.keys) {
+            guard var entry = entries[requestID] else { continue }
+            entry.cancelled = true
+            entries[requestID] = entry
+            if entry.submitted { submitted.append(requestID) }
+        }
+        return submitted.sorted()
+    }
+
+    func unregister(_ requestID: String) {
+        lock.lock()
+        entries.removeValue(forKey: requestID)
+        lock.unlock()
+    }
+
+    var activeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+}
+
 final class KiteCapabilityClient: @unchecked Sendable {
     let core: KiteCore
     private let stateLock = NSLock()
-    private var activeSearchRequests: [String: UInt64] = [:]
-    private var searchEpoch: UInt64 = 0
+    private let searchCancellation = KiteSearchCancellationRegistry()
     private var sessionRevision: String?
 
     init(core: KiteCore) {
@@ -822,23 +895,23 @@ final class KiteCapabilityClient: @unchecked Sendable {
         var filters: [String: Any] = ["kind": kind]
         if let modifiedWithinSeconds { filters["modified_within_seconds"] = modifiedWithinSeconds }
         let epoch = registerSearch(requestId)
-        do {
-            _ = try invoke("search_names", arguments: [
-                "request_id": requestId,
-                "scope": ["roots": roots],
-                "query": query,
-                "query_mode": "literal",
-                "case_sensitive": false,
-                "filters": filters,
-                "limit": limit,
-                "wait_ms": 0,
-            ], timeoutMs: 5_000)
-        } catch {
-            unregisterSearch(requestId)
-            throw error
-        }
+        defer { unregisterSearch(requestId) }
         guard searchIsCurrent(requestId, epoch: epoch) else {
-            try? cancelSearch(requestId)
+            throw CancellationError()
+        }
+        _ = try invoke("search_names", arguments: [
+            "request_id": requestId,
+            "scope": ["roots": roots],
+            "query": query,
+            "query_mode": "literal",
+            "case_sensitive": false,
+            "filters": filters,
+            "limit": limit,
+            "wait_ms": 0,
+        ], timeoutMs: 5_000)
+        markSearchSubmitted(requestId, epoch: epoch)
+        guard searchIsCurrent(requestId, epoch: epoch) else {
+            try cancelSearch(requestId)
             throw CancellationError()
         }
         let resultObject = try awaitSearchTerminal(requestId, epoch: epoch, fallback: "名称搜索失败")
@@ -863,23 +936,23 @@ final class KiteCapabilityClient: @unchecked Sendable {
         var filters: [String: Any] = ["kind": kind]
         if let modifiedWithinSeconds { filters["modified_within_seconds"] = modifiedWithinSeconds }
         let epoch = registerSearch(requestId)
-        do {
-            _ = try invoke("search_content", arguments: [
-                "request_id": requestId,
-                "scope": ["roots": roots],
-                "query": query,
-                "query_mode": "literal",
-                "case_sensitive": false,
-                "filters": filters,
-                "max_files": maxFiles,
-                "wait_ms": 0,
-            ], timeoutMs: 5_000)
-        } catch {
-            unregisterSearch(requestId)
-            throw error
-        }
+        defer { unregisterSearch(requestId) }
         guard searchIsCurrent(requestId, epoch: epoch) else {
-            try? cancelSearch(requestId)
+            throw CancellationError()
+        }
+        _ = try invoke("search_content", arguments: [
+            "request_id": requestId,
+            "scope": ["roots": roots],
+            "query": query,
+            "query_mode": "literal",
+            "case_sensitive": false,
+            "filters": filters,
+            "max_files": maxFiles,
+            "wait_ms": 0,
+        ], timeoutMs: 5_000)
+        markSearchSubmitted(requestId, epoch: epoch)
+        guard searchIsCurrent(requestId, epoch: epoch) else {
+            try cancelSearch(requestId)
             throw CancellationError()
         }
         let resultObject = try awaitSearchTerminal(requestId, epoch: epoch, fallback: "内容搜索失败")
@@ -926,34 +999,42 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     func rebuildSearch(roots: [String]) throws {
         let requestId = UUID().uuidString
-        _ = registerSearch(requestId)
-        do {
-            _ = try invoke("search_rebuild", arguments: [
-                "roots": roots,
-                "request_id": requestId,
-                "indices": ["name", "content"],
-                "mode": "incremental",
-                "wait_ms": 0,
-            ], mutating: true, timeoutMs: 30_000)
-        } catch {
-            unregisterSearch(requestId)
-            throw error
+        let epoch = registerSearch(requestId)
+        defer { unregisterSearch(requestId) }
+        guard searchIsCurrent(requestId, epoch: epoch) else {
+            throw CancellationError()
+        }
+        _ = try invoke("search_rebuild", arguments: [
+            "roots": roots,
+            "request_id": requestId,
+            "indices": ["name", "content"],
+            "mode": "incremental",
+            "wait_ms": 0,
+        ], mutating: true, timeoutMs: 30_000)
+        markSearchSubmitted(requestId, epoch: epoch)
+        guard searchIsCurrent(requestId, epoch: epoch) else {
+            try cancelSearch(requestId)
+            throw CancellationError()
         }
     }
 
     func cancelSearch(_ requestId: String) throws {
-        _ = try invoke("search_cancel", arguments: ["request_id": requestId], mutating: true)
-        stateLock.lock()
-        activeSearchRequests.removeValue(forKey: requestId)
-        stateLock.unlock()
+        guard searchCancellation.cancel(requestId) else { return }
+        do {
+            _ = try invoke("search_cancel", arguments: ["request_id": requestId], mutating: true)
+        } catch {
+            if !isSearchRequestNotFound(error) { throw error }
+        }
     }
 
     func cancelAllSearches() {
-        stateLock.lock()
-        searchEpoch &+= 1
-        let ids = Array(activeSearchRequests.keys)
-        stateLock.unlock()
-        for id in ids { try? cancelSearch(id) }
+        for id in searchCancellation.cancelAll() {
+            do {
+                try cancelSearch(id)
+            } catch {
+                NSLog("Kite search cancellation failed for %@: %@", id, error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - Settings and session
@@ -964,10 +1045,19 @@ final class KiteCapabilityClient: @unchecked Sendable {
     }
 
     func settingsUpdate(_ snapshot: KiteSettingsSnapshot) throws -> KiteSettingsSnapshot {
+        let current = try invoke("settings_get", arguments: ["include_defaults": true])
+        guard let currentSettings = current.object["settings"] as? [String: Any] else {
+            throw KiteCapabilityClientError.invalidResponse("设置能力未返回 settings。")
+        }
+        guard let tools = currentSettings["tools"] as? [String: Any] else {
+            throw KiteCapabilityClientError.invalidResponse("设置能力未返回 tools。")
+        }
+        var settings = snapshot.patch
+        settings["tools"] = tools
         let result = try invoke("settings_update", arguments: [
             "expected_revision": snapshot.revision,
             "mode": "replace",
-            "settings": snapshot.patch,
+            "settings": settings,
         ], mutating: true)
         return KiteSettingsSnapshot(data: result.object) ?? snapshot
     }
@@ -987,12 +1077,17 @@ final class KiteCapabilityClient: @unchecked Sendable {
     }
 
     func saveSession(_ state: SessionStateDto) throws -> SessionStateDto? {
-        var arguments: [String: Any] = ["session": makeSessionDocument(state)]
-        if let revision = currentSessionRevision() { arguments["expected_revision"] = revision }
+        let arguments = sessionSaveArguments(state)
         let result = try invoke("session_save", arguments: arguments, mutating: true)
         let session = result.object["session"] as? [String: Any]
         setSessionRevision(session?["revision"] as? String)
         return session.flatMap(parseSession)
+    }
+
+    func sessionSaveArguments(_ state: SessionStateDto) -> [String: Any] {
+        var arguments: [String: Any] = ["session": makeSessionDocument(state)]
+        if let revision = currentSessionRevision() { arguments["expected_revision"] = revision }
+        return arguments
     }
 
     func windowStateGet(windowKey: String, surface: String) throws -> KiteWindowState {
@@ -2290,15 +2385,13 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 [
                     "workspace_id": "workspace-files",
                     "kind": "files",
-                    "title": "Files",
                     "active_tab_id": activeFilesTabID,
                     "tabs": filesTabs,
                 ],
-                ["workspace_id": "workspace-git", "kind": "git", "title": "Git"],
+                ["workspace_id": "workspace-git", "kind": "git"],
                 [
                     "workspace_id": "workspace-documents",
                     "kind": "documents",
-                    "title": "Documents",
                     "active_tab_id": activeDocumentTabID,
                     "tabs": documents,
                 ],
@@ -2315,7 +2408,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(35)
         while Date() < deadline {
             guard searchIsCurrent(requestId, epoch: epoch) else {
-                try? cancelSearch(requestId)
+                try cancelSearch(requestId)
                 throw CancellationError()
             }
             let status = try invoke("search_status", arguments: [
@@ -2333,7 +2426,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        try? cancelSearch(requestId)
+        try cancelSearch(requestId)
         throw KiteCapabilityClientError.operationFailed("搜索超时：\(fallback)")
     }
 
@@ -2351,23 +2444,27 @@ final class KiteCapabilityClient: @unchecked Sendable {
     }
 
     private func registerSearch(_ id: String) -> UInt64 {
-        stateLock.lock()
-        let epoch = searchEpoch
-        activeSearchRequests[id] = epoch
-        stateLock.unlock()
-        return epoch
+        searchCancellation.register(id)
+    }
+
+    private func markSearchSubmitted(_ id: String, epoch: UInt64) {
+        searchCancellation.markSubmitted(id, epoch: epoch)
     }
 
     private func searchIsCurrent(_ id: String, epoch: UInt64) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return searchEpoch == epoch && activeSearchRequests[id] == epoch
+        searchCancellation.isCurrent(id, epoch: epoch)
     }
 
     private func unregisterSearch(_ id: String) {
-        stateLock.lock()
-        activeSearchRequests.removeValue(forKey: id)
-        stateLock.unlock()
+        searchCancellation.unregister(id)
+    }
+
+    private func isSearchRequestNotFound(_ error: Error) -> Bool {
+        guard let kiteError = error as? KiteError,
+              case let .Capability(_, code, _, _, _, _) = kiteError else {
+            return false
+        }
+        return code == "SEARCH_REQUEST_NOT_FOUND"
     }
 
     private func setSessionRevision(_ revision: String?) {
@@ -2681,9 +2778,19 @@ private func repositoryRelativePath(path: String, root: String) -> String {
     return String(normalizedPath.dropFirst(prefix.count)).replacingOccurrences(of: "\\", with: "/")
 }
 
-private func vcsScope(path: String, repository: String) -> [String: Any] {
+func vcsScope(path: String, repository: String) -> [String: Any] {
     let relative = repositoryRelativePath(path: path, root: repository)
     return relative.isEmpty ? ["kind": "repository"] : ["kind": "paths", "paths": [relative]]
+}
+
+enum KiteVcsShortcutDispatch {
+    case capability
+    case legacyCancellable
+}
+
+func vcsShortcutDispatch(for operation: VcsOperationDto) -> KiteVcsShortcutDispatch {
+    if case .stash = operation { return .legacyCancellable }
+    return .capability
 }
 
 private func gitWindowKey(_ repositoryRoot: String) -> String {
