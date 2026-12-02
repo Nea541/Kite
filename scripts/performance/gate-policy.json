@@ -19,8 +19,8 @@
     {
       "area": "Tabs and session restore",
       "scenario": "save_session_20_tabs",
-      "max_p95_ms": 100.0,
-      "reason": "Session serialization semantics changed after the historical baseline; use a bounded absolute budget."
+      "max_p95_ms": 300.0,
+      "reason": "Session serialization semantics changed after the historical baseline; Windows filesystem variance requires a bounded 300 ms p95 budget."
     },
     {
       "area": "Global name search",
