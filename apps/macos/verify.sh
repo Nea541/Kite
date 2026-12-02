@@ -24,6 +24,14 @@ bash apps/macos/Tests/run-agent-permission-presentation-smoke.sh
 
 echo "Testing canonical context-menu plan..."
 bash apps/macos/Tests/run-context-menu-plan-smoke.sh
+echo "Testing Workbench shell routing and close plan..."
+bash apps/macos/Tests/run-workbench-shell-smoke.sh
+
+echo "Testing Git workspace shared model..."
+bash apps/macos/Tests/run-git-workspace-registry-smoke.sh
+
+echo "Testing document external-change recovery state..."
+bash apps/macos/Tests/run-kite-document-state-smoke.sh
 
 echo "Testing Open With catalog..."
 bash apps/macos/Tests/run-open-with-smoke.sh

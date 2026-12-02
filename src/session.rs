@@ -226,11 +226,16 @@ fn normalize_file_tabs(tabs: &[SessionTabDto], active_tab: u32) -> (Vec<SessionT
     let requested_active = usize::try_from(active_tab).unwrap_or(usize::MAX);
     for (index, tab) in tabs.iter().take(MAX_SESSION_TABS).enumerate() {
         let current_directory = tab.current_directory.trim().to_string();
-        if current_directory.is_empty()
-            || normalized.iter().any(|existing: &SessionTabDto| {
-                same_path_text(&existing.current_directory, &current_directory)
-            })
-        {
+        if current_directory.is_empty() {
+            continue;
+        }
+        let existing_index = normalized.iter().position(|existing: &SessionTabDto| {
+            same_path_text(&existing.current_directory, &current_directory)
+        });
+        if let Some(existing_index) = existing_index {
+            if index == requested_active {
+                active = Some(existing_index);
+            }
             continue;
         }
         if index == requested_active {
@@ -730,6 +735,28 @@ mod tests {
         let normalized = normalize_state(&v2).expect("normalize v2");
         assert_eq!(normalized.tabs.len(), 2);
         assert_eq!(normalized.active_tab, 1);
+    }
+
+    #[test]
+    fn active_duplicate_file_tab_remaps_to_its_surviving_tab() {
+        let v1 = SessionV1Dto {
+            schema_version: 1,
+            active_tab: 1,
+            tabs: vec![tab("C:/one"), tab("C:/one"), tab("C:/two")],
+            git_client_windows: Vec::new(),
+        };
+        let migrated = normalize_v1_state(&v1).expect("migrate");
+        assert_eq!(migrated.tabs.len(), 2);
+        assert_eq!(migrated.active_tab, 0);
+        assert_eq!(migrated.tabs[0].current_directory, "C:/one");
+
+        let mut v2 = v2_state();
+        v2.active_tab = 1;
+        v2.tabs = vec![tab("C:/one"), tab("C:/one"), tab("C:/two")];
+        let normalized = normalize_state(&v2).expect("normalize v2");
+        assert_eq!(normalized.tabs.len(), 2);
+        assert_eq!(normalized.active_tab, 0);
+        assert_eq!(normalized.tabs[0].current_directory, "C:/one");
     }
 
     #[test]

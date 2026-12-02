@@ -73,6 +73,15 @@ ALLOWED_IMAGES = {
     "docs/images/agent-acceptance-v0.6.94/macos-agent-codex-completed.png",
     "docs/images/agent-acceptance-v0.6.94/macos-agent-keyboard-context.png",
     "docs/images/agent-acceptance-v0.6.94/macos-agent-keyboard-permission.png",
+    "docs/images/acceptance/workbench-macos-20261201/files.jpg",
+    "docs/images/acceptance/workbench-macos-20261201/documents-dirty.jpg",
+    "docs/images/acceptance/workbench-macos-20261201/documents-close-dialog.jpg",
+    "docs/images/acceptance/workbench-macos-20261201/documents-external-conflict.jpg",
+    "docs/images/acceptance/workbench-macos-20261201/git.jpg",
+    "docs/images/acceptance/workbench-macos-20261201/git-popout.jpg",
+    "docs/images/acceptance/workbench-macos-20261201-r2/documents.jpg",
+    "docs/images/acceptance/workbench-macos-20261201-r2/git-popout.jpg",
+    "docs/images/acceptance/workbench-macos-20261201-r2/xmind-external.jpg",
 }
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 ALLOWED_WINDOWS_USERS = {"Example", "Kite", "Public", "runner", "runneradmin", "<name>"}

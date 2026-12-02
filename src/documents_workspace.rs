@@ -263,6 +263,18 @@ impl DocumentsWorkspace {
                         MindmapDocumentEvent::SaveAsRequested => {
                             this.begin_save_as(source.entity_id(), window, cx);
                         }
+                        MindmapDocumentEvent::Saved(Ok(())) => {
+                            this.error = None;
+                            if this.pending_close_for(source.entity_id()) {
+                                this.force_close_entity(source.entity_id(), window, cx);
+                            }
+                        }
+                        MindmapDocumentEvent::Saved(Err(error)) => {
+                            this.error = Some(error.clone().into());
+                            if let Some(prompt) = this.close_prompt.as_mut() {
+                                prompt.saving = false;
+                            }
+                        }
                         MindmapDocumentEvent::SavedAs(Ok(path)) => {
                             this.apply_saved_as(source.entity_id(), path.clone(), cx);
                         }
@@ -532,16 +544,48 @@ impl DocumentsWorkspace {
     }
 
     fn apply_saved_as(&mut self, entity_id: EntityId, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(entry) = self
+        let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|entry| entry.view.entity_id() == entity_id)
+            .iter()
+            .position(|entry| entry.view.entity_id() == entity_id)
         else {
             return;
         };
-        entry.document.path = path.to_string_lossy().into_owned();
-        if let Ok(resolution) = self.registry.resolve_destination(&path, None) {
-            entry.document.provider_id = resolution.provider_id.as_str().to_string();
+        let old_document_id = self.entries[index].document.document_id.clone();
+        if let Err(error) = self.entries[index]
+            .document
+            .update_saved_path(&path, &self.registry)
+        {
+            self.error = Some(error.into());
+            cx.notify();
+            return;
+        }
+        let updated = self.entries[index].document.clone();
+        let updated_document_id = updated.document_id.clone();
+        if let Some(document) = self
+            .tab
+            .documents
+            .iter_mut()
+            .find(|document| document.document_id == old_document_id)
+        {
+            *document = updated;
+        }
+        if self.tab.active_document_tab.as_deref() == Some(old_document_id.as_str()) {
+            self.tab.active_document_tab = Some(updated_document_id.clone());
+        }
+        if let Some(prompt) = self
+            .close_prompt
+            .as_mut()
+            .filter(|prompt| prompt.document_id == old_document_id)
+        {
+            prompt.document_id = updated_document_id.clone();
+        }
+        if let Some(prompt) = self
+            .conflict_prompt
+            .as_mut()
+            .filter(|prompt| prompt.document_id == old_document_id)
+        {
+            prompt.document_id = updated_document_id;
         }
         self.error = None;
         cx.notify();

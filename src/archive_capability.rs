@@ -2134,9 +2134,9 @@ fn hex_decode(value: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::with_capacity(value.len() / 2);
-    for chunk in value.as_bytes().as_chunks::<2>().0 {
-        let high = hex_digit(chunk[0])?;
-        let low = hex_digit(chunk[1])?;
+    for &[high_byte, low_byte] in value.as_bytes().as_chunks::<2>().0 {
+        let high = hex_digit(high_byte)?;
+        let low = hex_digit(low_byte)?;
         bytes.push((high << 4) | low);
     }
     Some(bytes)

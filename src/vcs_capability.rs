@@ -1240,9 +1240,9 @@ struct LineSelection {
     new_line: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[derive(Serialize, Default)]
+#[derive(Serialize)]
 struct GitHistoryFilters {
     #[serde(default)]
     branch: Option<String>,
@@ -1277,9 +1277,8 @@ struct PushAfterRequest {
     set_upstream: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitStatusRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1289,9 +1288,8 @@ struct GitStatusRequest {
     include_gitlinks: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitDiffRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1306,9 +1304,8 @@ struct GitDiffRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitHistoryRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1321,9 +1318,8 @@ struct GitHistoryRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitStageRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1333,9 +1329,8 @@ struct GitStageRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitCommitRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1351,9 +1346,8 @@ struct GitCommitRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitFetchRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1365,9 +1359,8 @@ struct GitFetchRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitPullRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1380,9 +1373,8 @@ struct GitPullRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitPushRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1397,9 +1389,8 @@ struct GitPushRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct GitCleanRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1409,9 +1400,8 @@ struct GitCleanRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnStatusRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1421,9 +1411,8 @@ struct SvnStatusRequest {
     include_externals: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnDiffRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1447,9 +1436,8 @@ struct SvnRevisionRange {
     to: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnHistoryRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1463,9 +1451,8 @@ struct SvnHistoryRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnAddRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1477,9 +1464,8 @@ struct SvnAddRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnRevertRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1489,9 +1475,8 @@ struct SvnRevertRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnCommitRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1503,9 +1488,8 @@ struct SvnCommitRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnUpdateRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1519,9 +1503,8 @@ struct SvnUpdateRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnCleanupRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1533,9 +1516,8 @@ struct SvnCleanupRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnLockRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1546,9 +1528,8 @@ struct SvnLockRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct SvnUnlockRequest {
     schema_version: Option<u64>,
     repository: String,
@@ -1558,9 +1539,8 @@ struct SvnUnlockRequest {
     operation_timeout_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct OperationStatusRequest {
     schema_version: Option<u64>,
     operation_id: String,
@@ -1569,9 +1549,8 @@ struct OperationStatusRequest {
     include_events: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[derive(Default)]
 struct OperationCancelRequest {
     schema_version: Option<u64>,
     operation_id: String,

@@ -2489,34 +2489,38 @@ impl SettingsCapability {
         }
 
         if !must_exist {
-            return Ok(navigation_success(NavigationSuccess {
-                input_kind: &input_kind,
-                requested: &raw_input,
-                directory: &candidate,
-                selected_file: None,
-                target_kind: "directory",
-                fallback_used: false,
-                history_effect: history_effect(&intent),
-                repair: None,
-            }));
+            return Ok(navigation_success(
+                &input_kind,
+                &raw_input,
+                &candidate,
+                NavigationOutcome {
+                    selected_file: None,
+                    target_kind: "directory",
+                    fallback_used: false,
+                    history_effect: history_effect(&intent),
+                    repair: None,
+                },
+            ));
         }
 
         match fs::metadata(&candidate) {
-            Ok(metadata) if metadata.is_dir() => Ok(navigation_success(NavigationSuccess {
-                input_kind: &input_kind,
-                requested: &raw_input,
-                directory: &candidate,
-                selected_file: None,
-                target_kind: "directory",
-                fallback_used: false,
-                history_effect: history_effect(&intent),
-                repair: None,
-            })),
-            Ok(metadata) if metadata.is_file() && allow_file => {
-                Ok(navigation_success(NavigationSuccess {
-                    input_kind: &input_kind,
-                    requested: &raw_input,
-                    directory: candidate.parent().unwrap_or(&candidate),
+            Ok(metadata) if metadata.is_dir() => Ok(navigation_success(
+                &input_kind,
+                &raw_input,
+                &candidate,
+                NavigationOutcome {
+                    selected_file: None,
+                    target_kind: "directory",
+                    fallback_used: false,
+                    history_effect: history_effect(&intent),
+                    repair: None,
+                },
+            )),
+            Ok(metadata) if metadata.is_file() && allow_file => Ok(navigation_success(
+                &input_kind,
+                &raw_input,
+                candidate.parent().unwrap_or(&candidate),
+                NavigationOutcome {
                     selected_file: Some(candidate.as_path()),
                     target_kind: "file",
                     fallback_used: false,
@@ -2527,8 +2531,8 @@ impl SettingsCapability {
                         candidate.parent().unwrap_or(&candidate),
                         "file_target",
                     )),
-                }))
-            }
+                },
+            )),
             Ok(_) if !allow_file => Err(CoreError::new(
                 "navigation_not_directory",
                 "navigation target is not a directory",
@@ -2545,21 +2549,23 @@ impl SettingsCapability {
                     let (fallback_path, _) =
                         self.resolve_navigation_candidate(&fallback, working_directory.as_deref())?;
                     if fallback_path.is_dir() {
-                        return Ok(navigation_success(NavigationSuccess {
-                            input_kind: &input_kind,
-                            requested: &raw_input,
-                            directory: &canonical_path(&fallback_path),
-                            selected_file: None,
-                            target_kind: "directory",
-                            fallback_used: true,
-                            history_effect: history_effect(&intent),
-                            repair: Some(path_repair(
-                                "fallback_path",
-                                &raw_input,
-                                &fallback_path,
-                                "requested_path_not_found",
-                            )),
-                        }));
+                        return Ok(navigation_success(
+                            &input_kind,
+                            &raw_input,
+                            &canonical_path(&fallback_path),
+                            NavigationOutcome {
+                                selected_file: None,
+                                target_kind: "directory",
+                                fallback_used: true,
+                                history_effect: history_effect(&intent),
+                                repair: Some(path_repair(
+                                    "fallback_path",
+                                    &raw_input,
+                                    &fallback_path,
+                                    "requested_path_not_found",
+                                )),
+                            },
+                        ));
                     }
                 }
                 Err(navigation_not_found(&raw_input))
@@ -2653,10 +2659,7 @@ impl SettingsCapability {
     }
 }
 
-struct NavigationSuccess<'a> {
-    input_kind: &'a str,
-    requested: &'a str,
-    directory: &'a Path,
+struct NavigationOutcome<'a> {
     selected_file: Option<&'a Path>,
     target_kind: &'a str,
     fallback_used: bool,
@@ -2664,20 +2667,25 @@ struct NavigationSuccess<'a> {
     repair: Option<Value>,
 }
 
-fn navigation_success(success: NavigationSuccess<'_>) -> Value {
+fn navigation_success(
+    input_kind: &str,
+    requested: &str,
+    directory: &Path,
+    outcome: NavigationOutcome<'_>,
+) -> Value {
     json!({
         "schema_version": 1,
         "valid": true,
         "status": "resolved",
-        "input_kind": success.input_kind,
-        "requested": success.requested.trim(),
-        "resolved_directory": path_to_string(&canonical_path(success.directory)),
-        "selected_file": success.selected_file.map(path_to_string),
-        "target_kind": success.target_kind,
+        "input_kind": input_kind,
+        "requested": requested.trim(),
+        "resolved_directory": path_to_string(&canonical_path(directory)),
+        "selected_file": outcome.selected_file.map(path_to_string),
+        "target_kind": outcome.target_kind,
         "shell_namespace": false,
-        "history_effect": success.history_effect,
-        "fallback_used": success.fallback_used,
-        "repair": success.repair,
+        "history_effect": outcome.history_effect,
+        "fallback_used": outcome.fallback_used,
+        "repair": outcome.repair,
         "recovery": null,
     })
 }

@@ -17,7 +17,9 @@ on:
       - src/mindmap_ui_model.rs
       - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
+      - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
+      - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
@@ -27,6 +29,8 @@ on:
       - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
       - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
+      - apps/macos/Tests/ContextMenuPlanSmoke.swift
+      - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -52,7 +56,9 @@ on:
       - src/mindmap_ui_model.rs
       - src/mindmap_ui_perf.rs
       - src/mindmap_window.rs
+      - apps/macos/**
       - apps/macos/Sources/KiteMacApp.swift
+      - apps/macos/Sources/KiteContextMenu.swift
       - apps/macos/Sources/KiteMindmapWindow.swift
       - apps/macos/Sources/KiteMindmapImportWindow.swift
       - apps/macos/Sources/KiteAcceptanceCapture.swift
@@ -62,6 +68,8 @@ on:
       - apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift
       - apps/macos/Tests/MindmapTreeParitySmoke.swift
       - apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
+      - apps/macos/Tests/ContextMenuPlanSmoke.swift
+      - apps/macos/Tests/run-context-menu-plan-smoke.sh
       - apps/macos/Tests/run-mindmap-tree-parity-smoke.sh
       - apps/macos/build.sh
       - apps/macos/verify.sh
@@ -118,6 +126,18 @@ jobs:
 
       - name: Run macOS viewport culling smoke
         run: bash apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
+
+      - name: Run macOS context-menu plan smoke
+        run: bash apps/macos/Tests/run-context-menu-plan-smoke.sh
+
+      - name: Run Workbench shell smoke
+        run: bash apps/macos/Tests/run-workbench-shell-smoke.sh
+
+      - name: Run Git workspace shared-model smoke
+        run: bash apps/macos/Tests/run-git-workspace-registry-smoke.sh
+
+      - name: Run document external-change state smoke
+        run: bash apps/macos/Tests/run-kite-document-state-smoke.sh
 
       - name: Audit committed Mindmap release evidence
         run: |
