@@ -56,11 +56,11 @@ struct KiteCapabilityClientSmoke {
         precondition(opened.descriptor.contentClass == "markdown")
         let savedDocument = try client.saveDocument(opened, text: "# Kite\n\nUpdated\n")
         precondition(savedDocument.state.dirty == false)
-        let documentState = try client.documentStatus(
+        let capabilityDocumentState = try client.documentStatus(
             documentID: savedDocument.descriptor.documentID,
             workingCopySHA256: savedDocument.state.workingCopySHA256
         )
-        precondition(documentState.state.revision == savedDocument.state.revision)
+        precondition(capabilityDocumentState.state.revision == savedDocument.state.revision)
         let preview = try client.previewInspect(path: documentPath)
         precondition(preview.descriptor.contentClass == "markdown")
         precondition(preview.text?.contains("Updated") == true)
