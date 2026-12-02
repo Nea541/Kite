@@ -1588,6 +1588,7 @@ final class KiteModel: ObservableObject {
 
                 guard generation == self.columnSearchGeneration else { return }
                 self.columnSearchLoading = false
+                guard let result else { return }
                 self.applyColumnSearchResult(result, path: path)
             } catch {
                 guard generation == self.columnSearchGeneration else { return }
