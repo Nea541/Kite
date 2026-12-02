@@ -49,6 +49,7 @@ pub struct KiteWindow {
     focus_handle: FocusHandle,
     restored_git_client_windows: Vec<GitClientWindowSessionDto>,
     status_message: Option<SharedString>,
+    restore_warning: Option<SharedString>,
     last_persisted_session: Option<SessionStateDto>,
     _documents_subscription: Subscription,
     _git_subscriptions: Vec<Subscription>,
@@ -62,13 +63,14 @@ impl KiteWindow {
         if preferences.appearance == session::AppearancePreference::System {
             Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
         }
-        let restored = if launch_target.is_none() && preferences.restore_session {
-            session::restore_session(KiteApp::default_directory())
+        let restored_session = if launch_target.is_none() && preferences.restore_session {
+            session::restore_session_with_diagnostics(KiteApp::default_directory())
                 .ok()
                 .flatten()
         } else {
             None
         };
+        let restored = restored_session.as_ref().map(|loaded| &loaded.state);
         let documents_tab = restored
             .as_ref()
             .and_then(|state| {
@@ -106,14 +108,21 @@ impl KiteWindow {
             focus_handle: cx.focus_handle(),
             restored_git_client_windows,
             status_message: None,
+            restore_warning: None,
             last_persisted_session: None,
             _documents_subscription: documents_subscription,
             _git_subscriptions: Vec::new(),
         };
 
+        let mut restore_warnings = restored_session
+            .as_ref()
+            .map(|loaded| loaded.warnings.clone())
+            .unwrap_or_default();
         if let Some(state) = restored.as_ref() {
-            this.restore_files(state, window, cx);
+            restore_warnings.extend(this.restore_files(state, window, cx));
         }
+        this.restore_warning =
+            session::restore_warning_message(&restore_warnings).map(SharedString::from);
         if this.files_tabs.is_empty() {
             let view = match launch_target.clone() {
                 Some(target) => Self::create_launch_tab(target, this.clipboard.clone(), window, cx),
@@ -157,12 +166,14 @@ impl KiteWindow {
         state: &SessionStateDto,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<String> {
         let requested_active = usize::try_from(state.active_tab).unwrap_or(0);
         let mut restored_active = None;
+        let mut invalid_paths = Vec::new();
         for (index, tab) in state.tabs.iter().enumerate() {
             let path = PathBuf::from(&tab.current_directory);
             if !path.is_dir() {
+                invalid_paths.push(tab.current_directory.clone());
                 continue;
             }
             if index == requested_active {
@@ -173,6 +184,7 @@ impl KiteWindow {
         }
         self.active_files_index = restored_active
             .unwrap_or_else(|| requested_active.min(self.files_tabs.len().saturating_sub(1)));
+        invalid_paths
     }
 
     fn attach_files_tab(
@@ -870,7 +882,16 @@ impl KiteWindow {
                     .to_string(),
             ),
         };
-        let detail = self.status_message.clone().unwrap_or_else(|| detail.into());
+        let status_message = self.status_message.clone();
+        let showing_restore_warning = status_message.is_none() && self.restore_warning.is_some();
+        let detail = status_message
+            .or_else(|| self.restore_warning.clone())
+            .unwrap_or_else(|| detail.into());
+        let detail_color = if showing_restore_warning {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        };
         h_flex()
             .h(px(CONTEXT_BAR_HEIGHT))
             .w_full()
@@ -881,7 +902,13 @@ impl KiteWindow {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(div().font_semibold().child(label))
-            .child(div().min_w_0().truncate().child(detail))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(detail_color)
+                    .child(detail),
+            )
             .into_any_element()
     }
 

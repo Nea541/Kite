@@ -82,6 +82,7 @@ python scripts/acceptance/mindmap_screenshots.py `
     --xmind-capability-input $generatedCapability `
     --xmind-advanced-input $generatedAdvanced `
     --evidence-class physical-windows `
+    --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner." `
     --xmind-close-existing
 if ($LASTEXITCODE -ne 0) { throw "Kite screenshot capture failed." }
 

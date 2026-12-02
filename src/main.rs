@@ -9,6 +9,9 @@ mod agent_review_window;
 mod mindmap_actions;
 
 #[cfg(windows)]
+mod mindmap_content_ui;
+
+#[cfg(windows)]
 mod agent_panel;
 #[cfg(windows)]
 mod agent_window;
@@ -132,7 +135,9 @@ fn open_mindmap_acceptance_window(cx: &mut gpui_kit::App) {
     };
     let path = PathBuf::from(path);
     let result = match mode.to_string_lossy().as_ref() {
-        "import" => mindmap_import_window::open_mindmap_import_window(path, cx),
+        // Capture expectations use the user-facing "preview" name; "import"
+        // remains accepted for older diagnostics and local launch scripts.
+        "preview" | "import" => mindmap_import_window::open_mindmap_import_window(path, cx),
         "editor" => mindmap_window::open_mindmap_window(path, cx),
         other => Err(format!("unknown mindmap acceptance mode {other:?}")),
     };

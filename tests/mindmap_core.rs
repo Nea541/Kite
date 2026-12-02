@@ -13,8 +13,9 @@ use kite_core::mindmap::{
 };
 use kite_core::mindmap_ffi::{
     MindmapConnectorKindDto, MindmapGraphStructureDto, build_mindmap_scene,
-    open_mindmap_core_document, read_mindmap_recovery_journal, search_mindmap_topics,
-    write_mindmap_recovery_journal, write_mindmap_recovery_journal_with_limit,
+    build_mindmap_scene_from_content, open_mindmap_core_document, read_mindmap_recovery_journal,
+    search_mindmap_topics, write_mindmap_recovery_journal,
+    write_mindmap_recovery_journal_with_limit,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -656,6 +657,132 @@ fn typed_ffi_exposes_document_search_and_scene_contract() {
     let decoded: Value = serde_json::from_str(&scene.scene_json).unwrap();
     assert_eq!(decoded["schemaVersion"], 1);
     assert_eq!(decoded["nodes"].as_array().unwrap().len(), 24);
+}
+
+#[test]
+fn in_memory_scene_builder_preserves_sheets_detached_roots_collapse_and_anchors() {
+    let content = json!([
+        {
+            "id": "sheet-a",
+            "title": "Sheet A",
+            "rootTopic": {
+                "id": "root-a",
+                "title": "Root A",
+                "children": {
+                    "attached": [{"id": "attached-a", "title": "Attached A"}],
+                    "detached": [{
+                        "id": "detached-a",
+                        "title": "Detached A",
+                        "children": {
+                            "attached": [{"id": "detached-child-a", "title": "Detached Child A"}]
+                        }
+                    }]
+                }
+            }
+        },
+        {
+            "id": "sheet-b",
+            "title": "Sheet B",
+            "rootTopic": {
+                "id": "root-b",
+                "title": "Root B",
+                "children": {
+                    "attached": [{"id": "attached-b", "title": "Attached B"}]
+                }
+            }
+        }
+    ])
+    .to_string();
+
+    let scene = build_mindmap_scene_from_content(
+        content.clone(),
+        0,
+        Vec::new(),
+        MindmapGraphStructureDto::LogicRight,
+        MindmapConnectorKindDto::Curved,
+        1.0,
+    )
+    .expect("build sheet A scene from in-memory content");
+    assert_eq!(scene.sheet_index, 0);
+    assert_eq!(scene.sheet_id, "sheet-a");
+    assert_eq!(scene.node_count, 4);
+    assert_eq!(scene.edge_count, 2);
+
+    let decoded: Value = serde_json::from_str(&scene.scene_json).unwrap();
+    let nodes = decoded["nodes"].as_array().unwrap();
+    let detached = nodes
+        .iter()
+        .find(|node| node["id"] == "detached-a")
+        .expect("detached root must be projected");
+    assert_eq!(detached["detached"], true);
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["id"] == "detached-child-a" && node["detached"] == false),
+        "attached children of a detached root must remain visible"
+    );
+
+    let edges = decoded["edges"].as_array().unwrap();
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge["parentId"] == "detached-a" && edge["childId"] == "detached-child-a")
+    );
+    let attached_edge = edges
+        .iter()
+        .find(|edge| edge["parentId"] == "root-a" && edge["childId"] == "attached-a")
+        .expect("attached edge anchor");
+    let root = nodes.iter().find(|node| node["id"] == "root-a").unwrap();
+    let child = nodes
+        .iter()
+        .find(|node| node["id"] == "attached-a")
+        .unwrap();
+    let root_right = root["rect"]["x"].as_f64().unwrap() + root["rect"]["width"].as_f64().unwrap();
+    let root_mid_y =
+        root["rect"]["y"].as_f64().unwrap() + root["rect"]["height"].as_f64().unwrap() / 2.0;
+    assert!((attached_edge["start"]["x"].as_f64().unwrap() - root_right).abs() < 0.001);
+    assert!((attached_edge["start"]["y"].as_f64().unwrap() - root_mid_y).abs() < 0.001);
+    assert!(
+        (attached_edge["end"]["x"].as_f64().unwrap() - child["rect"]["x"].as_f64().unwrap()).abs()
+            < 0.001
+    );
+
+    let collapsed = build_mindmap_scene_from_content(
+        content.clone(),
+        1,
+        vec!["root-b".to_string()],
+        MindmapGraphStructureDto::LogicRight,
+        MindmapConnectorKindDto::Curved,
+        1.0,
+    )
+    .expect("build collapsed sheet B scene");
+    assert_eq!(collapsed.sheet_index, 1);
+    assert_eq!(collapsed.sheet_id, "sheet-b");
+    assert_eq!(collapsed.node_count, 1);
+    assert_eq!(collapsed.edge_count, 0);
+
+    let invalid = json!([{
+        "id": "sheet-invalid",
+        "title": "Invalid",
+        "rootTopic": {
+            "id": "root-invalid",
+            "title": "Root",
+            "children": {"detached": [{"id": "dup", "title": "One"}, {"id": "dup", "title": "Two"}]}
+        }
+    }])
+    .to_string();
+    assert!(
+        build_mindmap_scene_from_content(
+            invalid,
+            0,
+            Vec::new(),
+            MindmapGraphStructureDto::LogicRight,
+            MindmapConnectorKindDto::Curved,
+            1.0,
+        )
+        .is_err(),
+        "in-memory scene construction must use Core document validation"
+    );
 }
 
 #[test]
