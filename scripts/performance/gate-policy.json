@@ -102,6 +102,24 @@
       "scenario": "text_open_1mib",
       "max_p95_ms": 100.0,
       "reason": "The historical p95 is only 2.9 ms and hosted Windows variance produced a 4.6 ms sample; gate this small operation with an absolute editor-open budget."
+    },
+    {
+      "area": "Global content search",
+      "scenario": "warm_content_query",
+      "max_p95_ms": 250.0,
+      "platforms": [
+        "macos"
+      ],
+      "reason": "macOS warm-query timing varies with the hosted runner and index cache state; use a bounded absolute budget."
+    },
+    {
+      "area": "Column navigation",
+      "scenario": "sort_entries_10000_size",
+      "max_p95_ms": 50.0,
+      "platforms": [
+        "macos"
+      ],
+      "reason": "The historical macOS p95 is 1.5 ms; hosted-runner variance on this small sort requires an absolute budget."
     }
   ]
 }
