@@ -4,7 +4,7 @@ use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, SearcherBuilder, Sink, SinkFinish, SinkMatch};
 use ignore::{WalkBuilder, WalkState};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(not(test))]
 use sysinfo::{Disks, System};
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, RangeQuery, RegexQuery, TermQuery};
@@ -43,8 +44,11 @@ const COMMIT_TIME_INTERVAL: Duration = Duration::from_secs(1);
 const LIVE_PREVIEW_BUDGET: Duration = Duration::from_millis(350);
 const REGEX_PREVIEW_BUDGET: Duration = Duration::from_millis(500);
 const INTERACTION_PAUSE: Duration = Duration::from_millis(650);
+#[cfg(not(test))]
 const RESOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+#[cfg(not(test))]
 const MIN_AVAILABLE_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(not(test))]
 const MIN_AVAILABLE_DISK_BYTES: u64 = 256 * 1024 * 1024;
 const TEXT_PREVIEW_CHARS: usize = 400;
 
@@ -137,6 +141,7 @@ enum IndexCommand {
     Clear,
 }
 
+#[cfg(not(test))]
 struct IndexResourceGuard {
     system: System,
     disks: Disks,
@@ -144,16 +149,15 @@ struct IndexResourceGuard {
     blocked: bool,
 }
 
+#[cfg(not(test))]
 impl IndexResourceGuard {
-    fn new(index_dir: &Path) -> Self {
-        let mut guard = Self {
+    fn new() -> Self {
+        Self {
             system: System::new(),
-            disks: Disks::new_with_refreshed_list(),
+            disks: Disks::new(),
             last_check: Instant::now() - RESOURCE_CHECK_INTERVAL,
             blocked: false,
-        };
-        guard.refresh(index_dir);
-        guard
+        }
     }
 
     fn should_pause(&mut self, index_dir: &Path) -> bool {
@@ -182,12 +186,29 @@ impl IndexResourceGuard {
     }
 }
 
+#[cfg(test)]
+struct IndexResourceGuard;
+
+#[cfg(test)]
+impl IndexResourceGuard {
+    fn new() -> Self {
+        // Resource probes are environmental and intentionally skipped in unit
+        // tests so index correctness never depends on host memory/disk load.
+        Self
+    }
+
+    fn should_pause(&mut self, _index_dir: &Path) -> bool {
+        false
+    }
+}
+
 pub struct ContentSearchService {
     index_dir: PathBuf,
     schema: ContentFields,
     reader: IndexReader,
     command_tx: mpsc::SyncSender<IndexCommand>,
     status: Arc<Mutex<ContentIndexStatus>>,
+    status_changed: Arc<Condvar>,
     watched_roots: Arc<Mutex<BTreeSet<PathBuf>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     interactive_until_ms: Arc<AtomicU64>,
@@ -218,15 +239,18 @@ impl ContentSearchService {
             indexed_files: initial_count,
             message: None,
         }));
+        let status_changed = Arc::new(Condvar::new());
         let interactive_until_ms = Arc::new(AtomicU64::new(0));
         let indexing_paused = Arc::new(AtomicBool::new(false));
         let (command_tx, command_rx) = mpsc::sync_channel(1024);
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
 
         {
             let index = index.clone();
             let schema = schema.clone();
             let reader = reader.clone();
             let status = Arc::clone(&status);
+            let status_changed = Arc::clone(&status_changed);
             let interactive_until_ms = Arc::clone(&interactive_until_ms);
             let indexing_paused = Arc::clone(&indexing_paused);
             let index_dir = index_dir.clone();
@@ -239,12 +263,22 @@ impl ContentSearchService {
                         reader,
                         command_rx,
                         status,
+                        status_changed,
                         interactive_until_ms,
                         indexing_paused,
                         index_dir,
+                        started_tx,
                     );
                 })
                 .map_err(|error| format!("无法启动内容索引线程：{error}"))?;
+        }
+
+        match started_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(mpsc::RecvError) => {
+                return Err("内容索引线程在确认启动前退出".to_string());
+            }
         }
 
         let watched_roots = Arc::new(Mutex::new(BTreeSet::new()));
@@ -281,6 +315,7 @@ impl ContentSearchService {
             reader,
             command_tx,
             status,
+            status_changed,
             watched_roots,
             watcher: Mutex::new(watcher),
             interactive_until_ms,
@@ -322,6 +357,42 @@ impl ContentSearchService {
                 });
         status.indexed_files = self.reader.searcher().num_docs();
         status
+    }
+
+    /// Waits until the index worker has acknowledged the root and the index
+    /// contains at least `expected` documents. This is condition-driven so
+    /// callers do not have to poll an initially idle worker.
+    pub fn wait_until_ready(
+        &self,
+        expected: u64,
+        timeout: Duration,
+    ) -> Result<ContentIndexStatus, String> {
+        let deadline = Instant::now() + timeout;
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|_| "内容索引状态锁不可用".to_string())?;
+        loop {
+            if status.state == ContentIndexState::Ready && status.indexed_files >= expected {
+                return Ok(status.clone());
+            }
+            if status.state == ContentIndexState::Error {
+                return Err(format!("内容索引失败：{status:?}"));
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err(format!("内容索引未就绪：{status:?}"));
+            };
+            let (next, timeout) = self
+                .status_changed
+                .wait_timeout(status, remaining)
+                .map_err(|_| "内容索引状态条件等待失败".to_string())?;
+            status = next;
+            if timeout.timed_out()
+                && !(status.state == ContentIndexState::Ready && status.indexed_files >= expected)
+            {
+                return Err(format!("内容索引未就绪：{status:?}"));
+            }
+        }
     }
 
     pub fn note_interaction(&self) {
@@ -737,28 +808,36 @@ fn index_worker(
     reader: IndexReader,
     command_rx: mpsc::Receiver<IndexCommand>,
     status: Arc<Mutex<ContentIndexStatus>>,
+    status_changed: Arc<Condvar>,
     interactive_until_ms: Arc<AtomicU64>,
     indexing_paused: Arc<AtomicBool>,
     index_dir: PathBuf,
+    started: mpsc::SyncSender<Result<(), String>>,
 ) {
     let mut writer = match index.writer_with_num_threads(1, INDEX_WRITER_MEMORY_BYTES) {
         Ok(writer) => writer,
         Err(error) => {
-            set_index_error(&status, format!("无法启动内容索引写入器：{error}"));
+            let message = format!("无法启动内容索引写入器：{error}");
+            set_index_error(&status, &status_changed, message.clone());
+            let _ = started.send(Err(message));
             return;
         }
     };
     let mut indexed = match load_indexed_meta(&reader, &schema) {
         Ok(indexed) => indexed,
         Err(error) => {
-            set_index_error(&status, error);
+            set_index_error(&status, &status_changed, error.clone());
+            let _ = started.send(Err(error));
             return;
         }
     };
     let _ = reader.reload();
     let mut dirty_documents = 0usize;
     let mut last_commit = Instant::now();
-    let mut resource_guard = IndexResourceGuard::new(&index_dir);
+    let mut resource_guard = IndexResourceGuard::new();
+    // Acknowledge only after all worker-local setup is complete, so callers
+    // know the command loop below is immediately able to process EnsureRoot.
+    let _ = started.send(Ok(()));
 
     loop {
         let command = match command_rx.recv_timeout(Duration::from_millis(250)) {
@@ -772,6 +851,7 @@ fn index_worker(
                         &mut writer,
                         &reader,
                         &status,
+                        &status_changed,
                         &mut dirty_documents,
                         &mut last_commit,
                         indexed.len(),
@@ -786,6 +866,7 @@ fn index_worker(
             IndexCommand::EnsureRoot(root) => {
                 set_index_state(
                     &status,
+                    &status_changed,
                     ContentIndexState::Indexing,
                     indexed.len(),
                     Some(format!("正在索引 {}", root.display())),
@@ -806,6 +887,7 @@ fn index_worker(
                     &mut last_commit,
                     &reader,
                     &status,
+                    &status_changed,
                 );
                 remove_stale_for_root(
                     &root,
@@ -819,15 +901,23 @@ fn index_worker(
                     &mut writer,
                     &reader,
                     &status,
+                    &status_changed,
                     &mut dirty_documents,
                     &mut last_commit,
                     indexed.len(),
                 );
-                set_index_state(&status, ContentIndexState::Ready, indexed.len(), None);
+                set_index_state(
+                    &status,
+                    &status_changed,
+                    ContentIndexState::Ready,
+                    indexed.len(),
+                    None,
+                );
             }
             IndexCommand::PathChanged { path, root } => {
                 set_index_state(
                     &status,
+                    &status_changed,
                     ContentIndexState::Indexing,
                     indexed.len(),
                     Some("正在更新内容索引".to_string()),
@@ -849,6 +939,7 @@ fn index_worker(
                         &mut last_commit,
                         &reader,
                         &status,
+                        &status_changed,
                     );
                 } else if path.is_file() {
                     wait_for_index_permission(
@@ -881,16 +972,27 @@ fn index_worker(
                         &mut writer,
                         &reader,
                         &status,
+                        &status_changed,
                         &mut dirty_documents,
                         &mut last_commit,
                         indexed.len(),
                     );
                 }
-                set_index_state(&status, ContentIndexState::Ready, indexed.len(), None);
+                set_index_state(
+                    &status,
+                    &status_changed,
+                    ContentIndexState::Ready,
+                    indexed.len(),
+                    None,
+                );
             }
             IndexCommand::Clear => {
                 if let Err(error) = writer.delete_all_documents() {
-                    set_index_error(&status, format!("无法清空内容索引：{error}"));
+                    set_index_error(
+                        &status,
+                        &status_changed,
+                        format!("无法清空内容索引：{error}"),
+                    );
                     continue;
                 }
                 indexed.clear();
@@ -898,11 +1000,12 @@ fn index_worker(
                     &mut writer,
                     &reader,
                     &status,
+                    &status_changed,
                     &mut dirty_documents,
                     &mut last_commit,
                     0,
                 );
-                set_index_state(&status, ContentIndexState::Idle, 0, None);
+                set_index_state(&status, &status_changed, ContentIndexState::Idle, 0, None);
             }
         }
     }
@@ -911,6 +1014,7 @@ fn index_worker(
             &mut writer,
             &reader,
             &status,
+            &status_changed,
             &mut dirty_documents,
             &mut last_commit,
             indexed.len(),
@@ -934,6 +1038,7 @@ fn index_root(
     last_commit: &mut Instant,
     reader: &IndexReader,
     status: &Arc<Mutex<ContentIndexStatus>>,
+    status_changed: &Arc<Condvar>,
 ) {
     let index_dir = index_dir.to_path_buf();
     let mut builder = WalkBuilder::new(root);
@@ -974,6 +1079,7 @@ fn index_root(
                 writer,
                 reader,
                 status,
+                status_changed,
                 dirty_documents,
                 last_commit,
                 indexed.len(),
@@ -1129,6 +1235,7 @@ fn commit_index(
     writer: &mut IndexWriter,
     reader: &IndexReader,
     status: &Arc<Mutex<ContentIndexStatus>>,
+    status_changed: &Arc<Condvar>,
     dirty_documents: &mut usize,
     last_commit: &mut Instant,
     indexed_files: usize,
@@ -1141,10 +1248,16 @@ fn commit_index(
             let _ = reader.reload();
             *dirty_documents = 0;
             *last_commit = Instant::now();
-            set_index_state(status, ContentIndexState::Ready, indexed_files, None);
+            set_index_state(
+                status,
+                status_changed,
+                ContentIndexState::Ready,
+                indexed_files,
+                None,
+            );
         }
         Err(error) => {
-            set_index_error(status, format!("无法提交内容索引：{error}"));
+            set_index_error(status, status_changed, format!("无法提交内容索引：{error}"));
         }
     }
 }
@@ -1625,6 +1738,7 @@ fn text_value(document: &TantivyDocument, field: Field) -> Option<String> {
 
 fn set_index_state(
     status: &Arc<Mutex<ContentIndexStatus>>,
+    status_changed: &Arc<Condvar>,
     state: ContentIndexState,
     indexed_files: usize,
     message: Option<String>,
@@ -1634,6 +1748,7 @@ fn set_index_state(
         status.indexed_files = indexed_files as u64;
         status.message = message;
     }
+    status_changed.notify_all();
 }
 
 fn set_index_message(status: &Arc<Mutex<ContentIndexStatus>>, message: &str) {
@@ -1642,11 +1757,16 @@ fn set_index_message(status: &Arc<Mutex<ContentIndexStatus>>, message: &str) {
     }
 }
 
-fn set_index_error(status: &Arc<Mutex<ContentIndexStatus>>, message: String) {
+fn set_index_error(
+    status: &Arc<Mutex<ContentIndexStatus>>,
+    status_changed: &Arc<Condvar>,
+    message: String,
+) {
     if let Ok(mut status) = status.lock() {
         status.state = ContentIndexState::Error;
         status.message = Some(message);
     }
+    status_changed.notify_all();
 }
 
 #[cfg(target_os = "windows")]
@@ -1680,15 +1800,12 @@ mod tests {
     }
 
     fn wait_until_ready(service: &ContentSearchService, expected: u64) {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline {
-            let status = service.status();
-            if status.state == ContentIndexState::Ready && status.indexed_files >= expected {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        panic!("content index did not become ready: {:?}", service.status());
+        // Service construction waits for the worker startup acknowledgement,
+        // and this wait is condition-driven rather than polling against an
+        // arbitrary fixed sleep window.
+        service
+            .wait_until_ready(expected, Duration::from_secs(30))
+            .expect("content index becomes ready");
     }
 
     #[test]
@@ -1719,6 +1836,35 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(service.index_dir.clone());
+    }
+
+    #[test]
+    fn parallel_workers_acknowledge_roots_without_environmental_probe_stalls() {
+        let workers = (0..4)
+            .map(|index| {
+                thread::spawn(move || {
+                    let root = test_root(&format!("parallel-{index}"));
+                    let index_dir = test_root(&format!("parallel-index-{index}"));
+                    fs::create_dir_all(&root).expect("create parallel root");
+                    fs::write(root.join("note.txt"), format!("parallel needle {index}\n"))
+                        .expect("write parallel note");
+                    let service = ContentSearchService::open_at(index_dir).expect("open service");
+                    service
+                        .ensure_roots(std::slice::from_ref(&root))
+                        .expect("ensure parallel root");
+                    let status = service
+                        .wait_until_ready(1, Duration::from_secs(30))
+                        .expect("parallel worker becomes ready");
+                    assert_eq!(status.state, ContentIndexState::Ready);
+                    drop(service);
+                    let _ = fs::remove_dir_all(root);
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for worker in workers {
+            worker.join().expect("parallel content worker");
+        }
     }
 
     #[test]

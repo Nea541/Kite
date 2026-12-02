@@ -345,6 +345,45 @@ impl EditorRegistry {
         self.provider(provider_id).is_some()
     }
 
+    /// Registers a new provider while preserving every built-in provider.
+    ///
+    /// Provider ids are stable identities. Use [`Self::replace_provider`] when
+    /// intentionally changing an existing non-fallback provider.
+    pub fn register_provider(&mut self, provider: EditorProviderDescriptor) -> Result<(), String> {
+        validate_registered_provider(&provider)?;
+        if self.has_provider(provider.id.as_str()) {
+            return Err(format!(
+                "editor provider '{}' is already registered",
+                provider.id.as_str()
+            ));
+        }
+        self.providers.push(provider);
+        Ok(())
+    }
+
+    /// Replaces an existing provider without changing its stable id.
+    ///
+    /// The external provider is the final fallback for unknown formats and is
+    /// deliberately not replaceable through this API.
+    pub fn replace_provider(&mut self, provider: EditorProviderDescriptor) -> Result<(), String> {
+        validate_registered_provider(&provider)?;
+        if provider.id.as_str() == PROVIDER_EXTERNAL {
+            return Err("the external fallback provider cannot be replaced".to_string());
+        }
+        let Some(existing) = self
+            .providers
+            .iter_mut()
+            .find(|existing| existing.id == provider.id)
+        else {
+            return Err(format!(
+                "editor provider '{}' is not registered",
+                provider.id.as_str()
+            ));
+        };
+        *existing = provider;
+        Ok(())
+    }
+
     pub fn probe_path(&self, path: &Path) -> Result<EditorResolution, String> {
         validate_document_path(path)?;
         let probe = read_probe_bytes(path).unwrap_or_default();
@@ -474,6 +513,30 @@ impl EditorRegistry {
             })
             .collect()
     }
+}
+
+fn validate_registered_provider(provider: &EditorProviderDescriptor) -> Result<(), String> {
+    if provider.id.as_str().trim().is_empty() {
+        return Err("editor provider id is empty".to_string());
+    }
+    if provider.id.as_str() != provider.id.as_str().trim() {
+        return Err("editor provider id cannot have surrounding whitespace".to_string());
+    }
+    if provider.display_name.trim().is_empty() {
+        return Err("editor provider display name is empty".to_string());
+    }
+    for extension in &provider.extensions {
+        if extension.trim().is_empty()
+            || !extension.starts_with('.')
+            || extension.chars().any(char::is_whitespace)
+        {
+            return Err(format!(
+                "editor provider '{}' has an invalid extension '{extension}'",
+                provider.id.as_str()
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl DocumentDescriptor {
@@ -705,5 +768,102 @@ mod tests {
         assert_eq!(resolution.provider_id.as_str(), PROVIDER_IMAGE);
         assert_eq!(resolution.matched, EditorMatchReason::Probe);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn registered_provider_extends_routing_without_removing_builtins() {
+        let mut registry = builtin_registry();
+        let builtin_count = registry.providers().len();
+        registry
+            .register_provider(provider(
+                "custom-board",
+                "Board",
+                &[".board"],
+                &["application/x-kite-board"],
+                EditorCapabilities::basic_edit(None),
+                DocumentKind::Text,
+                110,
+            ))
+            .expect("register provider");
+
+        assert_eq!(registry.providers().len(), builtin_count + 1);
+        for builtin in [
+            PROVIDER_MARKDOWN,
+            PROVIDER_XMIND,
+            PROVIDER_DOCX,
+            PROVIDER_XLSX,
+            PROVIDER_IMAGE,
+            PROVIDER_TEXT,
+            PROVIDER_EXTERNAL,
+        ] {
+            assert!(registry.has_provider(builtin));
+        }
+
+        let path = temp_file("plan.board", b"board");
+        let resolution = registry.probe_path(&path).expect("resolve custom provider");
+        assert_eq!(resolution.provider_id.as_str(), "custom-board");
+        assert_eq!(resolution.descriptor.kind, DocumentKind::Text);
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn provider_registration_rejects_duplicates_and_explicitly_replaces() {
+        let mut registry = builtin_registry();
+        registry
+            .register_provider(provider(
+                "custom-board",
+                "Board",
+                &[".board"],
+                &["application/x-kite-board"],
+                EditorCapabilities::basic_edit(None),
+                DocumentKind::Text,
+                110,
+            ))
+            .expect("register provider");
+        assert!(
+            registry
+                .register_provider(provider(
+                    "custom-board",
+                    "Duplicate",
+                    &[".duplicate"],
+                    &[],
+                    EditorCapabilities::basic_edit(None),
+                    DocumentKind::Text,
+                    110,
+                ))
+                .is_err()
+        );
+
+        registry
+            .replace_provider(provider(
+                "custom-board",
+                "Board 2",
+                &[".board2"],
+                &[],
+                EditorCapabilities::basic_edit(None),
+                DocumentKind::Text,
+                110,
+            ))
+            .expect("replace provider");
+        assert!(
+            registry
+                .provider("custom-board")
+                .expect("provider")
+                .extensions
+                .contains(&".board2".to_string())
+        );
+        assert!(
+            registry
+                .replace_provider(provider(
+                    PROVIDER_EXTERNAL,
+                    "Unsafe fallback",
+                    &[],
+                    &[],
+                    EditorCapabilities::external_open(),
+                    DocumentKind::Unknown,
+                    0,
+                ))
+                .is_err()
+        );
     }
 }

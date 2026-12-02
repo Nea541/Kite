@@ -178,6 +178,40 @@ struct ContextMenuPlanSmoke {
         precondition(gitActions.contains { $0.actionId == "git.commit" })
         precondition(gitActions.contains { $0.actionId == "git.log" })
 
+        // Context-menu views start with an empty VCS snapshot and recompute
+        // the plan after the lazy discovery result arrives.
+        var pendingRequest = request
+        pendingRequest.gitAvailable = false
+        pendingRequest.svnAvailable = false
+        pendingRequest.vcsMenu = VcsMenuSnapshotDto(
+            schemaVersion: 1,
+            observedAtUnixMs: 0,
+            gitAvailable: false,
+            svnAvailable: false,
+            repositories: [],
+            targets: [],
+            stateRevision: ""
+        )
+        let pendingPlan = composeContextMenu(request: pendingRequest)
+        let pendingActions = pendingPlan.submenus
+            .flatMap(\.groups)
+            .flatMap(\.entries)
+            .compactMap(\.action)
+        precondition(!pendingActions.contains { $0.actionId.hasPrefix("git.") })
+        precondition(!pendingActions.contains { $0.actionId.hasPrefix("svn.") })
+
+        var refreshedRequest = pendingRequest
+        refreshedRequest.gitAvailable = true
+        refreshedRequest.svnAvailable = true
+        refreshedRequest.vcsMenu = vcsMenu
+        let refreshedPlan = composeContextMenu(request: refreshedRequest)
+        let refreshedActions = refreshedPlan.submenus
+            .flatMap(\.groups)
+            .flatMap(\.entries)
+            .compactMap(\.action)
+        precondition(refreshedActions.contains { $0.actionId == "git.commit" })
+        precondition(refreshedActions.contains { $0.actionId == "svn.commit" })
+
         print("ContextMenuPlanSmoke passed")
     }
 }

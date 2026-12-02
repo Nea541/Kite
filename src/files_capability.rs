@@ -151,7 +151,7 @@ struct FilesItemError {
     retryable: bool,
     recovery: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<Value>,
+    details: Option<Box<Value>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -492,15 +492,10 @@ impl FilesOperation {
             .items
             .iter()
             .any(|item| item.status == ItemStatus::Failed);
+        let interrupted_or_failed = timed_out || failed;
         inner.state = if cancelled {
             OperationState::Cancelled
-        } else if timed_out {
-            if completed {
-                OperationState::Partial
-            } else {
-                OperationState::Failed
-            }
-        } else if failed {
+        } else if interrupted_or_failed {
             if completed {
                 OperationState::Partial
             } else {
@@ -2970,7 +2965,7 @@ fn item_error(
         details: if details.is_null() {
             None
         } else {
-            Some(details)
+            Some(Box::new(details))
         },
     }
 }

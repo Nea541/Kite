@@ -10,8 +10,15 @@ enum KitePlatform {
     )
     static let fileDragContentType = KiteFileDragProvider.contentType
 
+    @MainActor
     static func open(_ path: String) {
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        let url = URL(fileURLWithPath: path)
+        let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        if isDirectory {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 
     static func isMindmapFile(_ path: String) -> Bool {
@@ -29,15 +36,7 @@ enum KitePlatform {
 
     @MainActor
     static func openTextEditor(_ path: String) {
-        do {
-            try TextEditorWindowController.open(path: path)
-        } catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "无法打开文本编辑器"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-        }
+        _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 
     @MainActor

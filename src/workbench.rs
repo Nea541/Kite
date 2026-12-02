@@ -100,6 +100,26 @@ impl DocumentTab {
     pub fn same_path(&self, other: &Self) -> bool {
         paths_equal(Path::new(&self.path), Path::new(&other.path))
     }
+
+    /// Rebinds this tab to a successfully saved path.
+    ///
+    /// Document identity follows the current path, so Save As must refresh the
+    /// identity together with the provider. This prevents the old source path
+    /// from being incorrectly deduplicated after the tab moves elsewhere.
+    pub fn update_saved_path(
+        &mut self,
+        path: &Path,
+        registry: &EditorRegistry,
+    ) -> Result<(), String> {
+        let resolution = registry.resolve_destination(path, None)?;
+        self.document_id = resolution.descriptor.document_id;
+        self.path = resolution
+            .descriptor
+            .path
+            .ok_or_else(|| "saved document path is empty".to_string())?;
+        self.provider_id = resolution.provider_id.as_str().to_string();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
@@ -412,5 +432,40 @@ mod tests {
         let tab = DocumentTab::from_path(&path, &registry).expect("external fallback tab");
         assert_eq!(tab.provider_id, PROVIDER_EXTERNAL);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn save_as_reidentifies_document_before_reopening_source() {
+        let source = temp_file("source.md", "source");
+        let destination = temp_file("copy.md", "copy");
+        let registry = EditorRegistry::builtin();
+        let mut saved_as = DocumentTab::from_path(&source, &registry).expect("source tab");
+        let original_id = saved_as.document_id.clone();
+
+        saved_as
+            .update_saved_path(&destination, &registry)
+            .expect("update saved path");
+        let destination_id = DocumentTab::from_path(&destination, &registry)
+            .expect("destination tab")
+            .document_id;
+        assert_ne!(saved_as.document_id, original_id);
+        assert_eq!(saved_as.document_id, destination_id);
+        assert_eq!(saved_as.provider_id, PROVIDER_MARKDOWN);
+
+        let mut documents = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        documents.open_document(saved_as);
+        let source_index = documents
+            .open_document_path(&source, &registry)
+            .expect("reopen source");
+        assert_eq!(documents.documents.len(), 2);
+        assert!(
+            documents.documents[source_index]
+                .same_path(&DocumentTab::from_path(&source, &registry).expect("source identity"))
+        );
+        assert_eq!(
+            documents.active_document(),
+            Some(&documents.documents[source_index])
+        );
+        let _ = fs::remove_dir_all(source.parent().expect("parent"));
     }
 }

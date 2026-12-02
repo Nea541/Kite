@@ -93,6 +93,7 @@ final class KiteGitLogViewModel: ObservableObject {
     private var cursor: String?
     private var hasMore = false
     private var loadGeneration = 0
+    private(set) var hasLoaded = false
 
     init(model: KiteModel, repositoryPath: String, scope: GitGraphScopeDto) {
         self.model = model
@@ -196,9 +197,15 @@ final class KiteGitLogViewModel: ObservableObject {
         scope = newScope
     }
 
+    func reloadIfNeeded() async {
+        guard !hasLoaded else { return }
+        await reload()
+    }
+
     func reload() async {
         loadGeneration &+= 1
         let generation = loadGeneration
+        let preferredSelectedHash = selectedHash
         loading = true
         loadingMore = false
         detailsLoading = false
@@ -233,7 +240,11 @@ final class KiteGitLogViewModel: ObservableObject {
             guard generation == loadGeneration else { return }
             apply(page)
             loading = false
-            if let first = commits.first {
+            hasLoaded = true
+            if let preferredSelectedHash,
+               let selected = commits.first(where: { $0.hash == preferredSelectedHash }) {
+                await select(selected)
+            } else if let first = commits.first {
                 await select(first)
             }
             if canLoadMore {
@@ -242,6 +253,7 @@ final class KiteGitLogViewModel: ObservableObject {
         } catch {
             guard generation == loadGeneration else { return }
             loading = false
+            hasLoaded = true
             errorMessage = error.localizedDescription
         }
     }
@@ -406,19 +418,15 @@ extension KiteGitLogViewModel: KiteDiffViewerHost {
 final class KiteGitLogWindowController: NSWindowController, NSWindowDelegate {
     private static var controllers: [String: KiteGitLogWindowController] = [:]
 
-    private let repositoryRoot: String
-    private let viewModel: KiteGitLogViewModel
+    private let workspace: KiteGitWorkspaceModel
 
-    private init(model: KiteModel, repositoryRoot: String, scope: GitGraphScopeDto) {
-        self.repositoryRoot = repositoryRoot
-        let viewModel = KiteGitLogViewModel(
-            model: model,
-            repositoryPath: repositoryRoot,
-            scope: scope
-        )
-        self.viewModel = viewModel
+    private var repositoryRoot: String { workspace.repositoryRoot }
+    private var viewModel: KiteGitLogViewModel { workspace.logModel }
+
+    private init(workspace: KiteGitWorkspaceModel) {
+        self.workspace = workspace
         let hostingController = NSHostingController(
-            rootView: KiteGitLogWindowView(viewModel: viewModel)
+            rootView: KiteGitWorkspaceHostView(workspace: workspace)
         )
         let historyWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
@@ -451,25 +459,24 @@ final class KiteGitLogWindowController: NSWindowController, NSWindowDelegate {
     ) {
         Task { @MainActor in
             let root = await model.gitRepositoryRoot(path: path) ?? path
-            let canonical = URL(fileURLWithPath: root)
-                .standardizedFileURL
-                .resolvingSymlinksInPath()
-                .path
+            let canonical = canonicalKiteRepositoryRoot(root)
+            let workspace = KiteGitWorkspaceRegistry.shared.workspace(
+                model: model,
+                repositoryRoot: canonical,
+                initialScope: scope
+            )
+            workspace.section = .log
+            workspace.logModel.setScope(scope)
+            Task { await workspace.logModel.reload() }
 
             if let existing = controllers[canonical] {
-                existing.viewModel.setScope(scope)
-                Task { await existing.viewModel.reload() }
                 existing.showWindow(nil)
                 existing.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
 
-            let controller = KiteGitLogWindowController(
-                model: model,
-                repositoryRoot: canonical,
-                scope: scope
-            )
+            let controller = KiteGitLogWindowController(workspace: workspace)
             controllers[canonical] = controller
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
@@ -496,12 +503,18 @@ final class KiteGitLogWindowController: NSWindowController, NSWindowDelegate {
 struct KiteGitLogWindowView: View {
     @ObservedObject private var viewModel: KiteGitLogViewModel
     let embedsInWorkbench: Bool
+    let onShowChanges: (() -> Void)?
     @State private var sidebarCollapsed = false
     @FocusState private var searchFocused: Bool
 
-    init(viewModel: KiteGitLogViewModel, embedsInWorkbench: Bool = false) {
+    init(
+        viewModel: KiteGitLogViewModel,
+        embedsInWorkbench: Bool = false,
+        onShowChanges: (() -> Void)? = nil
+    ) {
         _viewModel = ObservedObject(wrappedValue: viewModel)
         self.embedsInWorkbench = embedsInWorkbench
+        self.onShowChanges = onShowChanges
     }
 
     var body: some View {
@@ -536,7 +549,7 @@ struct KiteGitLogWindowView: View {
         }
         .frame(minWidth: embedsInWorkbench ? 0 : 900, minHeight: embedsInWorkbench ? 0 : 640)
         .task {
-            await viewModel.reload()
+            await viewModel.reloadIfNeeded()
         }
         .onAppear {
             DispatchQueue.main.async {
@@ -820,10 +833,14 @@ private extension KiteGitLogWindowView {
                     }
 
                     navButton("Local Changes", icon: "square.and.pencil", selected: false) {
-                        KiteGitClientWindowController.show(
-                            model: viewModel.model,
-                            repositoryPath: viewModel.repositoryRoot
-                        )
+                        if let onShowChanges {
+                            onShowChanges()
+                        } else {
+                            KiteGitClientWindowController.show(
+                                model: viewModel.model,
+                                repositoryPath: viewModel.repositoryRoot
+                            )
+                        }
                     }
 
                     sectionLabel("Branches", icon: "arrow.triangle.branch", count: localBranches.count + remoteBranches.count)
@@ -975,10 +992,14 @@ private extension KiteGitLogWindowView {
 
     var worktreeRow: some View {
         Button {
-            KiteGitClientWindowController.show(
-                model: viewModel.model,
-                repositoryPath: viewModel.repositoryRoot
-            )
+            if let onShowChanges {
+                onShowChanges()
+            } else {
+                KiteGitClientWindowController.show(
+                    model: viewModel.model,
+                    repositoryPath: viewModel.repositoryRoot
+                )
+            }
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "folder")

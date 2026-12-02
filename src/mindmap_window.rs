@@ -150,6 +150,7 @@ pub struct MindmapWindow {
 
 #[derive(Clone, Debug)]
 pub(crate) enum MindmapDocumentEvent {
+    Saved(Result<(), String>),
     SavedAs(Result<PathBuf, String>),
 }
 
@@ -331,10 +332,10 @@ impl MindmapWindow {
             .min(self.core_document.sheets.len().saturating_sub(1));
         self.undo_stack.clear();
         self.redo_stack.clear();
-        self.dirty = false;
-        self.external_modified = false;
         match self.apply_loaded_document(document, true, cx) {
             Ok(()) => {
+                self.dirty = false;
+                self.external_modified = false;
                 self.error = None;
                 self.status = format!(
                     "Rust Core 已读取 {} 个主题 · {} 个 sheet · 显式保存",
@@ -646,7 +647,9 @@ impl MindmapWindow {
         ) {
             Ok(report) => report,
             Err(error) => {
-                self.handle_operation_error(error.to_string());
+                let error = error.to_string();
+                self.handle_operation_error(error.clone());
+                cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                 cx.notify();
                 return false;
             }
@@ -654,13 +657,16 @@ impl MindmapWindow {
         let document = match mindmap_ffi::open_mindmap_document(path) {
             Ok(document) => document,
             Err(error) => {
-                self.fail(error.to_string());
+                let error = error.to_string();
+                self.fail(error.clone());
+                cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                 cx.notify();
                 return false;
             }
         };
         if let Err(error) = self.apply_loaded_document(document, false, cx) {
-            self.fail(error);
+            self.fail(error.clone());
+            cx.emit(MindmapDocumentEvent::Saved(Err(error)));
             cx.notify();
             return false;
         }
@@ -680,6 +686,7 @@ impl MindmapWindow {
         } else {
             format!("保存完成：{} 字节", report.bytes_written).into()
         };
+        cx.emit(MindmapDocumentEvent::Saved(Ok(())));
         cx.notify();
         true
     }
@@ -1249,17 +1256,21 @@ impl MindmapWindow {
                 match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
                     Ok(document) => {
                         if let Err(error) = self.apply_loaded_document(document, false, cx) {
-                            self.fail(error);
+                            self.fail(error.clone());
+                            cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                             cx.notify();
                             return;
                         }
                     }
                     Err(error) => {
-                        self.fail(error.to_string());
+                        let error = error.to_string();
+                        self.fail(error.clone());
+                        cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                         cx.notify();
                         return;
                     }
                 }
+                self.dirty = false;
                 self.external_modified = false;
                 self.error = None;
                 self.status = if report.byte_identical {
@@ -1267,8 +1278,13 @@ impl MindmapWindow {
                 } else {
                     format!("保存完成：{} 字节", report.bytes_written).into()
                 };
+                cx.emit(MindmapDocumentEvent::Saved(Ok(())));
             }
-            Err(error) => self.handle_operation_error(error.to_string()),
+            Err(error) => {
+                let error = error.to_string();
+                self.handle_operation_error(error.clone());
+                cx.emit(MindmapDocumentEvent::Saved(Err(error)));
+            }
         }
         cx.notify();
     }
@@ -1408,31 +1424,18 @@ impl MindmapWindow {
         .detach();
     }
 
-    fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_as_path(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Result<PathBuf, String> {
         let path = ensure_xmind_extension(path);
         if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
-            self.status = "另存为路径与原文件相同或无法证明不同，请选择新文件名".into();
-            cx.notify();
-            return;
+            return Err("另存为路径与原文件相同或无法证明不同，请选择新文件名".to_string());
         }
-        let parent = match path.parent() {
-            Some(parent) => parent,
-            None => {
-                self.fail("另存为目标没有父目录");
-                cx.notify();
-                return;
-            }
-        };
-        if let Err(error) = fs::create_dir_all(parent) {
-            self.fail(format!("无法创建目标目录：{error}"));
-            cx.notify();
-            return;
-        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| "另存为目标没有父目录".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| format!("无法创建目标目录：{error}"))?;
         let temp_path = unique_sibling_path(&path, "save-as");
         if let Err(error) = fs::copy(&self.path, &temp_path) {
-            self.fail(format!("无法复制源 XMind 容器：{error}"));
-            cx.notify();
-            return;
+            return Err(format!("无法复制源 XMind 容器：{error}"));
         }
         let result = (|| -> Result<MindmapDocumentDto, String> {
             mindmap_ffi::save_mindmap_content(
@@ -1449,60 +1452,50 @@ impl MindmapWindow {
                 .map_err(|error| error.to_string())
         })();
         let _ = fs::remove_file(&temp_path);
-        match result {
-            Ok(document) => {
-                let old_recovery = self.recovery_path.clone();
-                self.path = path.clone();
-                self.recovery_path = recovery_journal_path(&path);
-                self.core_document =
-                    match mindmap_ffi::open_mindmap_core_document(path.display().to_string()) {
-                        Ok(core) => core,
-                        Err(error) => {
-                            self.fail(error.to_string());
-                            cx.notify();
-                            return;
-                        }
-                    };
-                self.sheet_index = self
-                    .sheet_index
-                    .min(self.core_document.sheets.len().saturating_sub(1));
-                match self.apply_loaded_document(document, false, cx) {
-                    Ok(()) => {
-                        self.dirty = false;
-                        self.external_modified = false;
-                        self.pending_recovery = None;
-                        let _ = fs::remove_file(old_recovery);
-                        let _ = fs::remove_file(&self.recovery_path);
-                        self.error = None;
-                        self.status = format!("已另存为 {}", path.display()).into();
-                        window.set_window_title(&window_title_for_path(&path));
-                    }
-                    Err(error) => self.fail(error),
-                }
+        let document = result?;
+
+        let old_recovery = self.recovery_path.clone();
+        self.path = path.clone();
+        self.recovery_path = recovery_journal_path(&path);
+        self.core_document = mindmap_ffi::open_mindmap_core_document(path.display().to_string())
+            .map_err(|error| error.to_string())?;
+        self.sheet_index = self
+            .sheet_index
+            .min(self.core_document.sheets.len().saturating_sub(1));
+        self.apply_loaded_document(document, false, cx)?;
+        self.dirty = false;
+        self.external_modified = false;
+        self.pending_recovery = None;
+        let _ = fs::remove_file(old_recovery);
+        let _ = fs::remove_file(&self.recovery_path);
+        self.error = None;
+        self.status = format!("已另存为 {}", path.display()).into();
+        Ok(path)
+    }
+
+    fn save_as_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match self.save_as_path(path, cx) {
+            Ok(path) => {
+                window.set_window_title(&window_title_for_path(&path));
+                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
             }
             Err(error) => {
-                self.handle_operation_error(error);
+                self.fail(error.clone());
+                cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
             }
         }
         cx.notify();
     }
 
     pub(crate) fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if path == self.path {
+        let path = ensure_xmind_extension(path);
+        if paths_refer_to_same_file(&self.path, &path).unwrap_or(true) {
             self.save_now(cx);
-            cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
             return;
         }
-        match std::fs::copy(&self.path, &path) {
-            Ok(_) => {
-                self.path = path.clone();
-                self.document.path = path.display().to_string();
-                self.error = None;
-                self.status = format!("已另存为 {}", path.display()).into();
-                cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
-            }
+        match self.save_as_path(path, cx) {
+            Ok(path) => cx.emit(MindmapDocumentEvent::SavedAs(Ok(path))),
             Err(error) => {
-                let error = format!("无法另存为 XMind：{error}");
                 self.fail(error.clone());
                 cx.emit(MindmapDocumentEvent::SavedAs(Err(error)));
             }
@@ -1511,7 +1504,7 @@ impl MindmapWindow {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        false
+        self.dirty
     }
 
     pub(crate) fn focus_embedded(&self, window: &mut Window, cx: &mut Context<Self>) {

@@ -160,18 +160,17 @@ struct KiteContextMenuView: View {
     @EnvironmentObject private var agent: KiteAgentPanelModel
     @State private var context: KiteFrozenContextMenuContext
     @State private var vcsMenu: VcsMenuSnapshotDto
+    @State private var vcsMenuLoaded = false
 
     @MainActor
     init(model: KiteModel, target: KiteContextMenuTarget) {
         self.model = model
         let context = KiteFrozenContextMenuContext(model: model, target: target)
         _context = State(initialValue: context)
-        // VCS state is part of the menu snapshot. Keep one snapshot for the
-        // lifetime of the menu and revalidate it again before any write.
-        _vcsMenu = State(initialValue: loadVcsMenuSnapshot(
-            paths: context.toolPaths,
-            workingDirectory: context.workingDirectory
-        ))
+        // Creating a context-menu view happens while the host row is built.
+        // Never run Git/SVN discovery there: wait until the menu content is
+        // actually presented, then load one snapshot asynchronously.
+        _vcsMenu = State(initialValue: emptyVcsMenuSnapshot())
     }
 
     var body: some View {
@@ -181,6 +180,20 @@ struct KiteContextMenuView: View {
         KiteContextMenuPlanView(groups: plan.groups, submenus: plan.submenus) { action in
             KiteContextMenuRunner(model: model, agent: agent, context: context)
                 .perform(action)
+        }
+        .task {
+            guard !vcsMenuLoaded else { return }
+            vcsMenuLoaded = true
+            let paths = context.toolPaths
+            let workingDirectory = context.workingDirectory
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                loadVcsMenuSnapshot(paths: paths, workingDirectory: workingDirectory)
+            }.value
+            guard !Task.isCancelled else {
+                vcsMenuLoaded = false
+                return
+            }
+            vcsMenu = snapshot
         }
     }
 
@@ -253,6 +266,18 @@ struct KiteContextMenuView: View {
         )
         return composeContextMenu(request: request)
     }
+}
+
+private func emptyVcsMenuSnapshot() -> VcsMenuSnapshotDto {
+    VcsMenuSnapshotDto(
+        schemaVersion: 1,
+        observedAtUnixMs: 0,
+        gitAvailable: false,
+        svnAvailable: false,
+        repositories: [],
+        targets: [],
+        stateRevision: ""
+    )
 }
 
 private struct KiteContextMenuPlanView: View {

@@ -900,7 +900,7 @@ enum OverwritePolicy {
 
 impl OverwritePolicy {
     fn parse(arguments: &Map<String, Value>) -> Result<Self, CoreError> {
-        match optional_string(arguments, "overwrite")?.as_deref() {
+        match optional_string(arguments, "overwrite")? {
             None | Some("fail") => Ok(Self::Fail),
             Some("replace") => Ok(Self::Replace),
             Some("unique") => Ok(Self::Unique),
@@ -1120,7 +1120,7 @@ impl CreateRequest {
             "archive_create",
         )?;
         let sources = required_string_array(arguments, "sources")?;
-        let destination_mode = match optional_string(arguments, "destination_mode")?.as_deref() {
+        let destination_mode = match optional_string(arguments, "destination_mode")? {
             None | Some("exact") => DestinationMode::Exact,
             Some("auto") => DestinationMode::Auto,
             Some(value) => {
@@ -1149,7 +1149,7 @@ impl CreateRequest {
             _ => {}
         }
         let format = required_contract_format(arguments)?;
-        let path_mode = match optional_string(arguments, "path_mode")?.as_deref() {
+        let path_mode = match optional_string(arguments, "path_mode")? {
             None | Some("basename") => PathMode::Basename,
             Some("common_parent") => PathMode::CommonParent,
             Some(value) => {
@@ -2134,9 +2134,9 @@ fn hex_decode(value: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::with_capacity(value.len() / 2);
-    for chunk in value.as_bytes().chunks_exact(2) {
-        let high = hex_digit(chunk[0])?;
-        let low = hex_digit(chunk[1])?;
+    for &[high_byte, low_byte] in value.as_bytes().as_chunks::<2>().0 {
+        let high = hex_digit(high_byte)?;
+        let low = hex_digit(low_byte)?;
         bytes.push((high << 4) | low);
     }
     Some(bytes)
