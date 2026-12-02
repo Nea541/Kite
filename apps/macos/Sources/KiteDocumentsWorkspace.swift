@@ -11,23 +11,37 @@ enum KiteWorkbenchDocumentRoute: Equatable {
         _ resolution: EditorResolution,
         preferredProviderID: String? = nil
     ) -> KiteWorkbenchDocumentRoute {
-        let resolvedProvider = resolution.providerId.value
-        let preferred = preferredProviderID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let provider: String
-        if let preferred,
-           ["markdown", "text", "xmind"].contains(preferred) {
-            provider = preferred
-        } else {
-            provider = resolvedProvider
-        }
-
-        switch provider {
-        case "markdown", "text":
+        switch KiteWorkbenchOpenRouting.kind(
+            resolvedProviderID: resolution.providerId.value,
+            preferredProviderID: preferredProviderID
+        ) {
+        case .text:
             return .text
-        case "xmind":
+        case .mindmap:
             return .mindmap
-        default:
+        case .external:
             return .external
+        }
+    }
+}
+
+enum KiteWorkbenchCloseScope {
+    case window
+    case application
+
+    var alertTitle: String {
+        switch self {
+        case .window: return "关闭 Workbench 窗口？"
+        case .application: return "退出 Kite？"
+        }
+    }
+
+    var alertMessage: String {
+        switch self {
+        case .window:
+            return "仍有文档包含未保存的更改。关闭窗口前请逐项处理。"
+        case .application:
+            return "仍有文档包含未保存的更改。退出 Kite 前请逐项处理。"
         }
     }
 }
@@ -35,13 +49,14 @@ enum KiteWorkbenchDocumentRoute: Equatable {
 @MainActor
 final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
     let id = UUID()
-    let documentID: String
+    private(set) var documentID: String
     let route: KiteWorkbenchDocumentRoute
     let providerID: String
     @Published private(set) var path: String
     let textModel: TextEditorDocumentModel?
     let mindmapModel: MindmapEditorModel?
 
+    var stateDidChange: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []
 
     init(
@@ -63,7 +78,12 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
             mindmapModel = nil
             model.objectWillChange
                 .receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .sink { [weak self] _ in
+                    self?.objectWillChange.send()
+                    DispatchQueue.main.async {
+                        self?.stateDidChange?()
+                    }
+                }
                 .store(in: &cancellables)
         case .mindmap:
             let model = try MindmapEditorModel(path: path)
@@ -71,7 +91,12 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
             mindmapModel = model
             model.objectWillChange
                 .receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .sink { [weak self] _ in
+                    self?.objectWillChange.send()
+                    DispatchQueue.main.async {
+                        self?.stateDidChange?()
+                    }
+                }
                 .store(in: &cancellables)
         case .external:
             textModel = nil
@@ -85,6 +110,19 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 
     var isDirty: Bool {
         textModel?.isDirty == true || mindmapModel?.hasUnsavedChanges == true
+    }
+
+    var saveFailureDetail: String {
+        if let textModel, !textModel.message.isEmpty {
+            return textModel.message
+        }
+        if let mindmapModel {
+            if let error = mindmapModel.errorMessage, !error.isEmpty {
+                return error
+            }
+            return mindmapModel.status
+        }
+        return "没有可保存的文档编辑器。"
     }
 
     @discardableResult
@@ -119,6 +157,17 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         return true
     }
 
+    func refreshDocumentIdentity(core: KiteCore) {
+        guard let resolution = try? core.resolveEditor(
+            path: path,
+            mimeHint: nil,
+            probe: nil
+        ) else {
+            return
+        }
+        documentID = resolution.descriptor.documentId
+    }
+
     func showFind(replace: Bool) {
         if let textModel {
             if replace {
@@ -136,6 +185,7 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 final class KiteDocumentsWorkspaceModel: ObservableObject {
     @Published private(set) var tabs: [KiteWorkbenchDocumentTab] = []
     @Published private(set) var activeTabID: UUID?
+    @Published private(set) var failureMessage: String?
     @Published var pendingCloseTab: KiteWorkbenchDocumentTab?
     @Published var showingCloseConfirmation = false
 
@@ -144,6 +194,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     init(model: KiteModel) {
         self.model = model
         restoreDocuments()
+        publishCommandContext()
     }
 
     var activeTab: KiteWorkbenchDocumentTab? {
@@ -155,27 +206,32 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         activeTab?.documentID
     }
 
+    var dirtyTabs: [KiteWorkbenchDocumentTab] {
+        tabs.filter(\.isDirty)
+    }
+
+    @discardableResult
     func open(
         path: String,
         preferredProviderID: String? = nil,
         documentID: String? = nil,
-        synchronizeSession: Bool = true
-    ) {
-        let canonicalPath = URL(fileURLWithPath: path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
+        synchronizeSession: Bool = true,
+        clearFailureOnSuccess: Bool = true
+    ) -> Bool {
+        let canonicalPath = KiteWorkbenchPathPolicy.canonicalPath(path)
+        guard !canonicalPath.isEmpty else {
+            presentFailure("打开文档失败", "路径为空。")
+            return false
+        }
+
         if let existing = tabs.first(where: {
-            URL(fileURLWithPath: $0.path)
-                .standardizedFileURL
-                .resolvingSymlinksInPath()
-                .path == canonicalPath
+            KiteWorkbenchPathPolicy.canonicalPath($0.path) == canonicalPath
         }) {
             activeTabID = existing.id
             if synchronizeSession {
                 syncSession()
             }
-            return
+            return true
         }
 
         do {
@@ -189,9 +245,16 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
                 preferredProviderID: preferredProviderID
             )
             guard route != .external else {
-                NSWorkspace.shared.open(URL(fileURLWithPath: canonicalPath))
-                return
+                if NSWorkspace.shared.open(URL(fileURLWithPath: canonicalPath)) {
+                    if clearFailureOnSuccess {
+                        failureMessage = nil
+                    }
+                    return true
+                }
+                presentFailure("外部打开失败", canonicalPath)
+                return false
             }
+
             let tab = try KiteWorkbenchDocumentTab(
                 path: canonicalPath,
                 resolution: resolution,
@@ -199,14 +262,45 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
                 documentID: documentID,
                 core: model.core
             )
+            tab.stateDidChange = { [weak self, weak tab] in
+                guard let self, let tab, self.activeTabID == tab.id else { return }
+                self.publishCommandContext()
+            }
             tabs.append(tab)
             activeTabID = tab.id
+            if clearFailureOnSuccess {
+                failureMessage = nil
+            }
             if synchronizeSession {
                 syncSession()
             }
+            return true
         } catch {
-            model.errorMessage = error.localizedDescription
+            presentFailure("打开文档失败", "\(canonicalPath)：\(error.localizedDescription)")
+            return false
         }
+    }
+
+    @discardableResult
+    func open(paths: [String]) -> Bool {
+        var completed = 0
+        var failed = 0
+        for path in paths {
+            if open(
+                path: path,
+                synchronizeSession: false,
+                clearFailureOnSuccess: false
+            ) {
+                completed += 1
+            } else {
+                failed += 1
+            }
+        }
+        syncSession()
+        if failed == 0 {
+            failureMessage = nil
+        }
+        return completed > 0
     }
 
     func chooseDocument() {
@@ -216,11 +310,13 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = "Open"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(path: url.path)
+        _ = open(path: url.path)
     }
 
     func activate(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
+        guard activeTabID != id else { return }
+        KiteWorkbenchFocus.releaseSoon()
         activeTabID = id
         syncSession()
     }
@@ -237,20 +333,38 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 
     func confirmClose(save: Bool) {
         guard let tab = pendingCloseTab else { return }
+        showingCloseConfirmation = false
         if save && !tab.save() {
+            pendingCloseTab = nil
+            presentFailure(
+                "保存失败",
+                "\(tab.title)：\(tab.saveFailureDetail)"
+            )
             return
         }
         pendingCloseTab = nil
+        failureMessage = nil
         close(tab)
     }
 
     func cancelClose() {
         pendingCloseTab = nil
+        showingCloseConfirmation = false
     }
 
-    func saveActive() {
-        activeTab?.save()
+    @discardableResult
+    func saveActive() -> Bool {
+        guard let activeTab else { return false }
+        guard activeTab.save() else {
+            presentFailure(
+                "保存失败",
+                "\(activeTab.title)：\(activeTab.saveFailureDetail)"
+            )
+            return false
+        }
+        failureMessage = nil
         syncSession()
+        return true
     }
 
     @discardableResult
@@ -260,7 +374,45 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = activeTab.title
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        guard activeTab.saveAs(to: url) else { return false }
+
+        let destination = KiteWorkbenchPathPolicy.canonicalPath(url.path)
+        let otherPaths = tabs
+            .filter { $0.id != activeTab.id }
+            .map(\.path)
+        if KiteWorkbenchPathPolicy.conflictingPath(
+            for: destination,
+            among: otherPaths
+        ) != nil {
+            presentFailure(
+                "另存为失败",
+                "目标文档已在当前 Workbench 中打开：\(destination)。请先关闭或切换该文档。"
+            )
+            return false
+        }
+
+        let activePath = KiteWorkbenchPathPolicy.canonicalPath(activeTab.path)
+        if destination == activePath {
+            // Save As to the original path must still use the external-change
+            // guarded save path instead of TextEditorDocumentModel.saveAs.
+            guard activeTab.save() else {
+                presentFailure(
+                    "保存失败",
+                    "\(activeTab.title)：\(activeTab.saveFailureDetail)"
+                )
+                return false
+            }
+        } else {
+            guard activeTab.saveAs(to: URL(fileURLWithPath: destination)) else {
+                presentFailure(
+                    "另存为失败",
+                    "\(activeTab.title)：\(activeTab.saveFailureDetail)"
+                )
+                return false
+            }
+            activeTab.refreshDocumentIdentity(core: model.core)
+        }
+
+        failureMessage = nil
         syncSession()
         return true
     }
@@ -275,6 +427,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
               let index = tabs.firstIndex(where: { $0.id == activeTabID }) else {
             return
         }
+        KiteWorkbenchFocus.releaseSoon()
         self.activeTabID = tabs[(index + 1) % tabs.count].id
         syncSession()
     }
@@ -285,6 +438,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
               let index = tabs.firstIndex(where: { $0.id == activeTabID }) else {
             return
         }
+        KiteWorkbenchFocus.releaseSoon()
         self.activeTabID = tabs[(index + tabs.count - 1) % tabs.count].id
         syncSession()
     }
@@ -294,13 +448,89 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         requestClose(activeTab)
     }
 
+    func dismissFailure() {
+        failureMessage = nil
+    }
+
+    func publishCommandContext() {
+        KiteWorkbenchCommandRouter.shared.updateDocumentContext(
+            title: activeTab?.title,
+            isDirty: activeTab?.isDirty == true
+        )
+    }
+
+    func confirmCloseAll(scope: KiteWorkbenchCloseScope) -> Bool {
+        let dirtyTabs = self.dirtyTabs
+        guard !dirtyTabs.isEmpty else { return true }
+
+        var plan = KiteWorkbenchDirtyClosePlan(
+            documents: dirtyTabs.map {
+                KiteWorkbenchDirtyDocument(id: $0.id, title: $0.title)
+            }
+        )
+        var ordinal = 1
+
+        while let item = plan.current {
+            guard let tab = tabs.first(where: { $0.id == item.id }) else {
+                _ = plan.record(.saveSucceeded)
+                continue
+            }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = scope.alertTitle
+            alert.informativeText = """
+            \(scope.alertMessage)
+
+            \(ordinal) / \(dirtyTabs.count)：\(item.title)
+            """
+            alert.addButton(withTitle: "保存")
+            alert.addButton(withTitle: "不保存")
+            alert.addButton(withTitle: "取消")
+            alert.buttons[2].keyEquivalent = "\u{1b}"
+
+            let response = alert.runModal()
+            let decision: KiteWorkbenchCloseDecision
+            switch response {
+            case .alertFirstButtonReturn:
+                if !tab.save() {
+                    _ = plan.record(.saveFailed)
+                    presentBlockingFailure(
+                        "保存失败，已取消操作",
+                        "\(tab.title)：\(tab.saveFailureDetail)"
+                    )
+                    return false
+                }
+                decision = .saveSucceeded
+            case .alertSecondButtonReturn:
+                decision = .discard
+            default:
+                decision = .cancel
+            }
+
+            let state = plan.record(decision)
+            switch state {
+            case .completed:
+                failureMessage = nil
+                return true
+            case .cancelled, .saveFailed:
+                return false
+            case .prompting:
+                ordinal += 1
+            }
+        }
+
+        return true
+    }
+
     private func restoreDocuments() {
         for document in model.workbenchDocuments {
-            open(
+            _ = open(
                 path: document.path,
                 preferredProviderID: document.providerID,
                 documentID: document.documentID,
-                synchronizeSession: false
+                synchronizeSession: false,
+                clearFailureOnSuccess: false
             )
         }
         if let activeDocumentID = model.activeWorkbenchDocumentID,
@@ -336,6 +566,21 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             },
             activeDocumentID: activeDocumentID
         )
+        publishCommandContext()
+    }
+
+    private func presentFailure(_ title: String, _ message: String) {
+        failureMessage = "\(title)：\(message)"
+    }
+
+    private func presentBlockingFailure(_ title: String, _ message: String) {
+        presentFailure(title, message)
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.runModal()
     }
 }
 
@@ -352,16 +597,22 @@ struct KiteDocumentsWorkspace: View {
     var body: some View {
         VStack(spacing: 0) {
             tabStrip
+            if let failureMessage = workspace.failureMessage {
+                failureBanner(failureMessage)
+            }
             Divider()
             if workspace.tabs.isEmpty {
                 emptyState
             } else {
                 ZStack {
                     ForEach(workspace.tabs) { tab in
-                        KiteWorkbenchDocumentView(tab: tab)
-                            .opacity(workspace.activeTabID == tab.id ? 1 : 0)
-                            .allowsHitTesting(workspace.activeTabID == tab.id)
-                            .accessibilityHidden(workspace.activeTabID != tab.id)
+                        KiteWorkbenchDocumentView(
+                            tab: tab,
+                            isActive: workspace.activeTabID == tab.id
+                        )
+                        .opacity(workspace.activeTabID == tab.id ? 1 : 0)
+                        .allowsHitTesting(workspace.activeTabID == tab.id)
+                        .accessibilityHidden(workspace.activeTabID != tab.id)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -383,6 +634,12 @@ struct KiteDocumentsWorkspace: View {
         }
         .onAppear {
             KiteWorkbenchCommandRouter.shared.register(documentsWorkspace: workspace)
+        }
+        .onChange(of: workspace.activeTabID) { _ in
+            KiteWorkbenchFocus.releaseSoon()
+        }
+        .onDisappear {
+            KiteWorkbenchFocus.releaseSoon()
         }
     }
 
@@ -408,10 +665,37 @@ struct KiteDocumentsWorkspace: View {
             }
             .buttonStyle(.borderless)
             .help("Open document")
+            .accessibilityIdentifier("workbench.documents.open")
+            .accessibilityLabel("Open document")
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func failureBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button {
+                workspace.dismissFailure()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Workbench error")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("workbench.documents.error")
     }
 
     private var emptyState: some View {
@@ -438,6 +722,10 @@ private struct KiteWorkbenchDocumentTabButton: View {
     let activate: () -> Void
     let close: () -> Void
 
+    private var accessibilityLabel: String {
+        "\(tab.title), \(tab.isDirty ? "unsaved changes" : "saved")"
+    }
+
     var body: some View {
         HStack(spacing: 5) {
             Button(action: activate) {
@@ -456,12 +744,18 @@ private struct KiteWorkbenchDocumentTabButton: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("workbench.document.\(tab.documentID)")
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(tab.isDirty ? "dirty" : "clean")
+            .accessibilityAddTraits(isActive ? .isSelected : [])
 
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("workbench.document.close.\(tab.documentID)")
+            .accessibilityLabel("Close \(tab.title)")
         }
         .background(
             RoundedRectangle(cornerRadius: 6)
@@ -472,15 +766,23 @@ private struct KiteWorkbenchDocumentTabButton: View {
 
 private struct KiteWorkbenchDocumentView: View {
     @ObservedObject var tab: KiteWorkbenchDocumentTab
+    let isActive: Bool
 
     @ViewBuilder
     var body: some View {
-        if let textModel = tab.textModel {
-            TextEditorWindowView(model: textModel, embedsInWorkbench: true)
-        } else if let mindmapModel = tab.mindmapModel {
-            KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
-        } else {
-            Color.clear
+        Group {
+            if let textModel = tab.textModel {
+                TextEditorWindowView(model: textModel, embedsInWorkbench: true)
+            } else if let mindmapModel = tab.mindmapModel {
+                KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
+            } else {
+                Color.clear
+            }
+        }
+        .onChange(of: isActive) { active in
+            if !active {
+                KiteWorkbenchFocus.releaseSoon()
+            }
         }
     }
 }

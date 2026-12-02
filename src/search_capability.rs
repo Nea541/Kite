@@ -1027,27 +1027,27 @@ impl SearchOperationRegistry {
                 json!({ "request_id": request_id }),
             ));
         }
-        if operation == OperationKind::Rebuild {
-            if let ParsedOperation::Rebuild(plan) = parsed {
-                let keys = plan.keys();
-                if keys.iter().any(|key| state.active_writers.contains(key)) {
-                    return Err(search_error(
-                        "SEARCH_INDEX_BUSY",
-                        CoreErrorKind::Conflict,
-                        "another search index writer is active for the selected roots",
-                        true,
-                        "Wait for the active writer to finish or reuse its request id.",
-                        json!({ "request_id": request_id }),
-                    ));
-                }
-                for key in &keys {
-                    state.active_writers.insert(key.clone());
-                }
-                state
-                    .active_rebuilds
-                    .insert(fingerprint.to_string(), request_id.clone());
-                self.mark_indexes_indexing_locked(state, plan);
+        if operation == OperationKind::Rebuild
+            && let ParsedOperation::Rebuild(plan) = parsed
+        {
+            let keys = plan.keys();
+            if keys.iter().any(|key| state.active_writers.contains(key)) {
+                return Err(search_error(
+                    "SEARCH_INDEX_BUSY",
+                    CoreErrorKind::Conflict,
+                    "another search index writer is active for the selected roots",
+                    true,
+                    "Wait for the active writer to finish or reuse its request id.",
+                    json!({ "request_id": request_id }),
+                ));
             }
+            for key in &keys {
+                state.active_writers.insert(key.clone());
+            }
+            state
+                .active_rebuilds
+                .insert(fingerprint.to_string(), request_id.clone());
+            self.mark_indexes_indexing_locked(state, plan);
         }
         let request =
             SearchRequest::new(request_id.clone(), operation, fingerprint.to_string(), unit);
@@ -2026,7 +2026,7 @@ fn scan_index_root(
             continue;
         }
         processed = processed.saturating_add(1);
-        if processed % PROGRESS_INTERVAL == 0 {
+        if processed.is_multiple_of(PROGRESS_INTERVAL) {
             request.emit_progress(
                 "index_progress",
                 if want_content && metadata.is_file() {
@@ -2107,7 +2107,7 @@ fn run_name_search(
                 return;
             }
             processed = processed.saturating_add(1);
-            if processed % PROGRESS_INTERVAL == 0 {
+            if processed.is_multiple_of(PROGRESS_INTERVAL) {
                 request.emit_progress("search_progress", "scanning", processed, None, "files");
             }
             if filter_matches(
@@ -2152,7 +2152,7 @@ fn run_name_search(
                     continue;
                 }
                 processed = processed.saturating_add(1);
-                if processed % PROGRESS_INTERVAL == 0 {
+                if processed.is_multiple_of(PROGRESS_INTERVAL) {
                     request.emit_progress("search_progress", "scanning", processed, None, "files");
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -2376,7 +2376,7 @@ fn run_content_search(
             return;
         }
         processed = processed.saturating_add(1);
-        if processed % PROGRESS_INTERVAL == 0 {
+        if processed.is_multiple_of(PROGRESS_INTERVAL) {
             request.emit_progress(
                 "search_progress",
                 "extracting",
@@ -3160,17 +3160,16 @@ fn optional_string_array(
 
 fn optional_request_id(arguments: &Map<String, Value>) -> Result<Option<String>, CoreError> {
     let request_id = optional_string(arguments, "request_id")?.map(str::to_string);
-    if let Some(request_id) = request_id.as_deref() {
-        if request_id.is_empty()
+    if let Some(request_id) = request_id.as_deref()
+        && (request_id.is_empty()
             || request_id.len() > 128
             || !request_id
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        {
-            return Err(invalid_arguments(
-                "request_id must be 1..=128 ASCII letters, digits, '-', '_', or '.'",
-            ));
-        }
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+    {
+        return Err(invalid_arguments(
+            "request_id must be 1..=128 ASCII letters, digits, '-', '_', or '.'",
+        ));
     }
     Ok(request_id)
 }

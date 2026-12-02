@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-01T20:18:00+08:00",
+  "baseline": "aeca8af54dffa3e3d153ec44f95f30ea9a34c804",
+  "environment": {
+    "macos": "27.0.1 (26A434)",
+    "xcode": "27.2 (27B52)",
+    "swift": "6.4.2",
+    "rust": "1.99.1"
+  },
+  "captures": [
+    {
+      "path": "documents-close-dialog.jpg",
+      "sha256": "1c16b6cf95dd2ffb69ceefc64f42be3144bfb631c7b987e735da604a1c0e1d0d",
+      "bytes": 72246
+    },
+    {
+      "path": "documents-dirty.jpg",
+      "sha256": "1d90016912146d3d7d46f20e99779b31898c5fbd49dc70c7fb678493ad58f37a",
+      "bytes": 99531
+    },
+    {
+      "path": "documents-external-conflict.jpg",
+      "sha256": "9a41210e3c4c4a8a80963968d4d1a1abecae59e9e1e9e3a769d5f8b457187040",
+      "bytes": 69955
+    },
+    {
+      "path": "files.jpg",
+      "sha256": "4f2c538985ab64bcdb667b862684cba709a824301fefccc58a640268a462a5cb",
+      "bytes": 107255
+    },
+    {
+      "path": "git-popout.jpg",
+      "sha256": "410273b17f43e37d7ce8643446640c61bd0982ca2a6090c1482c769c0e1582aa",
+      "bytes": 53614
+    },
+    {
+      "path": "git.jpg",
+      "sha256": "f2e57d68083a54a5fb7abca481f5edfe5c46f6ec72514ce6dab3ec18207fcad8",
+      "bytes": 62141
+    }
+  ]
+}

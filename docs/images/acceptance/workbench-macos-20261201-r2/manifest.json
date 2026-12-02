@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-01T22:12:00+08:00",
+  "baseline": "aeca8af + workbench macOS follow-up",
+  "environment": {
+    "macos": "27.0.1 (26A434)",
+    "xcode": "27.2 (27B52)",
+    "swift": "6.4.2",
+    "rust": "1.99.1"
+  },
+  "captures": [
+    {
+      "path": "documents.jpg",
+      "sha256": "6fe4b8dfee2655129f6ae2bc1b8d6212fc2fd59cd385d452699dfba328069e19",
+      "bytes": 93978
+    },
+    {
+      "path": "git-popout.jpg",
+      "sha256": "7eb9309ae9fe5d6bc0edddf19c4a7aebbfc095b79f8cb76979da09f6c09a9067",
+      "bytes": 141074
+    },
+    {
+      "path": "xmind-external.jpg",
+      "sha256": "e6e0f9aa023c21bde2591f1b04d6ccbe5174b6c2ddca74a47837bc9e2ac96e33",
+      "bytes": 115183
+    }
+  ]
+}

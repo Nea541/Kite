@@ -10,8 +10,15 @@ enum KitePlatform {
     )
     static let fileDragContentType = KiteFileDragProvider.contentType
 
+    @MainActor
     static func open(_ path: String) {
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        let url = URL(fileURLWithPath: path)
+        let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        if isDirectory {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 
     static func isMindmapFile(_ path: String) -> Bool {

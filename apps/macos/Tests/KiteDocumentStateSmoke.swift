@@ -1,0 +1,130 @@
+import Foundation
+
+@main
+struct KiteDocumentStateSmoke {
+    static func main() {
+        let baseline = String(repeating: "a", count: 64)
+        let changed = String(repeating: "b", count: 64)
+
+        expect(
+            KiteDocumentExternalChangePolicy.observe(
+                expectedSHA256: baseline,
+                diskExists: true,
+                diskSHA256: baseline
+            ) == .unchanged,
+            "matching disk content must be unchanged"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.observe(
+                expectedSHA256: baseline,
+                diskExists: true,
+                diskSHA256: changed
+            ) == .modified(sha256: changed),
+            "different disk content must be marked modified"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.observe(
+                expectedSHA256: baseline,
+                diskExists: false,
+                diskSHA256: nil
+            ) == .missing,
+            "missing disk content must be marked missing"
+        )
+
+        let dirtyActions = KiteDocumentExternalChangePolicy.recoveryActions(
+            for: .modified(sha256: changed),
+            hasUnsavedChanges: true
+        )
+        expect(
+            dirtyActions == [.reload, .keepCurrent, .saveAs],
+            "dirty external changes must expose reload, keep, and save-as"
+        )
+        let cleanActions = KiteDocumentExternalChangePolicy.recoveryActions(
+            for: .modified(sha256: changed),
+            hasUnsavedChanges: false
+        )
+        expect(cleanActions == [.reload], "clean external changes must offer reload")
+
+        let acknowledgedActions = KiteDocumentExternalChangePolicy.recoveryActions(
+            for: .modified(sha256: changed),
+            hasUnsavedChanges: true,
+            acknowledgedSHA256: changed
+        )
+        expect(
+            acknowledgedActions == [.reload, .saveAs],
+            "keeping current content must not permit in-place overwrite"
+        )
+        let acknowledgedState = KiteDocumentExternalChangeState(
+            observation: .modified(sha256: changed),
+            hasUnsavedChanges: true,
+            acknowledgedSHA256: changed
+        )
+        expect(acknowledgedState.isAcknowledged, "retained content must remain acknowledged")
+        expect(
+            acknowledgedState.recoveryActions == [.reload, .saveAs],
+            "state must expose no in-place overwrite after keeping content"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.decision(
+                for: .reload,
+                observation: .modified(sha256: changed),
+                hasUnsavedChanges: true
+            ) == .reloadFromDisk,
+            "reload must map to a disk reload"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.decision(
+                for: .keepCurrent,
+                observation: .modified(sha256: changed),
+                hasUnsavedChanges: true
+            ) == .keepCurrentContent,
+            "keep-current must preserve the local buffer"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.decision(
+                for: .saveAs,
+                observation: .modified(sha256: changed),
+                hasUnsavedChanges: true
+            ) == .chooseSaveAs,
+            "save-as must remain available after retaining content"
+        )
+        expect(
+            KiteDocumentExternalChangePolicy.decision(
+                for: .keepCurrent,
+                observation: .missing,
+                hasUnsavedChanges: false
+            ) == .unavailable,
+            "a clean missing document cannot retain an unsaved buffer"
+        )
+
+        expect(
+            KiteMindmapDocumentActionRouter.target(for: .open, embedsInWorkbench: true)
+                == .currentDocument,
+            "embedded open must target the current Workbench document"
+        )
+        expect(
+            KiteMindmapDocumentActionRouter.target(for: .saveAs, embedsInWorkbench: true)
+                == .currentDocument,
+            "embedded save-as must target the current Workbench document"
+        )
+        expect(
+            KiteMindmapDocumentActionRouter.target(for: .open, embedsInWorkbench: false)
+                == .legacyWindowController,
+            "standalone open may use the legacy window controller"
+        )
+        expect(
+            KiteMindmapDocumentActionRouter.target(for: .saveAs, embedsInWorkbench: false)
+                == .legacyWindowController,
+            "standalone save-as may use the legacy window controller"
+        )
+
+        print("Kite document state smoke passed")
+    }
+
+    private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+        guard condition() else {
+            FileHandle.standardError.write(Data("Kite document state smoke failed: \(message)\n".utf8))
+            exit(1)
+        }
+    }
+}

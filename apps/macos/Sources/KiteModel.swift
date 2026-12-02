@@ -863,7 +863,7 @@ final class KiteModel: ObservableObject {
             }
         }
         columnKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+            guard let self, self.activeWorkbenchTabID == "files" else { return event }
             return self.handleColumnKeyDown(event) ? nil : event
         }
         PerformanceTrace.mark("macos.model_ready")
