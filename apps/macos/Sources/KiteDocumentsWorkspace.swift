@@ -194,10 +194,18 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @Published var showingCloseConfirmation = false
 
     private let model: KiteModel
+    private weak var hostContext: KiteWorkbenchHostContext?
 
     init(model: KiteModel) {
         self.model = model
         restoreDocuments()
+        publishCommandContext()
+    }
+
+    func attach(hostContext: KiteWorkbenchHostContext) {
+        self.hostContext = hostContext
+        hostContext.documentsWorkspace = self
+        KiteWorkbenchCommandRouter.shared.register(hostContext)
         publishCommandContext()
     }
 
@@ -457,11 +465,10 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     }
 
     func publishCommandContext() {
-        KiteWorkbenchCommandRouter.shared.updateDocumentContext(
-            title: activeTab?.title,
-            isDirty: activeTab?.isDirty == true,
-            isReadOnly: activeTab?.isReadOnly == true
-        )
+        guard let hostContext else { return }
+        hostContext.documentContextTitle = activeTab?.title
+        hostContext.documentContextIsDirty = activeTab?.isDirty == true
+        hostContext.documentContextIsReadOnly = activeTab?.isReadOnly == true
     }
 
     func confirmCloseAll(scope: KiteWorkbenchCloseScope) -> Bool {
@@ -592,6 +599,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 @MainActor
 struct KiteDocumentsWorkspace: View {
     @ObservedObject private var model: KiteModel
+    @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     @StateObject private var workspace: KiteDocumentsWorkspaceModel
 
     init(model: KiteModel) {
@@ -613,7 +621,8 @@ struct KiteDocumentsWorkspace: View {
                     ForEach(workspace.tabs) { tab in
                         KiteWorkbenchDocumentView(
                             tab: tab,
-                            isActive: workspace.activeTabID == tab.id
+                            isActive: workspace.activeTabID == tab.id,
+                            saveAs: { _ = workspace.saveAsActive() }
                         )
                         .opacity(workspace.activeTabID == tab.id ? 1 : 0)
                         .allowsHitTesting(workspace.activeTabID == tab.id)
@@ -638,7 +647,7 @@ struct KiteDocumentsWorkspace: View {
             Text("Save changes to \(workspace.pendingCloseTab?.title ?? "this document") before closing?")
         }
         .onAppear {
-            KiteWorkbenchCommandRouter.shared.register(documentsWorkspace: workspace)
+            workspace.attach(hostContext: hostContext)
         }
         .onChange(of: workspace.activeTabID) { _ in
             KiteWorkbenchFocus.releaseSoon()
@@ -779,12 +788,17 @@ private struct KiteWorkbenchDocumentTabButton: View {
 private struct KiteWorkbenchDocumentView: View {
     @ObservedObject var tab: KiteWorkbenchDocumentTab
     let isActive: Bool
+    let saveAs: () -> Void
 
     @ViewBuilder
     var body: some View {
         Group {
             if let textModel = tab.textModel {
-                TextEditorWindowView(model: textModel, embedsInWorkbench: true)
+                TextEditorWindowView(
+                    model: textModel,
+                    embedsInWorkbench: true,
+                    saveAsHandler: saveAs
+                )
             } else if let mindmapModel = tab.mindmapModel {
                 KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
             } else {

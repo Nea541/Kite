@@ -31,8 +31,10 @@
 - v1 session 在真机中迁移为 v2，重复目录页签的活动索引正确重映射。
 - Shell 上下文条补齐项目、仓库、分支、ahead/behind、Git scope、当前文档与 dirty/read-only 状态。
 - 跨 Files / Git / Documents 切换恢复主响应者和字段编辑器焦点。
-- Markdown/文本只读文件以不可编辑状态打开，文档页签、上下文条和编辑器同步显示锁/只读，并保留另存为路径。
-- ACP HTTP 探针夹具改为读完请求/正文后再响应，消除 macOS 上的 TCP reset 偶发失败。
+- Markdown/文本只读文件以不可编辑状态打开，文档页签、上下文条和编辑器同步显示锁/只读。
+- 只读文档的 Save As 统一经过 Workbench 冲突检查；真机验证可创建不存在的新副本、源文件 hash 不变、页签路径与文档身份刷新。
+- Workbench 按窗口注册文档 workspace；双窗口下一个窗口保持 dirty 时，`Command+Q` 会阻塞并逐项处理，不再只看最后注册窗口。
+- ACP HTTP 探针夹具改为读完请求/正文后再响应，修复未读请求体导致的 TCP reset 路径。
 - `apps/macos/verify.sh` 完整通过，包括 Rust、Clippy、15 项 macOS smoke 和 release App 构建。
 
 #248 的 macOS 范围可以关闭；#245、#246、#249、#250、#251 的 macOS 验收面已完成。#244、#252 与 #247 继续作为跨平台/Windows 发布签收记录，不阻塞本 PR 的 macOS 交付。
@@ -45,7 +47,7 @@
 | EditorRegistry 内置路由与动态注册 | PASS | `document::tests` 11/11 |
 | 会话 v1 -> v2 | PASS | `session::tests` 11/11；macOS 真机实际重写 v2 |
 | Content Search 稳定性 | PASS | 启动握手 + Condvar 等待；聚焦测试 9/9 |
-| Rust 完整测试 | PASS | 506 total：498 passed / 0 failed / 8 ignored |
+| Rust 完整测试 | PASS | 507 total：499 passed / 0 failed / 8 ignored |
 | Clippy | PASS | `cargo clippy --locked --all-targets -- -D warnings` |
 | macOS Workbench shell | PASS | `WorkbenchShellSmoke` |
 | Git shared workspace | PASS | `KiteGitWorkspaceRegistrySmoke` + 真机 popout |
@@ -55,6 +57,8 @@
 | ACP HTTP 探针稳定性 | PASS | 聚焦测试连续 20/20 轮通过 |
 | 大仓库 Git Graph | PASS | 100k commit：repository 31ms、directory 34ms；10k-file scope 30ms |
 | 只读文档真机状态 | PASS | `chmod 444` Markdown：禁编辑、禁原地保存、页签锁、上下文 Read-only、Save As 可用 |
+| 只读 Save As | PASS | 创建不存在副本成功；源文件保持 `444` 且 SHA-256 不变；页签/会话切换到副本；已打开目标被拒绝 |
+| 多窗口 dirty 保护 | PASS | 第二窗口为 key window 时，第一窗口 dirty 文档仍阻塞 `Command+Q` |
 
 ## 平台功能矩阵
 
@@ -81,6 +85,7 @@
 | Markdown 外部修改 | PASS | PASS | 重新载入 / 保留当前内容 / 另存为，覆盖被拒绝 |
 | XMind 外部修改 | PASS | PASS | 内嵌视图 1.25 秒轮询，重载提示生效 |
 | 文本/Markdown 只读 | UNVERIFIED | PASS | macOS 打开即只读并禁用编辑；Windows 只读态不在本轮 macOS 签收范围 |
+| 只读 Save As 与冲突检查 | UNVERIFIED | PASS | 新副本可创建；源文件不变；已打开目标、同路径和会话身份按 Workbench 规则处理 |
 | v1 -> v2 会话迁移 | PASS | PASS | 真机迁移且活动重复页签映射正确 |
 | 可访问性 | PASS | PARTIAL | 稳定 ID、selected trait、dirty label 已补；SwiftUI 无公开原生 tab/tablist role |
 
@@ -123,6 +128,8 @@
 - 文档页签显示锁，上下文条显示 `Read-only`。
 - 保存、撤销、重做和替换不可用；查找仍可用。
 - “另存为…”保留为唯一的安全编辑路径。
+- 真机另存为到不存在的 `readonly-copy2.md` 成功；源文件仍为 `chmod 444` 且 SHA-256 不变，副本可编辑，页签路径与会话同步更新。
+- 另存为到已在另一页签打开的路径会停在 Workbench 冲突错误，不写入文件。
 
 ### XMind 外部修改
 
@@ -142,7 +149,7 @@ bash apps/macos/verify.sh
 验收结果：
 
 - `cargo fmt --all -- --check`：PASS
-- `cargo test --locked --lib`：**498 passed / 0 failed / 8 ignored**（506 total）
+- `cargo test --locked --lib`：**499 passed / 0 failed / 8 ignored**（507 total）
 - `cargo clippy --locked --all-targets -- -D warnings`：PASS
 - macOS smoke：15 项全部 PASS
   - Directory watcher

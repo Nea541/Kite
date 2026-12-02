@@ -77,6 +77,18 @@ enum KiteWorkbenchFocus {
         return window.makeFirstResponder(responder)
     }
 
+    static func restoreIfFocusSink(
+        for key: String,
+        in window: NSWindow? = nil
+    ) -> Bool {
+        let window = window ?? NSApp.keyWindow
+        guard let window, let responder = window.firstResponder,
+              isFocusSink(responder) else {
+            return false
+        }
+        return restore(for: key, in: window)
+    }
+
     static func restoreSoon(for key: String, in window: NSWindow? = nil) {
         let window = window ?? NSApp.keyWindow
         guard let window else { return }
@@ -84,7 +96,7 @@ enum KiteWorkbenchFocus {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             MainActor.assumeIsolated {
                 guard generation == releaseGeneration(for: window),
-                      !restore(for: key, in: window) else {
+                      !restoreIfFocusSink(for: key, in: window) else {
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
@@ -92,7 +104,7 @@ enum KiteWorkbenchFocus {
                         guard generation == releaseGeneration(for: window) else {
                             return
                         }
-                        _ = restore(for: key, in: window)
+                        _ = restoreIfFocusSink(for: key, in: window)
                     }
                 }
             }
@@ -177,12 +189,20 @@ enum KiteWorkbenchFocus {
 @MainActor
 private final class KiteWorkbenchWindowDelegate: NSObject, NSWindowDelegate {
     weak var previousDelegate: NSWindowDelegate?
+    weak var hostContext: KiteWorkbenchHostContext?
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard KiteWorkbenchCommandRouter.shared.shouldCloseMainWindow(sender) else {
             return false
         }
         return previousDelegate?.windowShouldClose?(sender) ?? true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let hostContext {
+            KiteWorkbenchCommandRouter.shared.unregister(hostContext)
+        }
+        previousDelegate?.windowWillClose?(notification)
     }
 
     override func responds(to selector: Selector!) -> Bool {
@@ -200,6 +220,8 @@ private final class KiteWorkbenchWindowDelegate: NSObject, NSWindowDelegate {
 
 @MainActor
 struct KiteWorkbenchWindowBridge: NSViewRepresentable {
+    let hostContext: KiteWorkbenchHostContext
+
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
@@ -218,8 +240,9 @@ struct KiteWorkbenchWindowBridge: NSViewRepresentable {
         Task { @MainActor [weak view, weak coordinator] in
             guard let view, let window = view.window, let coordinator else { return }
             window.tabbingMode = KiteWorkbenchWindowPolicy.tabbingMode
-            coordinator.install(on: window)
-            KiteWorkbenchCommandRouter.shared.register(mainWindow: window)
+            hostContext.window = window
+            coordinator.install(on: window, hostContext: hostContext)
+            KiteWorkbenchCommandRouter.shared.register(hostContext)
         }
     }
 
@@ -227,7 +250,8 @@ struct KiteWorkbenchWindowBridge: NSViewRepresentable {
     final class Coordinator {
         private let windowDelegate = KiteWorkbenchWindowDelegate()
 
-        func install(on window: NSWindow) {
+        func install(on window: NSWindow, hostContext: KiteWorkbenchHostContext) {
+            windowDelegate.hostContext = hostContext
             guard window.delegate !== windowDelegate else { return }
             windowDelegate.previousDelegate = window.delegate
             window.delegate = windowDelegate

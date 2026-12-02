@@ -152,10 +152,10 @@ final class TextEditorDocumentModel: ObservableObject {
         let currentURL = URL(fileURLWithPath: document.path)
             .standardizedFileURL
             .resolvingSymlinksInPath()
-        let expectedSHA256 = destinationURL.path == currentURL.path
-            ? document.contentSha256
-            : ""
         do {
+            let expectedSHA256 = destinationURL.path == currentURL.path
+                ? document.contentSha256
+                : ""
             document = try core.saveTextDocument(
                 path: destinationURL.path,
                 text: textView.string,
@@ -441,12 +441,18 @@ struct KiteTextEditorSurface: NSViewRepresentable {
 struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
+    let saveAsHandler: (() -> Void)?
     @State private var showMarkdownPreview = true
     @State private var confirmReload = false
 
-    init(model: TextEditorDocumentModel, embedsInWorkbench: Bool = false) {
+    init(
+        model: TextEditorDocumentModel,
+        embedsInWorkbench: Bool = false,
+        saveAsHandler: (() -> Void)? = nil
+    ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.saveAsHandler = saveAsHandler
     }
 
     var body: some View {
@@ -620,7 +626,7 @@ struct TextEditorWindowView: View {
                 .font(.caption)
                 .lineLimit(2)
             Spacer()
-            Button("另存为…") { _ = model.chooseSaveAs() }
+            Button("另存为…") { requestSaveAs() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             Button {
@@ -648,7 +654,7 @@ struct TextEditorWindowView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("另存为…") { _ = model.chooseSaveAs() }
+            Button("另存为…") { requestSaveAs() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }
@@ -707,9 +713,17 @@ struct TextEditorWindowView: View {
         case .keepCurrentContent:
             model.keepCurrentContent()
         case .chooseSaveAs:
-            _ = model.chooseSaveAs()
+            requestSaveAs()
         case .unavailable:
             break
+        }
+    }
+
+    private func requestSaveAs() {
+        if let saveAsHandler {
+            saveAsHandler()
+        } else {
+            _ = model.chooseSaveAs()
         }
     }
 

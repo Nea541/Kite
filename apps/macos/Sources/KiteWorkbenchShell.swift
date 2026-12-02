@@ -66,8 +66,10 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
     @Published private(set) var behind: UInt32 = 0
     @Published private(set) var scopeTitle: String?
 
+    private weak var model: KiteModel?
     private weak var workspace: KiteGitWorkspaceModel?
     private var gitObservation: AnyCancellable?
+    private var headRefreshTask: Task<Void, Never>?
 
     var repositoryName: String? {
         repositoryRoot.flatMap(KiteWorkbenchContextPolicy.repositoryName(rootPath:))
@@ -92,25 +94,15 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
         path: String,
         includeScope: Bool
     ) async {
+        self.model = model
         let summary = await model.gitHeadSummary(path: path)
         guard !Task.isCancelled else { return }
-
-        if let summary {
-            repositoryRoot = summary.repositoryRoot
-            branch = summary.branch
-            detached = summary.detached
-            shortHash = summary.shortHash
-            ahead = summary.ahead
-            behind = summary.behind
-        } else {
-            repositoryRoot = nil
-            branch = nil
-            detached = false
-            shortHash = nil
-            ahead = 0
-            behind = 0
+        apply(summary)
+        guard summary != nil else {
             scopeTitle = nil
             gitObservation = nil
+            headRefreshTask?.cancel()
+            headRefreshTask = nil
             workspace = nil
             return
         }
@@ -131,8 +123,11 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
 
     func clearGitScope() {
         guard let workspace else { return }
-        Task { @MainActor in
-            await workspace.logModel.clearScope()
+        Task { @MainActor [weak self, weak workspace] in
+            await workspace?.logModel.clearScope()
+            guard let self, let workspace, self.workspace === workspace else {
+                return
+            }
             updateScope(for: workspace)
         }
     }
@@ -150,15 +145,16 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, let workspace else { return }
                     self.updateScope(for: workspace)
+                    self.scheduleHeadRefresh(for: workspace)
                 }
             }
         updateScope(for: workspace)
+        scheduleHeadRefresh(for: workspace)
     }
 
     private func updateScope(for workspace: KiteGitWorkspaceModel) {
-        if let branch = workspace.logModel.logContext?.currentBranch,
-           !branch.isEmpty {
-            self.branch = branch
+        if let context = workspace.logModel.logContext {
+            branch = context.currentBranch
         }
         switch workspace.logModel.scope {
         case .repository:
@@ -175,14 +171,49 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
             )
         }
     }
+
+    private func apply(_ summary: GitHeadSummaryDto?) {
+        guard let summary else {
+            repositoryRoot = nil
+            branch = nil
+            detached = false
+            shortHash = nil
+            ahead = 0
+            behind = 0
+            return
+        }
+        repositoryRoot = summary.repositoryRoot
+        branch = summary.branch
+        detached = summary.detached
+        shortHash = summary.shortHash
+        ahead = summary.ahead
+        behind = summary.behind
+    }
+
+    private func scheduleHeadRefresh(for workspace: KiteGitWorkspaceModel) {
+        headRefreshTask?.cancel()
+        guard let model else { return }
+        let root = workspace.repositoryRoot
+        headRefreshTask = Task { @MainActor [weak self, weak workspace] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self, let workspace,
+                  self.workspace === workspace else {
+                return
+            }
+            let summary = await model.gitHeadSummary(path: root)
+            guard !Task.isCancelled, self.workspace === workspace else { return }
+            apply(summary)
+            updateScope(for: workspace)
+        }
+    }
 }
 
 @MainActor
 struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
     @ObservedObject private var model: KiteModel
-    @ObservedObject private var commandRouter = KiteWorkbenchCommandRouter.shared
     @StateObject private var shell: KiteWorkbenchShellModel
     @StateObject private var context: KiteWorkbenchShellContextModel
+    @StateObject private var hostContext: KiteWorkbenchHostContext
 
     private let files: Files
     private let git: Git
@@ -200,6 +231,7 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
         self.documents = documents()
         _shell = StateObject(wrappedValue: KiteWorkbenchShellModel(model: model))
         _context = StateObject(wrappedValue: KiteWorkbenchShellContextModel())
+        _hostContext = StateObject(wrappedValue: KiteWorkbenchHostContext())
     }
 
     var body: some View {
@@ -209,19 +241,20 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             workspaceStack
         }
         .background(KiteGlassBackdrop())
-        .background(KiteWorkbenchWindowBridge())
+        .background(KiteWorkbenchWindowBridge(hostContext: hostContext))
+        .environmentObject(hostContext)
         .onAppear {
-            KiteWorkbenchCommandRouter.shared.register(
-                model: model,
-                shellModel: shell
-            )
-            commandRouter.updateWindowTitle(windowTitle)
+            hostContext.model = model
+            hostContext.shellModel = shell
+            hostContext.windowTitle = windowTitle
+            KiteWorkbenchCommandRouter.shared.register(hostContext)
             if shell.mode == .documents {
                 KiteWorkbenchFocus.releaseSoon()
             }
         }
-        .onChange(of: windowTitle) { _ in
-            commandRouter.updateWindowTitle(windowTitle)
+        .onChange(of: windowTitle) { title in
+            hostContext.windowTitle = title
+            hostContext.window?.title = title
         }
         .task(id: contextRefreshKey) {
             await context.refreshGitContext(
@@ -375,7 +408,7 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             Spacer(minLength: 4)
 
             if shell.mode == .documents {
-                if let documentTitle = commandRouter.documentContextTitle {
+                if let documentTitle = hostContext.documentContextTitle {
                     Divider()
                         .frame(height: 12)
                     contextPill(
@@ -386,21 +419,21 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
                         priority: 4
                     )
                     Text(
-                        commandRouter.documentContextIsReadOnly
+                        hostContext.documentContextIsReadOnly
                             ? "Read-only"
-                            : (commandRouter.documentContextIsDirty ? "● Unsaved" : "Saved")
+                            : (hostContext.documentContextIsDirty ? "● Unsaved" : "Saved")
                     )
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(
-                            commandRouter.documentContextIsDirty || commandRouter.documentContextIsReadOnly
+                            hostContext.documentContextIsDirty || hostContext.documentContextIsReadOnly
                                 ? Color.orange
                                 : Color.secondary
                         )
                         .accessibilityIdentifier("workbench.context.dirty")
                         .accessibilityValue(
-                            commandRouter.documentContextIsReadOnly
+                            hostContext.documentContextIsReadOnly
                                 ? "read only"
-                                : (commandRouter.documentContextIsDirty ? "unsaved changes" : "saved")
+                                : (hostContext.documentContextIsDirty ? "unsaved changes" : "saved")
                         )
                 } else {
                     Text("No active document")
@@ -448,8 +481,8 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             location: locationTitle,
             repositoryName: context.repositoryName,
             branch: context.branchDisplay,
-            documentTitle: commandRouter.documentContextTitle,
-            isDirty: commandRouter.documentContextIsDirty
+            documentTitle: hostContext.documentContextTitle,
+            isDirty: hostContext.documentContextIsDirty
         )
     }
 
@@ -469,12 +502,12 @@ struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
             fields.append("Scope \(scopeTitle)")
         }
         if shell.mode == .documents {
-            if let documentTitle = commandRouter.documentContextTitle {
+            if let documentTitle = hostContext.documentContextTitle {
                 fields.append("Document \(documentTitle)")
                 fields.append(
-                    commandRouter.documentContextIsReadOnly
+                    hostContext.documentContextIsReadOnly
                         ? "Read-only"
-                        : (commandRouter.documentContextIsDirty ? "Unsaved changes" : "Saved")
+                        : (hostContext.documentContextIsDirty ? "Unsaved changes" : "Saved")
                 )
             } else {
                 fields.append("No active document")

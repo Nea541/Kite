@@ -168,10 +168,18 @@ struct WorkbenchShellSmoke {
         KiteWorkbenchFocus.release(in: window)
         precondition(window.firstResponder !== gitResponder)
 
-        precondition(KiteWorkbenchFocus.restore(for: "files", in: window))
+        precondition(KiteWorkbenchFocus.restoreIfFocusSink(for: "files", in: window))
         precondition(window.firstResponder === filesResponder)
         precondition(KiteWorkbenchFocus.restore(for: "git", in: window))
         precondition(window.firstResponder === gitResponder)
+
+        KiteWorkbenchFocus.release(in: window)
+        precondition(window.makeFirstResponder(filesResponder))
+        precondition(
+            !KiteWorkbenchFocus.restoreIfFocusSink(for: "git", in: window),
+            "delayed focus restoration must not steal a user-selected responder"
+        )
+        precondition(window.firstResponder === filesResponder)
 
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 160, height: 28))
         container.addSubview(field)
