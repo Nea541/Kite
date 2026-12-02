@@ -1,10 +1,10 @@
-# UI 能力边界审计（P4，Windows 内容域与 macOS 高频域已迁移）
+# UI 能力边界审计（P4，Windows/macOS 内容域已迁移）
 
-- 状态：Windows 搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document、Updater 和 Agent review 写入已迁移；macOS 内容域、Workbench 和设备/Shell 命名空间仍在迁移
+- 状态：Windows 与 macOS 的搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document 和 Updater 已迁移；Agent review 写入部分迁移，Workbench 和设备/Shell 命名空间仍在迁移
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.5 Windows 内容域（删除 33 个指纹键、43 个直接依赖计数；基线 592 → 559）
+- 最近收缩：P4.6 macOS 内容域（删除 13 个指纹键、18 个直接调用；基线 558 → 546）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -20,75 +20,45 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
 - macOS 有 58 个被审计的 Swift 文件。
-  其中 15 个仍直接依赖领域形状 UniFFI，合计 141 个指纹键、166 个调用。
-  已迁移的高频域不再直接调用 `files_*`、搜索、settings/session、navigation/window-state 或 Git/SVN 高频领域方法，而是经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
-- `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`。
-  `KiteArchiveProgressWindow.swift` 仍直接创建 `ArchiveProgressMonitor`。
-  这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 592 个直接依赖指纹、800 个调用。P4.4 将 macOS files/search/settings/session/navigation/window-state 与 Git/SVN 高频路径从 217 个直接调用收缩到 166 个，本次只删除、不新增；通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+  其中 13 个仍直接依赖领域形状 UniFFI，合计 128 个指纹键、148 个调用。
+  内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
+- `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
+- 静态门禁当前冻结 546 个直接依赖指纹。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；本次只删除、不新增。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
 
-## P4.5 Windows 内容域能力迁移
+## P4.6 macOS 内容域能力迁移
 
- 同时承担 Windows 内容域协议适配：它把 GPUI 意图转换为 typed ，解析统一 ，并投影为仅供渲染的 Document/Preview/Updater DTO。、、 和  不再持有内容域文件写入、下载校验或安装状态机。
+`KiteCapabilityClient.swift` 新增内容域 typed facade，但业务调用只走 `invokeCapability`。facade 保留 `CoreError.kind/code/retryable/recovery/details`，支持稳定幂等 key、显式 `confirmed`、operation `after_event_seq/wait_ms` 和 terminal error 投影。
 
-- Preview/Document： 负责只读文本、Markdown 和图片预览；可编辑窗口使用 ，输入后经  获取 dirty/external-change，保存、另存为、外部覆盖、重载和关闭分别使用  /  / 。
-- Files 右侧预览： 的文本和图片列预览改为 ，不再直接调用 、 或 。
-- Updater：检查使用 ；下载、SHA-256 校验和安装分别使用  /  / ；进度和取消使用  / 。下载和校验完成后，GPUI 仍显示绑定目标版本的显式安装确认，安装成功后只执行退出/重启。
-- Agent review：应用文件修改、另存回答或修改、写入临时草稿均通过 document/file capability 适配；UI 不再直接调用 、、、 或 。现有外部修改校验使用 Core 打开的磁盘基线。
+- Archive：`KiteArchiveProgressWindow.swift` 不再创建 `ArchiveProgressMonitor`。创建、解压、状态轮询和取消分别使用 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`；`tar.gz` 映射为 `tar_gz`，保持自动唯一命名和显式目录拒绝覆盖语义。
+- Preview：`KitePreviewPane.swift` 通过 `preview_inspect` 获取格式、文本/图片预览和 `EditorCapabilities`；编辑入口只由 Core `can_edit` 决定，不再复制扩展名判断。
+- Document：`TextEditorWindow.swift` 和 `KiteDocumentsWorkspace.swift` 使用 `document_open/status/save/recover/close`。dirty、external-change、revision、read-only、BOM 和行尾均以 Core snapshot 为事实源；workbench 关闭 dirty Tab 时先保存或显式 discard，再关闭 Core session。save-as 的目标占用和覆盖确认由 Core 复核。
+- Updater：`KiteModel` 使用共享 capability client 执行 `updater_check/download/verify/status/cancel/install`，不再创建新的 `KiteCore()` 或轮询全局下载进度。Core 新增 macOS app-bundle helper handoff，安装仍要求版本绑定确认和 `handed_off` 终态。
+- Agent review：save-as、save-change-as 和草稿物化改为 untitled `document_open` + `document_save(save_as)` + `document_close`。跨文件原子 apply、reconfirm、parse、permission 和 audit 尚无等价 capability，保留为明确高风险直接 FFI 例外。
 
-迁移后的直接边界：
+迁移结果：
 
--  的 、、 直接指纹全部删除。
--  的 preview 读取、updater 版本/下载/安装领域路径删除； 调用从 7 降到 5。
--  不再直接依赖 updater 进度类型。
--  删除文件系统导入、直接打开和直接写入路径；保留 Agent review 纯 DTO、权限与审计边界。
-
-残余边界：
-
-- Agent review 仍是多个文档 session 的顺序写入，Core 尚无跨文件原子 apply 能力；中途失败需要在后续能力中补充批量事务或显式回滚。
-- 更新安装最终仍由 Windows helper 执行；本切片负责 Core 身份校验、显式确认与 helper handoff，不重写平台安装事务。
-- 原生目录选择器、安装确认框、取消按钮和真实 Windows helper handoff 仍需人工 smoke。
-- Workbench/EditorProvider 的 session 统一仍由 #323 跟踪；本切片只完成 Preview/Document/Updater/Agent review 的 Windows 内容边界。
-
-验证覆盖：
-
-- Windows 能力适配单元测试覆盖 document revision/dirty/external-change 投影和 updater byte progress/helper boundary 投影。
-- 。
-- 。
-- UI 边界检查从 592 收缩到 559，删除 33 个指纹键，没有新增键。
-
-## P4.5 Windows 内容域能力迁移
-
- 同时承担 Windows 内容域协议适配：它把 GPUI 意图转换为 typed ，解析统一 ，并投影为仅供渲染的 Document/Preview/Updater DTO。、、 和  不再持有内容域文件写入、下载校验或安装状态机。
-
-- Preview/Document： 负责只读文本、Markdown 和图片预览；可编辑窗口使用 ，输入后经  获取 dirty/external-change，保存、另存为、外部覆盖、重载和关闭分别使用  /  / 。
-- Files 右侧预览： 的文本和图片列预览改为 ，不再直接调用 、 或 。
-- Updater：检查使用 ；下载、SHA-256 校验和安装分别使用  /  / ；进度和取消使用  / 。下载和校验完成后，GPUI 仍显示绑定目标版本的显式安装确认，安装成功后只执行退出/重启。
-- Agent review：应用文件修改、另存回答或修改、写入临时草稿均通过 document/file capability 适配；UI 不再直接调用 、、、 或 。现有外部修改校验使用 Core 打开的磁盘基线。
-
-迁移后的直接边界：
-
--  的 、、 直接指纹全部删除。
--  的 preview 读取、updater 版本/下载/安装领域路径删除； 调用从 7 降到 5。
--  不再直接依赖 updater 进度类型。
--  删除文件系统导入、直接打开和直接写入路径；保留 Agent review 纯 DTO、权限与审计边界。
+- 删除 `ArchiveProgressMonitor`、`compressPathWithProgress`、`extractArchiveWithProgress`。
+- 删除 TextEditor 的 `openTextDocument` / `saveTextDocument` 和 DocumentsWorkspace 的 `resolveEditor`。
+- 删除 Updater 的 `checkForUpdate` / `downloadUpdate` / `downloadProgress`。
+- 删除 Agent review 的 `agentMaterializeDraft` / `agentSaveAnswerAs` / `agentSaveChangeAs`。
+- 基线 `558 → 546`，删除 13 个指纹键、18 个直接调用，没有新增键。
 
 残余边界：
 
-- Agent review 仍是多个文档 session 的顺序写入，Core 尚无跨文件原子 apply 能力；中途失败需要在后续能力中补充批量事务或显式回滚。
-- 更新安装最终仍由 Windows helper 执行；本切片负责 Core 身份校验、显式确认与 helper handoff，不重写平台安装事务。
-- 原生目录选择器、安装确认框、取消按钮和真实 Windows helper handoff 仍需人工 smoke。
-- Workbench/EditorProvider 的 session 统一仍由 #323 跟踪；本切片只完成 Preview/Document/Updater/Agent review 的 Windows 内容边界。
+- Agent review 的原子多文件 apply 仍无 Core operation；不得用顺序 `document_save` 伪装原子性。
+- `renderLiveMarkdown` 仍是 Markdown 渲染 helper，属于 UI-only 展示例外。
+- macOS updater helper 的真实 app replacement、Gatekeeper、rollback 和重启后 journal 仍需要物理 macOS smoke。
+- Workbench session/EditorProvider 的跨窗口统一由 #323 跟踪；本切片不实现 #271/#315 独立 Preview 宿主、图片缩放/平移或布局恢复。
 
 验证覆盖：
 
-- Windows 能力适配单元测试覆盖 document revision/dirty/external-change 投影和 updater byte progress/helper boundary 投影。
-- 。
-- 。
-- UI 边界检查从 592 收缩到 559，删除 33 个指纹键，没有新增键。
+- `cargo test --locked --test core_api_archive --test core_api_document --test core_api_updater --test core_api_contract --test core_api_ffi`
+- `python .github/scripts/check-ui-boundary.py`
+- `cargo fmt --all -- --check`
+- macOS CI：`run-kite-capability-client-smoke.sh`、`cargo test --test core_api_updater`、`apps/macos/build.sh`
 
 ## P4.4 macOS 高频能力迁移
 

@@ -24,12 +24,24 @@ enum KiteArchiveOperation: Sendable {
         return URL(fileURLWithPath: source).deletingLastPathComponent().path
     }
 
-    func run(core: KiteCore, source: String, monitor: ArchiveProgressMonitor) throws -> String {
+    fileprivate func start(
+        capability: KiteCapabilityClient,
+        source: String,
+        idempotencyKey: String
+    ) throws -> KiteOperationSnapshot {
         switch self {
         case .compress(let format):
-            try core.compressPathWithProgress(path: source, format: format, monitor: monitor)
+            return try capability.archiveCreate(
+                source: source,
+                format: format,
+                idempotencyKey: idempotencyKey
+            )
         case .extract(let directory):
-            try core.extractArchiveWithProgress(path: source, destinationDirectory: directory, monitor: monitor)
+            return try capability.archiveExtract(
+                source: source,
+                destinationDirectory: directory,
+                idempotencyKey: idempotencyKey
+            )
         }
     }
 }
@@ -38,17 +50,28 @@ enum KiteArchiveOperation: Sendable {
 final class KiteArchiveProgressState: ObservableObject {
     enum Outcome {
         case success(destination: String)
+        case cancelled
         case failure(message: String)
     }
 
-    let monitor = ArchiveProgressMonitor()
+    let capability: KiteCapabilityClient
     let operation: KiteArchiveOperation
     let source: String
     private let startTime = ProcessInfo.processInfo.systemUptime
-    @Published private(set) var outcome: Outcome?
     private var endTime: TimeInterval?
+    private var task: Task<Void, Never>?
+    private var cancellationSent = false
 
-    init(operation: KiteArchiveOperation, source: String) {
+    @Published private(set) var snapshot: KiteOperationSnapshot?
+    @Published private(set) var outcome: Outcome?
+    @Published private(set) var cancelRequested = false
+
+    init(
+        capability: KiteCapabilityClient,
+        operation: KiteArchiveOperation,
+        source: String
+    ) {
+        self.capability = capability
         self.operation = operation
         self.source = source
     }
@@ -57,9 +80,84 @@ final class KiteArchiveProgressState: ObservableObject {
         Int((endTime ?? ProcessInfo.processInfo.systemUptime) - startTime)
     }
 
-    func finish(_ outcome: Outcome) {
+    var canCancel: Bool {
+        outcome == nil && snapshot?.isTerminal != true
+    }
+
+    func start() {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let operation = self.operation
+                let capability = self.capability
+                let source = self.source
+                let key = "archive-ui-" + UUID().uuidString
+                var current = try await Task.detached(priority: .userInitiated) {
+                    try operation.start(
+                        capability: capability,
+                        source: source,
+                        idempotencyKey: key
+                    )
+                }.value
+                self.apply(current)
+
+                while !current.isTerminal {
+                    if self.cancelRequested && !self.cancellationSent {
+                        self.cancellationSent = true
+                        current = try await Task.detached(priority: .userInitiated) {
+                            try capability.archiveCancel(operationID: current.operationID)
+                        }.value
+                        self.apply(current)
+                        if current.isTerminal { break }
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    let after = current.nextEventSeq
+                    let operationID = current.operationID
+                    current = try await Task.detached(priority: .userInitiated) {
+                        try capability.archiveStatus(
+                            operationID: operationID,
+                            afterEventSeq: after,
+                            waitMs: 1_000
+                        )
+                    }.value
+                    self.apply(current)
+                }
+                self.finish(current)
+            } catch {
+                self.finish(error: error.localizedDescription)
+            }
+            self.task = nil
+        }
+    }
+
+    func requestCancel() {
+        guard canCancel else { return }
+        cancelRequested = true
+    }
+
+    private func apply(_ snapshot: KiteOperationSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    private func finish(_ snapshot: KiteOperationSnapshot) {
         endTime = ProcessInfo.processInfo.systemUptime
-        self.outcome = outcome
+        if snapshot.state == "cancelled" {
+            outcome = .cancelled
+        } else if snapshot.state == "succeeded",
+           let destination = snapshot.destinationPath {
+            outcome = .success(destination: destination)
+        } else if let error = snapshot.error {
+            outcome = .failure(message: error.recovery.map { "\(error.message)\n\($0)" } ?? error.message)
+        } else {
+            outcome = .failure(message: snapshot.state == "cancelled" ? "操作已取消" : "归档操作未完成")
+        }
+    }
+
+    private func finish(error: String) {
+        endTime = ProcessInfo.processInfo.systemUptime
+        outcome = .failure(message: error)
     }
 }
 
@@ -70,13 +168,13 @@ final class KiteArchiveProgressWindowController: NSWindowController, NSWindowDel
 
     private init(state: KiteArchiveProgressState) {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 280),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 300),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Kite \(state.operation.name)进度"
-        window.contentMinSize = NSSize(width: 480, height: 280)
+        window.contentMinSize = NSSize(width: 480, height: 300)
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
@@ -89,13 +187,22 @@ final class KiteArchiveProgressWindowController: NSWindowController, NSWindowDel
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func show(operation: KiteArchiveOperation, source: String) -> KiteArchiveProgressState {
-        let state = KiteArchiveProgressState(operation: operation, source: source)
+    static func show(
+        capability: KiteCapabilityClient,
+        operation: KiteArchiveOperation,
+        source: String
+    ) -> KiteArchiveProgressState {
+        let state = KiteArchiveProgressState(
+            capability: capability,
+            operation: operation,
+            source: source
+        )
         let controller = KiteArchiveProgressWindowController(state: state)
         openWindows[controller.id] = controller
         controller.window?.center()
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        state.start()
         return state
     }
 
@@ -109,26 +216,15 @@ private struct KiteArchiveProgressView: View {
     let close: () -> Void
 
     var body: some View {
-        if state.outcome == nil {
-            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                content(state.monitor.snapshot())
-            }
-        } else {
-            content(state.monitor.snapshot())
-        }
-    }
-
-    private func content(_ progress: ArchiveProgressDto) -> some View {
-        let percent = percentage(progress)
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(status(progress.phase)).font(.headline)
+                Text(status).font(.headline)
                 Spacer()
                 Text(state.operation.formatName(source: state.source)).foregroundStyle(.secondary)
             }
-            progressIndicator(percent)
+            progressIndicator
             HStack {
-                Text(amount(progress, percent: percent)).lineLimit(1)
+                Text(amount).lineLimit(1)
                 Spacer()
                 Text("用时 \(String(format: "%02d:%02d", state.elapsed / 60, state.elapsed % 60))")
                     .fixedSize()
@@ -139,7 +235,7 @@ private struct KiteArchiveProgressView: View {
             Divider()
 
             pathRow("源项目", state.source)
-            pathRow("目标", destination(progress))
+            pathRow("目标", destination)
 
             if case .failure(let message) = state.outcome {
                 ScrollView {
@@ -152,26 +248,28 @@ private struct KiteArchiveProgressView: View {
             }
 
             Spacer(minLength: 0)
-            Button(state.outcome == nil ? "隐藏" : "关闭", action: close)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack {
+                if state.canCancel {
+                    Button("取消") { state.requestCancel() }
+                        .disabled(state.cancelRequested)
+                }
+                Spacer()
+                Button(state.outcome == nil ? "隐藏" : "关闭", action: close)
+            }
         }
         .padding(20)
-        .frame(minWidth: 480, minHeight: 260)
+        .frame(minWidth: 480, minHeight: 280)
     }
 
     @ViewBuilder
-    private func progressIndicator(_ percent: Int?) -> some View {
-        Group {
-            if let percent {
-                ProgressView(value: Double(percent), total: 100)
-            } else if state.outcome != nil {
-                ProgressView(value: 0)
-            } else {
-                ProgressView()
-            }
+    private var progressIndicator: some View {
+        if let fraction = state.snapshot?.progress.fraction {
+            ProgressView(value: fraction)
+        } else if state.outcome != nil {
+            ProgressView(value: 0)
+        } else {
+            ProgressView()
         }
-        .progressViewStyle(.linear)
-        .accessibilityLabel(Text("\(state.operation.name)进度"))
     }
 
     private func pathRow(_ label: String, _ path: String) -> some View {
@@ -186,41 +284,40 @@ private struct KiteArchiveProgressView: View {
         .font(.callout)
     }
 
-    private func status(_ phase: ArchiveProgressPhaseDto) -> String {
+    private var status: String {
         switch state.outcome {
         case .success: return "\(state.operation.name)完成"
+        case .cancelled: return "\(state.operation.name)已取消"
         case .failure: return "\(state.operation.name)失败"
         case nil: break
         }
-        switch phase {
-        case .preparing: return "正在准备…"
-        case .checking: return "正在检查压缩包…"
-        case .working: return "正在\(state.operation.name)…"
-        case .finishing: return "正在保存压缩包…"
+        if state.cancelRequested && state.snapshot?.state != "cancelled" {
+            return "正在取消…"
+        }
+        switch state.snapshot?.phase {
+        case "preparing", "queued": return "正在准备…"
+        case "validating", "scanning": return "正在检查压缩包…"
+        case "working": return "正在\(state.operation.name)…"
+        case "finalizing", "committing", "cleanup": return "正在保存结果…"
+        default: return "正在\(state.operation.name)…"
         }
     }
 
-    private func percentage(_ progress: ArchiveProgressDto) -> Int? {
-        if case .success = state.outcome { return 100 }
-        guard let processed = progress.processedBytes,
-              let total = progress.totalBytes, total > 0 else { return nil }
-        return Int(min(99, Double(processed) / Double(total) * 100))
+    private var amount: String {
+        guard let progress = state.snapshot?.progress else { return "" }
+        let processed = ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: progress.completed),
+            countStyle: .file
+        )
+        guard let total = progress.total else { return "已处理 \(processed)" }
+        let totalText = ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+        let percent = progress.fraction.map { "\(Int(($0 * 100).rounded()))% · " } ?? ""
+        return "\(percent)\(processed) / \(totalText)"
     }
 
-    private func amount(_ progress: ArchiveProgressDto, percent: Int?) -> String {
-        let percentageText = percent.map { "\($0)%" }
-        guard let processed = progress.processedBytes else { return percentageText ?? "" }
-        let processedText = ByteCountFormatter.string(fromByteCount: Int64(clamping: processed), countStyle: .file)
-        let bytesText = if let total = progress.totalBytes {
-            "\(processedText) / \(ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file))"
-        } else {
-            "已处理 \(processedText)"
-        }
-        return percentageText.map { "\($0) · \(bytesText)" } ?? bytesText
-    }
-
-    private func destination(_ progress: ArchiveProgressDto) -> String {
+    private var destination: String {
         if case .success(let destination) = state.outcome { return destination }
-        return progress.destination ?? state.operation.initialDestination(source: state.source)
+        if let destination = state.snapshot?.destinationPath { return destination }
+        return state.operation.initialDestination(source: state.source)
     }
 }

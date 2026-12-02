@@ -2,11 +2,73 @@ import AppKit
 import QuickLookUI
 import SwiftUI
 
+@MainActor
+final class KitePreviewContentModel: ObservableObject {
+    @Published private(set) var inspection: KitePreviewInspection?
+    @Published private(set) var image: NSImage?
+    @Published private(set) var loading = false
+    @Published private(set) var errorMessage: String?
+    private var generation: UInt64 = 0
+
+    var canEdit: Bool {
+        inspection?.descriptor.canEdit == true
+    }
+
+    func load(capability: KiteCapabilityClient, path: String) {
+        generation &+= 1
+        let generation = generation
+        loading = true
+        inspection = nil
+        image = nil
+        errorMessage = nil
+        Task { [weak self] in
+            do {
+                let inspection = try await Task.detached(priority: .userInitiated) {
+                    try capability.previewInspect(
+                        path: path,
+                        includeContent: true,
+                        includeImageData: true,
+                        maxTextChars: 6_000,
+                        maxImageWidth: 1_920,
+                        maxImageHeight: 1_440
+                    )
+                }.value
+                guard let self, self.generation == generation else { return }
+                self.inspection = inspection
+                if let encoded = inspection.imagePNGBase64,
+                   let data = Data(base64Encoded: encoded) {
+                    self.image = NSImage(data: data)
+                }
+                self.loading = false
+            } catch {
+                guard let self, self.generation == generation else { return }
+                self.inspection = nil
+                self.image = nil
+                self.errorMessage = error.localizedDescription
+                self.loading = false
+            }
+        }
+    }
+}
+
 struct KitePreviewPane: View {
     @ObservedObject var model: KiteModel
     let entry: BrowserEntry
     let onShowAgent: () -> Void
     let onClose: () -> Void
+    @StateObject private var content = KitePreviewContentModel()
+
+    init(
+        model: KiteModel,
+        entry: BrowserEntry,
+        onShowAgent: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.model = model
+        self.entry = entry
+        self.onShowAgent = onShowAgent
+        self.onClose = onClose
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -28,6 +90,9 @@ struct KitePreviewPane: View {
         .frame(width: KiteTheme.previewWidth)
         .frame(maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
+        .task(id: "\(entry.path):\(entry.modifiedUnixMs ?? 0)") {
+            content.load(capability: model.capability, path: entry.path)
+        }
     }
 
     private var header: some View {
@@ -42,15 +107,39 @@ struct KitePreviewPane: View {
         )
     }
 
+    @ViewBuilder
     private var previewSurface: some View {
-        KiteQuickLookPreview(url: URL(fileURLWithPath: entry.path))
-            .frame(height: 224)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+        Group {
+            if let image = content.image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(8)
+            } else if let text = content.inspection?.text,
+                      content.inspection.map({ ["text", "markdown"].contains($0.mode) }) == true {
+                ScrollView {
+                    Text(text)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+            } else if content.loading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                KiteQuickLookPreview(url: URL(fileURLWithPath: entry.path))
             }
+        }
+        .frame(height: 224)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+        }
     }
 
     private var identity: some View {
@@ -93,9 +182,9 @@ struct KitePreviewPane: View {
                 KitePlatform.quickLook(entry.path)
             }
 
-            if KitePlatform.isEditableTextFile(entry.path) {
+            if content.canEdit {
                 KitePreviewAction(
-                    title: KitePlatform.isMarkdownFile(entry.path) ? "编辑与预览" : "编辑",
+                    title: content.inspection?.descriptor.contentClass == "markdown" ? "编辑与预览" : "编辑",
                     systemImage: "square.and.pencil"
                 ) {
                     KitePlatform.openTextEditor(entry.path)

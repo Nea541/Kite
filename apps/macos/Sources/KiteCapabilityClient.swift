@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct KiteCapabilityResult {
@@ -41,6 +42,214 @@ enum KiteCapabilityClientError: LocalizedError {
             return message
         }
     }
+}
+
+
+struct KiteCapabilityFailure: LocalizedError {
+    let kind: String
+    let code: String
+    let message: String
+    let retryable: Bool
+    let recovery: String?
+    let detailsJSON: String?
+
+    var errorDescription: String? {
+        code.isEmpty ? message : "\(code): \(message)"
+    }
+
+    static func project(_ error: Error) -> Error {
+        guard let kiteError = error as? KiteError else { return error }
+        if case let .Capability(kind, code, message, retryable, recovery, detailsJSON) = kiteError {
+            return KiteCapabilityFailure(
+                kind: kind,
+                code: code,
+                message: message,
+                retryable: retryable,
+                recovery: recovery,
+                detailsJSON: detailsJSON
+            )
+        }
+        return error
+    }
+}
+
+struct KiteOperationFailure {
+    let kind: String
+    let code: String
+    let message: String
+    let retryable: Bool
+    let recovery: String?
+    let details: [String: Any]?
+}
+
+struct KiteOperationProgress {
+    let completed: UInt64
+    let total: UInt64?
+    let unit: String
+    let currentStep: String?
+    let currentPath: String?
+    let indeterminate: Bool
+
+    var fraction: Double? {
+        guard let total, total > 0 else { return nil }
+        return min(max(Double(completed) / Double(total), 0), 1)
+    }
+}
+
+struct KiteOperationSnapshot {
+    let operationID: String
+    let tool: String
+    let state: String
+    let phase: String
+    let traceID: String
+    let cancelRequested: Bool
+    let progress: KiteOperationProgress
+    let partial: [String: Any]
+    let result: [String: Any]?
+    let artifact: [String: Any]?
+    let error: KiteOperationFailure?
+    let warnings: [Any]
+    let recovery: [String: Any]?
+    let events: [[String: Any]]
+    let nextEventSeq: UInt64
+    let eventsTruncated: Bool
+    let changed: Bool
+    let idempotentReplay: Bool
+    let recoveryPoint: String?
+
+    var isTerminal: Bool {
+        ["succeeded", "failed", "cancelled", "timed_out", "handed_off"].contains(state)
+    }
+
+    var destinationPath: String? {
+        if let value = result?["destination"] as? String { return value }
+        if let value = result?["destination_directory"] as? String { return value }
+        if let value = result?["artifact_path"] as? String { return value }
+        return partial["artifact_path"] as? String
+    }
+}
+
+struct KiteDocumentDescriptor: Sendable {
+    let documentID: String
+    let path: String?
+    let displayName: String
+    let documentKind: String
+    let contentClass: String
+    let language: String
+    let providerID: String
+    let matched: String
+    let canEdit: Bool
+    let canSaveAs: Bool
+    let canExport: Bool
+    let reloadOnExternalChange: Bool
+    let maxInlineBytes: UInt64?
+}
+
+struct KiteDocumentStateSnapshot: Sendable {
+    let revision: String
+    let lifecycle: String
+    let readOnly: Bool
+    let dirty: Bool
+    let externalChanged: Bool
+    let saveFailed: Bool
+    let externalChangeAcknowledged: Bool
+    let baselineLogicalSHA256: String
+    let baselineDiskSHA256: String
+    let diskSHA256: String?
+    let workingCopySHA256: String?
+    let changeToken: String?
+    let externalChangeKind: String?
+    let recoveryOptions: [String]
+    let warnings: [String]
+}
+
+struct KiteDocumentContent: Sendable {
+    let kind: String
+    let text: String
+    let encoding: String
+    let lineEnding: String
+    let hasBOM: Bool
+    let logicalSHA256: String
+    let byteLen: UInt64
+    let truncated: Bool
+}
+
+struct KiteDocumentSession: Sendable {
+    let descriptor: KiteDocumentDescriptor
+    let state: KiteDocumentStateSnapshot
+    let content: KiteDocumentContent?
+}
+
+enum KiteDocumentOpenOutcome: Sendable {
+    case opened(KiteDocumentSession)
+    case externalRequired(KiteDocumentDescriptor)
+}
+
+struct KitePreviewInspection: Sendable {
+    let descriptor: KiteDocumentDescriptor
+    let diskSHA256: String?
+    let mode: String
+    let text: String?
+    let textTruncated: Bool
+    let imagePNGBase64: String?
+    let imageWidth: UInt32?
+    let imageHeight: UInt32?
+    let reason: String?
+    let warnings: [String]
+}
+
+struct KiteUpdaterArtifact: Sendable {
+    let artifactID: String
+    let releaseTag: String
+    let version: String
+    let channel: String
+    let target: String
+    let assetName: String
+    let assetURL: String
+    let size: UInt64
+    let sha256: String
+    let releaseBound: Bool
+
+    init?(object: [String: Any]) {
+        guard kiteBool(object, "release_bound", fallback: false) else { return nil }
+        artifactID = kiteString(object, "artifact_id", fallback: "")
+        releaseTag = kiteString(object, "release_tag", fallback: "")
+        version = kiteString(object, "version", fallback: "")
+        channel = kiteString(object, "channel", fallback: "stable")
+        target = kiteString(object, "target", fallback: "")
+        assetName = kiteString(object, "asset_name", fallback: "")
+        assetURL = kiteString(object, "asset_url", fallback: "")
+        size = kiteUInt64(object, "size")
+        sha256 = kiteString(object, "sha256", fallback: "")
+        releaseBound = true
+    }
+
+    var jsonObject: [String: Any] {
+        [
+            "artifact_id": artifactID,
+            "release_tag": releaseTag,
+            "version": version,
+            "channel": channel,
+            "target": target,
+            "asset_name": assetName,
+            "asset_url": assetURL,
+            "size": size,
+            "sha256": sha256,
+            "release_bound": releaseBound,
+        ]
+    }
+}
+
+struct KiteUpdaterCheck: Sendable {
+    let currentVersion: String
+    let latestVersion: String
+    let releaseURL: String
+    let releaseNotes: String
+    let updateAvailable: Bool
+    let reason: String
+    let artifact: KiteUpdaterArtifact?
+    let installSupported: Bool
+    let installTargetPath: String?
 }
 
 struct KiteSettingsSnapshot: Equatable {
@@ -454,6 +663,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
         arguments: [String: Any] = [:],
         mutating: Bool = false,
         confirmed: Bool = true,
+        idempotencyKey: String? = nil,
         timeoutMs: UInt64? = nil
     ) throws -> KiteCapabilityResult {
         guard JSONSerialization.isValidJSONObject(arguments) else {
@@ -466,7 +676,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
         let result = try core.invokeCapability(
             tool: tool,
             argumentsJson: text,
-            idempotencyKey: mutating ? UUID().uuidString : nil,
+            idempotencyKey: idempotencyKey ?? (mutating ? UUID().uuidString : nil),
             confirmed: confirmed,
             timeoutMs: timeoutMs
         )
@@ -1358,6 +1568,545 @@ final class KiteCapabilityClient: @unchecked Sendable {
         )
     }
 
+    // MARK: - Content capabilities
+
+    func logicalContentSHA256(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return SHA256.hash(data: Data(normalized.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    func previewInspect(
+        path: String,
+        includeContent: Bool = true,
+        includeImageData: Bool = false,
+        maxTextChars: UInt64 = 6_000,
+        maxImageWidth: UInt64 = 1_920,
+        maxImageHeight: UInt64 = 1_440
+    ) throws -> KitePreviewInspection {
+        do {
+            let result = try invoke("preview_inspect", arguments: [
+                "path": path,
+                "include_content": includeContent,
+                "max_text_chars": maxTextChars,
+                "max_image_width": maxImageWidth,
+                "max_image_height": maxImageHeight,
+                "include_image_data": includeImageData,
+            ], timeoutMs: 30_000)
+            return try parsePreviewInspection(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func openDocument(
+        path: String,
+        mode: String = "edit",
+        providerHint: String? = nil,
+        includeContent: Bool = true,
+        idempotencyKey: String? = nil
+    ) throws -> KiteDocumentOpenOutcome {
+        do {
+            var arguments: [String: Any] = [
+                "path": path,
+                "mode": mode,
+                "include_content": includeContent,
+            ]
+            if let providerHint { arguments["provider_hint"] = providerHint }
+            let result = try invoke(
+                "document_open",
+                arguments: arguments,
+                mutating: true,
+                idempotencyKey: idempotencyKey,
+                timeoutMs: 60_000
+            )
+            return try parseDocumentOpenOutcome(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func openUntitledDocument(
+        displayName: String,
+        contentClass: String = "plain_text",
+        language: String = "text",
+        providerHint: String? = nil,
+        initialContent: String = "",
+        idempotencyKey: String
+    ) throws -> KiteDocumentSession {
+        do {
+            var arguments: [String: Any] = [
+                "path": NSNull(),
+                "mode": "edit",
+                "include_content": true,
+                "untitled": [
+                    "display_name": displayName,
+                    "content_class": contentClass,
+                    "language": language,
+                    "initial_content": initialContent,
+                ],
+            ]
+            if let providerHint { arguments["provider_hint"] = providerHint }
+            let result = try invoke(
+                "document_open",
+                arguments: arguments,
+                mutating: true,
+                idempotencyKey: idempotencyKey,
+                timeoutMs: 30_000
+            )
+            switch try parseDocumentOpenOutcome(result.object) {
+            case .opened(let session):
+                return session
+            case .externalRequired:
+                throw KiteCapabilityClientError.invalidResponse("未命名文档被解析为外部打开。")
+            }
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func documentStatus(
+        documentID: String,
+        workingCopySHA256: String?,
+        checkExternal: Bool = true
+    ) throws -> KiteDocumentSession {
+        do {
+            var arguments: [String: Any] = [
+                "document_id": documentID,
+                "check_external": checkExternal,
+            ]
+            if let workingCopySHA256 {
+                arguments["working_copy_sha256"] = workingCopySHA256
+            }
+            let result = try invoke("document_status", arguments: arguments, timeoutMs: 30_000)
+            return try parseDocumentSession(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func saveDocument(
+        _ session: KiteDocumentSession,
+        text: String,
+        idempotencyKey: String? = nil
+    ) throws -> KiteDocumentSession {
+        do {
+            let result = try invoke("document_save", arguments: [
+                "document_id": session.descriptor.documentID,
+                "expected_revision": session.state.revision,
+                "mode": "save",
+                "content": text,
+                "content_sha256": logicalContentSHA256(text),
+            ], mutating: true, idempotencyKey: idempotencyKey, timeoutMs: 60_000)
+            return try parseDocumentSession(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func saveDocumentAs(
+        _ session: KiteDocumentSession,
+        text: String,
+        destinationPath: String,
+        overwriteConfirmed: Bool,
+        idempotencyKey: String? = nil
+    ) throws -> KiteDocumentSession {
+        do {
+            var targetDiskSHA256: String?
+            if FileManager.default.fileExists(atPath: destinationPath) {
+                targetDiskSHA256 = try previewInspect(
+                    path: destinationPath,
+                    includeContent: false,
+                    includeImageData: false,
+                    maxTextChars: 1,
+                    maxImageWidth: 1,
+                    maxImageHeight: 1
+                ).diskSHA256
+                guard targetDiskSHA256 != nil else {
+                    throw KiteCapabilityClientError.invalidResponse("无法读取另存为目标指纹。")
+                }
+            }
+            var arguments: [String: Any] = [
+                "document_id": session.descriptor.documentID,
+                "expected_revision": session.state.revision,
+                "mode": "save_as",
+                "destination_path": destinationPath,
+                "content": text,
+                "content_sha256": logicalContentSHA256(text),
+                "overwrite": targetDiskSHA256 != nil && overwriteConfirmed,
+            ]
+            if let targetDiskSHA256 {
+                arguments["expected_target_disk_sha256"] = targetDiskSHA256
+            }
+            let result = try invoke(
+                "document_save",
+                arguments: arguments,
+                mutating: true,
+                confirmed: overwriteConfirmed,
+                idempotencyKey: idempotencyKey,
+                timeoutMs: 60_000
+            )
+            return try parseDocumentSession(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func overwriteExternalDocument(
+        _ session: KiteDocumentSession,
+        text: String,
+        idempotencyKey: String? = nil
+    ) throws -> KiteDocumentSession {
+        do {
+            guard let changeToken = session.state.changeToken else {
+                throw KiteCapabilityClientError.invalidResponse("外部修改 token 缺失，请先刷新状态。")
+            }
+            let result = try invoke("document_save", arguments: [
+                "document_id": session.descriptor.documentID,
+                "expected_revision": session.state.revision,
+                "mode": "overwrite_external",
+                "content": text,
+                "content_sha256": logicalContentSHA256(text),
+                "change_token": changeToken,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 60_000)
+            return try parseDocumentSession(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func recoverDocument(
+        _ session: KiteDocumentSession,
+        action: String,
+        path: String? = nil,
+        includeContent: Bool = false,
+        confirmed: Bool = false,
+        idempotencyKey: String? = nil
+    ) throws -> KiteDocumentSession {
+        do {
+            var arguments: [String: Any] = [
+                "document_id": session.descriptor.documentID,
+                "expected_revision": session.state.revision,
+                "action": action,
+                "include_content": includeContent,
+            ]
+            if let workingCopySHA256 = session.state.workingCopySHA256 {
+                arguments["working_copy_sha256"] = workingCopySHA256
+            }
+            if let changeToken = session.state.changeToken {
+                arguments["change_token"] = changeToken
+            }
+            if let path { arguments["path"] = path }
+            let result = try invoke(
+                "document_recover",
+                arguments: arguments,
+                mutating: true,
+                confirmed: confirmed,
+                idempotencyKey: idempotencyKey,
+                timeoutMs: 60_000
+            )
+            return try parseDocumentSession(result.object)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func closeDocument(
+        _ session: KiteDocumentSession,
+        discardDirty: Bool,
+        idempotencyKey: String? = nil
+    ) throws {
+        do {
+            var arguments: [String: Any] = [
+                "document_id": session.descriptor.documentID,
+                "expected_revision": session.state.revision,
+                "dirty_policy": discardDirty ? "discard" : "error",
+            ]
+            if let workingCopySHA256 = session.state.workingCopySHA256 {
+                arguments["working_copy_sha256"] = workingCopySHA256
+            }
+            _ = try invoke(
+                "document_close",
+                arguments: arguments,
+                mutating: true,
+                confirmed: discardDirty,
+                idempotencyKey: idempotencyKey,
+                timeoutMs: 30_000
+            )
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func saveTextAs(
+        _ text: String,
+        destinationPath: String,
+        overwriteConfirmed: Bool,
+        idempotencyKey: String? = nil
+    ) throws -> String {
+        let baseKey = idempotencyKey ?? UUID().uuidString
+        let displayName = URL(fileURLWithPath: destinationPath).lastPathComponent
+        let session = try openUntitledDocument(
+            displayName: displayName.isEmpty ? "Untitled.txt" : displayName,
+            initialContent: "",
+            idempotencyKey: baseKey + "-open"
+        )
+        do {
+            let saved = try saveDocumentAs(
+                session,
+                text: text,
+                destinationPath: destinationPath,
+                overwriteConfirmed: overwriteConfirmed,
+                idempotencyKey: baseKey + "-save"
+            )
+            try closeDocument(saved, discardDirty: false, idempotencyKey: baseKey + "-close")
+            return destinationPath
+        } catch {
+            _ = try? closeDocument(session, discardDirty: true, idempotencyKey: baseKey + "-abort-close")
+            throw error
+        }
+    }
+
+    func materializeAgentDraft(
+        text: String,
+        suggestedName: String
+    ) throws -> String {
+        let root = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first?.appendingPathComponent("Kite", isDirectory: true)
+            .appendingPathComponent("agent", isDirectory: true)
+            .appendingPathComponent("drafts", isDirectory: true)
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("KiteAgentDrafts", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let name = sanitizedAgentFileName(suggestedName)
+        var target = root.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: target.path) {
+            let url = URL(fileURLWithPath: name)
+            let stem = url.deletingPathExtension().lastPathComponent
+            let ext = url.pathExtension
+            for index in 2..<10_000 {
+                let candidate = ext.isEmpty ? "\(stem)-\(index)" : "\(stem)-\(index).\(ext)"
+                target = root.appendingPathComponent(candidate)
+                if !FileManager.default.fileExists(atPath: target.path) { break }
+            }
+        }
+        return try saveTextAs(text, destinationPath: target.path, overwriteConfirmed: false)
+    }
+
+    func archiveCreate(
+        source: String,
+        format: String,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("archive_create", arguments: [
+                "sources": [source],
+                "destination_mode": "auto",
+                "format": format.replacingOccurrences(of: ".", with: "_"),
+                "overwrite": "unique",
+                "wait_ms": 0,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 30_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func archiveExtract(
+        source: String,
+        destinationDirectory: String?,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            var arguments: [String: Any] = [
+                "source": source,
+                "destination_mode": destinationDirectory == nil ? "auto_folder" : "explicit_directory",
+                "overwrite": destinationDirectory == nil ? "unique" : "fail",
+                "wait_ms": 0,
+            ]
+            if let destinationDirectory {
+                arguments["destination_directory"] = destinationDirectory
+            }
+            let result = try invoke("archive_extract", arguments: arguments, mutating: true,
+                                    confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 30_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func archiveStatus(
+        operationID: String,
+        afterEventSeq: UInt64 = 0,
+        waitMs: UInt64 = 1_000,
+        includeEvents: Bool = true
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("archive_status", arguments: [
+                "operation_id": operationID,
+                "after_event_seq": afterEventSeq,
+                "wait_ms": waitMs,
+                "include_events": includeEvents,
+            ], timeoutMs: 35_000)
+            return try parseOperationSnapshot(result, inheritedChanged: false)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func archiveCancel(
+        operationID: String,
+        waitMs: UInt64 = 5_000,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("archive_cancel", arguments: [
+                "operation_id": operationID,
+                "wait_ms": waitMs,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterCheck(
+        target: String = "auto",
+        includeReleaseNotes: Bool = true
+    ) throws -> KiteUpdaterCheck {
+        do {
+            let result = try invoke("updater_check", arguments: [
+                "schema_version": 1,
+                "channel": "stable",
+                "target": target,
+                "timeout_ms": 30_000,
+                "include_release_notes": includeReleaseNotes,
+            ], timeoutMs: 35_000)
+            let current = result.object["current"] as? [String: Any] ?? [:]
+            let latest = result.object["latest"] as? [String: Any] ?? [:]
+            let support = result.object["install_support"] as? [String: Any] ?? [:]
+            let artifact: KiteUpdaterArtifact?
+            if let artifactObject = result.object["artifact"] as? [String: Any] {
+                artifact = KiteUpdaterArtifact(object: artifactObject)
+            } else {
+                artifact = nil
+            }
+            return KiteUpdaterCheck(
+                currentVersion: kiteString(current, "version", fallback: ""),
+                latestVersion: kiteString(latest, "version", fallback: ""),
+                releaseURL: kiteString(latest, "release_url", fallback: ""),
+                releaseNotes: kiteString(latest, "release_notes", fallback: ""),
+                updateAvailable: kiteBool(result.object, "update_available", fallback: false),
+                reason: kiteString(result.object, "reason", fallback: ""),
+                artifact: artifact,
+                installSupported: kiteBool(support, "supported", fallback: false),
+                installTargetPath: support["target_path"] as? String
+            )
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterDownload(
+        artifact: KiteUpdaterArtifact,
+        resumePolicy: String = "auto",
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("updater_download", arguments: [
+                "schema_version": 1,
+                "artifact": artifact.jsonObject,
+                "resume_policy": resumePolicy,
+                "wait_ms": 0,
+            ], mutating: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterVerify(
+        artifactPath: String,
+        artifact: KiteUpdaterArtifact,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("updater_verify", arguments: [
+                "schema_version": 1,
+                "artifact_path": artifactPath,
+                "expected": artifact.jsonObject,
+                "wait_ms": 0,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterInstall(
+        artifactPath: String,
+        artifact: KiteUpdaterArtifact,
+        confirmedVersion: String,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("updater_install", arguments: [
+                "schema_version": 1,
+                "artifact_path": artifactPath,
+                "artifact": artifact.jsonObject,
+                "confirmed_version": confirmedVersion,
+                "restart": true,
+                "wait_for_handoff_ms": 10_000,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterStatus(
+        operationID: String,
+        afterEventSeq: UInt64 = 0,
+        waitMs: UInt64 = 1_000,
+        includeEvents: Bool = false
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("updater_status", arguments: [
+                "schema_version": 1,
+                "operation_id": operationID,
+                "after_event_seq": afterEventSeq,
+                "wait_ms": waitMs,
+                "include_events": includeEvents,
+            ], timeoutMs: 35_000)
+            return try parseOperationSnapshot(result, inheritedChanged: false)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
+    func updaterCancel(
+        operationID: String,
+        reason: String = "macos-ui-cancel",
+        waitMs: UInt64 = 5_000,
+        idempotencyKey: String? = nil
+    ) throws -> KiteOperationSnapshot {
+        do {
+            let result = try invoke("updater_cancel", arguments: [
+                "schema_version": 1,
+                "operation_id": operationID,
+                "reason": reason,
+                "wait_ms": waitMs,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 35_000)
+            return try parseOperationSnapshot(result)
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
+    }
+
     // MARK: - Parsing helpers
 
     private func parseSession(_ session: [String: Any]) -> SessionStateDto? {
@@ -1603,6 +2352,182 @@ final class KiteCapabilityClient: @unchecked Sendable {
         defer { stateLock.unlock() }
         return sessionRevision
     }
+}
+
+private func parseDocumentDescriptor(_ value: Any?) throws -> KiteDocumentDescriptor {
+    guard let object = value as? [String: Any] else {
+        throw KiteCapabilityClientError.invalidResponse("能力响应缺少 document descriptor。")
+    }
+    let capabilities = object["capabilities"] as? [String: Any] ?? [:]
+    let documentID = kiteString(object, "document_id", fallback: "")
+    guard !documentID.isEmpty else {
+        throw KiteCapabilityClientError.invalidResponse("document descriptor 缺少 document_id。")
+    }
+    return KiteDocumentDescriptor(
+        documentID: documentID,
+        path: object["path"] as? String,
+        displayName: kiteString(object, "display_name", fallback: "Untitled"),
+        documentKind: kiteString(object, "document_kind", fallback: "unknown"),
+        contentClass: kiteString(object, "content_class", fallback: "external"),
+        language: kiteString(object, "language", fallback: "text"),
+        providerID: kiteString(object, "provider_id", fallback: "external"),
+        matched: kiteString(object, "matched", fallback: "fallback"),
+        canEdit: kiteBool(capabilities, "can_edit", fallback: false),
+        canSaveAs: kiteBool(capabilities, "can_save_as", fallback: false),
+        canExport: kiteBool(capabilities, "can_export", fallback: false),
+        reloadOnExternalChange: kiteBool(capabilities, "reload_on_external_change", fallback: false),
+        maxInlineBytes: optionalUInt64(capabilities["max_inline_bytes"])
+    )
+}
+
+private func parseDocumentState(_ value: Any?) throws -> KiteDocumentStateSnapshot {
+    guard let object = value as? [String: Any] else {
+        throw KiteCapabilityClientError.invalidResponse("文档响应缺少 state。")
+    }
+    let baseline = object["baseline"] as? [String: Any] ?? [:]
+    let disk = object["disk"] as? [String: Any] ?? [:]
+    let change = object["external_change"] as? [String: Any]
+    return KiteDocumentStateSnapshot(
+        revision: kiteString(object, "revision", fallback: ""),
+        lifecycle: kiteString(object, "lifecycle", fallback: "open"),
+        readOnly: kiteBool(object, "read_only", fallback: false),
+        dirty: kiteBool(object, "dirty", fallback: false),
+        externalChanged: kiteBool(object, "external_changed", fallback: false),
+        saveFailed: kiteBool(object, "save_failed", fallback: false),
+        externalChangeAcknowledged: kiteBool(object, "external_change_acknowledged", fallback: false),
+        baselineLogicalSHA256: kiteString(baseline, "logical_sha256", fallback: ""),
+        baselineDiskSHA256: kiteString(baseline, "disk_sha256", fallback: ""),
+        diskSHA256: disk["disk_sha256"] as? String,
+        workingCopySHA256: object["working_copy_sha256"] as? String,
+        changeToken: change.flatMap { $0["change_token"] as? String },
+        externalChangeKind: change.flatMap { $0["kind"] as? String },
+        recoveryOptions: (object["recovery_options"] as? [String]) ?? [],
+        warnings: (object["warnings"] as? [String]) ?? []
+    )
+}
+
+private func parseDocumentContent(_ value: Any?) -> KiteDocumentContent? {
+    guard let object = value as? [String: Any],
+          kiteString(object, "kind", fallback: "") == "text" else { return nil }
+    return KiteDocumentContent(
+        kind: "text",
+        text: kiteString(object, "text", fallback: ""),
+        encoding: kiteString(object, "encoding", fallback: "utf-8"),
+        lineEnding: kiteString(object, "line_ending", fallback: "lf"),
+        hasBOM: kiteBool(object, "has_bom", fallback: false),
+        logicalSHA256: kiteString(object, "logical_sha256", fallback: ""),
+        byteLen: kiteUInt64(object, "byte_len"),
+        truncated: kiteBool(object, "truncated", fallback: false)
+    )
+}
+
+private func parseDocumentSession(_ object: [String: Any]) throws -> KiteDocumentSession {
+    KiteDocumentSession(
+        descriptor: try parseDocumentDescriptor(object["document"]),
+        state: try parseDocumentState(object["state"]),
+        content: parseDocumentContent(object["content"])
+    )
+}
+
+private func parseDocumentOpenOutcome(_ object: [String: Any]) throws -> KiteDocumentOpenOutcome {
+    if kiteString(object, "outcome", fallback: "") == "external_required" {
+        return .externalRequired(try parseDocumentDescriptor(object["document"]))
+    }
+    return .opened(try parseDocumentSession(object))
+}
+
+private func parsePreviewInspection(_ object: [String: Any]) throws -> KitePreviewInspection {
+    let file = object["file"] as? [String: Any] ?? [:]
+    let preview = object["preview"] as? [String: Any] ?? [:]
+    let content = preview["content"] as? [String: Any] ?? [:]
+    let image = preview["image"] as? [String: Any] ?? [:]
+    let warnings = (object["warnings"] as? [[String: Any]] ?? []).map {
+        kiteString($0, "message", fallback: kiteString($0, "code", fallback: "preview_warning"))
+    }
+    return KitePreviewInspection(
+        descriptor: try parseDocumentDescriptor(object["document"]),
+        diskSHA256: file["disk_sha256"] as? String,
+        mode: kiteString(preview, "mode", fallback: "external"),
+        text: content.isEmpty ? nil : kiteString(content, "text", fallback: ""),
+        textTruncated: kiteBool(content, "truncated", fallback: false),
+        imagePNGBase64: image["data_png_base64"] as? String,
+        imageWidth: optionalUInt32(image["preview_width"]),
+        imageHeight: optionalUInt32(image["preview_height"]),
+        reason: preview["reason"] as? String,
+        warnings: warnings
+    )
+}
+
+private func parseOperationSnapshot(
+    _ result: KiteCapabilityResult,
+    inheritedChanged: Bool? = nil
+) throws -> KiteOperationSnapshot {
+    let data = result.object
+    guard let operation = (data["operation"] as? [String: Any])
+        ?? (result.state as? [String: Any]) else {
+        throw KiteCapabilityClientError.invalidResponse("能力响应缺少 operation。")
+    }
+    let progress = operation["progress"] as? [String: Any] ?? [:]
+    let partial = operation["partial"] as? [String: Any] ?? [:]
+    let resultObject = operation["result"] as? [String: Any]
+    let artifact = operation["artifact"] as? [String: Any]
+    let error = operation["error"] as? [String: Any]
+    let recovery = operation["recovery"] as? [String: Any]
+    let events = data["events"] as? [[String: Any]] ?? []
+    let unit = kiteString(progress, "unit", fallback: kiteString(progress, "bytes_unit", fallback: ""))
+    let completed = optionalUInt64(progress["completed"])
+        ?? optionalUInt64(progress["processed_bytes"])
+        ?? optionalUInt64(progress["completed_entries"])
+        ?? 0
+    let total = optionalUInt64(progress["total"])
+        ?? optionalUInt64(progress["total_bytes"])
+        ?? optionalUInt64(progress["total_entries"])
+    return KiteOperationSnapshot(
+        operationID: kiteString(operation, "operation_id", fallback: ""),
+        tool: kiteString(operation, "tool", fallback: ""),
+        state: kiteString(operation, "state", fallback: ""),
+        phase: kiteString(operation, "phase", fallback: ""),
+        traceID: kiteString(operation, "trace_id", fallback: result.traceId),
+        cancelRequested: kiteBool(operation, "cancel_requested", fallback: false),
+        progress: KiteOperationProgress(
+            completed: completed,
+            total: total,
+            unit: unit,
+            currentStep: progress["current_step"] as? String,
+            currentPath: progress["current_path"] as? String,
+            indeterminate: kiteBool(progress, "indeterminate", fallback: total == nil)
+        ),
+        partial: partial,
+        result: resultObject,
+        artifact: artifact,
+        error: error.map {
+            KiteOperationFailure(
+                kind: kiteString($0, "kind", fallback: ""),
+                code: kiteString($0, "code", fallback: ""),
+                message: kiteString($0, "message", fallback: "操作失败"),
+                retryable: kiteBool($0, "retryable", fallback: false),
+                recovery: $0["recovery"] as? String,
+                details: $0["details"] as? [String: Any]
+            )
+        },
+        warnings: operation["warnings"] as? [Any] ?? [],
+        recovery: recovery,
+        events: events,
+        nextEventSeq: optionalUInt64(data["next_event_seq"]) ?? 0,
+        eventsTruncated: kiteBool(data, "events_truncated", fallback: false),
+        changed: inheritedChanged ?? result.changed,
+        idempotentReplay: result.idempotentReplay,
+        recoveryPoint: result.recoveryPoint
+    )
+}
+
+private func sanitizedAgentFileName(_ value: String) -> String {
+    let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+    let components = value.components(separatedBy: invalid)
+    let cleaned = components.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    let limited = String(cleaned.prefix(160))
+    return limited.isEmpty ? "agent-result.md" : limited
 }
 
 private func kiteDirectoryEntry(_ value: [String: Any]) -> DirectoryEntryDto {

@@ -528,6 +528,14 @@ struct KiteSettingsView: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .disabled(model.updateInProgress)
+
+                                if model.activeUpdateOperationID != nil {
+                                    Button("取消") {
+                                        model.cancelAvailableUpdate()
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(model.updateCancelRequested)
+                                }
                             }
                         }
 

@@ -43,6 +43,56 @@ struct KiteCapabilityClientSmoke {
         precondition(listing.path == root.path)
         precondition(listing.entries.contains { $0.name == "alpha.txt" })
         precondition(listing.entries.first?.isDirectory == false)
+        precondition(
+            client.logicalContentSHA256("one\r\ntwo\r\n") ==
+            "c3f9c8c283a2b1f2f1896f27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e8"
+        )
+
+        let documentPath = root.appendingPathComponent("notes.md").path
+        try Data("# Kite\n".utf8).write(to: URL(fileURLWithPath: documentPath))
+        guard case .opened(let opened) = try client.openDocument(path: documentPath, mode: "edit") else {
+            preconditionFailure("document_open must return a session")
+        }
+        precondition(opened.descriptor.contentClass == "markdown")
+        let savedDocument = try client.saveDocument(opened, text: "# Kite\n\nUpdated\n")
+        precondition(savedDocument.state.dirty == false)
+        let documentState = try client.documentStatus(
+            documentID: savedDocument.descriptor.documentID,
+            workingCopySHA256: savedDocument.state.workingCopySHA256
+        )
+        precondition(documentState.state.revision == savedDocument.state.revision)
+        let preview = try client.previewInspect(path: documentPath)
+        precondition(preview.descriptor.contentClass == "markdown")
+        precondition(preview.text?.contains("Updated") == true)
+        try client.closeDocument(savedDocument, discardDirty: false)
+
+        let answerPath = root.appendingPathComponent("agent-answer.md").path
+        let savedAnswerPath = try client.saveTextAs(
+            "# Agent answer\n",
+            destinationPath: answerPath,
+            overwriteConfirmed: false
+        )
+        precondition(savedAnswerPath == answerPath)
+        precondition(FileManager.default.fileExists(atPath: answerPath))
+
+        let archiveSource = root.appendingPathComponent("archive-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: archiveSource, withIntermediateDirectories: true)
+        try Data("archive".utf8).write(to: archiveSource.appendingPathComponent("data.txt"))
+        var archive = try client.archiveCreate(
+            source: archiveSource.path,
+            format: "zip",
+            idempotencyKey: "swift-smoke-archive"
+        )
+        while !archive.isTerminal {
+            Thread.sleep(forTimeInterval: 0.05)
+            archive = try client.archiveStatus(
+                operationID: archive.operationID,
+                afterEventSeq: archive.nextEventSeq,
+                waitMs: 1_000
+            )
+        }
+        precondition(archive.state == "succeeded")
+        precondition(archive.destinationPath.map { FileManager.default.fileExists(atPath: $0) } == true)
 
         let settings = KiteSettingsSnapshot(data: [
             "settings": [

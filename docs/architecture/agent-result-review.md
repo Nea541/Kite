@@ -142,3 +142,5 @@ Kite/agent-audit.jsonl
 - macOS：apps/macos/Sources/KiteAgentReviewWindow.swift；入口为 Agent 栏“审阅结果”和 Agent > 审阅结构化结果。
 
 Windows 和 macOS 使用同一套 Core 校验、权限回执和审计记录。
+
+#322 后 macOS 的“另存回答”“另存修改”和草稿物化通过 `document_open` + `document_save(save_as)` + `document_close`。跨文件原子 apply、reconfirm、parse、permission 和 audit 尚无等价 Core capability，因此继续保留直接 FFI，并登记为高风险例外；不得用顺序 `document_save` 替代现有原子 apply。
