@@ -13,6 +13,7 @@
 - **CORE PASS**：Core API、CLI/MCP 或确定性 fixture 测试通过。
 - **WINDOWS HEADLESS PASS**：当前 Windows 主机上的 CLI/MCP 系统能力路径通过。
 - **WINDOWS HEADLESS PARTIAL**：无 UI 主路径可用，但准确率、跨应用交互或桌面流程仍不完整。
+- **WINDOWS DESKTOP PARTIAL**：桌面控制窗口已被观察到并能启动，但核心交互或输出尚未完成可复现实测。
 - **WINDOWS DESKTOP PENDING**：窗口、焦点、鼠标、快捷键或视觉效果仍需桌面手测。
 - **MACOS SOURCE ONLY**：源码已合入并通过 Swift 语法解析，但未在 Xcode/macOS 实机编译或运行。
 - **CONTRACT ONLY**：目前只有稳定契约或测试夹具，不能宣称平台主路径已完成。
@@ -28,7 +29,9 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check --locked --features windows-ui` | PASS |
 | `cargo test --locked --lib --no-fail-fast -- --test-threads=1` | PASS：595 passed / 0 failed / 13 ignored（同步 `origin/main@f007956` 后，串行） |
+| `cargo build --locked --features windows-ui --bin kite-explorer` | PASS（2026-12-02 本地重建） |
 | `cargo test --locked --features windows-ui --bin kite-explorer` | `cargo check` PASS；同步 main 后该超大测试 crate 的 rustc 编译发生原生栈溢出，目标 capture UI 测试记录仍来自同步前 117/0/2 ignored |
+| GitHub Actions PR #315 @ `77457e2` | PASS：Linux checks、三平台 Core contracts、macOS Swift UniFFI smoke、Mindmap macOS parity/app build、Windows/macOS Startup、Performance 与 Platform parity 全部通过 |
 | `cargo test --locked --test core_api_cli --test core_api_contract --test core_api_mcp --test core_api_document --test core_api_files --test core_api_search --test core_api_archive --test core_api_settings --test core_api_updater` | PASS：CLI 14 / Contract 4 / MCP 4 / Document 7 / Files 12 / Search 8 / Archive 14 / Settings 10 / Updater 8 |
 | `python .github/scripts/check-ui-boundary.py` | PASS：32 Windows UI files、72 macOS UI files、624 fingerprints |
 | `bash .github/scripts/check-feature-matrix.sh` | PASS |
@@ -56,6 +59,7 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | 显示器区域截图 | 320x200 PNG，`scaleFactor=1.25`，文件可解码 | WINDOWS HEADLESS PASS |
 | 负坐标虚拟桌面区域 | `region:virtual-desktop` 截取 `(-2560,-60,320,200)`，生成 320x200 PNG | WINDOWS HEADLESS PASS |
 | 窗口截图 | 当前环境中 `window:<HWND>` 生成 1483x762 PNG，`scaleFactor=1.25`，权限 `granted`；此前也有 2560x1380 窗口记录 | WINDOWS HEADLESS PASS |
+| 全局快捷键 | 本地 dev build 按 Ctrl+Alt+S 后出现标题为 `Kite 截图` 的原生窗口；遮罩按设计从捕获中排除，因此自动化截图无法继续目视或操作选区 | WINDOWS DESKTOP PARTIAL |
 | 本地 OCR | 英文测试图识别成功；中文测试图由 `zh-Hans-CN` 本地引擎返回，但样本存在误识别 | WINDOWS HEADLESS PASS（准确率不作保证） |
 | 实时 GIF | 同一长驻 `kite-mcp` 进程内录制 1.2 秒，5 帧编码，生成 49,129-byte GIF | WINDOWS HEADLESS PASS |
 | 无宿主分享 | Windows CLI 调用 `output.share` 返回 `unsupported_platform_backend`，退出码 5 | WINDOWS HEADLESS PASS |
@@ -72,7 +76,7 @@ Core 契约、CLI/MCP 注册表、Windows 无 UI 截图/OCR/GIF 主路径和确�
 | Issue | 当前实现 | 验收状态 | 仍未完成 |
 | --- | --- | --- | --- |
 | #262 Core API 契约 | 统一注册表、Schema、错误、长任务 envelope、UniFFI DTO、快照测试、capture/preview 负向矩阵、pin 能力 | CORE PASS | 平台 permission/TCC 的实际错误证据仍归 #272；后续能力扩展需更新快照 |
-| #263 CLI/MCP | 通用 `call`、友好命令糖、stdout/stderr/退出码、MCP 自动发现、双平台 CI matrix；CLI 不再直接导入 document 领域 hash helper | CORE PASS | 远端本轮全量 CI 仍待推送观察 |
+| #263 CLI/MCP | 通用 `call`、友好命令糖、stdout/stderr/退出码、MCP 自动发现、双平台 CI matrix；CLI 不再直接导入 document 领域 hash helper | CORE PASS | 当前 head `77457e2` 的 Linux/Windows/macOS 全量 CI 已通过 |
 | #264 资产/标注/输出/历史/贴图 | 非破坏标注、PNG/JPEG/WebP 渲染、冲突命名、历史清理；`pin.inspect`/`pin.session` 持久化并校验资产 hash；Windows 贴图窗口源码已接入 | CORE PASS；WINDOWS DESKTOP PENDING | 置顶层级、拖动/缩放、多屏与退出恢复仍需桌面手测 |
 | #265 Windows 捕获 | WGC、BitBlt/PrintWindow 边界、CF_DIB/PNG/JPEG/WebP 剪贴板、连续帧、热键/托盘源码 | WINDOWS HEADLESS PASS | 100/150/200% 混合 DPI、DRM/UAC/受保护窗口、快捷键/托盘端到端 |
 | #266 macOS 捕获 | ScreenCaptureKit helper、菜单栏、Carbon 热键、TCC recovery 源码 | MACOS SOURCE ONLY | Xcode 编译、TCC 交互、Retina/混合缩放/多屏/负坐标运行 |
