@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::actions::SaveEditorAs;
-use crate::document::{EditorRegistry, PROVIDER_EXTERNAL, PROVIDER_XMIND};
+use crate::document::{EditorRegistry, PROVIDER_XMIND};
 use crate::fs::{EntryKind, FileEntry};
 use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow, ensure_xmind_extension};
 use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
+use crate::windows_capability_ui as session;
 use crate::workbench::{DocumentTab, WorkbenchTab};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -132,30 +133,69 @@ pub(crate) struct DocumentsWorkspace {
 impl DocumentsWorkspace {
     pub(crate) fn new(tab: WorkbenchTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = EditorRegistry::builtin();
-        let tab = tab.normalized(&registry);
+        let requested_active_path = tab
+            .active_document_tab
+            .as_ref()
+            .and_then(|id| {
+                tab.documents
+                    .iter()
+                    .find(|document| document.document_id == **id)
+            })
+            .map(|document| document.path.clone());
         let mut entries = Vec::new();
         for document in &tab.documents {
-            let Some(view) = Self::create_view(document, &registry, window, cx) else {
+            let resolved = session::open_workbench_document(
+                Path::new(&document.path),
+                Some(&document.provider_id),
+            )
+            .ok();
+            if resolved
+                .as_ref()
+                .is_some_and(|resolved| resolved.external_required)
+            {
+                continue;
+            }
+            let mut document = document.clone();
+            if let Some(resolved) = resolved.as_ref() {
+                document.document_id = resolved.descriptor.document_id.clone();
+                document.path = resolved
+                    .descriptor
+                    .path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or(document.path);
+                document.provider_id = resolved.descriptor.provider_id.clone();
+            }
+            let Some(view) = Self::create_view(&document, &registry, window, cx) else {
+                if let Some(opened) = resolved
+                    .as_ref()
+                    .and_then(|resolved| resolved.session.as_ref())
+                {
+                    let _ = session::close_document(opened, false);
+                }
                 continue;
             };
             let subscriptions = Self::subscribe_document(&view, window, cx);
             entries.push(DocumentEntry {
-                document: document.clone(),
+                document,
                 view,
                 _subscriptions: subscriptions,
             });
         }
         let mut tab = tab;
         tab.documents = entries.iter().map(|entry| entry.document.clone()).collect();
-        tab.active_document_tab = tab
-            .active_document_tab
-            .as_ref()
-            .filter(|id| {
-                tab.documents
+        tab.active_document_tab = requested_active_path
+            .and_then(|path| {
+                entries
                     .iter()
-                    .any(|document| document.document_id == **id)
+                    .find(|entry| {
+                        crate::document::paths_equal(
+                            Path::new(&entry.document.path),
+                            Path::new(&path),
+                        )
+                    })
+                    .map(|entry| entry.document.document_id.clone())
             })
-            .cloned()
             .or_else(|| {
                 tab.documents
                     .first()
@@ -310,21 +350,28 @@ impl DocumentsWorkspace {
             crate::shell_fs::open_item(path)?;
             return Ok(OpenDocumentOutcome::External);
         }
-        let resolution = self.registry.probe_path(path)?;
-        if resolution.provider_id.as_str() == PROVIDER_EXTERNAL
+        let resolution =
+            session::open_workbench_document(path, None).map_err(|error| error.to_string())?;
+        if resolution.external_required
             || !matches!(
-                resolution.provider_id.as_str(),
-                crate::document::PROVIDER_MARKDOWN
-                    | crate::document::PROVIDER_TEXT
-                    | crate::document::PROVIDER_IMAGE
-                    | crate::document::PROVIDER_XMIND
+                resolution.descriptor.view_kind.as_str(),
+                "text" | "image" | "mindmap"
             )
         {
             open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
             return Ok(OpenDocumentOutcome::External);
         }
 
-        let document = DocumentTab::from_resolution(None, &resolution);
+        let document = DocumentTab {
+            document_id: resolution.descriptor.document_id,
+            path: resolution
+                .descriptor
+                .path
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+            provider_id: resolution.descriptor.provider_id,
+            view_state: None,
+        };
         if let Some(index) = self
             .entries
             .iter()
@@ -339,6 +386,9 @@ impl DocumentsWorkspace {
         }
 
         let Some(view) = Self::create_view(&document, &self.registry, window, cx) else {
+            if let Some(opened) = resolution.session {
+                let _ = session::close_document(&opened, false);
+            }
             open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
             return Ok(OpenDocumentOutcome::External);
         };

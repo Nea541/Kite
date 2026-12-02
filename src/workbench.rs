@@ -101,18 +101,17 @@ impl DocumentTab {
         paths_equal(Path::new(&self.path), Path::new(&other.path))
     }
 
-    /// Rebinds this tab to a successfully saved path.
+    /// Rebinds this tab to a successfully saved path without replacing the
+    /// process document identity returned by `document_open`.
     ///
-    /// Document identity follows the current path, so Save As must refresh the
-    /// identity together with the provider. This prevents the old source path
-    /// from being incorrectly deduplicated after the tab moves elsewhere.
+    /// `document_save(mode=save_as)` keeps `document_id` stable; changing the
+    /// tab id here would create a second identity for the same Core session.
     pub fn update_saved_path(
         &mut self,
         path: &Path,
         registry: &EditorRegistry,
     ) -> Result<(), String> {
         let resolution = registry.resolve_destination(path, None)?;
-        self.document_id = resolution.descriptor.document_id;
         self.path = resolution
             .descriptor
             .path
@@ -435,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn save_as_reidentifies_document_before_reopening_source() {
+    fn save_as_preserves_document_identity_before_reopening_source() {
         let source = temp_file("source.md", "source");
         let destination = temp_file("copy.md", "copy");
         let registry = EditorRegistry::builtin();
@@ -445,18 +444,20 @@ mod tests {
         saved_as
             .update_saved_path(&destination, &registry)
             .expect("update saved path");
-        let destination_id = DocumentTab::from_path(&destination, &registry)
-            .expect("destination tab")
-            .document_id;
-        assert_ne!(saved_as.document_id, original_id);
-        assert_eq!(saved_as.document_id, destination_id);
+        assert_eq!(saved_as.document_id, original_id);
+        assert!(
+            saved_as.same_path(
+                &DocumentTab::from_path(&destination, &registry).expect("destination tab")
+            )
+        );
         assert_eq!(saved_as.provider_id, PROVIDER_MARKDOWN);
 
         let mut documents = WorkbenchTab::new(WorkbenchTabKind::Documents);
         documents.open_document(saved_as);
-        let source_index = documents
-            .open_document_path(&source, &registry)
-            .expect("reopen source");
+        let mut reopened_source =
+            DocumentTab::from_path(&source, &registry).expect("source identity");
+        reopened_source.document_id = "document-source-reopened".to_string();
+        let source_index = documents.open_document(reopened_source);
         assert_eq!(documents.documents.len(), 2);
         assert!(
             documents.documents[source_index]

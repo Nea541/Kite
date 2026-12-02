@@ -20,25 +20,10 @@ struct WorkbenchShellSmoke {
     }
 
     private static func testOpenRouting() {
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "markdown"
-        ) == .text)
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "text"
-        ) == .text)
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "xmind"
-        ) == .mindmap)
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "office-docx"
-        ) == .external)
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "external-open"
-        ) == .external)
-        precondition(KiteWorkbenchOpenRouting.kind(
-            resolvedProviderID: "external-open",
-            preferredProviderID: "markdown"
-        ) == .text)
+        precondition(KiteWorkbenchDocumentRoute.resolve(viewKind: "text") == .text)
+        precondition(KiteWorkbenchDocumentRoute.resolve(viewKind: "mindmap") == .mindmap)
+        precondition(KiteWorkbenchDocumentRoute.resolve(viewKind: "image") == .external)
+        precondition(KiteWorkbenchDocumentRoute.resolve(viewKind: "external") == .external)
     }
 
     private static func testPathPolicy() {
