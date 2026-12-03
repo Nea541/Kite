@@ -76,6 +76,10 @@ enum KitePlatform {
         }
     }
 
+    static func isMindmapFile(_ path: String) -> Bool {
+        URL(fileURLWithPath: path).pathExtension.lowercased() == "xmind"
+    }
+
     static func isMarkdownFile(_ path: String) -> Bool {
         let extensionName = URL(fileURLWithPath: path).pathExtension.lowercased()
         return ["md", "markdown", "mdx", "mk"].contains(extensionName)
