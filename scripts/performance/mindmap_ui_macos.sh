@@ -360,7 +360,7 @@ primary = cases[0]
 repo_root = perf_dir.parents[1]
 
 
-def git_output(*arguments: str) -> str | None:
+def git_output(*arguments: str):
     try:
         return subprocess.run(
             ["git", "-C", str(repo_root), *arguments],
