@@ -8,6 +8,22 @@
   },
   "rules": [
     {
+      "id": "macos-mindmap-local-recovery-journal",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/MindmapRecoveryJournal.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:writeMindmapRecoveryJournal$"
+      ],
+      "category": "system-native",
+      "owner": "mindmap",
+      "reason": "The standalone window stores its unsaved working copy in an app-local sidecar using the existing Core journal codec. No document capabilities are bypassed.",
+      "acceptance": "MindmapHistorySmoke verifies the journal source fingerprint and content and its removal after save or redo to the persisted baseline.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
       "id": "macos-model-git-advanced",
       "platform": "macos",
       "files": [

@@ -177,6 +177,9 @@ jobs:
           KITE_BUILD_PROFILE: debug
         run: bash apps/macos/build.sh
 
+      - name: Run macOS editor Undo/Redo controller smoke
+        run: bash apps/macos/Tests/run-mindmap-history-smoke.sh
+
       - name: Capture Mindmap UI screenshots
         run: bash scripts/acceptance/mindmap_screenshots_macos.sh
 

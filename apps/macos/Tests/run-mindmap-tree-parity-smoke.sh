@@ -9,6 +9,7 @@ xcrun swiftc \
     -parse-as-library \
     -framework CoreFoundation \
     -framework CryptoKit \
+    "$ROOT/apps/macos/Sources/MindmapCoreSceneLayout.swift" \
     "$ROOT/apps/macos/Sources/MindmapTreeCanonicalizer.swift" \
     "$ROOT/apps/macos/Tests/MindmapTreeParitySmoke.swift" \
     -o "$WORK_DIR/mindmap-tree-parity-smoke"

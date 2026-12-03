@@ -9,6 +9,7 @@ xcrun swiftc \
     -parse-as-library \
     -framework Foundation \
     "$ROOT/apps/macos/Sources/MindmapCoreSceneLayout.swift" \
+    "$ROOT/apps/macos/Sources/MindmapTreeCanonicalizer.swift" \
     "$ROOT/apps/macos/Tests/MindmapCoreSceneLayoutSmoke.swift" \
     -o "$WORK_DIR/mindmap-core-scene-layout-smoke"
 

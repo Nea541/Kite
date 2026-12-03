@@ -44,6 +44,7 @@ enum KiteWorkbenchPathPolicy {
         guard !lhs.isEmpty, !rhs.isEmpty else { return false }
         let left = canonicalURL(URL(fileURLWithPath: lhs))
         let right = canonicalURL(URL(fileURLWithPath: rhs))
+        if left.path == right.path { return true }
         if let leftID = fileIdentity(left), let rightID = fileIdentity(right) {
             return leftID == rightID
         }
@@ -58,7 +59,7 @@ enum KiteWorkbenchPathPolicy {
                 locale: Locale(identifier: "en_US_POSIX")
             ) == .orderedSame
         }
-        return left.path == right.path
+        return false
     }
 
     static func conflictingPath(
