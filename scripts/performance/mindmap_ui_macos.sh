@@ -219,6 +219,7 @@ PY
             local driver_args=(
                 --pid "$PID"
                 --title "Mindmap"
+                --trace "$log"
                 --frames "$INPUT_FRAMES"
                 --output "$driver_report"
             )
@@ -229,18 +230,6 @@ PY
             "$INPUT_DRIVER" "${driver_args[@]}"
             driver_status=$?
             set -e
-            if (( driver_status == 3 )); then
-                if [[ "$INPUT_DRIVER_MODE" == "auto" && -t 0 ]]; then
-                    manual_drive "$driver_report" "accessibility-permission-denied" || return 1
-                else
-                    echo "grant Accessibility permission to the terminal/agent host," >&2
-                    echo "or rerun with KITE_MINDMAP_PERF_DRIVER=manual in a GUI session" >&2
-                    return 1
-                fi
-            elif (( driver_status != 0 )); then
-                echo "native macOS input driver failed with status $driver_status" >&2
-                return 1
-            fi
             ;;
     esac
 
@@ -257,6 +246,18 @@ PY
         echo "$label screenshot is empty: $screenshot" >&2
         return 1
     }
+    if (( driver_status == 3 )); then
+        if [[ "$INPUT_DRIVER_MODE" == "auto" && -t 0 ]]; then
+            manual_drive "$driver_report" "accessibility-permission-denied" || return 1
+        else
+            echo "grant Accessibility permission to the terminal/agent host," >&2
+            echo "or rerun with KITE_MINDMAP_PERF_DRIVER=manual in a GUI session" >&2
+            return 1
+        fi
+    elif (( driver_status != 0 )); then
+        echo "native macOS input driver failed with status $driver_status" >&2
+        return 1
+    fi
     cleanup
     PID=""
 }
