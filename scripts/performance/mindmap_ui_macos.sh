@@ -55,6 +55,7 @@ launch_acceptance_app() {
             --env KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
             --env KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
             --env KITE_MINDMAP_PERF_TRACE=1 \
+            --env KITE_MINDMAP_PERF_EXPAND_AFTER_READY=1 \
             -o "$log" --stderr "$log"
         deadline=$((SECONDS + 20))
         while (( SECONDS < deadline )); do
@@ -72,6 +73,7 @@ launch_acceptance_app() {
     KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
     KITE_MINDMAP_PERF_TRACE=1 \
+    KITE_MINDMAP_PERF_EXPAND_AFTER_READY=1 \
         "$APP_EXE" >"$log" 2>&1 &
     PID=$!
 }
@@ -214,7 +216,6 @@ PY
                 --pid "$PID"
                 --title "Mindmap"
                 --frames "$INPUT_FRAMES"
-                --expand-all
                 --output "$driver_report"
             )
             if [[ "$window_id" =~ ^[0-9]+$ ]] && (( window_id > 0 )); then

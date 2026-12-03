@@ -39,7 +39,6 @@ private struct DriverOptions {
     var frames = 120
     var output: URL?
     var selfTest = false
-    var expandAll = false
 }
 
 private enum EventPermission {
@@ -165,8 +164,6 @@ private func parseArguments() throws -> DriverOptions {
                 throw DriverFailure.invalidArguments("--output requires a path")
             }
             options.output = URL(fileURLWithPath: arguments[index])
-        case "--expand-all":
-            options.expandAll = true
         case "--self-test":
             options.selfTest = true
         case "--help", "-h":
@@ -178,7 +175,6 @@ private func parseArguments() throws -> DriverOptions {
               --title TEXT       Fallback window-title filter (default: Mindmap)
               --frames N         Pan event target, at least 30 (default: 120)
               --output PATH      Write a JSON driver report
-              --expand-all       Expand the selected tree after readiness
               --self-test        Validate the deterministic input plan without posting events
 
             Exit code 3 means Accessibility permission is unavailable and the caller should use manual input.
@@ -301,21 +297,6 @@ private func postCommandKey(_ keyCode: CGKeyCode, pid: pid_t, source: CGEventSou
     }
 }
 
-private func postExpandAll(pid: pid_t, source: CGEventSource) throws {
-    for keyDown in [true, false] {
-        guard let event = CGEvent(
-            keyboardEventSource: source,
-            virtualKey: 28,
-            keyDown: keyDown
-        ) else {
-            throw DriverFailure.eventCreationFailed
-        }
-        event.flags = [.maskShift]
-        event.postToPid(pid)
-        Thread.sleep(forTimeInterval: 0.04)
-    }
-}
-
 private func postClick(_ point: CGPoint, source: CGEventSource) throws {
     try postMouse(.mouseMoved, at: point, source: source)
     try postMouse(.leftMouseDown, at: point, source: source)
@@ -398,10 +379,6 @@ private func runNativeDriver(options: DriverOptions) throws {
     Thread.sleep(forTimeInterval: 0.6)
     try postClick(plan.focusPoint, source: eventSource)
     Thread.sleep(forTimeInterval: 0.3)
-    if options.expandAll {
-        try postExpandAll(pid: pid, source: eventSource)
-        Thread.sleep(forTimeInterval: 1.0)
-    }
 
     // Reset to 100%, zoom out to the supported minimum, then pan the dense scene.
     try postCommandKey(29, pid: pid, source: eventSource)
@@ -437,7 +414,6 @@ private func runNativeDriver(options: DriverOptions) throws {
                 "height": window.bounds.height,
             ],
             "frames_requested": options.frames,
-            "expand_all": options.expandAll,
             "pan_gestures": plan.panGestures.count,
             "pan_move_events": plan.panMoveEventCount,
             "zoom_key_presses": plan.initialZoomOutPresses + plan.zoomCycles * 2,
