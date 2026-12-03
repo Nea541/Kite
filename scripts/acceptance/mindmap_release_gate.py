@@ -1254,6 +1254,35 @@ def capture_macos_xmind_artifact(
         quit_macos_app(app, launched_pids)
 
 
+def macos_processes_for_executable(executable: Path) -> list[int]:
+    """Return processes whose complete command is the exact executable path."""
+    if platform.system() != "Darwin":
+        return []
+    executable = executable.resolve()
+    result = subprocess.run(
+        ["pgrep", "-f", re.escape(str(executable))],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr.strip() or "pgrep failed")
+    verified: list[int] = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        pid = int(line)
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            text=True,
+            capture_output=True,
+            check=False,
+        ).stdout.strip()
+        if command == str(executable):
+            verified.append(pid)
+    return sorted(set(verified))
+
+
 def capture_macos_app(
     app_executable: Path,
     mode: str,
@@ -1284,14 +1313,54 @@ def capture_macos_app(
     )
     if expected_topics is not None:
         env["KITE_MINDMAP_ACCEPTANCE_EXPECTED_TOPICS"] = str(expected_topics)
-    with log.open("w", encoding="utf-8") as log_handle:
-        process = subprocess.Popen(
-            [str(app_executable)],
-            cwd=REPO_ROOT,
-            env=env,
-            stdout=log_handle,
-            stderr=subprocess.STDOUT,
+    existing = macos_processes_for_executable(app_executable)
+    if existing:
+        raise RuntimeError(
+            "quit the existing Kite Mindmap acceptance process before capture: "
+            f"{existing}"
         )
+    bundle = app_executable.parents[2]
+    if bundle.suffix != ".app":
+        raise RuntimeError(f"could not resolve the macOS app bundle for {app_executable}")
+    environment_args: list[str] = []
+    for key, value in env.items():
+        if key.startswith("KITE_MINDMAP_ACCEPTANCE"):
+            environment_args.extend(["--env", f"{key}={value}"])
+    launch = subprocess.run(
+        [
+            "open",
+            "-n",
+            "--fresh",
+            "-a",
+            str(bundle),
+            *environment_args,
+            "-o",
+            str(log),
+            "--stderr",
+            str(log),
+        ],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if launch.returncode != 0:
+        raise RuntimeError(
+            "could not launch the macOS acceptance app through LaunchServices: "
+            f"{launch.stderr.strip()}"
+        )
+    launch_deadline = datetime.now().timestamp() + 20
+    launched_pids: list[int] = []
+    while datetime.now().timestamp() < launch_deadline:
+        launched_pids = macos_processes_for_executable(app_executable)
+        if launched_pids:
+            break
+        subprocess.run(["sleep", "0.2"], check=False)
+    if len(launched_pids) != 1:
+        raise RuntimeError(
+            f"expected one macOS acceptance process, found {launched_pids}"
+        )
+    process_pid = launched_pids[0]
     try:
         deadline = datetime.now().timestamp() + 120
         payload: dict[str, Any] | None = None
@@ -1303,7 +1372,7 @@ def capture_macos_app(
                     payload = None
                 if payload:
                     break
-            if process.poll() is not None:
+            if not _pid_exists(process_pid):
                 raise RuntimeError(
                     f"acceptance app exited before ready; log={log}:\n"
                     f"{log.read_text(encoding='utf-8', errors='replace')[-8000:]}"
@@ -1315,7 +1384,7 @@ def capture_macos_app(
             raise RuntimeError(f"acceptance app failed: {payload}")
         ready_title = str(payload.get("windowTitle") or "")
         matching_window = wait_for_macos_window_metadata(
-            pid=process.pid,
+            pid=process_pid,
             window_number=int(payload["windowNumber"]),
             expected_title=ready_title,
         )
@@ -1337,7 +1406,7 @@ def capture_macos_app(
             raise RuntimeError(f"Kite readback pixel validation failed: {pixels}")
         window_validation = validate_macos_window(
             matching_window,
-            pid=process.pid,
+            pid=process_pid,
             image_width=width,
             image_height=height,
         )
@@ -1368,7 +1437,7 @@ def capture_macos_app(
             "capture_backend": "screencapture -l",
             "source_artifact_sha256": source_sha256,
             "window_title": window_validation["title"],
-            "window_owner_pid": process.pid,
+            "window_owner_pid": process_pid,
             "live_process": True,
             "provenance_verified": True,
             "dpi": window_validation["dpi"],
@@ -1376,12 +1445,19 @@ def capture_macos_app(
         }
         return capture_record, operation_report
     finally:
-        if process.poll() is None:
-            process.terminate()
+        if _pid_exists(process_pid):
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+                os.kill(process_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and _pid_exists(process_pid):
+                time.sleep(0.1)
+            if _pid_exists(process_pid):
+                try:
+                    os.kill(process_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def core_report_for_fixture(
