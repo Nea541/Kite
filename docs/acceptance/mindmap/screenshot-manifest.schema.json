@@ -1,0 +1,855 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wyz541/Kite/docs/acceptance/mindmap/screenshot-manifest.schema.json",
+  "title": "Kite Mindmap screenshot capture manifest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "generated_at",
+    "capture_class",
+    "validation_class",
+    "acceptance_validated",
+    "release_gate_eligible",
+    "git",
+    "cargo",
+    "environment",
+    "xmind",
+    "scripts",
+    "fixtures",
+    "skips",
+    "captures",
+    "limitations",
+    "validation"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "kind": {
+      "const": "mindmap-screenshot-manifest"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "capture_class": {
+      "enum": [
+        "ci",
+        "hosted",
+        "physical"
+      ]
+    },
+    "validation_class": {
+      "enum": [
+        "diagnostic",
+        "acceptance"
+      ]
+    },
+    "acceptance_validated": {
+      "type": "boolean"
+    },
+    "release_gate_eligible": {
+      "const": false
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "branch",
+        "working_tree_dirty",
+        "dirty_paths"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "working_tree_dirty": {
+          "type": "boolean"
+        },
+        "dirty_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cargo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "features",
+        "features_provenance",
+        "binary"
+      ],
+      "properties": {
+        "features": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "features_provenance": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": [
+        "os",
+        "release",
+        "version",
+        "machine",
+        "python",
+        "pillow",
+        "psutil",
+        "pywin32",
+        "dpi_awareness",
+        "system_dpi",
+        "system_scale",
+        "theme",
+        "ocr"
+      ],
+      "properties": {
+        "os": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "python": {
+          "type": "string"
+        },
+        "pillow": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "psutil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pywin32": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cargo": {
+          "type": "string"
+        },
+        "rustc": {
+          "type": "string"
+        },
+        "dpi_awareness": {
+          "type": "string"
+        },
+        "system_dpi": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "system_scale": {
+          "type": "number",
+          "minimum": 0
+        },
+        "theme": {
+          "enum": [
+            "light",
+            "dark",
+            "unknown"
+          ]
+        },
+        "ocr": {
+          "type": "object",
+          "required": [
+            "command",
+            "language",
+            "version"
+          ],
+          "properties": {
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "language": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "xmind": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "detected_version",
+        "version",
+        "normalized_version",
+        "build",
+        "required_version",
+        "required_build",
+        "version_matches_required",
+        "declaration_matches_detection",
+        "version_source",
+        "detected_normalized_version",
+        "detected_build",
+        "declared_build",
+        "detected_version_matches_required",
+        "detected_build_matches_required",
+        "executable_pin_status",
+        "pinned_sha256",
+        "pinned_sha256_matches"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "detected_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalized_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required_version": {
+          "const": "27.01.05089"
+        },
+        "required_build": {
+          "const": "2026111606400"
+        },
+        "version_matches_required": {
+          "type": "boolean"
+        },
+        "declaration_matches_detection": {
+          "type": "boolean"
+        },
+        "version_source": {
+          "enum": [
+            "detected",
+            "unavailable"
+          ]
+        },
+        "detected_normalized_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detected_build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "declared_build": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detected_version_matches_required": {
+          "type": "boolean"
+        },
+        "detected_build_matches_required": {
+          "type": "boolean"
+        },
+        "executable_pin_status": {
+          "enum": [
+            "pinned",
+            "unpinned"
+          ]
+        },
+        "pinned_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "pinned_sha256_matches": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "scripts": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "fixtures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "capture_id",
+          "path",
+          "sha256"
+        ],
+        "properties": {
+          "capture_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "physical_attestation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "skips": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "captures": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "role",
+          "platform",
+          "capture_class",
+          "validation_class",
+          "capture_backend",
+          "path",
+          "width",
+          "height",
+          "sha256",
+          "window",
+          "validation",
+          "fixture_sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "minLength": 1
+          },
+          "role": {
+            "enum": [
+              "kite-ui",
+              "xmind-readback"
+            ]
+          },
+          "platform": {
+            "const": "Windows"
+          },
+          "artifact_role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "kite-capability-output",
+              "kite-advanced-objects-output",
+              null
+            ]
+          },
+          "capture_class": {
+            "enum": [
+              "ci",
+              "hosted",
+              "physical"
+            ]
+          },
+          "validation_class": {
+            "enum": [
+              "diagnostic",
+              "acceptance"
+            ]
+          },
+          "capture_backend": {
+            "type": "string",
+            "minLength": 1
+          },
+          "capture_source": {
+            "enum": [
+              "prebuilt"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!\\.\\.?$)[^/\\\\]+$",
+            "description": "Artifact-relative basename only; absolute paths and parent traversal are rejected."
+          },
+          "input": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_fixture_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "source_artifact_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_executable_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xmind_build": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "window": {
+            "type": "object",
+            "required": [
+              "title",
+              "class",
+              "dpi",
+              "scale"
+            ],
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "class": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dpi": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "scale": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "validation": {
+            "type": "object",
+            "required": [
+              "passed",
+              "acceptance_passed",
+              "structure",
+              "pixels",
+              "ocr",
+              "evidence"
+            ],
+            "properties": {
+              "passed": {
+                "type": "boolean"
+              },
+              "acceptance_passed": {
+                "type": "boolean"
+              },
+              "require_ocr": {
+                "type": "boolean"
+              },
+              "structure": {
+                "type": "object",
+                "required": [
+                  "passed",
+                  "width",
+                  "height",
+                  "minimum_width",
+                  "minimum_height",
+                  "failures"
+                ],
+                "properties": {
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "minimum_width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "minimum_height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "failures": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "pixels": {
+                "type": "object",
+                "required": [
+                  "passed",
+                  "region",
+                  "foreground_ratio",
+                  "edge_ratio",
+                  "luminance_stddev",
+                  "quantized_colors",
+                  "failures"
+                ],
+                "properties": {
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "region": {
+                    "type": "object"
+                  },
+                  "foreground_ratio": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "saturated_ratio": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "edge_ratio": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "luminance_stddev": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "quantized_colors": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "failures": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "ocr": {
+                "type": "object",
+                "required": [
+                  "status",
+                  "passed",
+                  "engine",
+                  "error",
+                  "matched_terms",
+                  "missing_terms",
+                  "text_path",
+                  "text_sha256"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "unavailable",
+                      "not-run"
+                    ]
+                  },
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "engine": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "language": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "required_terms": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "matched_terms": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "missing_terms": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "text_path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^ocr/(?!\\.\\.?$)[^/]+$",
+                    "description": "Artifact-relative OCR sidecar path under ocr/."
+                  },
+                  "text_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "evidence": {
+                "type": "object",
+                "required": [
+                  "passed",
+                  "window_title",
+                  "window_class",
+                  "window_title_verified",
+                  "live_process",
+                  "dpi",
+                  "scale"
+                ],
+                "properties": {
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "window_title": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "window_class": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "window_title_verified": {
+                    "type": "boolean"
+                  },
+                  "live_process": {
+                    "type": "boolean"
+                  },
+                  "dpi": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "scale": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "fixture_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "passed",
+        "accepted",
+        "diagnostic_capture_completed",
+        "failures",
+        "limitations"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "running",
+            "passed",
+            "failed",
+            "diagnostic"
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "diagnostic_capture_completed": {
+          "type": "boolean"
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

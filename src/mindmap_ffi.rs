@@ -584,6 +584,47 @@ pub fn open_mindmap_document(path: String) -> Result<MindmapDocumentDto, KiteErr
 }
 
 #[uniffi::export]
+pub fn read_mindmap_resource(
+    path: String,
+    expected_source_sha256: String,
+    resource_href: String,
+) -> Result<Option<Vec<u8>>, KiteError> {
+    let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
+    if package.source_sha256() != expected_source_sha256 {
+        return Err(KiteError::OperationFailed {
+            message: "文件已在 Kite 外被修改，请重新打开后再读取附件资源".to_string(),
+        });
+    }
+    let entry_name = mindmap_resource_entry_name(&resource_href)?;
+    package.entry_bytes(&entry_name).map_err(mindmap_error)
+}
+
+fn mindmap_resource_entry_name(resource_href: &str) -> Result<String, KiteError> {
+    let entry = resource_href
+        .strip_prefix("xap:resources/")
+        .ok_or_else(|| KiteError::OperationFailed {
+            message: "附件资源必须使用 xap:resources/ 前缀".to_string(),
+        })?;
+    if entry.is_empty() || entry.contains('\\') || entry.chars().any(char::is_control) {
+        return Err(KiteError::OperationFailed {
+            message: "附件资源路径为空、含反斜杠或控制字符".to_string(),
+        });
+    }
+    for segment in entry.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.to_ascii_lowercase().contains("%2e")
+        {
+            return Err(KiteError::OperationFailed {
+                message: "附件资源路径包含空段或路径穿越".to_string(),
+            });
+        }
+    }
+    Ok(format!("resources/{entry}"))
+}
+
+#[uniffi::export]
 pub fn open_mindmap_core_document(path: String) -> Result<MindmapCoreDocumentDto, KiteError> {
     let package = XmindPackage::open(path.as_ref()).map_err(mindmap_error)?;
     let document = crate::mindmap::MindmapDocument::from_content_value(package.content()).map_err(
@@ -737,6 +778,54 @@ pub fn build_mindmap_scene(
             message: error.to_string(),
         },
     )?;
+    build_mindmap_scene_from_document(
+        &document,
+        sheet_index,
+        collapsed_topic_ids,
+        structure,
+        connector_kind,
+        zoom,
+    )
+}
+
+/// Build the same scene contract from in-memory `content.json` bytes.
+///
+/// Dirty editor state must render from this projection rather than from the
+/// package currently on disk. Both entry points share the document validation
+/// and scene conversion path below.
+#[uniffi::export]
+pub fn build_mindmap_scene_from_content(
+    content_json: String,
+    sheet_index: u32,
+    collapsed_topic_ids: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+) -> Result<MindmapSceneDto, KiteError> {
+    let document =
+        crate::mindmap::MindmapDocument::from_content_json(&content_json).map_err(|error| {
+            KiteError::OperationFailed {
+                message: error.to_string(),
+            }
+        })?;
+    build_mindmap_scene_from_document(
+        &document,
+        sheet_index,
+        collapsed_topic_ids,
+        structure,
+        connector_kind,
+        zoom,
+    )
+}
+
+fn build_mindmap_scene_from_document(
+    document: &crate::mindmap::MindmapDocument,
+    sheet_index: u32,
+    collapsed_topic_ids: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+) -> Result<MindmapSceneDto, KiteError> {
     let scene_structure = match structure {
         MindmapGraphStructureDto::MindMap => crate::mindmap::SceneStructure::MindMap,
         MindmapGraphStructureDto::LogicRight => crate::mindmap::SceneStructure::LogicRight,
@@ -754,7 +843,7 @@ pub fn build_mindmap_scene(
     };
     let collapsed = collapsed_topic_ids.into_iter().collect();
     let scene = crate::mindmap::MindmapScene::from_document(
-        &document,
+        document,
         sheet_index as usize,
         &collapsed,
         crate::mindmap::SceneLayoutOptions {

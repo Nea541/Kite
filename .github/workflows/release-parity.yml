@@ -29,7 +29,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash .github/scripts/check-feature-matrix.sh
+          bash .github/scripts/check-feature-matrix.sh --release-readiness
+          python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             version="${{ inputs.release_tag }}"
           else

@@ -31,7 +31,6 @@ use crate::git_log_window;
 use crate::global_search_window;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_import_window;
-use crate::mindmap_window;
 use crate::platform::{default_root_path, root_directory};
 use crate::preview_window::{
     open_preview_window as open_preview_window_host, preview_render_image,
@@ -3706,16 +3705,9 @@ impl KiteApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match mindmap_window::open_mindmap_window(path, cx) {
-            Ok(()) => {
-                self.error = None;
-                self.notice = Some("Mindmap 编辑器已打开".into());
-            }
-            Err(error) => {
-                self.notice = None;
-                self.error = Some(error.into());
-            }
-        }
+        self.error = None;
+        self.notice = Some("Mindmap 已在 Documents 中打开".into());
+        self.request_tab(TabRequest::OpenDocument(path), cx);
         cx.notify();
     }
 
@@ -13710,5 +13702,65 @@ mod column_search_tests {
         // The search pick is not in the listing, so the earlier selection
         // returns instead of leaving the column with nothing selected.
         assert_eq!(column.selected_path.as_deref(), Some(notes.path.as_path()));
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod mindmap_open_routing_tests {
+    use super::{KiteApp, SharedClipboard, TabRequest};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use std::cell::RefCell;
+    use std::fs;
+    use std::rc::Rc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[gpui_kit::test]
+    fn open_mindmap_path_emits_open_document_without_opening_a_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            KiteApp::bind_keys(cx);
+        });
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let directory = std::env::temp_dir().join(format!(
+            "kite-open-mindmap-routing-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create routing fixture");
+        let path = directory.join("map.xmind");
+        fs::write(&path, b"xmind").expect("write routing fixture");
+        let clipboard: SharedClipboard = Rc::new(RefCell::new(None));
+        let home = directory.clone();
+        let (app, cx) =
+            cx.add_window_view(move |window, cx| KiteApp::new_at(home, clipboard, window, cx));
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let sink = received.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&app, move |_, event: &TabRequest, _| {
+                sink.borrow_mut().push(event.clone());
+            })
+        });
+        cx.run_until_parked();
+        let window_count_before = cx.update(|_, cx| cx.windows().len());
+
+        app.update_in(cx, |app, window, cx| {
+            app.open_mindmap_path(path.clone(), window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            received.borrow().as_slice(),
+            &[TabRequest::OpenDocument(path.clone())]
+        );
+        assert_eq!(
+            cx.update(|_, cx| cx.windows().len()),
+            window_count_before,
+            "opening through KiteApp must not create a second top-level window"
+        );
+        let _ = fs::remove_dir_all(directory);
     }
 }

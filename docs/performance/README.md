@@ -211,7 +211,10 @@ python scripts/performance/startup.py `
 - 手工运行可以选择 `smoke`、`ci`、`standard` 或 `extended`，默认运行 3 次。
 - 两个平台上传每次原始 JSON、每次 Markdown 和聚合结果。
 - 启动工作流对相关 PR 路径运行 3 次。手工运行可以使用更多样本。
-- 工作流不阻断合并。比较时使用聚合结果和场景噪声阈值。
+- 默认 PR profile 的 performance/startup workflow 读取同一 policy，输出 comparison Markdown、warning 和 artifact，但不把 hosted-runner 噪声直接变成 required failure。
+- PR startup audit 仍计算平台明确的 p95 ratio、绝对 p95 budget 和 minimum samples：macOS 100%，Windows 300%，最少 3 个样本。
+- `.github/workflows/release-performance.yml` 在 tag 发布时复用同一 policy，并启用 `--fail-on-regression`；只有这里的超预算才会阻止 publish。
+- 没有可比场景、没有有效样本或预算超限都会失败，不能只上传 artifact 后视为通过。
 
 ## 9. 三次运行聚合
 
@@ -254,7 +257,7 @@ python3 scripts/performance/aggregate.py \
 python3 scripts/performance/compare.py \
   aggregate.json \
   candidate-aggregate.json \
-  --threshold 10 \
+  --policy scripts/performance/gate-policy.json \
   --use-baseline-noise \
   --markdown comparison.md
 ```

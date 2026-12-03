@@ -14,7 +14,11 @@
   "xmind": {
     "path": "<home>/AppData/Local/Programs/Xmind/Xmind.exe",
     "version": "27.1.5088.202611110744",
-    "sha256": "70f85e013d5cc6b8a2689ff753338dfc10afee2982256aa04b08efcf8b106ded"
+    "sha256": "70f85e013d5cc6b8a2689ff753338dfc10afee2982256aa04b08efcf8b106ded",
+    "required_version": "27.01.05089",
+    "version_matches_required": false,
+    "build": "202611110744",
+    "evidence_status": "diagnostic-only; quick-start overlay visible; exact version mismatch"
   },
   "fixtures": [
     {
@@ -33,7 +37,16 @@
   "captures": [
     {
       "mode": "import",
-      "validation": {
+      "input": "tests/fixtures/mindmap/import/markdown-normal.md",
+      "window_title": "Kite Mindmap 转换 · markdown-normal.md",
+      "window_class": "Zed::Window",
+      "width": 1318,
+      "height": 1022,
+      "sha256": "41e70f2e46b76994bb202b4cfd7841fb0056ba3bda39e15e218cafdee6a5a17b",
+      "path": "docs/acceptance/mindmap/v1/windows-conversion-preview.png",
+      "capture_class": "hosted",
+      "validation_class": "diagnostic",
+      "legacy_pixel_validation": {
         "region": {
           "left": 448,
           "top": 102,
@@ -44,19 +57,28 @@
         "saturated_ratio": 0.02159720511753398,
         "minimum_ratio": 0.002,
         "checked_ratio": "foreground",
-        "passed": true
+        "passed": false,
+        "status": "diagnostic-pixel-metric"
       },
-      "input": "tests/fixtures/mindmap/import/markdown-normal.md",
-      "window_title": "Kite Mindmap 转换 · markdown-normal.md",
-      "window_class": "Zed::Window",
-      "width": 1318,
-      "height": 1022,
-      "sha256": "41e70f2e46b76994bb202b4cfd7841fb0056ba3bda39e15e218cafdee6a5a17b",
-      "path": "docs/acceptance/mindmap/v1/windows-conversion-preview.png"
+      "validation": {
+        "status": "diagnostic",
+        "passed": false,
+        "accepted": false,
+        "reason": "Historical capture is retained for diagnosis only and cannot support acceptance."
+      }
     },
     {
       "mode": "import",
-      "validation": {
+      "input": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
+      "window_title": "Kite Mindmap 转换 · low-confidence.txt",
+      "window_class": "Zed::Window",
+      "width": 1318,
+      "height": 1022,
+      "sha256": "fe51fed57c6d9c094ef18050ed409c76e9e2664e13512ab7281cb794e87dda16",
+      "path": "docs/acceptance/mindmap/v1/windows-text-preview.png",
+      "capture_class": "hosted",
+      "validation_class": "diagnostic",
+      "legacy_pixel_validation": {
         "region": {
           "left": 448,
           "top": 102,
@@ -67,19 +89,28 @@
         "saturated_ratio": 0.02315998380598895,
         "minimum_ratio": 0.002,
         "checked_ratio": "foreground",
-        "passed": true
+        "passed": false,
+        "status": "diagnostic-pixel-metric"
       },
-      "input": "tests/fixtures/mindmap/acceptance/low-confidence.txt",
-      "window_title": "Kite Mindmap 转换 · low-confidence.txt",
-      "window_class": "Zed::Window",
-      "width": 1318,
-      "height": 1022,
-      "sha256": "fe51fed57c6d9c094ef18050ed409c76e9e2664e13512ab7281cb794e87dda16",
-      "path": "docs/acceptance/mindmap/v1/windows-text-preview.png"
+      "validation": {
+        "status": "diagnostic",
+        "passed": false,
+        "accepted": false,
+        "reason": "Historical capture is retained for diagnosis only and cannot support acceptance."
+      }
     },
     {
       "mode": "editor",
-      "validation": {
+      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "window_title": "Kite Mindmap · kite-mindmap-format-v1.xmind",
+      "window_class": "Zed::Window",
+      "width": 1668,
+      "height": 1122,
+      "sha256": "efff7aec746d452a7082266ffb7223f4404965499990f6e548075489b59d285d",
+      "path": "docs/acceptance/mindmap/v1/windows-mindmap-editor.png",
+      "capture_class": "hosted",
+      "validation_class": "diagnostic",
+      "legacy_pixel_validation": {
         "region": {
           "left": 366,
           "top": 145,
@@ -90,21 +121,31 @@
         "saturated_ratio": 0.02930104054349746,
         "minimum_ratio": 0.002,
         "checked_ratio": "foreground",
-        "passed": true
+        "passed": false,
+        "status": "diagnostic-pixel-metric"
       },
-      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
-      "window_title": "Kite Mindmap · kite-mindmap-format-v1.xmind",
-      "window_class": "Zed::Window",
-      "width": 1668,
-      "height": 1122,
-      "sha256": "efff7aec746d452a7082266ffb7223f4404965499990f6e548075489b59d285d",
-      "path": "docs/acceptance/mindmap/v1/windows-mindmap-editor.png"
+      "validation": {
+        "status": "diagnostic",
+        "passed": false,
+        "accepted": false,
+        "reason": "Historical capture is retained for diagnosis only and cannot support acceptance."
+      }
     },
     {
       "mode": "xmind",
       "capture_backend": "PrintWindow",
       "capture_source": "prebuilt",
-      "validation": {
+      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
+      "xmind_version": "27.1.5088.202611110744",
+      "window_title": "XMind 27.1 readback",
+      "window_class": "Chrome_WidgetWin_1",
+      "width": 2313,
+      "height": 1380,
+      "sha256": "d27a75ad45d5d1bc17993bbf95404f4ba97733da5820d9fbbd0b48a8fa86ff5f",
+      "path": "docs/acceptance/mindmap/v1/xmind27-readback.png",
+      "capture_class": "hosted",
+      "validation_class": "diagnostic",
+      "legacy_pixel_validation": {
         "region": {
           "left": 46,
           "top": 248,
@@ -115,19 +156,34 @@
         "saturated_ratio": 0.043398324712027994,
         "minimum_ratio": 0.002,
         "checked_ratio": "saturated",
-        "passed": true
+        "passed": false,
+        "status": "diagnostic-pixel-metric"
       },
-      "input": "tests/fixtures/mindmap/acceptance/kite-mindmap-format-v1.xmind",
-      "xmind_version": "27.1.5088.202611110744",
-      "window_title": "XMind 27.1 readback",
-      "window_class": "Chrome_WidgetWin_1",
-      "width": 2313,
-      "height": 1380,
-      "sha256": "d27a75ad45d5d1bc17993bbf95404f4ba97733da5820d9fbbd0b48a8fa86ff5f",
-      "path": "docs/acceptance/mindmap/v1/xmind27-readback.png"
+      "validation": {
+        "status": "diagnostic",
+        "passed": false,
+        "accepted": false,
+        "reason": "Historical capture is retained for diagnosis only and cannot support acceptance."
+      }
     }
   ],
   "evidence_class": "hosted-windows",
   "release_gate_eligible": false,
-  "release_gate_note": "Legacy Windows capture lacks physical-machine provenance and is conservatively treated as non-gate evidence. Hosted windows-latest evidence can never satisfy #299."
+  "release_gate_note": "Historical hosted diagnostic capture. It does not satisfy #299, does not prove physical hardware, and was produced by XMind 27.01.05088 rather than required 27.01.05089.",
+  "capture_class": "hosted",
+  "validation_class": "diagnostic",
+  "acceptance_validated": false,
+  "validation": {
+    "status": "diagnostic",
+    "passed": false,
+    "accepted": false,
+    "diagnostic_capture_completed": true,
+    "failures": [],
+    "limitations": [
+      "Legacy capture used weak non-black pixel checks only; it has no structural, OCR, title, or unique-hash acceptance assertions.",
+      "The historical XMind readback is 27.01.05088 with the quick-start overlay, not a clean 27.01.05089 readback.",
+      "Hosted capture evidence cannot prove physical Windows hardware provenance.",
+      "The legacy manifest does not record git identity, cargo features, binary/tool versions, DPI, or capture timestamps."
+    ]
+  }
 }

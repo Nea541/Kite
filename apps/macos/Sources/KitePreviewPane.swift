@@ -198,12 +198,6 @@ struct KitePreviewPane: View {
                 }
             }
 
-            if !entry.isDirectory {
-                KitePreviewAction(title: "快速查看", systemImage: "eye") {
-                    KitePlatform.quickLook(entry.path)
-                }
-            }
-
             if content.canEdit {
                 KitePreviewAction(
                     title: content.inspection?.descriptor.contentClass == "markdown" ? "编辑与预览" : "编辑",

@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
+use crate::mindmap_content_ui::{self, MindmapAttachmentRef, MindmapContentSnapshot};
 use crate::mindmap_ui_model::{
     MINDMAP_CANVAS_OVERSCAN, MindmapBoundaryVisual, MindmapLayout, MindmapNavigationDirection,
     MindmapNodeLayout, MindmapOutlineRow, MindmapOverlayRect, MindmapRange,
@@ -56,6 +57,31 @@ impl MindmapSnapshot {
             source_sha256: document.source_sha256.clone(),
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct PreparedContentState {
+    path: PathBuf,
+    core_document: MindmapCoreDocumentDto,
+    sheet_index: usize,
+    recovery_path: PathBuf,
+    collapsed: BTreeSet<String>,
+    document: MindmapDocumentDto,
+    tree: MindmapTree,
+    layout: MindmapLayout,
+    selection: MindmapSelection,
+    graph: GraphDraft,
+    outline_rows: Vec<MindmapOutlineRow>,
+    outline_total_matches: usize,
+    outline_truncated: bool,
+    style_draft: MindmapTopicStyleDto,
+    markers: MindmapTopicMarkersDto,
+    todo: MindmapTodoDto,
+    date: DateDraft,
+    content_snapshot: MindmapContentSnapshot,
+    active_relationship_id: Option<String>,
+    active_boundary_id: Option<String>,
+    active_summary_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -183,12 +209,20 @@ pub struct MindmapWindow {
     summary_owner_input: Entity<InputState>,
     summary_range_input: Entity<InputState>,
     summary_title_input: Entity<InputState>,
+    note_plain_input: Entity<InputState>,
+    note_html_input: Entity<InputState>,
+    hyperlink_input: Entity<InputState>,
+    image_src_input: Entity<InputState>,
+    attachment_topic_id_input: Entity<InputState>,
+    attachment_title_input: Entity<InputState>,
+    attachment_href_input: Entity<InputState>,
     editing_id: Option<String>,
     graph: GraphDraft,
     style_draft: MindmapTopicStyleDto,
     markers: MindmapTopicMarkersDto,
     todo: MindmapTodoDto,
     date: DateDraft,
+    content_snapshot: MindmapContentSnapshot,
     zoom: f32,
     pan: Point<Pixels>,
     panning: bool,
@@ -225,6 +259,8 @@ pub struct MindmapWindow {
 
 #[derive(Clone, Debug)]
 pub(crate) enum MindmapDocumentEvent {
+    OpenRequested(PathBuf),
+    NewRequested(PathBuf),
     SaveAsRequested,
     Saved(Result<(), String>),
     SavedAs(Result<PathBuf, String>),
@@ -323,6 +359,41 @@ impl MindmapWindow {
                 .placeholder("概要标题")
                 .clean_on_escape()
         });
+        let note_plain_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("纯文本备注")
+                .clean_on_escape()
+        });
+        let note_html_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("realHTML 备注片段")
+                .clean_on_escape()
+        });
+        let hyperlink_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://、mailto: 或本地路径")
+                .clean_on_escape()
+        });
+        let image_src_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("xap:resources/image.png")
+                .clean_on_escape()
+        });
+        let attachment_topic_id_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("附件子主题 id")
+                .clean_on_escape()
+        });
+        let attachment_title_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("附件名称")
+                .clean_on_escape()
+        });
+        let attachment_href_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("xap:resources/... 或 URL")
+                .clean_on_escape()
+        });
         let search_subscription = cx.subscribe_in(
             &search_input,
             window,
@@ -380,9 +451,16 @@ impl MindmapWindow {
             summary_owner_input,
             summary_range_input,
             summary_title_input,
+            note_plain_input,
+            note_html_input,
+            hyperlink_input,
+            image_src_input,
+            attachment_topic_id_input,
+            attachment_title_input,
+            attachment_href_input,
             editing_id: None,
             graph: GraphDraft::default(),
-            style_draft: MindmapTopicStyleDto::default(),
+            style_draft: default_topic_style_dto(),
             markers: empty_markers(),
             todo: MindmapTodoDto {
                 status: MindmapTodoStatusDto::NotStarted,
@@ -393,6 +471,7 @@ impl MindmapWindow {
                 todo_progress: Some(0.0),
             },
             date: DateDraft::default(),
+            content_snapshot: MindmapContentSnapshot::default(),
             zoom: 0.82,
             pan: point(px(0.), px(0.)),
             panning: false,
@@ -428,6 +507,7 @@ impl MindmapWindow {
         };
         this.reload(cx);
         this.sync_advanced_inputs(window, cx);
+        this.sync_content_inputs(window, cx);
         cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
             if !embedded {
@@ -457,57 +537,66 @@ impl MindmapWindow {
                 return;
             }
         };
-        self.core_document = core;
-        self.sheet_index = self
-            .sheet_index
-            .min(self.core_document.sheets.len().saturating_sub(1));
+        let candidate_sheet = self.sheet_index.min(core.sheets.len().saturating_sub(1));
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = match self.prepare_document_state(
+            document,
+            self.path.clone(),
+            core,
+            candidate_sheet,
+            &self.collapsed,
+            &search_query,
+            None,
+            true,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail(format!("无法重新载入 Mindmap：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let topic_count = prepared.tree.topics.len();
+        let sheet_count = prepared.core_document.sheet_count;
         self.undo_stack.clear();
         self.redo_stack.clear();
-        match self.apply_loaded_document(document, true, cx) {
-            Ok(()) => {
-                self.dirty = false;
-                self.external_modified = false;
-                self.error = None;
-                self.status = format!(
-                    "Rust Core 已读取 {} 个主题 · {} 个 sheet · 显式保存",
-                    self.tree.topics.len(),
-                    self.core_document.sheet_count
-                )
-                .into();
-                self.inspect_recovery_state(cx);
-            }
-            Err(error) => self.fail(error),
-        }
+        self.commit_prepared_state(
+            prepared,
+            format!("Rust Core 已读取 {topic_count} 个主题 · {sheet_count} 个 sheet · 显式保存")
+                .into(),
+            false,
+            cx,
+        );
+        self.external_modified = false;
+        self.inspect_recovery_state(cx);
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_loaded_document(
         &mut self,
         document: MindmapDocumentDto,
+        path: PathBuf,
+        core_document: MindmapCoreDocumentDto,
+        sheet_index: usize,
+        collapsed: &BTreeSet<String>,
         reset_selection: bool,
+        status: SharedString,
+        dirty: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let tree = MindmapTree::from_content_json_sheet(&document.content_json, self.sheet_index)?;
-        if reset_selection
-            || self
-                .selection
-                .primary()
-                .is_none_or(|id| !tree.topics.contains_key(id))
-        {
-            if let Some(root_id) = tree.root_id.clone() {
-                self.selection.replace(&tree, root_id);
-            } else {
-                self.selection.clear();
-            }
-        } else {
-            self.selection.retain_valid(&tree);
-        }
-        self.document = document;
-        self.tree = tree;
-        self.load_graph_from_tree();
-        self.load_inspector_from_tree();
-        self.refresh_outline(cx);
-        self.rebuild_layout();
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = self.prepare_document_state(
+            document,
+            path,
+            core_document,
+            sheet_index,
+            collapsed,
+            &search_query,
+            None,
+            reset_selection,
+        )?;
+        self.commit_prepared_state(prepared, status, dirty, cx);
         Ok(())
     }
 
@@ -536,10 +625,6 @@ impl MindmapWindow {
         self.status = "操作失败".into();
     }
 
-    fn load_graph_from_tree(&mut self) {
-        self.graph = graph_draft_from_tree(&self.tree);
-    }
-
     fn refresh_outline(&mut self, cx: &mut Context<Self>) {
         let snapshot = self
             .tree
@@ -561,19 +646,6 @@ impl MindmapWindow {
         self.selection.primary().map(ToOwned::to_owned)
     }
 
-    fn reconcile_selection(&mut self, new_id: Option<String>) {
-        if let Some(new_id) = new_id {
-            self.selection.replace(&self.tree, new_id);
-        } else {
-            self.selection.retain_valid(&self.tree);
-        }
-        if self.selection.is_empty()
-            && let Some(root_id) = self.tree.root_id.clone()
-        {
-            self.selection.replace(&self.tree, root_id);
-        }
-    }
-
     fn select(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = id {
             self.selection.replace(&self.tree, id);
@@ -583,6 +655,7 @@ impl MindmapWindow {
         self.editing_id = None;
         self.sync_advanced_inputs(window, cx);
         self.load_inspector(cx);
+        self.sync_content_inputs(window, cx);
         cx.notify();
     }
 
@@ -666,6 +739,7 @@ impl MindmapWindow {
         self.editing_id = None;
         self.sync_advanced_inputs(window, cx);
         self.load_inspector(cx);
+        self.sync_content_inputs(window, cx);
         self.focus_canvas(window, cx);
         cx.notify();
     }
@@ -704,26 +778,154 @@ impl MindmapWindow {
             .update(cx, |input, cx| input.set_value("概要", window, cx));
     }
 
-    fn rebuild_layout(&mut self) {
-        let core_scene = if self.dirty {
-            None
-        } else {
-            mindmap_ffi::build_mindmap_scene(
-                self.path.display().to_string(),
-                self.sheet_index as u32,
-                self.collapsed.iter().cloned().collect(),
-                self.graph.structure,
-                self.graph.connector,
-                f64::from(self.zoom),
+    fn sync_content_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = &self.content_snapshot;
+        self.note_plain_input.update(cx, |input, cx| {
+            input.set_value(snapshot.plain_note.clone().unwrap_or_default(), window, cx)
+        });
+        self.note_html_input.update(cx, |input, cx| {
+            input.set_value(
+                snapshot.real_html_note.clone().unwrap_or_default(),
+                window,
+                cx,
             )
-            .ok()
+        });
+        self.hyperlink_input.update(cx, |input, cx| {
+            input.set_value(snapshot.hyperlink.clone().unwrap_or_default(), window, cx)
+        });
+        self.image_src_input.update(cx, |input, cx| {
+            input.set_value(snapshot.image_src.clone().unwrap_or_default(), window, cx)
+        });
+        let attachment = snapshot.attachments.first();
+        self.attachment_topic_id_input.update(cx, |input, cx| {
+            input.set_value(
+                attachment
+                    .map(|attachment| attachment.topic_id.clone())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            )
+        });
+        self.attachment_title_input.update(cx, |input, cx| {
+            input.set_value(
+                attachment
+                    .map(|attachment| attachment.title.clone())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            )
+        });
+        self.attachment_href_input.update(cx, |input, cx| {
+            input.set_value(
+                attachment
+                    .map(|attachment| attachment.href.clone())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            )
+        });
+    }
+    fn rebuild_layout(&mut self) {
+        let result = if self.dirty {
+            self.layout_from_content_scene(
+                &self.document.content_json,
+                &self.tree,
+                self.sheet_index,
+                &self.collapsed,
+                &self.graph,
+            )
+        } else {
+            self.layout_from_path_scene(&self.tree)
         };
-        self.layout = core_scene
-            .and_then(|scene| MindmapLayout::from_scene_json(&scene.scene_json).ok())
-            .unwrap_or_else(|| {
-                self.tree
-                    .layout(&self.collapsed, self.graph.structure, self.zoom)
-            });
+        match result {
+            Ok(layout) => {
+                self.layout = layout;
+                self.reconcile_selection_to_layout();
+                if self
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().starts_with("无法更新 Mindmap 布局："))
+                {
+                    self.error = None;
+                }
+            }
+            Err(error) => {
+                self.error = Some(format!("无法更新 Mindmap 布局：{error}").into());
+                self.status = "布局更新失败".into();
+            }
+        }
+    }
+
+    fn layout_from_content_scene(
+        &self,
+        content_json: &str,
+        tree: &MindmapTree,
+        sheet_index: usize,
+        collapsed: &BTreeSet<String>,
+        graph: &GraphDraft,
+    ) -> Result<MindmapLayout, String> {
+        let scene = mindmap_ffi::build_mindmap_scene_from_content(
+            content_json.to_owned(),
+            sheet_index as u32,
+            collapsed.iter().cloned().collect(),
+            graph.structure,
+            graph.connector,
+            f64::from(self.zoom),
+        )
+        .map_err(|error| error.to_string())?;
+        self.layout_from_scene_dto(tree, &scene, sheet_index, collapsed)
+    }
+
+    fn layout_from_path_scene(&self, tree: &MindmapTree) -> Result<MindmapLayout, String> {
+        let scene = mindmap_ffi::build_mindmap_scene(
+            self.path.display().to_string(),
+            self.sheet_index as u32,
+            self.collapsed.iter().cloned().collect(),
+            self.graph.structure,
+            self.graph.connector,
+            f64::from(self.zoom),
+        )
+        .map_err(|error| error.to_string())?;
+        self.layout_from_scene_dto(tree, &scene, self.sheet_index, &self.collapsed)
+    }
+
+    fn layout_from_scene_dto(
+        &self,
+        tree: &MindmapTree,
+        scene: &mindmap_ffi::MindmapSceneDto,
+        sheet_index: usize,
+        collapsed: &BTreeSet<String>,
+    ) -> Result<MindmapLayout, String> {
+        if scene.sheet_index != sheet_index as u32 {
+            return Err(format!(
+                "Core 返回了 sheet {}，当前 sheet 是 {}",
+                scene.sheet_index, sheet_index
+            ));
+        }
+        let layout = MindmapLayout::from_scene_json(&scene.scene_json)?;
+        let node_count = usize::try_from(scene.node_count)
+            .map_err(|_| "Core scene node_count 超出平台范围".to_string())?;
+        let edge_count = usize::try_from(scene.edge_count)
+            .map_err(|_| "Core scene edge_count 超出平台范围".to_string())?;
+        if node_count != layout.nodes.len() {
+            return Err(format!(
+                "Core scene node_count={} 与投影节点数 {} 不一致",
+                node_count,
+                layout.nodes.len()
+            ));
+        }
+        if edge_count != layout.edges.len() {
+            return Err(format!(
+                "Core scene edge_count={} 与投影连线数 {} 不一致",
+                edge_count,
+                layout.edges.len()
+            ));
+        }
+        validate_layout_projection(tree, &layout, collapsed)?;
+        Ok(layout)
+    }
+
+    fn reconcile_selection_to_layout(&mut self) {
         if let Some(selected) = self.selection.primary().map(ToOwned::to_owned)
             && self.layout.node(&selected).is_none()
         {
@@ -741,38 +943,226 @@ impl MindmapWindow {
         previous: MindmapDocumentDto,
         next: MindmapDocumentDto,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = match self.prepare_document_state(
+            next,
+            self.path.clone(),
+            self.core_document.clone(),
+            self.sheet_index,
+            &self.collapsed,
+            &search_query,
+            Some(&previous_ids),
+            false,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail(format!("无法提交 Mindmap 保存结果：{error}"));
+                cx.notify();
+                return false;
+            }
+        };
+        let recovery_path = prepared.recovery_path.clone();
+
         self.undo_stack
             .push(MindmapSnapshot::from_document(&previous));
         if self.undo_stack.len() > 100 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
-        let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
-        self.document = next;
-        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
-            Ok(tree) => {
-                let new_id = tree
-                    .preorder_topic_ids()
-                    .into_iter()
-                    .find(|id| !previous_ids.contains(id));
-                self.tree = tree;
-                self.reconcile_selection(new_id);
-                self.refresh_outline(cx);
-                self.rebuild_layout();
-                self.load_inspector_detached();
-                self.dirty = false;
-                self.external_modified = false;
-                let _ = fs::remove_file(&self.recovery_path);
-                self.error = None;
-                self.status = "已通过 Rust Core 原子保存".into();
-            }
-            Err(error) => self.fail(error),
-        }
+        self.commit_prepared_state(prepared, "已通过 Rust Core 原子保存".into(), false, cx);
+        self.external_modified = false;
+        let _ = fs::remove_file(recovery_path);
+        true
     }
 
-    fn load_inspector_detached(&mut self) {
-        self.load_inspector_from_tree();
+    fn inspector_drafts_for(
+        tree: &MindmapTree,
+        selection: &MindmapSelection,
+    ) -> (MindmapTopicStyleDto, MindmapTopicMarkersDto, MindmapTodoDto) {
+        if let Some((style, markers, todo)) = tree.selected(selection.primary()).map(|topic| {
+            (
+                style_dto_from_topic(topic),
+                markers_dto_from_topic(topic),
+                todo_dto_from_topic(topic),
+            )
+        }) {
+            return (style, markers, todo);
+        }
+        (
+            default_topic_style_dto(),
+            empty_markers(),
+            MindmapTodoDto {
+                status: MindmapTodoStatusDto::NotStarted,
+                progress_eighths: None,
+                is_complete: false,
+                task_presentation: None,
+                todo_status: Some("todo".to_string()),
+                todo_progress: Some(0.0),
+            },
+        )
+    }
+
+    fn content_snapshot_for(
+        content_json: &str,
+        sheet_index: usize,
+        selection: &MindmapSelection,
+    ) -> Result<MindmapContentSnapshot, String> {
+        let Some(topic_id) = selection.primary() else {
+            return Ok(MindmapContentSnapshot::default());
+        };
+        MindmapContentSnapshot::from_content_json(content_json, sheet_index, topic_id)
+            .map_err(|error| format!("无法读取主题内容：{error}"))
+    }
+    fn prepare_content_state(
+        &self,
+        next_content: String,
+        search_query: &str,
+        previous_topic_ids: Option<&BTreeSet<String>>,
+    ) -> Result<PreparedContentState, String> {
+        let mut document = self.document.clone();
+        document.content_json = next_content;
+        self.prepare_document_state(
+            document,
+            self.path.clone(),
+            self.core_document.clone(),
+            self.sheet_index,
+            &self.collapsed,
+            search_query,
+            previous_topic_ids,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_document_state(
+        &self,
+        document: MindmapDocumentDto,
+        path: PathBuf,
+        core_document: MindmapCoreDocumentDto,
+        sheet_index: usize,
+        collapsed: &BTreeSet<String>,
+        search_query: &str,
+        previous_topic_ids: Option<&BTreeSet<String>>,
+        reset_selection: bool,
+    ) -> Result<PreparedContentState, String> {
+        let tree = MindmapTree::from_content_json_sheet(&document.content_json, sheet_index)?;
+        let graph = graph_draft_from_tree(&tree);
+        let layout = self.layout_from_content_scene(
+            &document.content_json,
+            &tree,
+            sheet_index,
+            collapsed,
+            &graph,
+        )?;
+
+        let new_topic_id = previous_topic_ids.and_then(|previous| {
+            tree.preorder_topic_ids()
+                .into_iter()
+                .find(|id| !previous.contains(id))
+        });
+        let mut selection = self.selection.clone();
+        if reset_selection {
+            selection.clear();
+        } else if let Some(new_topic_id) = new_topic_id {
+            selection.replace(&tree, new_topic_id);
+        } else {
+            selection.retain_valid(&tree);
+        }
+        if selection
+            .primary()
+            .is_none_or(|selected| layout.node(selected).is_none())
+        {
+            if let Some(root_id) = tree.root_id.clone() {
+                selection.replace(&tree, root_id);
+            } else {
+                selection.clear();
+            }
+        }
+        selection.retain_valid(&tree);
+        let content_snapshot =
+            Self::content_snapshot_for(&document.content_json, sheet_index, &selection)?;
+
+        let outline = tree.outline_snapshot(search_query, collapsed);
+        let (style_draft, markers, todo) = Self::inspector_drafts_for(&tree, &selection);
+        let active_relationship_id = self.active_relationship_id.clone().filter(|id| {
+            tree.advanced
+                .relationships
+                .iter()
+                .any(|relationship| relationship.id == *id)
+        });
+        let active_boundary_id = self.active_boundary_id.clone().filter(|id| {
+            tree.advanced
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.id == *id)
+        });
+        let active_summary_id = self.active_summary_id.clone().filter(|id| {
+            tree.advanced
+                .summaries
+                .iter()
+                .any(|summary| summary.id == *id)
+        });
+
+        Ok(PreparedContentState {
+            path: path.clone(),
+            core_document,
+            sheet_index,
+            recovery_path: recovery_journal_path(&path),
+            collapsed: collapsed.clone(),
+            document,
+            tree,
+            layout,
+            selection,
+            graph,
+            outline_rows: outline.rows,
+            outline_total_matches: outline.total_matches,
+            outline_truncated: outline.truncated,
+            style_draft,
+            markers,
+            todo,
+            date: self.date.clone(),
+            content_snapshot,
+            active_relationship_id,
+            active_boundary_id,
+            active_summary_id,
+        })
+    }
+
+    fn commit_prepared_state(
+        &mut self,
+        prepared: PreparedContentState,
+        status: SharedString,
+        dirty: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.path = prepared.path;
+        self.core_document = prepared.core_document;
+        self.sheet_index = prepared.sheet_index;
+        self.recovery_path = prepared.recovery_path;
+        self.collapsed = prepared.collapsed;
+        self.document = prepared.document;
+        self.tree = prepared.tree;
+        self.layout = prepared.layout;
+        self.selection = prepared.selection;
+        self.graph = prepared.graph;
+        self.outline_rows = prepared.outline_rows;
+        self.outline_total_matches = prepared.outline_total_matches;
+        self.outline_truncated = prepared.outline_truncated;
+        self.style_draft = prepared.style_draft;
+        self.markers = prepared.markers;
+        self.todo = prepared.todo;
+        self.date = prepared.date;
+        self.content_snapshot = prepared.content_snapshot;
+        self.active_relationship_id = prepared.active_relationship_id;
+        self.active_boundary_id = prepared.active_boundary_id;
+        self.active_summary_id = prepared.active_summary_id;
+        self.dirty = dirty;
+        self.pending_recovery = None;
+        self.error = None;
+        self.status = status;
+        cx.notify();
     }
 
     fn load_inspector_from_tree(&mut self) {
@@ -783,13 +1173,25 @@ impl MindmapWindow {
                 todo_dto_from_topic(topic),
             )
         }) else {
-            self.style_draft = MindmapTopicStyleDto::default();
+            self.style_draft = default_topic_style_dto();
             self.markers = empty_markers();
+            self.content_snapshot = MindmapContentSnapshot::default();
             return;
         };
         self.style_draft = style;
         self.markers = markers;
         self.todo = todo;
+        match Self::content_snapshot_for(
+            &self.document.content_json,
+            self.sheet_index,
+            &self.selection,
+        ) {
+            Ok(snapshot) => self.content_snapshot = snapshot,
+            Err(error) => {
+                self.content_snapshot = MindmapContentSnapshot::default();
+                self.error = Some(error.into());
+            }
+        }
     }
 
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
@@ -806,17 +1208,7 @@ impl MindmapWindow {
                 return;
             }
         };
-        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
-            self.path.display().to_string(),
-            previous.source_sha256.clone(),
-            next_content.clone(),
-            self.recovery_path.display().to_string(),
-        ) {
-            self.fail(format!("写入恢复日志失败：{error}"));
-            cx.notify();
-            return;
-        }
-        if self.apply_local_content(previous, next_content, "有未保存改动", cx) {
+        if self.apply_local_content(previous, next_content, "有未保存改动", window, cx) {
             self.pending_recovery = None;
             self.focus_canvas(window, cx);
         }
@@ -843,17 +1235,7 @@ impl MindmapWindow {
                 return false;
             }
         };
-        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
-            self.path.display().to_string(),
-            previous.source_sha256.clone(),
-            next_content.clone(),
-            self.recovery_path.display().to_string(),
-        ) {
-            self.fail(format!("写入恢复日志失败：{error}"));
-            cx.notify();
-            return false;
-        }
-        if self.apply_local_content(previous, next_content, label, cx) {
+        if self.apply_local_content(previous, next_content, label, window, cx) {
             self.pending_recovery = None;
             self.focus_canvas(window, cx);
             true
@@ -862,6 +1244,304 @@ impl MindmapWindow {
         }
     }
 
+    fn apply_note_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return false;
+        };
+        let plain = self.note_plain_input.read(cx).value().to_string();
+        let real_html = self.note_html_input.read(cx).value().to_string();
+        let edit = if plain.is_empty() && real_html.is_empty() {
+            mindmap_content_ui::note_delete_edit(&topic_id)
+        } else {
+            mindmap_content_ui::note_set_edit(&topic_id, Some(&plain), Some(&real_html))
+        };
+        self.run_sheet_edit(edit, "已更新备注", window, cx)
+    }
+
+    fn delete_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return;
+        };
+        self.run_sheet_edit(
+            mindmap_content_ui::note_delete_edit(&topic_id),
+            "已删除备注",
+            window,
+            cx,
+        );
+    }
+
+    fn convert_plain_note_to_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plain = self.note_plain_input.read(cx).value().to_string();
+        let html = mindmap_content_ui::plain_text_to_real_html(&plain);
+        self.note_html_input
+            .update(cx, |input, cx| input.set_value(html, window, cx));
+        self.status = "已将 plain 文本转换为 realHTML".into();
+        cx.notify();
+    }
+
+    fn apply_hyperlink_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return false;
+        };
+        let href = self.hyperlink_input.read(cx).value().to_string();
+        self.run_sheet_edit(
+            mindmap_content_ui::hyperlink_set_edit(&topic_id, &href),
+            "已更新超链接",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_hyperlink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return;
+        };
+        self.run_sheet_edit(
+            mindmap_content_ui::hyperlink_delete_edit(&topic_id),
+            "已删除超链接",
+            window,
+            cx,
+        );
+    }
+
+    fn apply_image_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return false;
+        };
+        let src = self.image_src_input.read(cx).value().to_string();
+        self.run_sheet_edit(
+            mindmap_content_ui::image_set_edit(&topic_id, &src),
+            "已更新图片引用",
+            window,
+            cx,
+        )
+    }
+
+    fn delete_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(topic_id) = self.primary_id() else {
+            self.fail("请先选择主题");
+            cx.notify();
+            return;
+        };
+        self.run_sheet_edit(
+            mindmap_content_ui::image_delete_edit(&topic_id),
+            "已删除图片引用",
+            window,
+            cx,
+        );
+    }
+
+    fn add_attachment_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(parent_id) = self.primary_id() else {
+            self.fail("请先选择附件所属主题");
+            cx.notify();
+            return false;
+        };
+        let title = self.attachment_title_input.read(cx).value().to_string();
+        let href = self.attachment_href_input.read(cx).value().to_string();
+        let edit = match mindmap_content_ui::attachment_add_edit(
+            &parent_id,
+            &new_ui_topic_id(),
+            &title,
+            &href,
+        ) {
+            Ok(edit) => edit,
+            Err(error) => {
+                self.fail(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        if !self.run_sheet_edit(edit, "已新增附件", window, cx) {
+            return false;
+        }
+        self.selection.replace(&self.tree, &parent_id);
+        self.load_inspector_from_tree();
+        self.sync_advanced_inputs(window, cx);
+        self.sync_content_inputs(window, cx);
+        self.status = "已新增附件子主题".into();
+        true
+    }
+
+    fn update_attachment_from_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let topic_id = self
+            .attachment_topic_id_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(attachment) = self
+            .content_snapshot
+            .attachments
+            .iter()
+            .find(|attachment| attachment.topic_id == topic_id)
+            .cloned()
+        else {
+            self.fail("只能更新当前主题的直接附件子主题");
+            cx.notify();
+            return false;
+        };
+        let title = self.attachment_title_input.read(cx).value().to_string();
+        let href = self.attachment_href_input.read(cx).value().to_string();
+        let title = (!title.trim().is_empty()).then_some(title.as_str());
+        let href = (!href.trim().is_empty()).then_some(href.as_str());
+        if title.is_none() && href.is_none() {
+            self.fail("附件更新至少需要名称或链接");
+            cx.notify();
+            return false;
+        }
+        let edit =
+            match mindmap_content_ui::attachment_update_edit(&attachment.topic_id, title, href) {
+                Ok(edit) => edit,
+                Err(error) => {
+                    self.fail(error.to_string());
+                    cx.notify();
+                    return false;
+                }
+            };
+        self.run_sheet_edit(edit, "已更新附件", window, cx)
+    }
+
+    fn delete_attachment_from_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let topic_id = self
+            .attachment_topic_id_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if !self
+            .content_snapshot
+            .attachments
+            .iter()
+            .any(|attachment| attachment.topic_id == topic_id)
+        {
+            self.fail("只能删除当前主题的直接附件子主题");
+            cx.notify();
+            return false;
+        }
+        self.run_sheet_edit(
+            mindmap_content_ui::attachment_delete_edit(&topic_id),
+            "已删除附件",
+            window,
+            cx,
+        )
+    }
+
+    fn activate_attachment(
+        &mut self,
+        attachment: MindmapAttachmentRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attachment_topic_id_input.update(cx, |input, cx| {
+            input.set_value(attachment.topic_id, window, cx)
+        });
+        self.attachment_title_input.update(cx, |input, cx| {
+            input.set_value(attachment.title, window, cx)
+        });
+        self.attachment_href_input
+            .update(cx, |input, cx| input.set_value(attachment.href, window, cx));
+        self.status = "已载入附件字段".into();
+        cx.notify();
+    }
+
+    fn open_attachment_from_inputs(&mut self, cx: &mut Context<Self>) {
+        let topic_id = self
+            .attachment_topic_id_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.open_attachment_by_id(&topic_id, cx);
+    }
+
+    fn open_attachment_by_id(&mut self, topic_id: &str, cx: &mut Context<Self>) {
+        let Some(attachment) = self
+            .content_snapshot
+            .attachments
+            .iter()
+            .find(|attachment| attachment.topic_id == topic_id)
+            .cloned()
+        else {
+            self.fail("只能打开当前主题的直接附件子主题");
+            cx.notify();
+            return;
+        };
+        self.open_attachment_ref(&attachment, cx);
+    }
+
+    fn open_attachment_ref(&mut self, attachment: &MindmapAttachmentRef, cx: &mut Context<Self>) {
+        let result = match mindmap_content_ui::classify_href(&attachment.href) {
+            Ok(mindmap_content_ui::MindmapHrefTarget::SystemUrl(url)) => {
+                open::that(url.as_str()).map_err(|error| format!("无法打开附件 URL：{error}"))
+            }
+            Ok(mindmap_content_ui::MindmapHrefTarget::LocalPath(path)) => {
+                let path = if path.is_absolute() {
+                    path
+                } else {
+                    self.path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(path)
+                };
+                open::that(path).map_err(|error| format!("无法打开本地附件：{error}"))
+            }
+            Ok(mindmap_content_ui::MindmapHrefTarget::CoreResource(_)) => self
+                .materialize_core_attachment(attachment)
+                .and_then(|path| {
+                    open::that(path).map_err(|error| format!("无法打开 Core 附件资源：{error}"))
+                }),
+            Err(error) => Err(error.to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.error = None;
+                self.status = format!("已打开附件：{}", attachment.title).into();
+            }
+            Err(error) => self.fail(error),
+        }
+        cx.notify();
+    }
+
+    fn materialize_core_attachment(
+        &self,
+        attachment: &MindmapAttachmentRef,
+    ) -> Result<PathBuf, String> {
+        let bytes = mindmap_ffi::read_mindmap_resource(
+            self.path.display().to_string(),
+            self.document.source_sha256.clone(),
+            attachment.href.clone(),
+        )
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("附件资源不存在：{}", attachment.href))?;
+        let file_name =
+            mindmap_content_ui::safe_attachment_temp_file_name(&attachment.title, &attachment.href)
+                .map_err(|error| error.to_string())?;
+        let directory = attachment_temp_directory();
+        fs::create_dir_all(&directory).map_err(|error| format!("无法创建附件临时目录：{error}"))?;
+        let path = directory.join(file_name);
+        write_save_as_bytes(&path, &bytes, false)
+            .map_err(|error| format!("无法写入附件临时文件：{error}"))?;
+        Ok(path)
+    }
     fn add_relationship_from_inputs(
         &mut self,
         window: &mut Window,
@@ -885,7 +1565,7 @@ impl MindmapWindow {
             cx.notify();
             return false;
         }
-        let relationship_id = new_topic_id();
+        let relationship_id = new_ui_topic_id();
         let succeeded = self.run_sheet_edit(
             MindmapSheetEditDto::Relationship {
                 edit: MindmapRelationshipEditDto::Add {
@@ -930,7 +1610,7 @@ impl MindmapWindow {
             cx.notify();
             return false;
         }
-        let boundary_id = new_topic_id();
+        let boundary_id = new_ui_topic_id();
         let succeeded = self.run_sheet_edit(
             MindmapSheetEditDto::Boundary {
                 edit: MindmapBoundaryEditDto::Add {
@@ -965,8 +1645,8 @@ impl MindmapWindow {
             cx.notify();
             return false;
         }
-        let summary_id = new_topic_id();
-        let topic_id = new_topic_id();
+        let summary_id = new_ui_topic_id();
+        let topic_id = new_ui_topic_id();
         let succeeded = self.run_sheet_edit(
             MindmapSheetEditDto::Summary {
                 edit: MindmapSummaryEditDto::Add {
@@ -1248,40 +1928,46 @@ impl MindmapWindow {
         previous: MindmapDocumentDto,
         next_content: String,
         label: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared =
+            match self.prepare_content_state(next_content, &search_query, Some(&previous_ids)) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    self.fail(format!("无法应用 Mindmap 内容：{error}"));
+                    cx.notify();
+                    return false;
+                }
+            };
+        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
+            self.path.display().to_string(),
+            previous.source_sha256.clone(),
+            prepared.document.content_json.clone(),
+            self.recovery_path.display().to_string(),
+        ) {
+            self.fail(format!("写入恢复日志失败：{error}"));
+            cx.notify();
+            return false;
+        }
+
         self.undo_stack
             .push(MindmapSnapshot::from_document(&previous));
         if self.undo_stack.len() > 100 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
-        let previous_ids = self.tree.topics.keys().cloned().collect::<BTreeSet<_>>();
-        let mut document = self.document.clone();
-        document.content_json = next_content;
-        self.document = document;
-        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
-            Ok(tree) => {
-                let new_id = tree
-                    .preorder_topic_ids()
-                    .into_iter()
-                    .find(|id| !previous_ids.contains(id));
-                self.tree = tree;
-                self.reconcile_selection(new_id);
-                self.dirty = true;
-                self.refresh_outline(cx);
-                self.rebuild_layout();
-                self.load_inspector_from_tree();
-                self.error = None;
-                self.status = format!("{label} · 恢复日志已更新").into();
-                cx.notify();
-                true
-            }
-            Err(error) => {
-                self.fail(error);
-                false
-            }
-        }
+        self.commit_prepared_state(
+            prepared,
+            format!("{label} · 恢复日志已更新").into(),
+            true,
+            cx,
+        );
+        self.sync_advanced_inputs(window, cx);
+        self.sync_content_inputs(window, cx);
+        true
     }
 
     fn flush_dirty(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1313,21 +1999,32 @@ impl MindmapWindow {
                 return false;
             }
         };
-        if let Err(error) = self.apply_loaded_document(document, false, cx) {
-            self.fail(error.clone());
-            cx.emit(MindmapDocumentEvent::Saved(Err(error)));
-            cx.notify();
-            return false;
-        }
-        self.dirty = false;
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = match self.prepare_document_state(
+            document,
+            self.path.clone(),
+            self.core_document.clone(),
+            self.sheet_index,
+            &self.collapsed,
+            &search_query,
+            None,
+            false,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail(format!("无法提交 Mindmap 保存结果：{error}"));
+                cx.emit(MindmapDocumentEvent::Saved(Err(error)));
+                cx.notify();
+                return false;
+            }
+        };
+        self.commit_prepared_state(prepared, "保存完成".into(), false, cx);
         self.external_modified = false;
-        self.pending_recovery = None;
         let cleanup_warning = match fs::remove_file(&self.recovery_path) {
             Ok(()) => None,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => Some(format!("恢复日志未删除：{error}")),
         };
-        self.error = None;
         self.status = if let Some(warning) = cleanup_warning {
             format!("保存完成；{warning}").into()
         } else if report.byte_identical {
@@ -1349,10 +2046,7 @@ impl MindmapWindow {
         }
         let previous = self.document.clone();
         let succeeded = match operation(previous.source_sha256.clone()) {
-            Ok(next) => {
-                self.record_success(previous, next, cx);
-                true
-            }
+            Ok(next) => self.record_success(previous, next, cx),
             Err(error) => {
                 self.handle_operation_error(error.to_string());
                 false
@@ -1444,6 +2138,7 @@ impl MindmapWindow {
             input.focus(window, cx);
         });
         self.load_inspector(cx);
+        self.sync_content_inputs(window, cx);
         cx.notify();
     }
 
@@ -1820,86 +2515,73 @@ impl MindmapWindow {
             request,
         ) {
             Ok(result) => {
-                self.record_success(previous, result.document, cx);
-                self.status = if matches!(self.date.kind, MindmapDateKindDto::Due) {
-                    format!("已插入截止文本：{}（未映射 XMind deadline）", result.text).into()
-                } else {
-                    format!("已插入日期：{}", result.text).into()
-                };
+                if self.record_success(previous, result.document, cx) {
+                    self.status = if matches!(self.date.kind, MindmapDateKindDto::Due) {
+                        format!("已插入截止文本：{}（未映射 XMind deadline）", result.text).into()
+                    } else {
+                        format!("已插入日期：{}", result.text).into()
+                    };
+                }
             }
             Err(error) => self.fail(error.to_string()),
         }
         cx.notify();
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.undo_stack.pop() else {
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.undo_stack.last().cloned() else {
             return;
         };
-        let current = MindmapSnapshot::from_document(&self.document);
-        match mindmap_ffi::write_mindmap_recovery_journal(
-            self.path.display().to_string(),
-            current.source_sha256.clone(),
-            snapshot.content_json.clone(),
-            self.recovery_path.display().to_string(),
-        ) {
-            Ok(_) => {
-                self.redo_stack.push(current);
-                self.apply_restored_content(snapshot.content_json, "已撤销", cx);
-            }
-            Err(error) => {
-                self.undo_stack.push(snapshot);
-                self.handle_operation_error(error.to_string());
-            }
-        }
-        cx.notify();
+        self.restore_snapshot(snapshot, true, "已撤销", window, cx);
     }
 
-    fn redo(&mut self, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.redo_stack.pop() else {
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.redo_stack.last().cloned() else {
             return;
         };
-        let current = MindmapSnapshot::from_document(&self.document);
-        match mindmap_ffi::write_mindmap_recovery_journal(
-            self.path.display().to_string(),
-            current.source_sha256.clone(),
-            snapshot.content_json.clone(),
-            self.recovery_path.display().to_string(),
-        ) {
-            Ok(_) => {
-                self.undo_stack.push(current);
-                self.apply_restored_content(snapshot.content_json, "已重做", cx);
-            }
-            Err(error) => {
-                self.redo_stack.push(snapshot);
-                self.handle_operation_error(error.to_string());
-            }
-        }
-        cx.notify();
+        self.restore_snapshot(snapshot, false, "已重做", window, cx);
     }
 
-    fn apply_restored_content(
+    fn restore_snapshot(
         &mut self,
-        content_json: String,
+        snapshot: MindmapSnapshot,
+        from_undo: bool,
         label: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.document.content_json = content_json;
-        self.dirty = true;
-        self.pending_recovery = None;
-        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
-            Ok(tree) => {
-                self.tree = tree;
-                self.reconcile_selection(None);
-                self.refresh_outline(cx);
-                self.rebuild_layout();
-                self.load_inspector_from_tree();
-                self.error = None;
-                self.status = format!("{label} · 有未保存改动").into();
-            }
-            Err(error) => self.fail(error),
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared =
+            match self.prepare_content_state(snapshot.content_json.clone(), &search_query, None) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    self.fail(format!("无法恢复 Mindmap 快照：{error}"));
+                    cx.notify();
+                    return;
+                }
+            };
+        let current = MindmapSnapshot::from_document(&self.document);
+        if let Err(error) = mindmap_ffi::write_mindmap_recovery_journal(
+            self.path.display().to_string(),
+            current.source_sha256.clone(),
+            snapshot.content_json,
+            self.recovery_path.display().to_string(),
+        ) {
+            self.handle_operation_error(error.to_string());
+            cx.notify();
+            return;
         }
-        cx.notify();
+
+        if from_undo {
+            self.undo_stack.pop();
+            self.redo_stack.push(current);
+        } else {
+            self.redo_stack.pop();
+            self.undo_stack.push(current);
+        }
+        self.commit_prepared_state(prepared, format!("{label} · 有未保存改动").into(), true, cx);
+        self.sync_advanced_inputs(window, cx);
+        self.sync_content_inputs(window, cx);
     }
 
     pub(crate) fn save_now(&mut self, cx: &mut Context<Self>) {
@@ -1913,31 +2595,43 @@ impl MindmapWindow {
             self.document.content_json.clone(),
         ) {
             Ok(report) => {
-                match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
-                    Ok(document) => {
-                        if let Err(error) = self.apply_loaded_document(document, false, cx) {
+                let document =
+                    match mindmap_ffi::open_mindmap_document(self.path.display().to_string()) {
+                        Ok(document) => document,
+                        Err(error) => {
+                            let error = error.to_string();
                             self.fail(error.clone());
                             cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                             cx.notify();
                             return;
                         }
-                    }
+                    };
+                let search_query = self.search_input.read(cx).value().to_string();
+                let prepared = match self.prepare_document_state(
+                    document,
+                    self.path.clone(),
+                    self.core_document.clone(),
+                    self.sheet_index,
+                    &self.collapsed,
+                    &search_query,
+                    None,
+                    false,
+                ) {
+                    Ok(prepared) => prepared,
                     Err(error) => {
-                        let error = error.to_string();
-                        self.fail(error.clone());
+                        self.fail(format!("无法提交 Mindmap 保存结果：{error}"));
                         cx.emit(MindmapDocumentEvent::Saved(Err(error)));
                         cx.notify();
                         return;
                     }
-                }
-                self.dirty = false;
-                self.external_modified = false;
-                self.error = None;
-                self.status = if report.byte_identical {
+                };
+                let status = if report.byte_identical {
                     "保存校验通过：文件字节一致".into()
                 } else {
                     format!("保存完成：{} 字节", report.bytes_written).into()
                 };
+                self.commit_prepared_state(prepared, status, false, cx);
+                self.external_modified = false;
                 cx.emit(MindmapDocumentEvent::Saved(Ok(())));
             }
             Err(error) => {
@@ -1986,6 +2680,7 @@ impl MindmapWindow {
     fn request_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.dirty && self.pending_recovery.is_none() {
             self.reload(cx);
+            self.sync_content_inputs(window, cx);
             self.fit_canvas(cx);
             return;
         }
@@ -2003,6 +2698,7 @@ impl MindmapWindow {
                         entity.update(cx, |this, cx| {
                             this.discard_pending_changes(cx);
                             this.reload(cx);
+                            this.sync_content_inputs(window, cx);
                             this.fit_canvas(cx);
                             window.activate_window();
                         });
@@ -2019,26 +2715,28 @@ impl MindmapWindow {
         cx.notify();
     }
 
-    fn restore_recovery(&mut self, cx: &mut Context<Self>) {
+    fn restore_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(recovery) = self.pending_recovery.clone() else {
             return;
         };
-        self.document.content_json = recovery.content_json;
-        self.dirty = true;
-        self.pending_recovery = None;
-        match MindmapTree::from_content_json_sheet(&self.document.content_json, self.sheet_index) {
-            Ok(tree) => {
-                self.tree = tree;
-                self.reconcile_selection(None);
-                self.refresh_outline(cx);
-                self.rebuild_layout();
-                self.load_inspector_from_tree();
-                self.error = None;
-                self.status = "已恢复未保存改动；保存后清理恢复日志".into();
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = match self.prepare_content_state(recovery.content_json, &search_query, None)
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.fail(format!("无法恢复未保存改动：{error}"));
+                cx.notify();
+                return;
             }
-            Err(error) => self.fail(error),
-        }
-        cx.notify();
+        };
+        self.commit_prepared_state(
+            prepared,
+            "已恢复未保存改动；保存后清理恢复日志".into(),
+            true,
+            cx,
+        );
+        self.sync_advanced_inputs(window, cx);
+        self.sync_content_inputs(window, cx);
     }
 
     fn switch_sheet(&mut self, sheet_index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2048,28 +2746,36 @@ impl MindmapWindow {
         if !self.flush_dirty(cx) {
             return;
         }
-        self.sheet_index = sheet_index;
-        self.collapsed.clear();
-        self.active_relationship_id = None;
-        self.active_boundary_id = None;
-        self.active_summary_id = None;
-        let document = self.document.clone();
-        match self.apply_loaded_document(document, true, cx) {
+        let empty_collapsed = BTreeSet::new();
+        let status = format!(
+            "已切换到 sheet {} · {}/{}",
+            sheet_index + 1,
+            sheet_index + 1,
+            self.core_document.sheets.len()
+        )
+        .into();
+        match self.apply_loaded_document(
+            self.document.clone(),
+            self.path.clone(),
+            self.core_document.clone(),
+            sheet_index,
+            &empty_collapsed,
+            true,
+            status,
+            false,
+            cx,
+        ) {
             Ok(()) => {
                 self.sync_advanced_inputs(window, cx);
-                self.error = None;
-                self.status = format!(
-                    "已切换到 sheet {} · {}/{}",
-                    sheet_index + 1,
-                    sheet_index + 1,
-                    self.core_document.sheets.len()
-                )
-                .into();
+                self.sync_content_inputs(window, cx);
                 self.fit_canvas(cx);
+                cx.notify();
             }
-            Err(error) => self.fail(error),
+            Err(error) => {
+                self.fail(format!("无法切换 Mindmap sheet：{error}"));
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
     fn request_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2162,6 +2868,8 @@ impl MindmapWindow {
             Ok(document) => match self.install_saved_as_document(path.clone(), document, cx) {
                 Ok(()) => {
                     self.status = format!("已另存为 {}", path.display()).into();
+                    self.sync_advanced_inputs(window, cx);
+                    self.sync_content_inputs(window, cx);
                     window.set_window_title(&window_title_for_path(&path));
                     cx.emit(MindmapDocumentEvent::SavedAs(Ok(path)));
                 }
@@ -2220,20 +2928,28 @@ impl MindmapWindow {
     ) -> Result<(), String> {
         let core = mindmap_ffi::open_mindmap_core_document(path.display().to_string())
             .map_err(|error| error.to_string())?;
+        let candidate_sheet = self.sheet_index.min(core.sheets.len().saturating_sub(1));
+        let search_query = self.search_input.read(cx).value().to_string();
+        let prepared = self.prepare_document_state(
+            document,
+            path.clone(),
+            core,
+            candidate_sheet,
+            &self.collapsed,
+            &search_query,
+            None,
+            false,
+        )?;
         let old_recovery = self.recovery_path.clone();
-        self.path = path.clone();
-        self.recovery_path = recovery_journal_path(&path);
-        self.core_document = core;
-        self.sheet_index = self
-            .sheet_index
-            .min(self.core_document.sheets.len().saturating_sub(1));
-        self.apply_loaded_document(document, false, cx)?;
-        self.dirty = false;
+        self.commit_prepared_state(
+            prepared,
+            format!("已另存为 {}", path.display()).into(),
+            false,
+            cx,
+        );
         self.external_modified = false;
-        self.pending_recovery = None;
         let _ = fs::remove_file(old_recovery);
         let _ = fs::remove_file(&self.recovery_path);
-        self.error = None;
         Ok(())
     }
 
@@ -2310,37 +3026,22 @@ impl MindmapWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let destination = ensure_xmind_extension(destination);
-        if destination.exists() {
-            self.fail(format!("目标文件已存在：{}", destination.display()));
+        if self.embedded {
+            self.error = None;
+            self.status = "正在 Documents 中新建 Mindmap".into();
+            cx.emit(MindmapDocumentEvent::NewRequested(destination));
             cx.notify();
             return;
         }
-        let starter = temporary_starter_markdown_path();
-        let markdown = "# 未命名主题\n\n从这里开始整理你的想法。\n";
-        if let Err(error) = fs::write(&starter, markdown.as_bytes()) {
-            self.fail(format!("无法创建临时 Mindmap 起始文档：{error}"));
-            cx.notify();
-            return;
-        }
-        let source_sha256 = format!("{:x}", Sha256::digest(markdown.as_bytes()));
-        let result = mindmap_ffi::convert_mindmap_file(
-            starter.display().to_string(),
-            source_sha256,
-            destination.display().to_string(),
-            false,
-            MindmapConversionOptionsDto::default(),
-        );
-        let _ = fs::remove_file(&starter);
-        match result {
-            Ok(_) => match open_mindmap_window(destination.clone(), cx) {
+        match create_new_mindmap_file(destination) {
+            Ok(destination) => match open_mindmap_window(destination.clone(), cx) {
                 Ok(()) => {
                     self.error = None;
                     self.status = format!("已新建 {}", destination.display()).into();
                 }
                 Err(error) => self.fail(error),
             },
-            Err(error) => self.fail(format!("无法新建 Mindmap：{error}")),
+            Err(error) => self.fail(error),
         }
         cx.notify();
     }
@@ -2360,9 +3061,15 @@ impl MindmapWindow {
                 return;
             };
             let _ = this.update_in(cx, |this, _, cx| {
-                match open_mindmap_window(path, cx) {
-                    Ok(()) => this.status = "已打开新的 Mindmap 窗口".into(),
-                    Err(error) => this.fail(error),
+                if this.embedded {
+                    this.error = None;
+                    this.status = "正在 Documents 中打开 Mindmap".into();
+                    cx.emit(MindmapDocumentEvent::OpenRequested(path));
+                } else {
+                    match open_mindmap_window(path, cx) {
+                        Ok(()) => this.status = "已打开新的 Mindmap 窗口".into(),
+                        Err(error) => this.fail(error),
+                    }
                 }
                 cx.notify();
             });
@@ -2475,7 +3182,9 @@ impl MindmapWindow {
                     .icon(IconName::Undo)
                     .tooltip("撤销 Ctrl+Z")
                     .disabled(self.undo_stack.is_empty())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo(cx))),
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.undo(window, cx)),
+                    ),
             )
             .child(
                 Button::new("mindmap-redo")
@@ -2484,7 +3193,9 @@ impl MindmapWindow {
                     .icon(IconName::Redo)
                     .tooltip("重做 Ctrl+Y")
                     .disabled(self.redo_stack.is_empty())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.redo(cx))),
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.redo(window, cx)),
+                    ),
             )
             .child(
                 Button::new("mindmap-open")
@@ -2594,8 +3305,8 @@ impl MindmapWindow {
                     Button::new("mindmap-restore-recovery")
                         .compact()
                         .label("恢复")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.restore_recovery(cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.restore_recovery(window, cx)
                         })),
                 )
                 .child(
@@ -2812,6 +3523,8 @@ impl MindmapWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(todo_status_label(&self.todo)),
             )
+            .child(section_title("内容"))
+            .child(content_controls(self, cx))
             .child(section_title("高级对象"))
             .child(advanced_object_controls(self, cx))
             .child(section_title("图结构与连线"))
@@ -3932,8 +4645,8 @@ impl Render for MindmapWindow {
                 cx.listener(|this, _: &MindmapSaveAs, window, cx| this.request_save_as(window, cx)),
             )
             .on_action(cx.listener(|this, _: &MindmapSave, _, cx| this.save_now(cx)))
-            .on_action(cx.listener(|this, _: &MindmapUndo, _, cx| this.undo(cx)))
-            .on_action(cx.listener(|this, _: &MindmapRedo, _, cx| this.redo(cx)))
+            .on_action(cx.listener(|this, _: &MindmapUndo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &MindmapRedo, window, cx| this.redo(window, cx)))
             .on_action(cx.listener(|this, _: &MindmapAddRelation, window, cx| {
                 this.add_relationship_from_selection(window, cx)
             }))
@@ -3943,11 +4656,13 @@ impl Render for MindmapWindow {
             .on_action(cx.listener(|this, _: &MindmapAddSummary, window, cx| {
                 this.add_summary_from_inputs(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &MindmapInsertNote, _, cx| {
-                this.not_implemented("备注编辑", cx)
+            .on_action(cx.listener(|this, _: &MindmapInsertNote, window, cx| {
+                let input = this.note_plain_input.clone();
+                input.update(cx, |input, cx| input.focus(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &MindmapInsertLink, _, cx| {
-                this.not_implemented("超链接编辑", cx)
+            .on_action(cx.listener(|this, _: &MindmapInsertLink, window, cx| {
+                let input = this.hyperlink_input.clone();
+                input.update(cx, |input, cx| input.focus(window, cx));
             }))
             .when_some(header, |this, header| this.child(header))
             .when_some(recovery, |this, recovery| this.child(recovery))
@@ -3961,14 +4676,6 @@ impl Render for MindmapWindow {
                     .when_some(inspector, |this, inspector| this.child(inspector)),
             )
             .when_some(status, |this, status| this.child(status))
-    }
-}
-
-impl MindmapWindow {
-    fn not_implemented(&mut self, feature: &str, cx: &mut Context<Self>) {
-        self.error = None;
-        self.status = format!("{feature}尚未在当前 Windows 切片实现").into();
-        cx.notify();
     }
 }
 
@@ -4318,6 +5025,249 @@ fn progress_controls(view: &mut MindmapWindow, cx: &mut Context<MindmapWindow>) 
         .into_any_element()
 }
 
+fn content_controls(view: &mut MindmapWindow, cx: &mut Context<MindmapWindow>) -> AnyElement {
+    let attachments = view.content_snapshot.attachments.clone();
+    let note_present = view.content_snapshot.plain_note.is_some()
+        || view.content_snapshot.real_html_note.is_some();
+    let hyperlink_present = view.content_snapshot.hyperlink.is_some();
+    let image_present = view.content_snapshot.image_src.is_some();
+    let attachment_present = !attachments.is_empty();
+    let note_plain_input = view.note_plain_input.clone();
+    let note_html_input = view.note_html_input.clone();
+    let hyperlink_input = view.hyperlink_input.clone();
+    let image_src_input = view.image_src_input.clone();
+    let attachment_topic_id_input = view.attachment_topic_id_input.clone();
+    let attachment_title_input = view.attachment_title_input.clone();
+    let attachment_href_input = view.attachment_href_input.clone();
+
+    let attachment_rows = attachments
+        .iter()
+        .map(|attachment| {
+            let attachment = attachment.clone();
+            let select_attachment = attachment.clone();
+            let open_attachment = attachment.clone();
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "content-attachment-select-{}",
+                        attachment.topic_id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("载入")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.activate_attachment(select_attachment.clone(), window, cx)
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(format!("{} · {}", attachment.title, attachment.href)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "content-attachment-open-{}",
+                        open_attachment.topic_id
+                    )))
+                    .ghost()
+                    .compact()
+                    .label("打开")
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.open_attachment_by_id(&open_attachment.topic_id, cx)
+                        },
+                    )),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    v_flex()
+        .gap_2()
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("备注 · plain"),
+                )
+                .child(Input::new(&note_plain_input).aria_label("纯文本备注"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("备注 · realHTML"),
+                )
+                .child(Input::new(&note_html_input).aria_label("realHTML 备注"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("content-note-apply")
+                                .small()
+                                .outline()
+                                .label("设置备注")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.apply_note_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-note-html-from-plain")
+                                .small()
+                                .ghost()
+                                .label("plain → HTML")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.convert_plain_note_to_html(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("content-note-delete")
+                                .small()
+                                .ghost()
+                                .disabled(!note_present)
+                                .label("删除备注")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.delete_note(window, cx)
+                                })),
+                        ),
+                ),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(Input::new(&hyperlink_input).aria_label("主题超链接"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("content-hyperlink-apply")
+                                .small()
+                                .outline()
+                                .label("设置超链接")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.apply_hyperlink_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-hyperlink-delete")
+                                .small()
+                                .ghost()
+                                .disabled(!hyperlink_present)
+                                .label("删除超链接")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.delete_hyperlink(window, cx)
+                                })),
+                        ),
+                ),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(Input::new(&image_src_input).aria_label("图片资源引用"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("content-image-apply")
+                                .small()
+                                .outline()
+                                .label("设置图片")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.apply_image_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-image-delete")
+                                .small()
+                                .ghost()
+                                .disabled(!image_present)
+                                .label("删除图片")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.delete_image(window, cx)
+                                })),
+                        ),
+                ),
+        )
+        .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("附件子主题 · {}", attachments.len())),
+                )
+                .child(Input::new(&attachment_topic_id_input).aria_label("附件子主题 id"))
+                .child(Input::new(&attachment_title_input).aria_label("附件名称"))
+                .child(Input::new(&attachment_href_input).aria_label("附件链接"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("content-attachment-add")
+                                .small()
+                                .outline()
+                                .label("新增附件")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.add_attachment_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-attachment-update")
+                                .small()
+                                .outline()
+                                .disabled(!attachment_present)
+                                .label("更新附件")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.update_attachment_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-attachment-delete")
+                                .small()
+                                .ghost()
+                                .disabled(!attachment_present)
+                                .label("删除附件")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.delete_attachment_from_inputs(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("content-attachment-open")
+                                .small()
+                                .ghost()
+                                .disabled(!attachment_present)
+                                .label("打开附件")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.open_attachment_from_inputs(cx)
+                                })),
+                        ),
+                )
+                .children(attachment_rows)
+                .when(!attachment_present, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("当前主题暂无直接附件子主题"),
+                    )
+                }),
+        )
+        .into_any_element()
+}
 fn advanced_object_controls(
     view: &mut MindmapWindow,
     cx: &mut Context<MindmapWindow>,
@@ -5413,6 +6363,76 @@ fn connector_dash_array(pattern: &str, width: f32) -> Option<Vec<Pixels>> {
     }
 }
 
+fn validate_layout_projection(
+    tree: &MindmapTree,
+    layout: &MindmapLayout,
+    collapsed: &BTreeSet<String>,
+) -> Result<(), String> {
+    if !layout.width.is_finite()
+        || !layout.height.is_finite()
+        || !layout.min_x.is_finite()
+        || !layout.min_y.is_finite()
+        || !layout.max_x.is_finite()
+        || !layout.max_y.is_finite()
+    {
+        return Err("Core scene 布局边界不是有限数值".to_string());
+    }
+
+    let expected = tree
+        .visible_topics(collapsed)
+        .into_iter()
+        .map(|topic| topic.id.clone())
+        .collect::<BTreeSet<_>>();
+    let mut actual = BTreeSet::new();
+    for node in &layout.nodes {
+        if !actual.insert(node.id.clone()) {
+            return Err(format!("Core scene 包含重复主题节点：{}", node.id));
+        }
+        if !expected.contains(&node.id) {
+            return Err(format!("Core scene 包含不可见主题节点：{}", node.id));
+        }
+    }
+    let missing = expected.difference(&actual).cloned().collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(format!(
+            "Core scene 缺少可见主题节点：{}",
+            missing.join(", ")
+        ));
+    }
+    for edge in &layout.edges {
+        if !actual.contains(&edge.parent_id) || !actual.contains(&edge.child_id) {
+            return Err(format!(
+                "Core scene 连线引用了不可见节点：{} -> {}",
+                edge.parent_id, edge.child_id
+            ));
+        }
+    }
+    for topic in tree.visible_topics(collapsed) {
+        if topic.parent_id.is_none() || topic.detached {
+            continue;
+        }
+        let incoming = layout
+            .edges
+            .iter()
+            .filter(|edge| edge.child_id == topic.id)
+            .count();
+        if incoming != 1 {
+            return Err(format!(
+                "可见主题 {} 必须有且仅有一条父连线，实际为 {}",
+                topic.id, incoming
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn new_ui_topic_id() -> String {
+    new_topic_id()
+}
+
+fn default_topic_style_dto() -> MindmapTopicStyleDto {
+    MindmapTopicStyleDto::default()
+}
 fn recovery_journal_path(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
@@ -5516,6 +6536,30 @@ fn unique_sibling_path(path: &Path, label: &str) -> PathBuf {
     ))
 }
 
+pub(crate) fn create_new_mindmap_file(destination: PathBuf) -> Result<PathBuf, String> {
+    let destination = ensure_xmind_extension(destination);
+    if destination.exists() {
+        return Err(format!("目标文件已存在：{}", destination.display()));
+    }
+    let starter = temporary_starter_markdown_path();
+    let markdown = "# 未命名主题\n\n从这里开始整理你的想法。\n";
+    if let Err(error) = fs::write(&starter, markdown.as_bytes()) {
+        return Err(format!("无法创建临时 Mindmap 起始文档：{error}"));
+    }
+    let source_sha256 = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+    let result = mindmap_ffi::convert_mindmap_file(
+        starter.display().to_string(),
+        source_sha256,
+        destination.display().to_string(),
+        false,
+        MindmapConversionOptionsDto::default(),
+    );
+    let _ = fs::remove_file(&starter);
+    result
+        .map(|_| destination)
+        .map_err(|error| format!("无法新建 Mindmap：{error}"))
+}
+
 fn temporary_starter_markdown_path() -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5527,6 +6571,16 @@ fn temporary_starter_markdown_path() -> PathBuf {
     ))
 }
 
+fn attachment_temp_directory() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "kite-mindmap-attachment-{}-{nanos}",
+        std::process::id()
+    ))
+}
 fn window_title_for_path(path: &Path) -> String {
     path.file_name()
         .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
@@ -5618,6 +6672,9 @@ mod keyboard_tests {
     use super::*;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use std::io::Write as _;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
 
     struct FixtureCopy {
         directory: PathBuf,
@@ -5647,6 +6704,47 @@ mod keyboard_tests {
                 &path,
             )
             .expect("copy Mindmap fixture");
+            Self { directory, path }
+        }
+
+        fn from_content(label: &str, content: serde_json::Value) -> Self {
+            Self::from_content_with_entries(label, content, &[])
+        }
+
+        fn from_content_with_entries(
+            label: &str,
+            content: serde_json::Value,
+            entries: &[(&str, Vec<u8>)],
+        ) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let directory = std::env::temp_dir().join(format!(
+                "kite-mindmap-301-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&directory).expect("create fixture directory");
+            let path = directory.join("content.xmind");
+            let file = fs::File::create(&path).expect("create xmind fixture");
+            let mut archive = ZipWriter::new(file);
+            archive
+                .start_file("content.json", SimpleFileOptions::default())
+                .expect("start content.json");
+            archive
+                .write_all(
+                    serde_json::to_vec(&content)
+                        .expect("serialize fixture content")
+                        .as_slice(),
+                )
+                .expect("write fixture content");
+            for (name, bytes) in entries {
+                archive
+                    .start_file(*name, SimpleFileOptions::default())
+                    .expect("start resource entry");
+                archive.write_all(bytes).expect("write resource entry");
+            }
+            archive.finish().expect("finish xmind fixture");
             Self { directory, path }
         }
     }
@@ -5691,6 +6789,157 @@ mod keyboard_tests {
         cx.update(|window, _| handle.is_focused(window))
     }
 
+    fn detached_content() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "id": "sheet-main",
+                "title": "Main",
+                "rootTopic": {
+                    "id": "root",
+                    "title": "Root",
+                    "structureClass": "org.xmind.ui.logic.right",
+                    "style": {
+                        "properties": {
+                            "line-class": "org.xmind.branchConnection.curve"
+                        }
+                    },
+                    "children": {
+                        "attached": [{"id": "attached", "title": "Attached"}],
+                        "detached": [{
+                            "id": "detached-root",
+                            "title": "Detached Root",
+                            "children": {
+                                "attached": [{"id": "detached-child", "title": "Detached Child"}]
+                            }
+                        }]
+                    }
+                }
+            },
+            {
+                "id": "sheet-other",
+                "title": "Other",
+                "rootTopic": {"id": "other-root", "title": "Other Root"}
+            }
+        ])
+    }
+
+    fn rich_content_with_advanced() -> String {
+        let mut content = detached_content();
+        let root = &mut content[0]["rootTopic"];
+        root["structureClass"] = serde_json::json!("org.xmind.ui.org-chart.down");
+        root["style"] = serde_json::json!({
+            "properties": {
+                "fo:font-weight": "bold",
+                "fo:color": "#112233",
+                "fill-color": "#AABBCC",
+                "line-class": "org.xmind.branchConnection.elbow",
+                "line-width": "3pt",
+                "line-color": "#445566",
+                "line-pattern": "dash"
+            }
+        });
+        root["markers"] = serde_json::json!([
+            {"markerId": "priority-1"},
+            {"markerId": "task-done"}
+        ]);
+        root["todoStatus"] = serde_json::json!("done");
+        root["todoProgress"] = serde_json::json!(1.0);
+        root["taskPresentation"] = serde_json::json!("todo-checkbox");
+        root["title"] = serde_json::json!("Root 2026-12-02");
+
+        let with_relationship = mindmap_ffi::apply_mindmap_sheet_edit_content(
+            serde_json::to_string(&content).unwrap(),
+            0,
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Add {
+                    relationship_id: "rel-rich".to_string(),
+                    end1_topic_id: "root".to_string(),
+                    end2_topic_id: "attached".to_string(),
+                    fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add relationship");
+        let with_boundary = mindmap_ffi::apply_mindmap_sheet_edit_content(
+            with_relationship,
+            0,
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Add {
+                    owner_topic_id: "root".to_string(),
+                    boundary_id: "boundary-rich".to_string(),
+                    range: "(0,0)".to_string(),
+                    fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add boundary");
+        mindmap_ffi::apply_mindmap_sheet_edit_content(
+            with_boundary,
+            0,
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Add {
+                    owner_topic_id: "root".to_string(),
+                    summary_id: "summary-rich".to_string(),
+                    topic_id: "summary-topic-rich".to_string(),
+                    range: "(0,0)".to_string(),
+                    title: "Rich Summary".to_string(),
+                    summary_fields: Vec::new(),
+                    topic_fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add summary")
+    }
+
+    fn content_editor_content() -> serde_json::Value {
+        serde_json::json!([{
+            "id": "sheet-content",
+            "title": "Content",
+            "rootTopic": {
+                "id": "root",
+                "title": "Root",
+                "children": {"attached": [{
+                    "id": "content-topic",
+                    "title": "Content Topic",
+                    "style": {"properties": {"fill-color": "#ABCDEF", "fo:color": "#112233"}}
+                }, {
+                    "id": "style-target",
+                    "title": "Style Target"
+                }]}
+            }
+        }])
+    }
+    fn multi_sheet_content_editor_content() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "id": "sheet-one",
+                "title": "One",
+                "rootTopic": {
+                    "id": "root-one",
+                    "title": "Root One",
+                    "notes": {"plain": {"content": "sheet one note"}}
+                }
+            },
+            {
+                "id": "sheet-two",
+                "title": "Two",
+                "rootTopic": {
+                    "id": "root-two",
+                    "title": "Root Two",
+                    "notes": {"plain": {"content": "sheet two note"}}
+                }
+            }
+        ])
+    }
+
+    fn snapshot_for_topic(view: &MindmapWindow, topic_id: &str) -> MindmapContentSnapshot {
+        MindmapContentSnapshot::from_content_json(
+            &view.document.content_json,
+            view.sheet_index,
+            topic_id,
+        )
+        .expect("content snapshot")
+    }
     #[gpui_kit::test]
     fn loaded_window_focuses_canvas_and_arrow_navigation_matches_macos(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("arrows");
@@ -5731,7 +6980,6 @@ mod keyboard_tests {
             "collapsed Right must fall back to the next sibling"
         );
     }
-
     #[gpui_kit::test]
     fn keyboard_navigation_pans_an_offscreen_target_into_view(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("reveal-target");
@@ -5759,7 +7007,6 @@ mod keyboard_tests {
         });
         assert!(visible, "keyboard selection must pan its target into view");
     }
-
     #[gpui_kit::test]
     fn switching_sheets_clears_active_advanced_objects_and_inputs(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::from_fixture("sheet-state", "xmind-zen-multisheet.xmind");
@@ -5786,7 +7033,6 @@ mod keyboard_tests {
             );
         });
     }
-
     #[gpui_kit::test]
     fn outline_and_canvas_pointer_selection_restore_canvas_focus(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("pointer-focus");
@@ -5816,7 +7062,6 @@ mod keyboard_tests {
             "clicking the canvas or a node must restore KiteMindmap focus"
         );
     }
-
     #[gpui_kit::test]
     fn keyboard_chain_creates_edits_navigates_and_reorders_topics(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("chain");
@@ -5858,7 +7103,6 @@ mod keyboard_tests {
             "reordering must keep the moved topic selected"
         );
     }
-
     #[gpui_kit::test]
     fn inline_input_owns_text_navigation_and_blocks_topic_shortcuts(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("inline");
@@ -5898,7 +7142,6 @@ mod keyboard_tests {
             "Enter while editing must commit text, not create a sibling"
         );
     }
-
     #[gpui_kit::test]
     fn search_and_inspector_inputs_do_not_move_topic_selection(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("inputs");
@@ -5925,7 +7168,6 @@ mod keyboard_tests {
             "Inspector inputs must own arrow-key handling"
         );
     }
-
     #[gpui_kit::test]
     fn file_shortcuts_open_the_expected_native_dialogs(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("open-dialog");
@@ -5933,7 +7175,6 @@ mod keyboard_tests {
         cx.simulate_keystrokes("ctrl-o");
         assert!(cx.did_prompt_for_paths(), "Ctrl+O must open XMind picker");
     }
-
     #[gpui_kit::test]
     fn new_and_save_as_shortcuts_open_save_dialogs(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("save-dialogs");
@@ -5944,7 +7185,6 @@ mod keyboard_tests {
             "Ctrl+N must open the new-document save dialog"
         );
     }
-
     #[gpui_kit::test]
     fn save_as_shortcut_opens_save_dialog(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("save-as-dialog");
@@ -5954,5 +7194,860 @@ mod keyboard_tests {
             cx.did_prompt_for_new_path(),
             "Ctrl+Shift+S must open the Save As dialog"
         );
+    }
+    #[gpui_kit::test]
+    fn detached_topic_edits_survive_dirty_layout_undo_redo_save_and_reopen(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = FixtureCopy::from_content("detached-edit", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+
+        view.read_with(cx, |view, _| {
+            assert!(view.layout.node("detached-root").is_some());
+            assert!(view.layout.node("detached-child").is_some());
+            assert_eq!(view.sheet_index, 0);
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("detached-root".to_string()), window, cx);
+                view.run_edit(
+                    MindmapEditDto::Rename {
+                        topic_id: "detached-root".to_string(),
+                        title: "Detached Renamed".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                view.run_edit(
+                    MindmapEditDto::AddChild {
+                        parent_id: "detached-root".to_string(),
+                        title: "New Detached Child".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let new_child_id = view.read_with(cx, |view, _| {
+            assert!(view.dirty);
+            assert_eq!(view.tree.topics["detached-root"].title, "Detached Renamed");
+            let new_child_id = view
+                .selection
+                .primary()
+                .expect("new detached child selection")
+                .to_string();
+            assert_eq!(
+                view.tree.topics[&new_child_id].parent_id.as_deref(),
+                Some("detached-root")
+            );
+            assert!(view.layout.node(&new_child_id).is_some());
+            assert!(view.layout.edges.iter().any(|edge| {
+                edge.parent_id == "detached-root" && edge.child_id == new_child_id
+            }));
+            new_child_id
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert!(view.dirty);
+            assert!(view.tree.topics.get(&new_child_id).is_none());
+            assert!(view.layout.node(&new_child_id).is_none());
+            assert_eq!(view.tree.topics["detached-root"].title, "Detached Renamed");
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert!(view.dirty);
+            assert_eq!(view.tree.topics[&new_child_id].title, "New Detached Child");
+            assert!(view.layout.node(&new_child_id).is_some());
+        });
+
+        view.update(cx, |view, cx| view.save_now(cx));
+        view.read_with(cx, |view, _| {
+            assert!(!view.dirty);
+            assert!(view.error.is_none());
+        });
+
+        view.update(cx, |view, cx| view.reload(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.topics["detached-root"].title, "Detached Renamed");
+            assert_eq!(
+                view.tree.topics[&new_child_id].parent_id.as_deref(),
+                Some("detached-root")
+            );
+            assert!(view.layout.node("detached-root").is_some());
+            assert!(view.layout.node(&new_child_id).is_some());
+            assert!(view.layout.edges.iter().any(|edge| {
+                edge.parent_id == "detached-root" && edge.child_id == new_child_id
+            }));
+            assert!(!view.dirty);
+        });
+    }
+    #[gpui_kit::test]
+    fn local_content_scene_failure_is_transactional_and_keeps_stable_layout(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = FixtureCopy::from_content("content-transaction", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.selection.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+            )
+        });
+        let recovery_path = view.read_with(cx, |view, _| view.recovery_path.clone());
+        assert!(!recovery_path.exists());
+        view.update(cx, |view, _| view.zoom = f32::NAN);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.run_edit(
+                    MindmapEditDto::Rename {
+                        topic_id: "detached-root".to_string(),
+                        title: "Rejected Rename".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("无法应用 Mindmap 内容"))
+            );
+            assert!(
+                !recovery_path.exists(),
+                "failed scene validation must not publish a recovery journal"
+            );
+            let after = (
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.selection.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+            );
+            assert_eq!(after, before);
+        });
+
+        view.update(cx, |view, _| {
+            view.zoom = 0.82;
+            view.dirty = true;
+            view.document.content_json = "[]".to_string();
+        });
+        let stable_layout = view.read_with(cx, |view, _| view.layout.clone());
+        view.update(cx, |view, _| view.rebuild_layout());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.layout, stable_layout);
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("无法更新 Mindmap 布局"))
+            );
+        });
+    }
+    #[gpui_kit::test]
+    fn failed_save_commit_preserves_dirty_recovery_layout_and_undo(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("failed-save-commit", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("detached-root".to_string()), window, cx);
+                view.run_edit(
+                    MindmapEditDto::Rename {
+                        topic_id: "detached-root".to_string(),
+                        title: "Unsaved Detached".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        view.update(cx, |view, _| view.zoom = f32::NAN);
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+            )
+        });
+
+        let saved = view.update(cx, |view, cx| view.flush_dirty(cx));
+        assert!(!saved);
+        view.read_with(cx, |view, _| {
+            let after = (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+            );
+            assert_eq!(after, before);
+            assert!(view.recovery_path.exists());
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("无法提交 Mindmap 保存结果"))
+            );
+        });
+    }
+    #[gpui_kit::test]
+    fn failed_load_and_save_as_leave_editor_metadata_unchanged(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("failed-load-save-as", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+            )
+        });
+        view.update(cx, |view, _| view.zoom = f32::NAN);
+
+        let load_result = view.update(cx, |view, cx| {
+            let document = view.document.clone();
+            let path = view.path.clone();
+            let core_document = view.core_document.clone();
+            let sheet_index = view.sheet_index;
+            let collapsed = view.collapsed.clone();
+            let dirty = view.dirty;
+            view.apply_loaded_document(
+                document,
+                path,
+                core_document,
+                sheet_index,
+                &collapsed,
+                false,
+                "load failed".into(),
+                dirty,
+                cx,
+            )
+        });
+        assert!(load_result.is_err());
+        view.update(cx, |view, _| view.error = Some("sentinel error".into()));
+
+        let target = fixture.directory.join("save-as-target.xmind");
+        fs::copy(&fixture.path, &target).expect("copy save-as target");
+        let document = view.read_with(cx, |view, _| view.document.clone());
+        let save_as_result = view.update(cx, |view, cx| {
+            view.install_saved_as_document(target, document, cx)
+        });
+        assert!(save_as_result.is_err());
+
+        view.read_with(cx, |view, _| {
+            let after = (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+            );
+            assert_eq!(after, before);
+            assert_eq!(view.error.as_deref(), Some("sentinel error"));
+        });
+    }
+    #[gpui_kit::test]
+    fn record_success_failure_preserves_undo_and_candidate_state(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("record-transaction", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        let previous = view.read_with(cx, |view, _| view.document.clone());
+        let next = {
+            let mut document = previous.clone();
+            document.content_json = rich_content_with_advanced();
+            document
+        };
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+                view.graph.structure,
+                view.graph.connector,
+            )
+        });
+        view.update(cx, |view, _| view.zoom = f32::NAN);
+        let committed = view.update(cx, |view, cx| view.record_success(previous, next, cx));
+        assert!(!committed);
+        view.read_with(cx, |view, _| {
+            let after = (
+                view.path.clone(),
+                view.core_document.clone(),
+                view.sheet_index,
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.dirty,
+                view.recovery_path.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+                view.graph.structure,
+                view.graph.connector,
+            );
+            assert_eq!(after, before);
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("无法提交 Mindmap 保存结果"))
+            );
+        });
+    }
+    #[gpui_kit::test]
+    fn content_restore_rebuilds_graph_inspector_and_advanced_state(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("rich-restore", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        let previous = view.read_with(cx, |view, _| view.document.clone());
+        view.update(cx, |view, _| {
+            view.active_relationship_id = Some("stale-relation".to_string());
+            view.active_boundary_id = Some("stale-boundary".to_string());
+            view.active_summary_id = Some("stale-summary".to_string());
+        });
+
+        let accepted = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.apply_local_content(
+                    previous,
+                    rich_content_with_advanced(),
+                    "rich restore",
+                    window,
+                    cx,
+                )
+            })
+        });
+        assert!(accepted);
+
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::OrgChart);
+            assert_eq!(view.graph.connector, MindmapConnectorKindDto::Elbow);
+            assert!(view.active_relationship_id.is_none());
+            assert!(view.active_boundary_id.is_none());
+            assert!(view.active_summary_id.is_none());
+            assert_eq!(view.tree.advanced.relationships.len(), 1);
+            assert_eq!(view.tree.advanced.boundaries.len(), 1);
+            assert_eq!(view.tree.advanced.summaries.len(), 1);
+            assert_eq!(view.style_draft.font_weight.as_deref(), Some("bold"));
+            assert_eq!(view.style_draft.node_fill.as_deref(), Some("#AABBCC"));
+            assert_eq!(
+                view.markers.priority_marker_id.as_deref(),
+                Some("priority-1")
+            );
+            assert!(view.todo.is_complete);
+            assert_eq!(view.tree.topics["root"].title, "Root 2026-12-02");
+
+            let edge = view
+                .layout
+                .edges
+                .iter()
+                .find(|edge| edge.parent_id == "root" && edge.child_id == "attached")
+                .expect("org chart edge");
+            let parent = view.layout.node("root").expect("root layout");
+            let child = view.layout.node("attached").expect("child layout");
+            assert!((edge.anchors.start_y - (parent.center_y + parent.height / 2.0)).abs() < 0.01);
+            assert!((edge.anchors.end_y - (child.center_y - child.height / 2.0)).abs() < 0.01);
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::LogicRight);
+            assert_eq!(view.graph.connector, MindmapConnectorKindDto::Curved);
+            assert!(view.tree.advanced.relationships.is_empty());
+            assert!(view.tree.advanced.boundaries.is_empty());
+            assert!(view.tree.advanced.summaries.is_empty());
+            assert!(view.markers.priority_marker_id.is_none());
+            assert!(!view.todo.is_complete);
+            assert_eq!(view.tree.topics["root"].title, "Root");
+            let edge = view
+                .layout
+                .edges
+                .iter()
+                .find(|edge| edge.parent_id == "root" && edge.child_id == "attached")
+                .expect("logic-right edge");
+            let parent = view.layout.node("root").unwrap();
+            let child = view.layout.node("attached").unwrap();
+            assert!((edge.anchors.start_x - (parent.center_x + parent.width / 2.0)).abs() < 0.01);
+            assert!((edge.anchors.end_x - (child.center_x - child.width / 2.0)).abs() < 0.01);
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::OrgChart);
+            assert_eq!(view.graph.connector, MindmapConnectorKindDto::Elbow);
+            assert_eq!(view.tree.advanced.relationships.len(), 1);
+            assert!(view.todo.is_complete);
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("root".to_string()), window, cx);
+                view.run_edit(
+                    MindmapEditDto::Rename {
+                        topic_id: "root".to_string(),
+                        title: "Root edited".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.redo_stack.is_empty());
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::OrgChart);
+            assert_eq!(view.graph.connector, MindmapConnectorKindDto::Elbow);
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.topics["root"].title, "Root 2026-12-02");
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::OrgChart);
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.topics["root"].title, "Root");
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::LogicRight);
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.topics["root"].title, "Root edited");
+            assert_eq!(view.tree.advanced.relationships.len(), 1);
+            assert_eq!(view.graph.structure, MindmapGraphStructureDto::OrgChart);
+            assert_eq!(view.graph.connector, MindmapConnectorKindDto::Elbow);
+        });
+    }
+    #[gpui_kit::test]
+    fn undo_failure_preserves_document_visual_state_and_stacks(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("undo-transaction", detached_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("detached-root".to_string()), window, cx);
+                view.run_edit(
+                    MindmapEditDto::Rename {
+                        topic_id: "detached-root".to_string(),
+                        title: "Undo Candidate".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| view.sheet_index = 99);
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.selection.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+            )
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            let after = (
+                view.document.content_json.clone(),
+                view.tree.clone(),
+                view.layout.clone(),
+                view.selection.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.style_draft.clone(),
+                view.markers.clone(),
+                view.todo.clone(),
+            );
+            assert_eq!(after, before);
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("无法恢复 Mindmap 快照"))
+            );
+        });
+    }
+    #[gpui_kit::test]
+    fn content_inputs_refresh_when_switching_sheets(cx: &mut TestAppContext) {
+        let fixture =
+            FixtureCopy::from_content("content-sheet-switch", multi_sheet_content_editor_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.note_plain_input.read(cx).value().as_ref(),
+                "sheet one note"
+            );
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.switch_sheet(1, window, cx));
+        });
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.note_plain_input.read(cx).value().as_ref(),
+                "sheet two note"
+            );
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.switch_sheet(0, window, cx));
+        });
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.note_plain_input.read(cx).value().as_ref(),
+                "sheet one note"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn content_inspector_edits_save_reload_and_undo_redo(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content_with_entries(
+            "content-edits",
+            content_editor_content(),
+            &[("resources/report.txt", b"attachment payload".to_vec())],
+        );
+        let (view, cx) = open_fixture(cx, &fixture);
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("content-topic".into()), window, cx);
+                view.note_plain_input
+                    .update(cx, |input, cx| input.set_value("plain note", window, cx));
+                view.note_html_input.update(cx, |input, cx| {
+                    input.set_value("<p>rich note</p>", window, cx)
+                });
+                assert!(view.apply_note_from_inputs(window, cx));
+            });
+        });
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.content_snapshot.plain_note.as_deref(),
+                Some("plain note")
+            );
+            assert_eq!(
+                view.content_snapshot.real_html_note.as_deref(),
+                Some("<p>rich note</p>")
+            );
+            assert_eq!(
+                view.note_plain_input.read(cx).value().as_ref(),
+                "plain note"
+            );
+            assert_eq!(
+                view.note_html_input.read(cx).value().as_ref(),
+                "<p>rich note</p>"
+            );
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, cx| {
+            assert!(view.content_snapshot.plain_note.is_none());
+            assert!(view.content_snapshot.real_html_note.is_none());
+            assert!(view.note_plain_input.read(cx).value().is_empty());
+            assert!(view.note_html_input.read(cx).value().is_empty());
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.content_snapshot.plain_note.as_deref(),
+                Some("plain note")
+            );
+            assert_eq!(
+                view.content_snapshot.real_html_note.as_deref(),
+                Some("<p>rich note</p>")
+            );
+            assert_eq!(
+                view.note_plain_input.read(cx).value().as_ref(),
+                "plain note"
+            );
+            assert_eq!(
+                view.note_html_input.read(cx).value().as_ref(),
+                "<p>rich note</p>"
+            );
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.delete_note(window, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.content_snapshot.plain_note.is_none());
+            assert!(view.content_snapshot.real_html_note.is_none());
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.hyperlink_input.update(cx, |input, cx| {
+                    input.set_value("https://example.com/content", window, cx)
+                });
+                assert!(view.apply_hyperlink_from_inputs(window, cx));
+                view.delete_hyperlink(window, cx);
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.content_snapshot.hyperlink.is_none())
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.image_src_input.update(cx, |input, cx| {
+                    input.set_value("xap:resources/report.txt", window, cx)
+                });
+                assert!(view.apply_image_from_inputs(window, cx));
+                view.delete_image(window, cx);
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.content_snapshot.image_src.is_none())
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.attachment_title_input
+                    .update(cx, |input, cx| input.set_value("Spec Sheet", window, cx));
+                view.attachment_href_input.update(cx, |input, cx| {
+                    input.set_value("xap:resources/report.txt", window, cx)
+                });
+                assert!(view.add_attachment_from_inputs(window, cx));
+            });
+        });
+
+        let attachment = view.read_with(cx, |view, _| {
+            assert_eq!(view.content_snapshot.topic_id, "content-topic");
+            let attachment = view
+                .content_snapshot
+                .attachments
+                .first()
+                .expect("added attachment")
+                .clone();
+            assert_eq!(attachment.title, "Spec Sheet");
+            assert_eq!(attachment.href, "xap:resources/report.txt");
+            attachment
+        });
+        let materialized = view.read_with(cx, |view, _| {
+            view.materialize_core_attachment(&attachment)
+                .expect("materialize Core resource")
+        });
+        assert_eq!(
+            fs::read(&materialized).expect("read materialized attachment"),
+            b"attachment payload"
+        );
+        if let Some(directory) = materialized.parent() {
+            let _ = fs::remove_dir_all(directory);
+        }
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.attachment_topic_id_input.update(cx, |input, cx| {
+                    input.set_value(attachment.topic_id.clone(), window, cx)
+                });
+                view.attachment_title_input
+                    .update(cx, |input, cx| input.set_value("Renamed Spec", window, cx));
+                view.attachment_href_input.update(cx, |input, cx| {
+                    input.set_value("https://example.com/spec", window, cx)
+                });
+                assert!(view.update_attachment_from_inputs(window, cx));
+            });
+        });
+        view.read_with(cx, |view, _| {
+            let snapshot = snapshot_for_topic(view, "content-topic");
+            assert_eq!(snapshot.attachments[0].title, "Renamed Spec");
+            assert_eq!(snapshot.attachments[0].href, "https://example.com/spec");
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.attachment_topic_id_input.update(cx, |input, cx| {
+                    input.set_value(attachment.topic_id.clone(), window, cx)
+                });
+                assert!(view.delete_attachment_from_inputs(window, cx));
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert!(
+                snapshot_for_topic(view, "content-topic")
+                    .attachments
+                    .is_empty()
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                snapshot_for_topic(view, "content-topic").attachments.len(),
+                1
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert!(
+                snapshot_for_topic(view, "content-topic")
+                    .attachments
+                    .is_empty()
+            );
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+
+        let saved = view.update(cx, |view, cx| view.flush_dirty(cx));
+        assert!(saved, "content edits must save");
+        let document =
+            mindmap_ffi::open_mindmap_document(fixture.path.display().to_string()).unwrap();
+        let reopened =
+            MindmapContentSnapshot::from_content_json(&document.content_json, 0, "content-topic")
+                .unwrap();
+        assert_eq!(reopened.plain_note.as_deref(), Some("plain note"));
+        assert_eq!(reopened.real_html_note.as_deref(), Some("<p>rich note</p>"));
+        assert_eq!(
+            reopened.hyperlink.as_deref(),
+            Some("https://example.com/content")
+        );
+        assert_eq!(
+            reopened.image_src.as_deref(),
+            Some("xap:resources/report.txt")
+        );
+        assert_eq!(reopened.attachments.len(), 1);
+        assert_eq!(reopened.attachments[0].title, "Renamed Spec");
+    }
+
+    #[gpui_kit::test]
+    fn failed_content_edits_preserve_recovery_undo_and_snapshot(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("content-failure", content_editor_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("content-topic".into()), window, cx);
+                view.note_plain_input
+                    .update(cx, |input, cx| input.set_value("stable note", window, cx));
+                assert!(view.apply_note_from_inputs(window, cx));
+            });
+        });
+        let before = view.read_with(cx, |view, _| {
+            (
+                view.document.content_json.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.content_snapshot.clone(),
+                fs::read(&view.recovery_path).expect("recovery journal"),
+            )
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.hyperlink_input
+                    .update(cx, |input, cx| input.set_value("   ", window, cx));
+                assert!(!view.apply_hyperlink_from_inputs(window, cx));
+                view.attachment_title_input.update(cx, |input, cx| {
+                    input.set_value("Bad attachment", window, cx)
+                });
+                view.attachment_href_input.update(cx, |input, cx| {
+                    input.set_value("javascript:alert(1)", window, cx)
+                });
+                assert!(!view.add_attachment_from_inputs(window, cx));
+            });
+        });
+
+        view.read_with(cx, |view, _| {
+            let after = (
+                view.document.content_json.clone(),
+                view.undo_stack.len(),
+                view.redo_stack.len(),
+                view.content_snapshot.clone(),
+                fs::read(&view.recovery_path).expect("recovery journal"),
+            );
+            assert_eq!(after, before);
+            assert!(view.error.is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn style_copy_paste_targets_selected_topic_and_undo_redo(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::from_content("style-copy", content_editor_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("content-topic".into()), window, cx);
+                view.copy_style(cx);
+                view.select(Some("style-target".into()), window, cx);
+                view.paste_style(cx);
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.tree.topics["style-target"].style.fill_color.as_deref(),
+                Some("#ABCDEF")
+            );
+            assert_eq!(
+                view.tree.topics["style-target"].style.text_color.as_deref(),
+                Some("#112233")
+            );
+        });
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.undo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert!(view.tree.topics["style-target"].style.fill_color.is_none());
+            assert!(view.tree.topics["style-target"].style.text_color.is_none());
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.redo(window, cx)));
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.tree.topics["style-target"].style.fill_color.as_deref(),
+                Some("#ABCDEF")
+            );
+            assert_eq!(
+                view.tree.topics["style-target"].style.text_color.as_deref(),
+                Some("#112233")
+            );
+        });
     }
 }

@@ -34,6 +34,18 @@ const ERROR_TITLE: &str = "截图失败";
 const HANDLE_HIT_RADIUS: f32 = 8.0;
 const EDITOR_TOOLBAR_HEIGHT: f32 = 48.0;
 const EDITOR_STATUS_HEIGHT: f32 = 28.0;
+const GIF_COUNTDOWN_SECONDS: u64 = 3;
+const GIF_DEFAULT_FPS: u32 = 15;
+const GIF_DEFAULT_DURATION_MS: u64 = 5_000;
+const GIF_DEFAULT_MAX_WIDTH: u32 = 1_920;
+const GIF_DEFAULT_MAX_HEIGHT: u32 = 1_080;
+const GIF_DEFAULT_MAX_BYTES: u64 = 52_428_800;
+const GIF_DEFAULT_MAX_FRAMES: u32 = 75;
+const GIF_MAX_FPS: u32 = 30;
+const GIF_MAX_DURATION_MS: u64 = 30_000;
+const GIF_MAX_DIMENSION: u32 = 4_096;
+const GIF_MAX_BYTES: u64 = 268_435_456;
+const GIF_MAX_FRAMES: u32 = 1_800;
 
 static OVERLAY_WINDOWS: OnceLock<Mutex<Vec<OverlayWindowHandle>>> = OnceLock::new();
 
@@ -734,6 +746,50 @@ struct GifCaptureConfigView {
     duration_ms: u64,
     #[serde(default)]
     include_cursor: bool,
+    #[serde(default)]
+    max_width: u32,
+    #[serde(default)]
+    max_height: u32,
+    #[serde(default)]
+    max_bytes: u64,
+    #[serde(default)]
+    max_frames: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GifCaptureForm {
+    pub(crate) fps: u32,
+    pub(crate) duration_ms: u64,
+    pub(crate) max_width: u32,
+    pub(crate) max_height: u32,
+    pub(crate) max_bytes: u64,
+    pub(crate) max_frames: u32,
+}
+
+impl GifCaptureForm {
+    pub(crate) fn estimated_frames(&self) -> u64 {
+        u64::from(self.fps)
+            .saturating_mul(self.duration_ms)
+            .saturating_add(999)
+            / 1_000
+    }
+
+    pub(crate) fn effective_frame_cap(&self) -> u64 {
+        self.estimated_frames()
+            .min(u64::from(self.max_frames.max(1)))
+    }
+
+    pub(crate) fn readable_limits(&self) -> String {
+        format!(
+            "预计最多 {} 帧（配置上限 {}）· 最大 {}×{} · 体积上限 {}（{} B）",
+            self.effective_frame_cap(),
+            self.max_frames,
+            self.max_width,
+            self.max_height,
+            format_bytes(self.max_bytes),
+            self.max_bytes
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -771,6 +827,8 @@ pub(crate) struct GifCaptureUiModel {
     pub(crate) recovery_point: Option<String>,
     pub(crate) status: Option<GifCaptureStatusView>,
     pub(crate) busy: bool,
+    countdown_remaining: Option<u64>,
+    cleanup_confirmed: bool,
     error: Option<String>,
     notice: Option<String>,
 }
@@ -783,6 +841,8 @@ impl GifCaptureUiModel {
             recovery_point: None,
             status: None,
             busy: false,
+            countdown_remaining: None,
+            cleanup_confirmed: false,
             error: None,
             notice: Some("准备开始 GIF 录制".to_string()),
         }
@@ -790,6 +850,8 @@ impl GifCaptureUiModel {
 
     pub(crate) fn begin_action(&mut self, message: impl Into<String>) {
         self.busy = true;
+        self.countdown_remaining = None;
+        self.cleanup_confirmed = false;
         self.error = None;
         self.notice = Some(message.into());
     }
@@ -818,12 +880,52 @@ impl GifCaptureUiModel {
     pub(crate) fn apply_status_value(&mut self, value: Value) -> Result<(), String> {
         let status: GifCaptureStatusView = serde_json::from_value(value)
             .map_err(|error| format!("无法解析 GIF 录制状态：{error}"))?;
+        self.cleanup_confirmed = status.state == GifCaptureStateUi::Finished
+            || status.state == GifCaptureStateUi::Failed
+            || status.progress.message.contains("removed");
         self.operation_id = Some(status.operation_id.clone());
         self.recovery_point = Some(status.recovery_point.clone());
         self.status = Some(status);
+        self.countdown_remaining = None;
         self.error = None;
         self.notice = None;
         Ok(())
+    }
+
+    pub(crate) fn begin_countdown(&mut self, seconds: u64) {
+        self.countdown_remaining = Some(seconds);
+        self.busy = true;
+        self.cleanup_confirmed = false;
+        self.error = None;
+        self.notice = Some(format!(
+            "{seconds} 秒后开始录制；倒计时期间可取消，不会漏启后台任务"
+        ));
+    }
+
+    pub(crate) fn set_countdown_remaining(&mut self, seconds: u64) {
+        self.countdown_remaining = Some(seconds);
+        self.notice = Some(format!("{seconds} 秒后开始录制；可点取消中止"));
+    }
+
+    pub(crate) fn is_counting_down(&self) -> bool {
+        self.countdown_remaining.is_some()
+    }
+
+    pub(crate) fn countdown_remaining(&self) -> Option<u64> {
+        self.countdown_remaining
+    }
+
+    pub(crate) fn cancel_countdown(&mut self) {
+        self.countdown_remaining = None;
+        self.busy = false;
+        self.error = None;
+        self.notice = Some("已取消倒计时，未启动录制".to_string());
+    }
+
+    pub(crate) fn complete_countdown(&mut self) {
+        self.countdown_remaining = None;
+        self.busy = false;
+        self.notice = None;
     }
 
     pub(crate) fn reset_for_new(&mut self) {
@@ -831,6 +933,8 @@ impl GifCaptureUiModel {
         self.recovery_point = None;
         self.status = None;
         self.busy = false;
+        self.countdown_remaining = None;
+        self.cleanup_confirmed = false;
         self.error = None;
         self.notice = Some("准备开始新的 GIF 录制".to_string());
     }
@@ -844,7 +948,7 @@ impl GifCaptureUiModel {
     }
 
     pub(crate) fn can_start(&self) -> bool {
-        self.operation_id.is_none() && !self.busy
+        self.operation_id.is_none() && !self.busy && self.countdown_remaining.is_none()
     }
 
     pub(crate) fn can_pause(&self) -> bool {
@@ -863,6 +967,9 @@ impl GifCaptureUiModel {
     }
 
     pub(crate) fn can_cancel(&self) -> bool {
+        if self.countdown_remaining.is_some() {
+            return true;
+        }
         self.status
             .as_ref()
             .is_some_and(|status| status.cancellable && !status.state.terminal())
@@ -885,6 +992,10 @@ impl GifCaptureUiModel {
 
     pub(crate) fn should_poll(&self) -> bool {
         self.operation_id.is_some() && (self.status.is_none() || self.is_active())
+    }
+
+    pub(crate) fn cleanup_confirmed(&self) -> bool {
+        self.cleanup_confirmed
     }
 
     pub(crate) fn message(&self) -> String {
@@ -924,17 +1035,79 @@ pub(crate) fn parse_gif_settings(fps: &str, duration_ms: &str) -> Result<(u32, u
         .trim()
         .parse::<u32>()
         .map_err(|_| "FPS 必须是 1 到 30 的整数".to_string())?;
-    if !(1..=30).contains(&fps) {
+    if !(1..=GIF_MAX_FPS).contains(&fps) {
         return Err("FPS 必须在 1 到 30 之间".to_string());
     }
     let duration_ms = duration_ms
         .trim()
         .parse::<u64>()
         .map_err(|_| "时长必须是 1 到 30000 的整数毫秒".to_string())?;
-    if !(1..=30_000).contains(&duration_ms) {
+    if !(1..=GIF_MAX_DURATION_MS).contains(&duration_ms) {
         return Err("时长必须在 1 到 30000 毫秒之间".to_string());
     }
     Ok((fps, duration_ms))
+}
+
+pub(crate) fn parse_gif_capture_settings(
+    fps: &str,
+    duration_ms: &str,
+    max_width: &str,
+    max_height: &str,
+    max_frames: &str,
+    max_bytes: &str,
+) -> Result<GifCaptureForm, String> {
+    let (fps, duration_ms) = parse_gif_settings(fps, duration_ms)?;
+    let max_width = max_width
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "最大宽度必须是 1 到 4096 的整数".to_string())?;
+    let max_height = max_height
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "最大高度必须是 1 到 4096 的整数".to_string())?;
+    if !(1..=GIF_MAX_DIMENSION).contains(&max_width) {
+        return Err("最大宽度必须在 1 到 4096 之间".to_string());
+    }
+    if !(1..=GIF_MAX_DIMENSION).contains(&max_height) {
+        return Err("最大高度必须在 1 到 4096 之间".to_string());
+    }
+    let max_frames = max_frames
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "最大帧数必须是 1 到 1800 的整数".to_string())?;
+    if !(1..=GIF_MAX_FRAMES).contains(&max_frames) {
+        return Err("最大帧数必须在 1 到 1800 之间".to_string());
+    }
+    let max_bytes = max_bytes
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "最大字节数必须是 1 到 268435456 的整数".to_string())?;
+    if !(1..=GIF_MAX_BYTES).contains(&max_bytes) {
+        return Err("最大字节数必须在 1 到 268435456 之间".to_string());
+    }
+    Ok(GifCaptureForm {
+        fps,
+        duration_ms,
+        max_width,
+        max_height,
+        max_bytes,
+        max_frames,
+    })
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= MIB {
+        let whole = bytes / MIB;
+        let fraction = (bytes % MIB) * 10 / MIB;
+        if fraction == 0 {
+            format!("{whole} MiB")
+        } else {
+            format!("{whole}.{fraction} MiB")
+        }
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3978,8 +4151,8 @@ fn open_gif_capture_window(target: CaptureOperationTarget, cx: &mut App) -> Resu
             title: Some("Kite GIF 录制".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(size(px(720.), px(760.)), cx)),
-        window_min_size: Some(size(px(620.), px(620.))),
+        window_bounds: Some(WindowBounds::centered(size(px(760.), px(860.)), cx)),
+        window_min_size: Some(size(px(640.), px(720.))),
         ..Default::default()
     };
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -4014,18 +4187,43 @@ pub(crate) fn long_operation_arguments(operation_id: &str, action: &str) -> Valu
     })
 }
 
+#[cfg(test)]
 pub(crate) fn gif_start_arguments(
     model: &GifCaptureUiModel,
     fps: u32,
     duration_ms: u64,
     include_cursor: bool,
 ) -> Value {
+    let max_frames = u64::from(fps)
+        .saturating_mul(duration_ms)
+        .saturating_add(999)
+        / 1_000;
+    let settings = GifCaptureForm {
+        fps,
+        duration_ms,
+        max_width: GIF_DEFAULT_MAX_WIDTH,
+        max_height: GIF_DEFAULT_MAX_HEIGHT,
+        max_bytes: GIF_DEFAULT_MAX_BYTES,
+        max_frames: max_frames.clamp(1, u64::from(GIF_MAX_FRAMES)) as u32,
+    };
+    gif_start_arguments_with_limits(model, &settings, include_cursor)
+}
+
+pub(crate) fn gif_start_arguments_with_limits(
+    model: &GifCaptureUiModel,
+    settings: &GifCaptureForm,
+    include_cursor: bool,
+) -> Value {
     let mut arguments = json!({
         "action": "start",
         "sourceId": model.target.source_id,
-        "fps": fps,
-        "durationMs": duration_ms,
+        "fps": settings.fps,
+        "durationMs": settings.duration_ms,
         "includeCursor": include_cursor,
+        "maxWidth": settings.max_width,
+        "maxHeight": settings.max_height,
+        "maxBytes": settings.max_bytes,
+        "maxFrames": settings.max_frames,
     });
     if let Some(region) = model.target.region {
         arguments["region"] = json!(region);
@@ -4797,11 +4995,16 @@ struct GifCaptureWindow {
     model: GifCaptureUiModel,
     fps_input: Entity<InputState>,
     duration_input: Entity<InputState>,
+    max_width_input: Entity<InputState>,
+    max_height_input: Entity<InputState>,
+    max_frames_input: Entity<InputState>,
+    max_bytes_input: Entity<InputState>,
     include_cursor: bool,
     close_requested: bool,
     allow_close: bool,
     _poll_task: Task<()>,
     _action_task: Task<()>,
+    _countdown_task: Task<()>,
     _close_task: Task<()>,
 }
 
@@ -4821,6 +5024,30 @@ impl GifCaptureWindow {
                 .clean_on_escape()
         });
         duration_input.update(cx, |input, cx| input.set_value("5000", window, cx));
+        let max_width_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("1920")
+                .clean_on_escape()
+        });
+        max_width_input.update(cx, |input, cx| input.set_value("1920", window, cx));
+        let max_height_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("1080")
+                .clean_on_escape()
+        });
+        max_height_input.update(cx, |input, cx| input.set_value("1080", window, cx));
+        let max_frames_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("75")
+                .clean_on_escape()
+        });
+        max_frames_input.update(cx, |input, cx| input.set_value("75", window, cx));
+        let max_bytes_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("52428800")
+                .clean_on_escape()
+        });
+        max_bytes_input.update(cx, |input, cx| input.set_value("52428800", window, cx));
         let weak_entity = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(entity) = weak_entity.upgrade() else {
@@ -4832,14 +5059,19 @@ impl GifCaptureWindow {
             if entity.read(cx).close_requested {
                 return false;
             }
-            let (busy, has_operation) = {
+            let (busy, has_operation, counting_down, terminal) = {
                 let view = entity.read(cx);
-                (view.model.busy, view.model.operation_id.is_some())
+                (
+                    view.model.busy,
+                    view.model.operation_id.is_some(),
+                    view.model.is_counting_down(),
+                    view.model.cleanup_confirmed(),
+                )
             };
-            if !busy && !has_operation {
+            if terminal || (!busy && !has_operation && !counting_down) {
                 return true;
             }
-            if has_operation {
+            if has_operation || counting_down {
                 entity.update(cx, |this, cx| this.request_close(window, cx));
             } else {
                 entity.update(cx, |this, cx| {
@@ -4855,11 +5087,16 @@ impl GifCaptureWindow {
             model: GifCaptureUiModel::new(target),
             fps_input,
             duration_input,
+            max_width_input,
+            max_height_input,
+            max_frames_input,
+            max_bytes_input,
             include_cursor: false,
             close_requested: false,
             allow_close: false,
             _poll_task: Task::ready(()),
             _action_task: Task::ready(()),
+            _countdown_task: Task::ready(()),
             _close_task: Task::ready(()),
         }
     }
@@ -4868,26 +5105,83 @@ impl GifCaptureWindow {
         if self.close_requested {
             return;
         }
+        if self.model.cleanup_confirmed() {
+            self.allow_close = true;
+            window.remove_window();
+            return;
+        }
+        if self.model.is_counting_down() {
+            self.close_requested = true;
+            self._countdown_task = Task::ready(());
+            self.model.cancel_countdown();
+            self.allow_close = true;
+            cx.notify();
+            window.remove_window();
+            return;
+        }
         let Some(operation_id) = self.model.operation_id.clone() else {
+            self.allow_close = true;
             window.remove_window();
             return;
         };
+        let cancel_needed = !self.model.state().is_some_and(GifCaptureStateUi::terminal);
         self.close_requested = true;
-        self.model.begin_action("正在取消 GIF 录制并关闭窗口…");
+        self.model.begin_action(if cancel_needed {
+            "正在取消 GIF 录制并等待临时文件清理…"
+        } else {
+            "录制已取消，正在等待临时文件清理…"
+        });
         cx.notify();
         let core = self.core.clone();
         self._close_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    core.invoke(
-                        "recording.gif",
-                        gif_operation_arguments(&operation_id, "cancel"),
-                    )
-                    .map_err(core_error_message)
+                    if cancel_needed {
+                        core.invoke(
+                            "recording.gif",
+                            gif_operation_arguments(&operation_id, "cancel"),
+                        )
+                        .map_err(core_error_message)?;
+                    }
+                    let mut last_message = String::new();
+                    for _ in 0..50 {
+                        let result = core
+                            .invoke(
+                                "recording.gif",
+                                gif_operation_arguments(&operation_id, "status"),
+                            )
+                            .map_err(core_error_message)?;
+                        let state = result
+                            .data
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let message = result
+                            .data
+                            .get("progress")
+                            .and_then(|progress| progress.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let terminal =
+                            matches!(state.as_str(), "finished" | "cancelled" | "failed");
+                        let cleaned = matches!(state.as_str(), "finished" | "failed")
+                            || message.contains("removed");
+                        if terminal && cleaned {
+                            return Ok(result.data);
+                        }
+                        last_message = message;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(format!(
+                        "取消请求已发送，但未能在 5 秒内确认临时文件清理；最后状态：{last_message}"
+                    ))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
+                Ok(value) => {
+                    let _ = this.model.apply_status_value(value);
                     this.allow_close = true;
                     window.remove_window();
                 }
@@ -4907,7 +5201,18 @@ impl GifCaptureWindow {
         }
         let fps = self.fps_input.read(cx).value().to_string();
         let duration_ms = self.duration_input.read(cx).value().to_string();
-        let (fps, duration_ms) = match parse_gif_settings(&fps, &duration_ms) {
+        let max_width = self.max_width_input.read(cx).value().to_string();
+        let max_height = self.max_height_input.read(cx).value().to_string();
+        let max_frames = self.max_frames_input.read(cx).value().to_string();
+        let max_bytes = self.max_bytes_input.read(cx).value().to_string();
+        let settings = match parse_gif_capture_settings(
+            &fps,
+            &duration_ms,
+            &max_width,
+            &max_height,
+            &max_frames,
+            &max_bytes,
+        ) {
             Ok(settings) => settings,
             Err(error) => {
                 self.model.finish_action_with_error(error);
@@ -4915,9 +5220,46 @@ impl GifCaptureWindow {
                 return;
             }
         };
-        self.model.begin_action("正在启动 GIF 录制…");
+        self.model.begin_countdown(GIF_COUNTDOWN_SECONDS);
+        self.spawn_countdown(settings, cx);
+    }
+
+    fn spawn_countdown(&mut self, settings: GifCaptureForm, cx: &mut Context<Self>) {
+        self._countdown_task = cx.spawn(async move |this, cx| {
+            for remaining in (1..=GIF_COUNTDOWN_SECONDS).rev() {
+                let active = this
+                    .update(cx, |this, cx| {
+                        if !this.model.is_counting_down() {
+                            return false;
+                        }
+                        this.model.set_countdown_remaining(remaining);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if !this.model.is_counting_down() {
+                    return;
+                }
+                this.model.complete_countdown();
+                this.start_action(settings, cx);
+            });
+        });
+    }
+
+    fn start_action(&mut self, settings: GifCaptureForm, cx: &mut Context<Self>) {
+        if !self.model.can_start() {
+            return;
+        }
+        self.model.begin_action("倒计时结束，正在启动 GIF 录制…");
         let core = self.core.clone();
-        let arguments = gif_start_arguments(&self.model, fps, duration_ms, self.include_cursor);
+        let arguments =
+            gif_start_arguments_with_limits(&self.model, &settings, self.include_cursor);
         self.spawn_action(core, arguments, cx);
     }
 
@@ -4947,6 +5289,12 @@ impl GifCaptureWindow {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if !self.model.can_cancel() {
+            return;
+        }
+        if self.model.is_counting_down() {
+            self._countdown_task = Task::ready(());
+            self.model.cancel_countdown();
+            cx.notify();
             return;
         }
         self.model.begin_action("正在取消 GIF 录制…");
@@ -5111,7 +5459,11 @@ impl GifCaptureWindow {
                 Button::new("gif-start")
                     .small()
                     .primary()
-                    .label("开始录制")
+                    .label(if self.model.is_counting_down() {
+                        "倒计时中…"
+                    } else {
+                        "开始录制"
+                    })
                     .disabled(!self.model.can_start())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start(cx))),
             )
@@ -5143,7 +5495,11 @@ impl GifCaptureWindow {
                 Button::new("gif-cancel")
                     .small()
                     .ghost()
-                    .label("取消")
+                    .label(if self.model.is_counting_down() {
+                        "取消倒计时"
+                    } else {
+                        "取消"
+                    })
                     .disabled(!self.model.can_cancel())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
             )
@@ -5210,11 +5566,87 @@ impl Render for GifCaptureWindow {
             .clone()
             .unwrap_or_else(|| "Core 返回后显示".into());
         let config = status.as_ref().map(|status| &status.config);
-        let fps = config.map(|config| config.fps).unwrap_or(15);
-        let duration_ms = config.map(|config| config.duration_ms).unwrap_or(5000);
+        let countdown = self.model.countdown_remaining();
+        let input_u32 = |value: &str, fallback: u32| {
+            value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|value| *value > 0)
+                .unwrap_or(fallback)
+        };
+        let input_u64 = |value: &str, fallback: u64| {
+            value
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .unwrap_or(fallback)
+        };
+        let fps = config
+            .map(|config| config.fps)
+            .filter(|fps| *fps > 0)
+            .unwrap_or_else(|| input_u32(&self.fps_input.read(cx).value(), GIF_DEFAULT_FPS));
+        let duration_ms = config
+            .map(|config| config.duration_ms)
+            .filter(|duration| *duration > 0)
+            .unwrap_or_else(|| {
+                input_u64(
+                    &self.duration_input.read(cx).value(),
+                    GIF_DEFAULT_DURATION_MS,
+                )
+            });
         let include_cursor = config
             .map(|config| config.include_cursor)
             .unwrap_or(self.include_cursor);
+        let max_width = config
+            .map(|config| config.max_width)
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                input_u32(
+                    &self.max_width_input.read(cx).value(),
+                    GIF_DEFAULT_MAX_WIDTH,
+                )
+            });
+        let max_height = config
+            .map(|config| config.max_height)
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                input_u32(
+                    &self.max_height_input.read(cx).value(),
+                    GIF_DEFAULT_MAX_HEIGHT,
+                )
+            });
+        let max_frames = config
+            .map(|config| config.max_frames)
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                input_u32(
+                    &self.max_frames_input.read(cx).value(),
+                    GIF_DEFAULT_MAX_FRAMES,
+                )
+            });
+        let max_bytes = config
+            .map(|config| config.max_bytes)
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                input_u64(
+                    &self.max_bytes_input.read(cx).value(),
+                    GIF_DEFAULT_MAX_BYTES,
+                )
+            });
+        let limits = GifCaptureForm {
+            fps,
+            duration_ms,
+            max_width,
+            max_height,
+            max_bytes,
+            max_frames,
+        };
+        let state_label = countdown
+            .map(|remaining| format!("倒计时 {remaining} 秒"))
+            .or_else(|| state.map(|state| state.label().to_string()))
+            .unwrap_or_else(|| "准备".to_string());
 
         v_flex()
             .size_full()
@@ -5232,7 +5664,7 @@ impl Render for GifCaptureWindow {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(state.map(GifCaptureStateUi::label).unwrap_or("准备")),
+                            .child(state_label),
                     ),
             )
             .child(
@@ -5325,12 +5757,84 @@ impl Render for GifCaptureWindow {
                     ),
             )
             .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_4()
+                    .items_end()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child("最大宽度 px（1–4096）"),
+                            )
+                            .child(
+                                Input::new(&self.max_width_input)
+                                    .aria_label("GIF 最大宽度")
+                                    .w(px(150.)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child("最大高度 px（1–4096）"),
+                            )
+                            .child(
+                                Input::new(&self.max_height_input)
+                                    .aria_label("GIF 最大高度")
+                                    .w(px(150.)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child("最大帧数（1–1800）"))
+                            .child(
+                                Input::new(&self.max_frames_input)
+                                    .aria_label("GIF 最大帧数")
+                                    .w(px(150.)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child("最大字节（1–268435456）"),
+                            )
+                            .child(
+                                Input::new(&self.max_bytes_input)
+                                    .aria_label("GIF 最大字节数")
+                                    .w(px(190.)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(limits.readable_limits()),
+            )
+            .child(
                 v_flex()
                     .gap_2()
                     .child(
                         Progress::new("gif-capture-progress")
                             .loading(
-                                state.is_some_and(|state| !state.terminal()) && percent.is_none(),
+                                countdown.is_some()
+                                    || state.is_some_and(|state| !state.terminal())
+                                        && percent.is_none(),
                             )
                             .value((percent.unwrap_or(0.0) * 100.0) as f32)
                             .accessibility_label("GIF 录制进度"),
@@ -5645,5 +6149,110 @@ mod tests {
         assert_eq!(entries[2].0, 3);
         assert_eq!(entries[1].1, "created-later");
         assert_eq!(entries[2].1, "created-earlier");
+    }
+
+    #[test]
+    fn gif_limits_validate_and_expose_estimated_frame_cap() {
+        let settings = parse_gif_capture_settings("15", "5000", "1920", "1080", "75", "52428800")
+            .expect("valid gif limits");
+        assert_eq!(settings.estimated_frames(), 75);
+        assert_eq!(settings.effective_frame_cap(), 75);
+        assert!(settings.readable_limits().contains("50 MiB"));
+        assert!(settings.readable_limits().contains("最大 1920×1080"));
+
+        assert!(parse_gif_capture_settings("15", "5000", "0", "1080", "75", "1").is_err());
+        assert!(parse_gif_capture_settings("15", "5000", "4097", "1080", "75", "1").is_err());
+        assert!(parse_gif_capture_settings("15", "5000", "1920", "1080", "1801", "1").is_err());
+        assert!(
+            parse_gif_capture_settings("15", "5000", "1920", "1080", "75", "268435457").is_err()
+        );
+    }
+
+    #[test]
+    fn gif_countdown_can_be_cancelled_without_starting_an_operation() {
+        let mut model = GifCaptureUiModel::new(CaptureOperationTarget {
+            source_id: "display-1".to_string(),
+            region: None,
+            label: "test source".to_string(),
+        });
+        model.begin_countdown(GIF_COUNTDOWN_SECONDS);
+        assert!(model.is_counting_down());
+        assert!(!model.can_start());
+        assert!(model.can_cancel());
+        assert!(!model.can_pause());
+        assert!(model.message().contains("倒计时期间可取消"));
+
+        model.set_countdown_remaining(2);
+        assert_eq!(model.countdown_remaining(), Some(2));
+        assert!(model.can_cancel());
+
+        model.cancel_countdown();
+        assert!(!model.is_counting_down());
+        assert!(model.can_start());
+        assert!(!model.can_cancel());
+        assert!(model.operation_id.is_none());
+        assert!(model.message().contains("未启动录制"));
+    }
+
+    #[test]
+    fn gif_start_arguments_include_all_core_limits() {
+        let model = GifCaptureUiModel::new(CaptureOperationTarget {
+            source_id: "display-1".to_string(),
+            region: None,
+            label: "test source".to_string(),
+        });
+        let settings = GifCaptureForm {
+            fps: 12,
+            duration_ms: 4_000,
+            max_width: 1_600,
+            max_height: 900,
+            max_bytes: 10_485_760,
+            max_frames: 48,
+        };
+        let arguments = gif_start_arguments_with_limits(&model, &settings, true);
+        assert_eq!(arguments["fps"], 12);
+        assert_eq!(arguments["durationMs"], 4_000);
+        assert_eq!(arguments["maxWidth"], 1_600);
+        assert_eq!(arguments["maxHeight"], 900);
+        assert_eq!(arguments["maxBytes"], 10_485_760);
+        assert_eq!(arguments["maxFrames"], 48);
+        assert_eq!(arguments["includeCursor"], true);
+    }
+
+    #[test]
+    fn gif_cancelled_status_does_not_claim_cleanup_until_removed() {
+        let mut model = GifCaptureUiModel::new(CaptureOperationTarget {
+            source_id: "display-1".to_string(),
+            region: None,
+            label: "test source".to_string(),
+        });
+        let pending: Value = serde_json::from_str(
+            r#"{
+                "operationId": "gif-op-cleanup",
+                "state": "cancelled",
+                "cancellable": false,
+                "recoveryPoint": "gif-op-cleanup",
+                "progress": { "message": "Recording cancelled; temporary frames are being removed." },
+                "config": { "fps": 15, "durationMs": 5000, "maxWidth": 1920, "maxHeight": 1080, "maxBytes": 52428800, "maxFrames": 75 }
+            }"#,
+        )
+        .expect("cancelled status fixture");
+        model.apply_status_value(pending).expect("cancelled status");
+        assert!(model.state().is_some_and(GifCaptureStateUi::terminal));
+        assert!(!model.cleanup_confirmed());
+
+        let removed: Value = serde_json::from_str(
+            r#"{
+                "operationId": "gif-op-cleanup",
+                "state": "cancelled",
+                "cancellable": false,
+                "recoveryPoint": "gif-op-cleanup",
+                "progress": { "message": "Recording cancelled and temporary frames removed." },
+                "config": { "fps": 15, "durationMs": 5000, "maxWidth": 1920, "maxHeight": 1080, "maxBytes": 52428800, "maxFrames": 75 }
+            }"#,
+        )
+        .expect("removed status fixture");
+        model.apply_status_value(removed).expect("removed status");
+        assert!(model.cleanup_confirmed());
     }
 }

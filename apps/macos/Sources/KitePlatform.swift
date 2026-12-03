@@ -49,15 +49,7 @@ enum KitePlatform {
 
     @MainActor
     static func openTextEditor(_ path: String) {
-        do {
-            try KitePreviewWindowController.open(path: path, mode: .edit)
-        } catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "无法打开编辑器"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
-        }
+        _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 
     @MainActor

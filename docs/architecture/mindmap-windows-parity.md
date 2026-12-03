@@ -27,7 +27,7 @@ ZIP entries.
 
 ### Editor
 
-- Independent GPUI window.
+- Documents workbench tab by default; a standalone GPUI window remains available for acceptance/debug entry points.
 - Searchable outline with collapse markers and marker/TODO summaries. Search
   results use stable document preorder rather than opaque topic-map UUID order.
 - Canvas with selection, practical pan/zoom, fit, center, inspector toggle, and
@@ -39,8 +39,9 @@ ZIP entries.
 - Create sibling, child, preceding sibling, and parent.
 - Delete, move up/down, copy/cut/paste topic subtrees, and paste plain text as a
   child topic.
-- Undo/redo snapshots replayed through `save_mindmap_content`, retaining the
-  same external-change checks as normal edits.
+- Undo/redo snapshots restore the in-memory document and rebuild the Core scene,
+  graph, style, markers, TODO, date, advanced-object overlays and Inspector state
+  atomically without reading historical state from disk.
 - Atomic Core save after each mutation; `Ctrl+S` performs an explicit package
   save check.
 
@@ -53,7 +54,7 @@ ZIP entries.
 - Task progress start/25/50/75/100 percent and clear.
 - Flag, star, and tag generic markers.
 - TODO completion toggle and completed styling.
-- Date inserted into title or note with ISO/Chinese/English/System display modes.
+- Date inserted into the topic title or note with ISO/Chinese/English/System display modes.
 - System font discovery, size, bold, italic, underline, strike, text/fill/border
   colors, border width/pattern, node corner radius, alignment, line height, and
   letter-spacing controls. Missing fonts remain persisted while the canvas falls
@@ -109,30 +110,35 @@ Context: `KiteMindmap`.
 | Open / new / Save As | `Ctrl+O`, `Ctrl+N`, `Ctrl+Shift+S` |
 | Save/undo/redo | `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` |
 
-Relation, boundary, summary, note, and hyperlink shortcuts are bound to explicit
-status messages. The current Windows slice does not claim these editing surfaces
-are implemented.
+Relation, boundary, summary, note, hyperlink, image-reference and attachment
+controls are available from the Inspector. Relation/boundary/summary edits are
+multi-selection aware; content edits operate on the primary topic.
 
 ## Current gaps
 
-- Windows runtime screenshots and an XMind 27.1 PrintWindow readback are
-  recorded under `docs/acceptance/mindmap/v1/`. XMind's first-run quick-start
-  overlay obscures part of that capture. The clean physical-Mac readback shows
-  the completed `task-done` marker, and fixture/round-trip tests keep it
-  synchronized with the modern 27.1 task fields.
-- The macOS screenshot workflow builds the app and records hosted-runner UI
-  captures under `docs/acceptance/mindmap/macos/`. This is hosted-VM evidence,
-  not physical-hardware evidence.
-- Relation lines, boundaries, summaries, rich note editing, and hyperlink editing.
+- The Windows captures under `docs/acceptance/mindmap/v1/` are diagnostic only.
+  They were produced with XMind `27.01.05088`, include the first-run overlay, and
+  were accepted by a weak non-black pixel check. They are not evidence for the
+  required XMind `27.01.05089` clean readback.
+- The macOS screenshot workflow records hosted-runner captures under
+  `docs/acceptance/mindmap/macos/`. This is hosted-VM evidence, not
+  physical-hardware evidence.
+- **No current, hardened physical-Windows evidence exists.**
+- **No current, independently validated physical-macOS XMind `27.01.05089`
+  clean readback exists.** Historical physical-mac files are self-reported and
+  remain `acceptance_validated: false` until recollected by the current gate.
+- Relation lines, boundaries, summaries, notes, hyperlinks, image references and
+  attachment controls are implemented, but physical Windows interaction and XMind
+  visual readback are not yet accepted.
 - GPUI does not expose native letter-spacing or dotted border primitives; current
   rendering is an explicit visual approximation while persisted semantics remain.
 - XMind 27.1 did not expose confirmed `fo:line-height` or `fo:letter-spacing`
   handling in static resource inspection, so those fields are marked experimental.
 - Parent-TODO progress aggregation and dynamic date tokens.
 
-The relation, boundary, summary, rich-note, hyperlink, parent-progress, and
-dynamic-date items above remain outside this slice. The #210, #211, and
-#213-#217 acceptance gates otherwise have recorded evidence.
+The remaining parent-progress and dynamic-date items are separate future work.
+Do not treat fixture round-trip coverage or historical screenshots as native UI
+acceptance.
 
 ## Validation
 

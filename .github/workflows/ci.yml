@@ -50,7 +50,7 @@ jobs:
   checks:
     name: Linux checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -84,7 +84,14 @@ jobs:
         run: cargo test --locked --lib
 
       - name: Run Core API contract tests
+        env:
+          UPDATE_CORE_API_SNAPSHOT: ""
         run: cargo test --locked --test core_api_contract
+
+      - name: Run CLI, MCP, FFI, Workbench, and Session capability tests
+        env:
+          UPDATE_CORE_API_SNAPSHOT: ""
+        run: cargo test --locked --test core_api_cli --test core_api_mcp --test core_api_ffi --test core_api_workbench --test core_api_session
 
       - name: Run archive capability tests
         run: cargo test --locked --test core_api_archive
@@ -118,3 +125,6 @@ jobs:
 
       - name: Run Agent session integration tests
         run: cargo test --locked --features agent-fixture --test agent_session
+
+      - name: Run Agent redaction tests
+        run: cargo test --locked --test agent_redaction

@@ -1,0 +1,149 @@
+name: Release Performance Gate
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    name: Release performance ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            baseline: docs/performance/results/v0.6.61-windows-x64-ci.json
+            startup_baseline: docs/performance/results/v0.6.61-windows-x64-startup-ci.json
+            startup_threshold: 300
+          - platform: macos-arm64
+            runner: macos-26
+            baseline: docs/performance/results/v0.6.61-macos-arm64-ci.json
+            startup_baseline: docs/performance/results/v0.6.61-macos-arm64-startup-ci.json
+            startup_threshold: 100
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test performance harness
+        run: cargo test --locked --features performance --bin kite-perf
+
+      - name: Run performance benchmark on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo run --locked --release --features performance --bin kite-perf -- `
+            --profile ci `
+            --output target/performance/${{ matrix.platform }}-run-1.json `
+            --markdown target/performance/${{ matrix.platform }}-run-1.md
+          python scripts/performance/aggregate.py `
+            target/performance/${{ matrix.platform }}-run-1.json `
+            --minimum-runs 1 `
+            --output target/performance/${{ matrix.platform }}-aggregate.json `
+            --markdown target/performance/${{ matrix.platform }}-aggregate.md
+          python scripts/performance/compare.py `
+            "${{ matrix.baseline }}" `
+            target/performance/${{ matrix.platform }}-aggregate.json `
+            --policy scripts/performance/gate-policy.json `
+            --fail-on-regression `
+            --markdown target/performance/${{ matrix.platform }}-comparison.md
+
+      - name: Run performance benchmark on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo run --locked --release --features performance --bin kite-perf -- \
+            --profile ci \
+            --output target/performance/${{ matrix.platform }}-run-1.json \
+            --markdown target/performance/${{ matrix.platform }}-run-1.md
+          python3 scripts/performance/aggregate.py \
+            target/performance/${{ matrix.platform }}-run-1.json \
+            --minimum-runs 1 \
+            --output target/performance/${{ matrix.platform }}-aggregate.json \
+            --markdown target/performance/${{ matrix.platform }}-aggregate.md
+          python3 scripts/performance/compare.py \
+            "${{ matrix.baseline }}" \
+            target/performance/${{ matrix.platform }}-aggregate.json \
+            --policy scripts/performance/gate-policy.json \
+            --fail-on-regression \
+            --markdown target/performance/${{ matrix.platform }}-comparison.md
+
+      - name: Build Windows release
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release --features windows-ui
+
+      - name: Measure Windows startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/performance/startup.py `
+            --app target/release/kite-explorer.exe `
+            --samples 3 `
+            --entries 10000 `
+            --output target/performance/startup-windows-x64.json `
+            --markdown target/performance/startup-windows-x64.md
+          python scripts/performance/compare_startup.py `
+            "${{ matrix.startup_baseline }}" `
+            target/performance/startup-windows-x64.json `
+            --threshold ${{ matrix.startup_threshold }} `
+            --max-launch-p95-ms 15000 `
+            --max-entry-p95-ms 12000 `
+            --minimum-samples 3 `
+            --fail-on-regression `
+            --markdown target/performance/startup-windows-x64-comparison.md
+
+      - name: Build macOS release
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash apps/macos/build.sh
+
+      - name: Measure macOS startup
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 scripts/performance/startup.py \
+            --app apps/macos/build/Kite.app \
+            --samples 3 \
+            --entries 10000 \
+            --output target/performance/startup-macos-arm64.json \
+            --markdown target/performance/startup-macos-arm64.md
+          python3 scripts/performance/compare_startup.py \
+            "${{ matrix.startup_baseline }}" \
+            target/performance/startup-macos-arm64.json \
+            --threshold ${{ matrix.startup_threshold }} \
+            --max-launch-p95-ms 15000 \
+            --max-entry-p95-ms 12000 \
+            --minimum-samples 3 \
+            --fail-on-regression \
+            --markdown target/performance/startup-macos-arm64-comparison.md
+
+      - name: Upload release performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-performance-${{ matrix.platform }}
+          path: |
+            target/performance/${{ matrix.platform }}-run-*.json
+            target/performance/${{ matrix.platform }}-run-*.md
+            target/performance/${{ matrix.platform }}-aggregate.json
+            target/performance/${{ matrix.platform }}-aggregate.md
+            target/performance/${{ matrix.platform }}-comparison.md
+            target/performance/startup-${{ matrix.platform }}.json
+            target/performance/startup-${{ matrix.platform }}.md
+            target/performance/startup-${{ matrix.platform }}-comparison.md
+          if-no-files-found: error

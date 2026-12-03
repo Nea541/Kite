@@ -57,4 +57,21 @@ fn capability_facade_preserves_structured_core_errors() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
+
+    let error = core
+        .invoke_capability(
+            "files_list".to_string(),
+            serde_json::json!({ "sort_by": "not-a-sort" }).to_string(),
+            None,
+            false,
+            None,
+        )
+        .expect_err("invalid capability arguments");
+    match error {
+        KiteError::Capability { code, kind, .. } => {
+            assert_eq!(code, "invalid_arguments");
+            assert_eq!(kind, "invalid_input");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

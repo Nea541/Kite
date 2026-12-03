@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "mindmap-core-executable-evidence",
-  "status": "passed",
+  "status": "unverified",
   "environment": {
     "os": "macOS",
     "os_version": "27.0.1",
@@ -61,13 +61,28 @@
         "width": 2960,
         "height": 1792
       }
-    ]
+    ],
+    "evidence_status": "unverified historical claim; not accepted by hardened gate"
   },
   "not_yet_proven": [
     "macOS SwiftUI editor-full and editor-advanced release scenarios were not executed in this collection window.",
     "Physical Windows release evidence is absent.",
     "Cross-platform canonical equality cannot be asserted until the physical Windows manifest is produced.",
-    "XMind visual acceptance of every marker/TODO/date/font/connector field remains a human review gate."
+    "XMind visual acceptance of every marker/TODO/date/font/connector field remains a human review gate.",
+    "The historical XMind 27.01.05089 claim has not been re-verified by the hardened capture flow.",
+    "A clean XMind readback for both Kite-written release outputs is not established."
   ],
-  "release_gate_eligible": false
+  "release_gate_eligible": false,
+  "acceptance_validated": false,
+  "validation": {
+    "status": "unverified",
+    "passed": false,
+    "accepted": false,
+    "failures": [],
+    "limitations": [
+      "Historical self-reported capture predates the hardened schema-v2 OCR/title/DPI/tool evidence contract.",
+      "No independently reproduced clean XMind 27.01.05089 readback tied to both Kite-written release outputs.",
+      "Physical Windows evidence is absent and cross-platform canonical equality remains open."
+    ]
+  }
 }

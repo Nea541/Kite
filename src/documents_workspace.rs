@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use crate::actions::SaveEditorAs;
 use crate::document::{EditorRegistry, PROVIDER_XMIND};
 use crate::fs::{EntryKind, FileEntry};
-use crate::mindmap_window::{MindmapDocumentEvent, MindmapWindow, ensure_xmind_extension};
+use crate::mindmap_window::{
+    MindmapDocumentEvent, MindmapWindow, create_new_mindmap_file, ensure_xmind_extension,
+};
 use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
 use crate::windows_capability_ui as session;
-use crate::workbench::{DocumentTab, WorkbenchTab};
+use crate::workbench::{DocumentTab, WorkbenchTab, document_paths_equal};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -312,6 +314,21 @@ impl DocumentsWorkspace {
                 window,
                 |this, source, event: &MindmapDocumentEvent, window, cx| {
                     match event {
+                        MindmapDocumentEvent::OpenRequested(path) => {
+                            if let Err(error) = this.open_path(path, window, cx) {
+                                this.error = Some(error.into());
+                            }
+                        }
+                        MindmapDocumentEvent::NewRequested(path) => {
+                            match create_new_mindmap_file(path.clone()) {
+                                Ok(path) => {
+                                    if let Err(error) = this.open_path(&path, window, cx) {
+                                        this.error = Some(error.into());
+                                    }
+                                }
+                                Err(error) => this.error = Some(error.into()),
+                            }
+                        }
                         MindmapDocumentEvent::SaveAsRequested => {
                             this.begin_save_as(source.entity_id(), window, cx);
                         }
@@ -537,11 +554,19 @@ impl DocumentsWorkspace {
         let original_path = PathBuf::from(&self.entries[index].document.path);
         let provider_id = self.entries[index].document.provider_id.clone();
         let destination = normalize_save_as_path(&original_path, selected_path, &provider_id);
-        if self.entries.iter().enumerate().any(|(other_index, entry)| {
-            other_index != index
-                && crate::document::paths_equal(Path::new(&entry.document.path), &destination)
-        }) {
-            self.error = Some("目标路径已在 Documents 中打开".into());
+        let conflicting_index = self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(other_index, entry)| {
+                (other_index != index
+                    && document_paths_equal(Path::new(&entry.document.path), &destination))
+                .then_some(other_index)
+            });
+        if let Some(other_index) = conflicting_index {
+            let existing_id = self.entries[other_index].document.document_id.clone();
+            self.activate_document(&existing_id, window, cx);
+            self.error = Some("目标文件已在另一个 Tab 中打开，已切换到该 Tab".into());
             cx.notify();
             return;
         }
@@ -1194,6 +1219,19 @@ impl Render for DocumentsWorkspace {
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::on_save_as_action))
             .child(tab_bar)
+            .when_some(self.error.as_ref(), |this, error| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .px_3()
+                        .py_1p5()
+                        .bg(cx.theme().danger.opacity(0.12))
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                )
+            })
             .when_some(active, |this, active| {
                 this.child(div().flex_1().min_h_0().w_full().child(active))
             })
@@ -1292,5 +1330,447 @@ mod tests {
             PathBuf::from("report.xmind"),
             "XMind Save As must normalize before the final overwrite check"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod controller_tests {
+    use super::*;
+    use crate::workbench::WorkbenchTabKind;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct WorkspaceFixture {
+        directory: PathBuf,
+    }
+
+    impl WorkspaceFixture {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let directory = std::env::temp_dir().join(format!(
+                "kite-documents-workspace-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&directory).expect("create workspace fixture");
+            Self { directory }
+        }
+
+        fn xmind(&self, name: &str) -> PathBuf {
+            let path = self.directory.join(name);
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"),
+                &path,
+            )
+            .expect("copy xmind fixture");
+            path
+        }
+    }
+
+    impl Drop for WorkspaceFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            crate::app::KiteApp::bind_keys(cx);
+        });
+    }
+
+    fn documents_tab(paths: &[PathBuf]) -> WorkbenchTab {
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        for path in paths {
+            tab.open_document_path(path, &registry)
+                .expect("open document path");
+        }
+        tab
+    }
+
+    fn add_workspace(
+        cx: &mut TestAppContext,
+        tab: WorkbenchTab,
+    ) -> (Entity<DocumentsWorkspace>, &mut VisualTestContext) {
+        cx.add_window_view(move |window, cx| DocumentsWorkspace::new(tab, window, cx))
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn focus_active(workspace: &Entity<DocumentsWorkspace>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn embedded_ctrl_o_opens_a_documents_tab_without_a_top_level_window(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("embedded-ctrl-o");
+        let existing = fixture.xmind("existing.xmind");
+        let requested = fixture.xmind("requested.xmind");
+        let tab = documents_tab(&[existing]);
+        let (workspace, cx) = add_workspace(cx, tab);
+        draw(cx);
+        focus_active(&workspace, cx);
+        let windows_before = cx.update(|_, cx| cx.windows().len());
+
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![requested.clone()]));
+        cx.run_until_parked();
+        draw(cx);
+
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 2);
+            assert_eq!(workspace.tab.documents.len(), 2);
+            let active = workspace.active_entry().expect("active requested document");
+            assert!(document_paths_equal(
+                Path::new(&active.document.path),
+                Path::new(&fixture.directory.join("requested.xmind"))
+            ));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn embedded_ctrl_n_creates_and_opens_a_documents_tab_without_a_top_level_window(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("embedded-ctrl-n");
+        let existing = fixture.xmind("existing.xmind");
+        let tab = documents_tab(&[existing]);
+        let (workspace, cx) = add_workspace(cx, tab);
+        draw(cx);
+        focus_active(&workspace, cx);
+        let windows_before = cx.update(|_, cx| cx.windows().len());
+        let selected_without_extension = fixture.directory.join("new-map");
+
+        cx.simulate_keystrokes("ctrl-n");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(move |_| Some(selected_without_extension.clone()));
+        cx.run_until_parked();
+        draw(cx);
+
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+        let created = fixture.directory.join("new-map.xmind");
+        assert!(
+            created.is_file(),
+            "embedded Ctrl+N must create the XMind file"
+        );
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 2);
+            assert_eq!(workspace.tab.documents.len(), 2);
+            let active = workspace.active_entry().expect("active new document");
+            assert!(document_paths_equal(
+                Path::new(&active.document.path),
+                &created
+            ));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_hard_link_alias_does_not_create_a_second_controller_tab(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("hard-link-open");
+        let source = fixture.xmind("source.xmind");
+        let alias = source.parent().expect("parent").join("alias.xmind");
+        fs::hard_link(&source, &alias).expect("create hard link");
+        let (workspace, cx) = add_workspace(cx, WorkbenchTab::new(WorkbenchTabKind::Documents));
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace
+                    .open_path(&source, window, cx)
+                    .expect("open source");
+                workspace
+                    .open_path(&alias, window, cx)
+                    .expect("open hard-link alias");
+            });
+        });
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 1);
+            assert_eq!(workspace.tab.documents.len(), 1);
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(workspace.tab.documents[0].document_id.as_str())
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn save_as_conflict_rejects_overwrite_and_activates_existing_tab(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("save-as-conflict");
+        let source = fixture.xmind("source.xmind");
+        let target = fixture.xmind("target.xmind");
+        let mut tab = documents_tab(&[source.clone(), target.clone()]);
+        let source_id = tab.documents[0].document_id.clone();
+        let target_id = tab.documents[1].document_id.clone();
+        tab.activate_document(&source_id);
+        let (workspace, cx) = add_workspace(cx, tab);
+        let source_entity =
+            workspace.read_with(cx, |workspace, _| workspace.entries[0].view.entity_id());
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.prepare_save_as(source_entity, target, false, window, cx);
+            });
+        });
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(target_id.as_str()),
+                "a Save As collision must focus the already-open target"
+            );
+            assert!(
+                workspace
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.contains("已在另一个 Tab 中打开")),
+                "the rejection must remain visibly explained"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn three_xmind_tabs_isolate_dirty_undo_and_close(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("three-xmind-isolation");
+        let paths = [
+            fixture.xmind("first.xmind"),
+            fixture.xmind("second.xmind"),
+            fixture.xmind("third.xmind"),
+        ];
+        let mut tab = documents_tab(&paths);
+        let ids = tab
+            .documents
+            .iter()
+            .map(|document| document.document_id.clone())
+            .collect::<Vec<_>>();
+        let first_id = ids[0].clone();
+        let second_id = ids[1].clone();
+        let third_id = ids[2].clone();
+        tab.activate_document(&first_id);
+        let (workspace, cx) = add_workspace(cx, tab);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        let initial_entities = workspace.read_with(cx, |workspace, _| {
+            workspace
+                .entries
+                .iter()
+                .map(|entry| (entry.document.document_id.clone(), entry.view.entity_id()))
+                .collect::<Vec<_>>()
+        });
+        let entity_for = |document_id: &str| {
+            initial_entities
+                .iter()
+                .find(|(id, _)| id == document_id)
+                .map(|(_, entity)| *entity)
+                .expect("document entity")
+        };
+        let dirty_states = |workspace: &DocumentsWorkspace, cx: &App| {
+            workspace
+                .entries
+                .iter()
+                .map(|entry| entry.view.dirty(cx))
+                .collect::<Vec<_>>()
+        };
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&first_id, window, cx);
+            });
+        });
+        draw(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(dirty_states(workspace, cx), vec![true, false, false]);
+            assert_eq!(
+                workspace
+                    .active_entry()
+                    .expect("active first")
+                    .view
+                    .entity_id(),
+                entity_for(&first_id)
+            );
+        });
+
+        for clean_id in [&second_id, &third_id] {
+            cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.activate_document(clean_id, window, cx);
+                });
+            });
+            draw(cx);
+            workspace.read_with(cx, |workspace, cx| {
+                assert_eq!(
+                    workspace.tab.active_document_tab.as_deref(),
+                    Some(clean_id.as_str())
+                );
+                assert_eq!(
+                    dirty_states(workspace, cx),
+                    vec![true, false, false],
+                    "switching to another tab must not leak or clear the first tab's dirty state"
+                );
+            });
+        }
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&first_id, window, cx);
+            });
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(dirty_states(workspace, cx), vec![true, false, false]);
+            assert_eq!(
+                workspace
+                    .active_entry()
+                    .expect("active first")
+                    .view
+                    .entity_id(),
+                entity_for(&first_id)
+            );
+        });
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false, false],
+                "undo must stay scoped to the first tab"
+            );
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.close_document(&second_id, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.entries.len(), 2);
+            assert_eq!(workspace.tab.documents.len(), 2);
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(first_id.as_str())
+            );
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false],
+                "closing a clean tab must not change the remaining dirty state"
+            );
+            assert_eq!(
+                workspace.entries[0].view.entity_id(),
+                entity_for(&first_id),
+                "closing another tab must preserve the active editor entity"
+            );
+            assert_eq!(
+                workspace.entries[1].view.entity_id(),
+                entity_for(&third_id),
+                "closing another tab must preserve the remaining editor entity"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn three_xmind_tabs_keep_distinct_controller_entities_when_switching(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("three-xmind");
+        let paths = [
+            fixture.xmind("one.xmind"),
+            fixture.xmind("two.xmind"),
+            fixture.xmind("three.xmind"),
+        ];
+        let tab = documents_tab(&paths);
+        let ids = tab
+            .documents
+            .iter()
+            .map(|document| document.document_id.clone())
+            .collect::<Vec<_>>();
+        let (workspace, cx) = add_workspace(cx, tab);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        let entities = workspace.read_with(cx, |workspace, _| {
+            workspace
+                .entries
+                .iter()
+                .map(|entry| entry.view.entity_id())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(entities.len(), 3);
+        assert_eq!(
+            entities
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3,
+            "each document tab must own an independent editor entity"
+        );
+
+        for (index, id) in ids.iter().enumerate() {
+            cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.activate_document(id, window, cx);
+                });
+            });
+            draw(cx);
+            cx.simulate_keystrokes("tab");
+            workspace.read_with(cx, |workspace, cx| {
+                assert_eq!(
+                    workspace.tab.active_document_tab.as_deref(),
+                    Some(id.as_str())
+                );
+                assert_eq!(
+                    workspace
+                        .active_entry()
+                        .expect("active entry")
+                        .view
+                        .entity_id(),
+                    entities[index]
+                );
+                let dirty = workspace
+                    .entries
+                    .iter()
+                    .map(|entry| entry.view.dirty(cx))
+                    .collect::<Vec<_>>();
+                assert!(
+                    dirty[..=index].iter().all(|dirty| *dirty),
+                    "editing tab {index} must not be lost when switching"
+                );
+                assert!(
+                    dirty[index + 1..].iter().all(|dirty| !*dirty),
+                    "editing tab {index} must not dirty another tab"
+                );
+            });
+        }
     }
 }
