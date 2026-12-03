@@ -611,6 +611,10 @@ pub trait OutlineAdapter {
 
 #[derive(Debug, Error)]
 pub enum ImportError {
+    #[error("源文件自预览后已发生变化，请重新生成预览")]
+    SourceChanged,
+    #[error("输出文件已存在；请确认允许覆盖")]
+    TargetExists,
     #[error("unsupported source format: {0}")]
     UnsupportedFormat(SourceFormat),
     #[error("invalid source document: {0}")]

@@ -132,7 +132,13 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard KiteMindmapWindowController.confirmTermination() else {
+            return .terminateCancel
+        }
         guard KiteWorkbenchCommandRouter.shared.confirmApplicationTermination() else {
+            return .terminateCancel
+        }
+        guard KiteMindmapWindowController.closeSessionsForTermination() else {
             return .terminateCancel
         }
         return KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel

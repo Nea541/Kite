@@ -21,14 +21,6 @@ enum KitePlatform {
         _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 
-    static func isMindmapFile(_ path: String) -> Bool {
-        URL(fileURLWithPath: path).pathExtension.lowercased() == "xmind"
-    }
-
-    static func isMindmapImportFile(_ path: String) -> Bool {
-        detectMindmapImportSource(path: path)?.format.supported == true
-    }
-
     @MainActor
     static func openMindmapConversion(_ path: String) {
         KiteMindmapImportWindowController.open(sourcePath: path)

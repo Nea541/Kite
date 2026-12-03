@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 14,
+  "schemaVersion": 15,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -3710,6 +3710,2338 @@
       "effects": {
         "readOnly": true,
         "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "mindmap_content",
+      "capability": "mindmap_content",
+      "schemaVersion": 1,
+      "description": "Project style/scene or apply a sheet or formatting edit to an in-memory Mindmap working copy; never writes files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content_json": {
+            "type": "string"
+          },
+          "sheet_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "request": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "operation": {
+                    "const": "style"
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "collapsed_topic_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "structure": {
+                    "enum": [
+                      "mind_map",
+                      "logic_right",
+                      "logic_left",
+                      "org_chart",
+                      "tree",
+                      "unknown"
+                    ]
+                  },
+                  "connector_kind": {
+                    "enum": [
+                      "curved",
+                      "straight",
+                      "elbow",
+                      "rounded_elbow",
+                      "unknown"
+                    ]
+                  },
+                  "zoom": {
+                    "type": "number"
+                  },
+                  "operation": {
+                    "const": "scene"
+                  }
+                },
+                "required": [
+                  "collapsed_topic_ids",
+                  "structure",
+                  "connector_kind",
+                  "zoom",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "edit": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "rename": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "rename"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "add_child": {
+                            "type": "object",
+                            "properties": {
+                              "parent_id": {
+                                "type": "string"
+                              },
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "parent_id",
+                              "topic_id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "add_child"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "add_sibling": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "add_sibling"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "insert_sibling_before": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "insert_sibling_before"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "new_parent": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "title"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "new_parent"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "move_up": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "move_up"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "move_down": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "move_down"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "paste": {
+                            "type": "object",
+                            "properties": {
+                              "parent_id": {
+                                "type": "string"
+                              },
+                              "topic_json": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "parent_id",
+                              "topic_json"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "paste"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "delete": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "topic_id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "delete"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "reparent": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "new_parent_id": {
+                                "type": "string"
+                              },
+                              "index": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4294967295
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "new_parent_id",
+                              "index"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "reparent"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "note": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "set": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "set"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "const": "delete"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "note"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "hyperlink": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "href": {
+                                "oneOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "topic_id"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "hyperlink"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "image": {
+                            "type": "object",
+                            "properties": {
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "set": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "set"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "const": "delete"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "topic_id",
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "image"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "attachment": {
+                            "type": "object",
+                            "properties": {
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "add": {
+                                        "type": "object",
+                                        "properties": {
+                                          "parent_topic_id": {
+                                            "type": "string"
+                                          },
+                                          "topic_id": {
+                                            "type": "string"
+                                          },
+                                          "title": {
+                                            "type": "string"
+                                          },
+                                          "href": {
+                                            "type": "string"
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "parent_topic_id",
+                                          "topic_id",
+                                          "title",
+                                          "href",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "add"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "update": {
+                                        "type": "object",
+                                        "properties": {
+                                          "topic_id": {
+                                            "type": "string"
+                                          },
+                                          "title": {
+                                            "oneOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "href": {
+                                            "oneOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "topic_id",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "update"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "delete": {
+                                        "type": "object",
+                                        "properties": {
+                                          "topic_id": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "topic_id"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "delete"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "attachment"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "relationship": {
+                            "type": "object",
+                            "properties": {
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "add": {
+                                        "type": "object",
+                                        "properties": {
+                                          "relationship_id": {
+                                            "type": "string"
+                                          },
+                                          "end1_topic_id": {
+                                            "type": "string"
+                                          },
+                                          "end2_topic_id": {
+                                            "type": "string"
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "relationship_id",
+                                          "end1_topic_id",
+                                          "end2_topic_id",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "add"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "update": {
+                                        "type": "object",
+                                        "properties": {
+                                          "relationship_id": {
+                                            "type": "string"
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "relationship_id",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "update"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "delete": {
+                                        "type": "object",
+                                        "properties": {
+                                          "relationship_id": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "relationship_id"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "delete"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "relationship"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "boundary": {
+                            "type": "object",
+                            "properties": {
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "add": {
+                                        "type": "object",
+                                        "properties": {
+                                          "owner_topic_id": {
+                                            "type": "string"
+                                          },
+                                          "boundary_id": {
+                                            "type": "string"
+                                          },
+                                          "range": {
+                                            "type": "string"
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "owner_topic_id",
+                                          "boundary_id",
+                                          "range",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "add"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "update": {
+                                        "type": "object",
+                                        "properties": {
+                                          "boundary_id": {
+                                            "type": "string"
+                                          },
+                                          "fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "boundary_id",
+                                          "fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "update"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "delete": {
+                                        "type": "object",
+                                        "properties": {
+                                          "boundary_id": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "boundary_id"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "delete"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "boundary"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "summary": {
+                            "type": "object",
+                            "properties": {
+                              "edit": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "add": {
+                                        "type": "object",
+                                        "properties": {
+                                          "owner_topic_id": {
+                                            "type": "string"
+                                          },
+                                          "summary_id": {
+                                            "type": "string"
+                                          },
+                                          "topic_id": {
+                                            "type": "string"
+                                          },
+                                          "range": {
+                                            "type": "string"
+                                          },
+                                          "title": {
+                                            "type": "string"
+                                          },
+                                          "summary_fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "topic_fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "owner_topic_id",
+                                          "summary_id",
+                                          "topic_id",
+                                          "range",
+                                          "title",
+                                          "summary_fields",
+                                          "topic_fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "add"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "update": {
+                                        "type": "object",
+                                        "properties": {
+                                          "summary_id": {
+                                            "type": "string"
+                                          },
+                                          "summary_fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "topic_title": {
+                                            "oneOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "topic_fields": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "path": {
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "string"
+                                                  }
+                                                },
+                                                "value": {
+                                                  "oneOf": [
+                                                    {
+                                                      "type": "object",
+                                                      "properties": {
+                                                        "set": {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "value_json": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "value_json"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "set"
+                                                      ],
+                                                      "additionalProperties": false
+                                                    },
+                                                    {
+                                                      "const": "delete"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "path",
+                                                "value"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "summary_id",
+                                          "summary_fields",
+                                          "topic_fields"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "update"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "delete": {
+                                        "type": "object",
+                                        "properties": {
+                                          "summary_id": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "summary_id"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "delete"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "edit"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "summary"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "operation": {
+                    "const": "sheet_edit"
+                  }
+                },
+                "required": [
+                  "edit",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "patch": {
+                    "type": "object",
+                    "properties": {
+                      "structure": {
+                        "enum": [
+                          "mind_map",
+                          "logic_right",
+                          "logic_left",
+                          "org_chart",
+                          "tree",
+                          "unknown"
+                        ]
+                      },
+                      "connector_kind": {
+                        "enum": [
+                          "curved",
+                          "straight",
+                          "elbow",
+                          "rounded_elbow",
+                          "unknown"
+                        ]
+                      },
+                      "connector_corner_radius": {
+                        "oneOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 65535
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "connector_width": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "connector_color": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "connector_pattern": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "structure",
+                      "connector_kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "graph_style"
+                  }
+                },
+                "required": [
+                  "patch",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "style": {
+                    "type": "object",
+                    "properties": {
+                      "font_family": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "font_size": {
+                        "oneOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "font_weight": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "italic": {
+                        "oneOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "underline": {
+                        "oneOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "strike": {
+                        "oneOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "text_color": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "alignment": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "line_height": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "letter_spacing": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "node_fill": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "border_color": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "border_width": {
+                        "oneOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "border_pattern": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "corner_radius": {
+                        "oneOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 65535
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "topic_style"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "style",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9
+                  },
+                  "operation": {
+                    "const": "priority"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "level",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "marker_id": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "task_progress"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "marker_id",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "marker_id": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "add_marker"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "marker_id",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "marker_id": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "remove_marker"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "marker_id",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "toggle_todo"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "topic_id": {
+                    "type": "string"
+                  },
+                  "request": {
+                    "type": "object",
+                    "properties": {
+                      "date": {
+                        "type": "string"
+                      },
+                      "time": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "style": {
+                        "enum": [
+                          "iso",
+                          "chinese",
+                          "english_us",
+                          "system"
+                        ]
+                      },
+                      "precision": {
+                        "enum": [
+                          "date_only",
+                          "minutes",
+                          "seconds"
+                        ]
+                      },
+                      "target": {
+                        "enum": [
+                          "title",
+                          "note"
+                        ]
+                      },
+                      "placement": {
+                        "enum": [
+                          "start",
+                          "end"
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "date",
+                          "due"
+                        ]
+                      },
+                      "system_date_order": {
+                        "oneOf": [
+                          {
+                            "enum": [
+                              "year_month_day",
+                              "month_day_year",
+                              "day_month_year"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "system_date_separator": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "date",
+                      "style",
+                      "precision",
+                      "target",
+                      "placement",
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "insert_date"
+                  }
+                },
+                "required": [
+                  "topic_id",
+                  "request",
+                  "operation"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "content_json",
+          "sheet_index",
+          "request"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "mindmap_content",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "mindmap_import_inspect",
+      "capability": "mindmap_import_inspect",
+      "schemaVersion": 1,
+      "description": "List supported source formats, detect one source, or preview its conversion without writing files.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "enum": [
+              "formats",
+              "detect",
+              "preview"
+            ]
+          },
+          "source_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "preset": {
+                "enum": [
+                  "structure_first",
+                  "expanded_content",
+                  "strict_outline",
+                  "sentence_split"
+                ]
+              },
+              "split_content": {
+                "type": "boolean"
+              },
+              "preserve_original_paragraphs": {
+                "type": "boolean"
+              },
+              "merge_short_fragments": {
+                "type": "boolean"
+              },
+              "min_fragment_chars": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_title_chars": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_nodes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "include_source_path": {
+                "type": "boolean"
+              },
+              "table_strategy": {
+                "enum": [
+                  "note",
+                  "rows_as_topics"
+                ]
+              },
+              "code_strategy": {
+                "enum": [
+                  "topic_note",
+                  "parent_note"
+                ]
+              },
+              "image_strategy": {
+                "enum": [
+                  "topic_link",
+                  "parent_note"
+                ]
+              }
+            },
+            "required": [
+              "preset",
+              "split_content",
+              "preserve_original_paragraphs",
+              "merge_short_fragments",
+              "min_fragment_chars",
+              "max_title_chars",
+              "max_nodes",
+              "max_depth",
+              "include_source_path",
+              "table_strategy",
+              "code_strategy",
+              "image_strategy"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "const": "formats"
+              }
+            },
+            "required": [
+              "operation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operation": {
+                "const": "detect"
+              }
+            },
+            "required": [
+              "source_path",
+              "operation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "options": {
+                "type": "object",
+                "properties": {
+                  "preset": {
+                    "enum": [
+                      "structure_first",
+                      "expanded_content",
+                      "strict_outline",
+                      "sentence_split"
+                    ]
+                  },
+                  "split_content": {
+                    "type": "boolean"
+                  },
+                  "preserve_original_paragraphs": {
+                    "type": "boolean"
+                  },
+                  "merge_short_fragments": {
+                    "type": "boolean"
+                  },
+                  "min_fragment_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "max_title_chars": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "max_nodes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "max_depth": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "include_source_path": {
+                    "type": "boolean"
+                  },
+                  "table_strategy": {
+                    "enum": [
+                      "note",
+                      "rows_as_topics"
+                    ]
+                  },
+                  "code_strategy": {
+                    "enum": [
+                      "topic_note",
+                      "parent_note"
+                    ]
+                  },
+                  "image_strategy": {
+                    "enum": [
+                      "topic_link",
+                      "parent_note"
+                    ]
+                  }
+                },
+                "required": [
+                  "preset",
+                  "split_content",
+                  "preserve_original_paragraphs",
+                  "merge_short_fragments",
+                  "min_fragment_chars",
+                  "max_title_chars",
+                  "max_nodes",
+                  "max_depth",
+                  "include_source_path",
+                  "table_strategy",
+                  "code_strategy",
+                  "image_strategy"
+                ],
+                "additionalProperties": false
+              },
+              "operation": {
+                "const": "preview"
+              }
+            },
+            "required": [
+              "source_path",
+              "operation"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "mindmap_import_inspect",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "mindmap_import_convert",
+      "capability": "mindmap_import_convert",
+      "schemaVersion": 1,
+      "description": "Convert a source matching the preview hash into an XMind package. Requires a non-empty execution idempotency key and explicit confirmation; overwrite defaults to false.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_source_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{64}$"
+          },
+          "output_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "preset": {
+                "enum": [
+                  "structure_first",
+                  "expanded_content",
+                  "strict_outline",
+                  "sentence_split"
+                ]
+              },
+              "split_content": {
+                "type": "boolean"
+              },
+              "preserve_original_paragraphs": {
+                "type": "boolean"
+              },
+              "merge_short_fragments": {
+                "type": "boolean"
+              },
+              "min_fragment_chars": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_title_chars": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_nodes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "max_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "include_source_path": {
+                "type": "boolean"
+              },
+              "table_strategy": {
+                "enum": [
+                  "note",
+                  "rows_as_topics"
+                ]
+              },
+              "code_strategy": {
+                "enum": [
+                  "topic_note",
+                  "parent_note"
+                ]
+              },
+              "image_strategy": {
+                "enum": [
+                  "topic_link",
+                  "parent_note"
+                ]
+              }
+            },
+            "required": [
+              "preset",
+              "split_content",
+              "preserve_original_paragraphs",
+              "merge_short_fragments",
+              "min_fragment_chars",
+              "max_title_chars",
+              "max_nodes",
+              "max_depth",
+              "include_source_path",
+              "table_strategy",
+              "code_strategy",
+              "image_strategy"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "source_path",
+          "expected_source_sha256",
+          "output_path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "mindmap_import_convert",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
         "idempotent": true,
         "cancellable": false
       },

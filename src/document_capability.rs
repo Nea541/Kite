@@ -24,6 +24,7 @@ use crate::document::{
     DocumentDescriptor, DocumentKind, EditorCapabilities, EditorRegistry, EditorViewKind,
     paths_equal,
 };
+use crate::mindmap::{MindmapDocument, XmindError, XmindPackage};
 use crate::text_editor::{MAX_TEXT_FILE_BYTES, TextLineEnding};
 use crate::{preview, text_editor};
 
@@ -97,6 +98,7 @@ struct DocumentSession {
     disk: DiskSnapshot,
     working_copy_sha256: Option<String>,
     baseline_text: Option<String>,
+    mindmap_package: Option<Arc<XmindPackage>>,
     external_change: Option<ExternalChange>,
     external_change_acknowledged: bool,
     save_failed: bool,
@@ -382,6 +384,8 @@ impl DocumentCapability {
                 warnings.push("document_filesystem_read_only".to_string());
             }
 
+            verify_package_snapshot(read.as_ref(), &disk)?;
+            let mindmap_package = read.as_ref().and_then(|read| read.package.clone());
             let (line_ending, has_bom, logical_sha256, baseline_text, working_copy_sha256) =
                 if let Some(read) = read {
                     (
@@ -429,6 +433,7 @@ impl DocumentCapability {
                 disk,
                 working_copy_sha256,
                 baseline_text,
+                mindmap_package,
                 external_change: None,
                 external_change_acknowledged: false,
                 save_failed: false,
@@ -542,6 +547,7 @@ impl DocumentCapability {
             },
             working_copy_sha256: Some(logical_sha256),
             baseline_text: Some(normalize_line_endings(&initial)),
+            mindmap_package: None,
             external_change: None,
             external_change_acknowledged: false,
             save_failed: false,
@@ -761,11 +767,6 @@ impl DocumentCapability {
         } else {
             target_disk.clone()
         };
-        let provider_write_matches_disk = mindmap
-            && !path_changed
-            && read_mindmap_document(change_path)
-                .map(|read| read.content_json == normalized)
-                .unwrap_or(false);
         if mode == "save" || mode == "save_as" {
             if !path_changed {
                 if !current_disk.exists {
@@ -773,7 +774,6 @@ impl DocumentCapability {
                 }
                 if current_disk.disk_sha256.as_deref()
                     != Some(session.baseline.disk_sha256.as_str())
-                    && !provider_write_matches_disk
                 {
                     refresh_external_change(session, change_path)?;
                     return Err(external_change_error(session));
@@ -812,35 +812,39 @@ impl DocumentCapability {
         }
 
         if mindmap {
-            let expected_source_sha256 = if path_changed {
-                let source_path = current_path.as_ref().ok_or_else(|| {
-                    document_recovery_not_applicable(
-                        "mindmap save-as requires the original package for lossless copy",
-                    )
-                })?;
-                let source_bytes = fs::read(source_path).map_err(|error| {
+            // Save-as uses the last accepted package even if the original was
+            // moved or externally replaced. Never stage a copy at the target.
+            let mut package = if path_changed {
+                session.mindmap_package.as_deref().cloned().ok_or_else(|| {
+                    document_recovery_not_applicable("the original mindmap package is unavailable")
+                })?
+            } else {
+                let package = XmindPackage::open(&target_path).map_err(|error| {
                     document_save_failed(format!("cannot read mindmap package: {error}"))
                 })?;
-                write_atomic(&target_path, &source_bytes).map_err(|error| {
-                    document_save_failed(format!("cannot stage mindmap save-as: {error}"))
-                })?;
-                hash_bytes(&source_bytes)
-            } else {
-                current_disk
-                    .disk_sha256
-                    .clone()
-                    .ok_or_else(document_missing)?
+                if Some(package.source_sha256()) != target_disk.disk_sha256.as_deref() {
+                    refresh_external_change(session, change_path)?;
+                    return Err(external_change_error(session));
+                }
+                package
             };
-            let warnings = if provider_write_matches_disk {
-                Vec::new()
-            } else {
-                let provider_result = crate::mindmap_ffi::save_mindmap_content(
-                    target_path.to_string_lossy().into_owned(),
-                    expected_source_sha256,
-                    normalized.clone(),
-                );
-                match provider_result {
-                    Ok(result) => result.warnings,
+            let value = serde_json::from_str(&normalized)
+                .map_err(|error| document_invalid("document_content_invalid", error.to_string()))?;
+            package.replace_content(value);
+            session.working_copy_sha256 = Some(actual_hash.clone());
+            let report =
+                match package.save_checked(&target_path, target_disk.disk_sha256.as_deref()) {
+                    Ok(report) => report,
+                    Err(XmindError::ExternalModification) if path_changed => {
+                        return Err(document_conflict(
+                            "document_target_changed",
+                            "the save-as target changed during save",
+                        ));
+                    }
+                    Err(XmindError::ExternalModification) => {
+                        refresh_external_change(session, change_path)?;
+                        return Err(external_change_error(session));
+                    }
                     Err(error) => {
                         session.save_failed = true;
                         return Err(document_save_failed_with_details(
@@ -855,9 +859,16 @@ impl DocumentCapability {
                             }),
                         ));
                     }
-                }
+                };
+            let new_disk = DiskSnapshot {
+                exists: true,
+                disk_sha256: Some(package.source_sha256().to_owned()),
+                byte_len: Some(package.source_byte_len()),
+                modified_at_unix_ms: fs::metadata(&target_path)
+                    .ok()
+                    .and_then(|metadata| metadata.modified().ok())
+                    .and_then(system_time_ms),
             };
-            let new_disk = disk_snapshot(&target_path)?;
             let old_disk_hash = session.baseline.disk_sha256.clone();
             let actual_changed =
                 path_changed || new_disk.disk_sha256.as_deref() != Some(old_disk_hash.as_str());
@@ -877,7 +888,6 @@ impl DocumentCapability {
                 session.matched = match_reason(&resolution.matched);
                 session.content_class = content_class_for(&resolution.provider_id, &target_path);
                 session.language = language_for(&resolution.provider_id, &target_path);
-                session.read_only = disk_read_only(&target_path);
             }
             session.baseline = Baseline {
                 logical_sha256: actual_hash.clone(),
@@ -888,13 +898,22 @@ impl DocumentCapability {
             session.disk = new_disk;
             session.working_copy_sha256 = Some(actual_hash.clone());
             session.baseline_text = Some(normalized);
+            session.mindmap_package = Some(Arc::new(package));
+            session.read_only = disk_read_only(&target_path);
             session.external_change = None;
             session.external_change_acknowledged = false;
             session.save_failed = false;
             if actual_changed {
                 session.revision = next_revision("doc");
             }
-            let data = save_data(session, &mode, actual_changed, &actual_hash, warnings);
+            let mut data = save_data(
+                session,
+                &mode,
+                actual_changed,
+                &actual_hash,
+                report.warnings,
+            );
+            data["content"] = mindmap_content_json(session);
             return Ok((data, actual_changed));
         }
 
@@ -1040,6 +1059,8 @@ impl DocumentCapability {
                 } else {
                     None
                 };
+                verify_package_snapshot(read.as_ref(), &disk)?;
+                session.mindmap_package = read.as_ref().and_then(|read| read.package.clone());
                 let logical_sha256 = read
                     .as_ref()
                     .map(|read| read.logical_sha256.clone())
@@ -1265,6 +1286,8 @@ impl DocumentCapability {
             path_index.remove(&path_key(path)?);
         }
         session.lifecycle = "closed";
+        session.mindmap_package = None;
+        session.baseline_text = None;
         session.revision = next_revision("doc");
         Ok((
             json!({
@@ -1342,18 +1365,13 @@ struct ReadTextDocument {
     byte_len: u64,
 }
 
-struct ReadMindmapDocument {
-    content_json: String,
-    logical_sha256: String,
-}
-
 struct ReadEditableDocument {
     text: String,
     line_ending: TextLineEnding,
     has_bom: bool,
     logical_sha256: String,
     byte_len: u64,
-    mindmap: bool,
+    package: Option<Arc<XmindPackage>>,
 }
 
 fn read_text_document(path: &Path) -> Result<ReadTextDocument, CoreError> {
@@ -1386,24 +1404,19 @@ fn read_text_document(path: &Path) -> Result<ReadTextDocument, CoreError> {
     })
 }
 
-fn read_mindmap_document(path: &Path) -> Result<ReadMindmapDocument, CoreError> {
-    let document = crate::mindmap_ffi::open_mindmap_document(path.to_string_lossy().into_owned())
-        .map_err(|error| {
-        document_provider_unavailable(format!("cannot open mindmap document: {error}"))
-    })?;
-    // Re-validate the provider payload at the document boundary. The editor can
-    // only submit opaque content that the shared Mindmap Core can round-trip.
-    crate::mindmap::MindmapDocument::from_content_json(&document.content_json).map_err(
-        |error| {
-            document_provider_unavailable(format!(
-                "mindmap provider returned invalid content: {error}"
-            ))
-        },
-    )?;
-    Ok(ReadMindmapDocument {
-        logical_sha256: hash_bytes(document.content_json.as_bytes()),
-        content_json: document.content_json,
-    })
+fn verify_package_snapshot(
+    read: Option<&ReadEditableDocument>,
+    disk: &DiskSnapshot,
+) -> Result<(), CoreError> {
+    if let Some(package) = read.and_then(|read| read.package.as_deref())
+        && Some(package.source_sha256()) != disk.disk_sha256.as_deref()
+    {
+        return Err(document_conflict(
+            "document_external_changed",
+            "the mindmap package changed while being opened",
+        ));
+    }
+    Ok(())
 }
 
 fn read_editable_document(
@@ -1411,15 +1424,22 @@ fn read_editable_document(
     path: &Path,
 ) -> Result<ReadEditableDocument, CoreError> {
     if is_mindmap_provider(provider_id) {
-        let read = read_mindmap_document(path)?;
-        let byte_len = disk_snapshot(path)?.byte_len.unwrap_or(0);
+        let package = XmindPackage::open(path).map_err(|error| {
+            document_provider_unavailable(format!("cannot open mindmap document: {error}"))
+        })?;
+        MindmapDocument::from_content_value(package.content()).map_err(|error| {
+            document_provider_unavailable(format!(
+                "mindmap provider returned invalid content: {error}"
+            ))
+        })?;
+        let text = package.content().to_string();
         Ok(ReadEditableDocument {
-            text: read.content_json,
+            logical_sha256: hash_bytes(text.as_bytes()),
+            text,
             line_ending: TextLineEnding::Lf,
             has_bom: false,
-            logical_sha256: read.logical_sha256,
-            byte_len,
-            mindmap: true,
+            byte_len: package.source_byte_len(),
+            package: Some(Arc::new(package)),
         })
     } else {
         let read = read_text_document(path)?;
@@ -1429,7 +1449,7 @@ fn read_editable_document(
             has_bom: read.has_bom,
             logical_sha256: read.logical_sha256,
             byte_len: read.byte_len,
-            mindmap: false,
+            package: None,
         })
     }
 }
@@ -1613,15 +1633,7 @@ fn open_data(session: &DocumentSession, outcome: &str, include_content: bool) ->
                 "truncated": false,
             }))
         } else if is_mindmap_provider(&session.provider_id) {
-            session.baseline_text.as_ref().map(|content_json| {
-                json!({
-                    "kind": "mindmap",
-                    "content_json": content_json,
-                    "logical_sha256": session.baseline.logical_sha256,
-                    "byte_len": session.baseline.byte_len,
-                    "truncated": false,
-                })
-            })
+            Some(mindmap_content_json(session))
         } else if session.capabilities.can_edit {
             session.baseline_text.as_ref().map(|text| {
                 json!({
@@ -1673,11 +1685,23 @@ fn save_data(
     })
 }
 
+fn mindmap_content_json(session: &DocumentSession) -> Value {
+    json!({
+        "kind": "mindmap",
+        "content_json": session.baseline_text,
+        "entry_count": session.mindmap_package.as_ref().map(|package| package.entries().len()),
+        "logical_sha256": session.baseline.logical_sha256,
+        "byte_len": session.baseline.byte_len,
+        "truncated": false,
+    })
+}
+
 fn editable_content_json(read: &ReadEditableDocument) -> Value {
-    if read.mindmap {
+    if let Some(package) = &read.package {
         json!({
             "kind": "mindmap",
             "content_json": read.text,
+            "entry_count": package.entries().len(),
             "logical_sha256": read.logical_sha256,
             "byte_len": read.byte_len,
             "truncated": false,

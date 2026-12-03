@@ -204,7 +204,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Windows 高级 Git/SVN、Agent/工具/Settings/Favorites，以及 Capture/Preview/Pin/CaptureHistory 合并后，当前 `CORE_API_CONTRACT_VERSION=14`，工具数量以 `tool_specs()` 与提交快照为准。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Windows 高级 Git/SVN、Agent/工具/Settings/Favorites、Mindmap 文档/导入，以及 Capture/Preview/Pin/CaptureHistory 合并后，当前 `CORE_API_CONTRACT_VERSION=15`，工具数量以 `tool_specs()` 与提交快照为准。
 
 ## 错误契约
 

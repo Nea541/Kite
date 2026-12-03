@@ -60,4 +60,7 @@ bash apps/macos/Tests/run-mindmap-core-scene-layout-smoke.sh
 echo "Building release app..."
 bash apps/macos/build.sh
 
+echo "Testing Mindmap Workbench document host save and close..."
+bash apps/macos/Tests/run-mindmap-document-host-smoke.sh
+
 echo "macOS verification passed."

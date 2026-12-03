@@ -168,6 +168,7 @@ struct KiteDocumentContent: Sendable {
     let kind: String
     let text: String
     let contentJSON: String?
+    let entryCount: UInt32?
     let encoding: String
     let lineEnding: String
     let hasBOM: Bool
@@ -1844,28 +1845,27 @@ final class KiteCapabilityClient: @unchecked Sendable {
         }
     }
 
+    func documentDestinationSHA256(_ path: String) throws -> String {
+        guard let hash = try previewInspect(path: path, includeContent: false, includeImageData: false,
+            maxTextChars: 1, maxImageWidth: 1, maxImageHeight: 1).diskSHA256 else {
+            throw KiteCapabilityClientError.invalidResponse("无法读取另存为目标指纹。")
+        }
+        return hash
+    }
+
     func saveDocumentAs(
         _ session: KiteDocumentSession,
         text: String,
         destinationPath: String,
         overwriteConfirmed: Bool,
+        confirmedTargetSHA256: String? = nil,
         idempotencyKey: String? = nil
     ) throws -> KiteDocumentSession {
         do {
-            var targetDiskSHA256: String?
-            if FileManager.default.fileExists(atPath: destinationPath) {
-                targetDiskSHA256 = try previewInspect(
-                    path: destinationPath,
-                    includeContent: false,
-                    includeImageData: false,
-                    maxTextChars: 1,
-                    maxImageWidth: 1,
-                    maxImageHeight: 1
-                ).diskSHA256
-                guard targetDiskSHA256 != nil else {
-                    throw KiteCapabilityClientError.invalidResponse("无法读取另存为目标指纹。")
-                }
-            }
+            let targetDiskSHA256 = try confirmedTargetSHA256 ?? (
+                overwriteConfirmed && FileManager.default.fileExists(atPath: destinationPath)
+                    ? documentDestinationSHA256(destinationPath) : nil
+            )
             var arguments: [String: Any] = [
                 "document_id": session.descriptor.documentID,
                 "expected_revision": session.state.revision,
@@ -2562,6 +2562,7 @@ private func parseDocumentContent(_ value: Any?) -> KiteDocumentContent? {
         kind: kind,
         text: kiteString(object, "text", fallback: ""),
         contentJSON: object["content_json"] as? String,
+        entryCount: (object["entry_count"] as? NSNumber)?.uint32Value,
         encoding: kiteString(object, "encoding", fallback: "utf-8"),
         lineEnding: kiteString(object, "line_ending", fallback: "lf"),
         hasBOM: kiteBool(object, "has_bom", fallback: false),

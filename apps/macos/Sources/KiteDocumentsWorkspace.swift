@@ -72,6 +72,7 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
             let model = try MindmapEditorModel(path: path, capability: capability)
             textModel = nil
             mindmapModel = model
+            self.documentID = model.documentID ?? self.documentID
             model.objectWillChange
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
@@ -122,8 +123,7 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         if let textModel {
             saved = textModel.save()
         } else if let mindmapModel {
-            mindmapModel.saveCurrentContent()
-            saved = !mindmapModel.hasUnsavedChanges
+            saved = mindmapModel.saveCurrentContent()
         } else {
             saved = false
         }

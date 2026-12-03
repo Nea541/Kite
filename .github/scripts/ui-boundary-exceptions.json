@@ -216,54 +216,6 @@
       "issue": "https://github.com/wyz541/Kite/issues/275"
     },
     {
-      "id": "macos-kitemindmapimportwindow-swift-swift-ffi-function",
-      "platform": "macos",
-      "files": [
-        "apps/macos/Sources/KiteMindmapImportWindow.swift"
-      ],
-      "fingerprint_patterns": [
-        "^swift-ffi-function:.*"
-      ],
-      "category": "business-debt",
-      "owner": "mindmap",
-      "reason": "macOS UI still calls an exported domain function directly.",
-      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/251"
-    },
-    {
-      "id": "macos-kitemindmapwindow-swift-swift-ffi-function",
-      "platform": "macos",
-      "files": [
-        "apps/macos/Sources/KiteMindmapWindow.swift"
-      ],
-      "fingerprint_patterns": [
-        "^swift-ffi-function:.*"
-      ],
-      "category": "business-debt",
-      "owner": "mindmap",
-      "reason": "macOS UI still calls an exported domain function directly.",
-      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/251"
-    },
-    {
-      "id": "macos-kiteplatform-swift-swift-ffi-function",
-      "platform": "macos",
-      "files": [
-        "apps/macos/Sources/KitePlatform.swift"
-      ],
-      "fingerprint_patterns": [
-        "^swift-ffi-function:.*"
-      ],
-      "category": "business-debt",
-      "owner": "mindmap",
-      "reason": "macOS UI still calls an exported domain function directly.",
-      "acceptance": "Replace the exported domain function with a canonical capability and pass macOS build plus fixture/smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/251"
-    },
-    {
       "id": "macos-kitetoolregistry-swift-swift-ffi-function",
       "platform": "macos",
       "files": [
