@@ -98,6 +98,8 @@ jobs:
             'mindmap_advanced_objects',
             'mindmap_core',
             'mindmap_ffi_format',
+            'mindmap_advanced_objects_ui',
+            'mindmap_content_ui_model',
             'mindmap_graph_style',
             'mindmap_import',
             'mindmap_import_adapters',
@@ -125,8 +127,13 @@ jobs:
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          CARGO_BUILD_JOBS: "1"
           RUST_MIN_STACK: "33554432"
-        run: cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+        run: |
+          cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --features windows-ui --bin kite-explorer documents_workspace::controller_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Audit committed Mindmap release evidence
         run: |

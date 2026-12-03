@@ -114,7 +114,21 @@ Relation, boundary, summary, note, hyperlink, image-reference and attachment
 controls are available from the Inspector. Relation/boundary/summary edits are
 multi-selection aware; content edits operate on the primary topic.
 
-## Current gaps
+## Verification status
+
+### Implemented and automated
+
+- Relation lines, boundaries, summaries, notes, hyperlinks, image references and
+  attachment controls are implemented in the Windows Inspector. Relation,
+  boundary, and summary edits are multi-selection aware; content edits operate on
+  the primary topic.
+- Rust Core persistence/unknown-field tests and controller coverage for those
+  surfaces are present in the repository. This automated coverage establishes
+  implementation behavior only; it is not physical Windows acceptance.
+- Parent-TODO progress aggregation and dynamic date tokens remain separate future
+  implementation work.
+
+### Physically unverified release gates
 
 - The Windows captures under `docs/acceptance/mindmap/v1/` are diagnostic only.
   They were produced with XMind `27.01.05088`, include the first-run overlay, and
@@ -127,18 +141,19 @@ multi-selection aware; content edits operate on the primary topic.
 - **No current, independently validated physical-macOS XMind `27.01.05089`
   clean readback exists.** Historical physical-mac files are self-reported and
   remain `acceptance_validated: false` until recollected by the current gate.
-- Relation lines, boundaries, summaries, notes, hyperlinks, image references and
-  attachment controls are implemented, but physical Windows interaction and XMind
-  visual readback are not yet accepted.
+- Physical Windows interaction and clean XMind `27.01.05089` visual readback for
+  the implemented advanced-object surfaces remain unverified and required before
+  acceptance.
+
+### Known product limitations
+
 - GPUI does not expose native letter-spacing or dotted border primitives; current
   rendering is an explicit visual approximation while persisted semantics remain.
 - XMind 27.1 did not expose confirmed `fo:line-height` or `fo:letter-spacing`
   handling in static resource inspection, so those fields are marked experimental.
-- Parent-TODO progress aggregation and dynamic date tokens.
 
-The remaining parent-progress and dynamic-date items are separate future work.
-Do not treat fixture round-trip coverage or historical screenshots as native UI
-acceptance.
+Do not treat automated coverage, fixture round-trip, or historical screenshots as
+native UI acceptance.
 
 ## Validation
 
@@ -152,6 +167,9 @@ cargo test --locked --features windows-ui `
 
 It covers load-time canvas focus, arrow navigation, the
 `Tab -> Enter -> arrows -> F2 -> Alt+Up` chain, input-owned text navigation, and
-the `Ctrl+O`, `Ctrl+N`, and `Ctrl+Shift+S` dialogs. Windows CI runs the same
-entry point. Validation status is recorded in the PR and issue; a compile-only
-Windows result must not be described as runtime or XMind visual acceptance.
+the `Ctrl+O`, `Ctrl+N`, and `Ctrl+Shift+S` dialogs. The suite is available through
+manual Windows dispatch and physical-Windows acceptance, but a run counts only
+when the tests actually execute and pass. A skipped step, compile-only result, or
+build aborted before the tests start is blocked evidence, not acceptance.
+Validation status is recorded in the PR and issue; none of these results may be
+described as physical or XMind visual acceptance.
