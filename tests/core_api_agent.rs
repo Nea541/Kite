@@ -3,6 +3,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kite_core::agent::AgentProfileStore;
+use kite_core::core_api::{CoreApi, ExecutionContext};
 use serde_json::{Value, json};
 
 struct Batch {
@@ -157,4 +159,172 @@ fn cli_batch_keeps_an_agent_session_alive_between_commands() {
         closed["result"]["data"]["closed"], true,
         "close response: {closed}"
     );
+}
+
+fn agent_profile_fixture(name: &str) -> Value {
+    json!({
+        "id": "",
+        "name": name,
+        "transport": "acp_stdio",
+        "executable": "fixture-agent",
+        "arguments": [],
+        "environment": [],
+        "working_directory": "selected_item",
+        "permission": "read_only",
+        "timeout_seconds": 10,
+        "output_limit_bytes": 8388608,
+        "capabilities": {
+            "read_selection": true,
+            "read_workspace": false,
+            "write_files": false,
+            "execute_commands": false,
+            "network": false,
+            "permission_requests": true
+        }
+    })
+}
+
+#[test]
+fn agent_profile_and_conversation_capabilities_share_one_fixture_store() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "kite-agent-capability-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).expect("create Agent fixture");
+    let store =
+        AgentProfileStore::with_path(root.join("agent.json").to_string_lossy().into_owned());
+    let mut api = CoreApi::with_agent_capabilities(store, root.join("agent-session.json"));
+    let context = ExecutionContext {
+        confirmed: true,
+        idempotency_key: Some("agent-profile-save-1".to_string()),
+        ..ExecutionContext::default()
+    };
+
+    let saved = api
+        .invoke(
+            "agent_profile_save",
+            json!({ "profile": agent_profile_fixture("Fixture Agent") }),
+            context,
+        )
+        .expect("save Agent profile");
+    assert!(saved.changed);
+    let profile_id = saved.data["profiles"][0]["id"]
+        .as_str()
+        .expect("generated profile id")
+        .to_string();
+    assert_eq!(saved.data["profiles"][0]["name"], "Fixture Agent");
+
+    let selected = api
+        .invoke(
+            "agent_profile_set_default",
+            json!({ "profile_id": profile_id }),
+            ExecutionContext {
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .expect("select default profile");
+    assert_eq!(selected.data["default_profile_id"], profile_id);
+
+    let duplicated = api
+        .invoke(
+            "agent_profile_duplicate",
+            json!({ "profile_id": profile_id }),
+            ExecutionContext {
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .expect("duplicate profile");
+    assert_eq!(duplicated.data["profiles"].as_array().unwrap().len(), 2);
+    let duplicate_id = duplicated.data["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["id"] != profile_id)
+        .and_then(|profile| profile["id"].as_str())
+        .expect("duplicate id")
+        .to_string();
+
+    api.invoke(
+        "agent_profile_delete",
+        json!({ "profile_id": duplicate_id }),
+        ExecutionContext {
+            confirmed: true,
+            ..ExecutionContext::default()
+        },
+    )
+    .expect("delete duplicate profile");
+
+    let conversation = json!({
+        "id": "conversation-fixture",
+        "title": "Fixture conversation",
+        "profile_id": profile_id,
+        "model": null,
+        "working_directory": root.to_string_lossy(),
+        "context_paths": [root.to_string_lossy()],
+        "follow_selection": false,
+        "messages": [{
+            "id": "message-1",
+            "role": "user",
+            "content": "hello",
+            "unix_ms": 1,
+            "truncated": false
+        }],
+        "remote_session_id": null,
+        "draft": "draft",
+        "window_width": 960,
+        "window_height": 760,
+        "updated_unix_ms": 1
+    });
+    let conversation_saved = api
+        .invoke(
+            "agent_conversation_save",
+            json!({ "conversation": conversation }),
+            ExecutionContext {
+                confirmed: true,
+                idempotency_key: Some("agent-conversation-save-1".to_string()),
+                ..ExecutionContext::default()
+            },
+        )
+        .expect("save Agent conversation");
+    assert_eq!(
+        conversation_saved.data["active_conversation_id"],
+        "conversation-fixture"
+    );
+    let restored = api
+        .invoke(
+            "agent_conversation_restore",
+            json!({}),
+            ExecutionContext::default(),
+        )
+        .expect("restore Agent conversations");
+    assert_eq!(
+        restored.data["store"]["conversations"][0]["messages"][0]["content"],
+        "hello"
+    );
+
+    let presets = api
+        .invoke(
+            "agent_profile_presets",
+            json!({}),
+            ExecutionContext::default(),
+        )
+        .expect("list Agent presets");
+    assert!(!presets.data.as_array().unwrap().is_empty());
+    let draft = api
+        .invoke(
+            "agent_profile_new",
+            json!({ "transport": "acp_http" }),
+            ExecutionContext::default(),
+        )
+        .expect("new Agent draft");
+    assert_eq!(draft.data["transport"], "acp_http");
+    assert!(draft.data["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    fs::remove_dir_all(root).expect("remove Agent fixture");
 }

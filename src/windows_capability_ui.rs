@@ -11,11 +11,25 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Local};
+pub use kite_core::agent::{
+    AgentCapabilities, AgentConnectionResult, AgentConnectionStatus, AgentContext,
+    AgentContextMode, AgentConversation, AgentDiagnostics, AgentEnvironmentVariable,
+    AgentLaunchRequest, AgentMenuCommand, AgentMessage, AgentMessageRole, AgentPath,
+    AgentPermissionDecision, AgentPreset, AgentProfile, AgentProfileSnapshot, AgentRuntimeSnapshot,
+    AgentRuntimeState, AgentSessionPhase, AgentSessionRestore, AgentSessionStore, AgentTransport,
+    AgentWorkingDirectoryStatus, PermissionPolicy, WorkingDirectoryPolicy,
+};
 use kite_core::agent_review::AgentFileChange;
 use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext};
 use kite_core::document_capability::logical_content_sha256;
+pub use kite_core::favorites::FavoriteEntryDto;
+pub use kite_core::fs::{
+    DirectorySnapshot, EntryKind, FileEntry, SearchSnapshot, SortKey, sort_entries, worse_status,
+};
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
-use kite_core::tool_registry::ToolPolicy;
+pub use kite_core::tool_registry::{
+    DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus, ToolPolicy, ToolRole,
+};
 pub use kite_core::workbench::{
     DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
     WorkbenchTabKind,
@@ -27,7 +41,7 @@ pub use kite_core::diff::{
     DiffContentKind, DiffEndpoint, DiffLine, DiffRow, DiffRowKind, DiffSyntaxKind, DiffSyntaxSpan,
     DiffWordRange, GitDiffDocument,
 };
-pub use kite_core::fs::SortSpec;
+pub use kite_core::fs::{SortSpec, VcsStatus as FileVcsStatus};
 pub use kite_core::git::log::{
     GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope, GitLogCommit,
     GitLogFilter, GitLogPage, GitRef, GitRefKind, GitTreeEntry,
@@ -345,6 +359,596 @@ pub fn search_content(
 }
 pub fn format_size_label(bytes: u64) -> String {
     format_size(bytes)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolDefinitionView {
+    pub tool_id: String,
+    pub display_name: String,
+    pub description: String,
+    pub platform: String,
+    pub launch_kind: String,
+    pub executable_identity: Option<String>,
+}
+
+fn core_vcs_status(code: &str) -> Option<FileVcsStatus> {
+    match code {
+        "M" => Some(FileVcsStatus::Modified),
+        "A" => Some(FileVcsStatus::Added),
+        "D" => Some(FileVcsStatus::Deleted),
+        "R" => Some(FileVcsStatus::Renamed),
+        "?" => Some(FileVcsStatus::Untracked),
+        "!" => Some(FileVcsStatus::Ignored),
+        "C" => Some(FileVcsStatus::Conflicted),
+        "P" => Some(FileVcsStatus::PropertyModified),
+        "X" => Some(FileVcsStatus::External),
+        _ => None,
+    }
+}
+
+fn file_entry_from_capability(value: &Value) -> Option<FileEntry> {
+    let path = PathBuf::from(json_string(value, "path")?);
+    let is_dir = value.get("is_dir").and_then(Value::as_bool)?;
+    let modified = value
+        .get("modified_unix_ms")
+        .and_then(Value::as_u64)
+        .and_then(|value| UNIX_EPOCH.checked_add(Duration::from_millis(value)));
+    Some(FileEntry {
+        name: json_string(value, "name")?,
+        kind: if is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        },
+        size: value.get("size").and_then(Value::as_u64).unwrap_or(0),
+        modified,
+        extension: json_string(value, "extension").unwrap_or_default(),
+        git_status: value
+            .get("git_status")
+            .and_then(Value::as_str)
+            .and_then(core_vcs_status),
+        svn_status: value
+            .get("svn_status")
+            .and_then(Value::as_str)
+            .and_then(core_vcs_status),
+        path,
+    })
+}
+
+pub fn list_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
+    let sort_by = match sort.key {
+        SortKey::Modified => "modified",
+        SortKey::Kind => "kind",
+        SortKey::Size => "size",
+        SortKey::Name | SortKey::Vcs => "name",
+    };
+    let data = read(CoreRequest::FilesList {
+        path: Some(path.to_string_lossy().into_owned()),
+        sort_by: Some(sort_by.to_string()),
+        ascending: Some(sort.ascending),
+    })?;
+    let entries = data
+        .get("entries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(file_entry_from_capability)
+        .collect::<Vec<_>>();
+    Ok(DirectorySnapshot {
+        path: PathBuf::from(
+            json_string(&data, "path").unwrap_or_else(|| path.display().to_string()),
+        ),
+        entries,
+        skipped: data.get("skipped").and_then(Value::as_u64).unwrap_or(1) as usize,
+    })
+}
+
+pub fn search_directory_view(
+    root: &Path,
+    query: &str,
+    sort: SortSpec,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Option<SearchSnapshot>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let results = search_names(
+        &next_id("windows-directory-search"),
+        vec![root.to_path_buf()],
+        query,
+        SearchFilters::default(),
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let mut entries = results
+        .entries
+        .into_iter()
+        .map(|entry| FileEntry {
+            name: entry.name,
+            kind: if entry.is_dir {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
+            size: entry.size,
+            modified: entry
+                .modified_unix_ms
+                .and_then(|value| UNIX_EPOCH.checked_add(Duration::from_millis(value))),
+            extension: entry
+                .path
+                .extension()
+                .map(|value| value.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
+            git_status: None,
+            svn_status: None,
+            path: entry.path,
+        })
+        .collect::<Vec<_>>();
+    sort_entries(&mut entries, sort);
+    Ok(Some(SearchSnapshot {
+        root: root.to_path_buf(),
+        query: results.query,
+        entries,
+        truncated: results.truncated,
+    }))
+}
+
+pub fn validate_file_name(name: &str) -> Result<(), String> {
+    kite_core::fs::validate_name(name).map_err(|error| error.to_string())
+}
+
+pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    create_file_or_directory(parent, name, "file")
+}
+
+pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    create_file_or_directory(parent, name, "directory")
+}
+
+fn create_file_or_directory(parent: &Path, name: &str, kind: &str) -> Result<PathBuf, String> {
+    let result = write(CoreRequest::FilesCreate {
+        parent: parent.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        kind: kind.to_string(),
+    })?;
+    result
+        .data
+        .get("path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| "files_create 未返回路径".to_string())
+}
+
+pub fn open_file(path: &Path) -> Result<(), String> {
+    write(CoreRequest::FilesOpen {
+        path: path.to_string_lossy().into_owned(),
+    })
+    .map(|_| ())
+}
+
+pub fn tool_definitions() -> Result<Vec<ToolDefinitionView>, String> {
+    let data = read(CoreRequest::ToolDefinitions {
+        platform: Some("windows".to_string()),
+    })?;
+    data.get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|tool| {
+            Some(ToolDefinitionView {
+                tool_id: json_string(tool, "tool_id")?,
+                display_name: json_string(tool, "display_name")?,
+                description: json_string(tool, "description")?,
+                platform: json_string(tool, "platform")?,
+                launch_kind: json_string(tool, "launch_kind")?,
+                executable_identity: tool
+                    .get("executable_identity")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "tool_definitions 返回了无效工具".to_string())
+}
+
+pub fn tool_catalog(
+    role: ToolRole,
+    paths: &[PathBuf],
+    working_directory: &Path,
+    catalog: &ToolCatalog,
+    policy: &ToolPolicy,
+) -> Result<ToolCatalog, String> {
+    let targets = paths
+        .iter()
+        .map(|path| {
+            let kind = if path.is_dir() {
+                "directory"
+            } else if kite_core::archive::is_supported_archive(path) {
+                "archive"
+            } else {
+                "file"
+            };
+            json!({
+                "path": path.to_string_lossy(),
+                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+                "kind": kind,
+            })
+        })
+        .collect::<Vec<_>>();
+    let data = read(CoreRequest::ToolCatalog {
+        platform: "windows".to_string(),
+        role: role.as_str().to_string(),
+        targets: Value::Array(targets),
+        working_directory: working_directory.to_string_lossy().into_owned(),
+        catalog: tool_catalog_value(catalog),
+        policy: json!({
+            "pinned": policy.pinned_tool_ids,
+            "hidden": policy.hidden_tool_ids,
+            "order": policy.user_order,
+            "recent": policy.recent_tool_ids,
+        }),
+    })?;
+    let mut tools = Vec::new();
+    for result in data
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(tool_id) = json_string(result, "tool_id") else {
+            continue;
+        };
+        let discovered = catalog
+            .tools
+            .iter()
+            .find(|tool| tool.tool_id.eq_ignore_ascii_case(&tool_id));
+        tools.push(DiscoveredTool {
+            tool_id,
+            status: ToolAvailability::Available,
+            executable_or_bundle: discovered.and_then(|tool| tool.executable_or_bundle.clone()),
+            version: discovered.and_then(|tool| tool.version.clone()),
+        });
+    }
+    Ok(ToolCatalog {
+        status: ToolCatalogStatus::Ready,
+        tools,
+    })
+}
+
+pub fn tool_catalog_union(
+    paths: &[PathBuf],
+    working_directory: &Path,
+    catalog: &ToolCatalog,
+    policy: &ToolPolicy,
+) -> Result<ToolCatalog, String> {
+    let mut tools = BTreeMap::<String, DiscoveredTool>::new();
+    for role in [
+        ToolRole::Open,
+        ToolRole::Compare,
+        ToolRole::Merge,
+        ToolRole::Execute,
+    ] {
+        let role_catalog = tool_catalog(role, paths, working_directory, catalog, policy)?;
+        for tool in role_catalog.tools {
+            tools
+                .entry(tool.tool_id.to_ascii_lowercase())
+                .or_insert(tool);
+        }
+    }
+    Ok(ToolCatalog {
+        status: ToolCatalogStatus::Ready,
+        tools: tools.into_values().collect(),
+    })
+}
+
+fn tool_catalog_value(catalog: &ToolCatalog) -> Value {
+    json!({
+        "status": match catalog.status {
+            ToolCatalogStatus::Ready => "ready",
+            ToolCatalogStatus::Loading => "loading",
+            ToolCatalogStatus::Unavailable => "unavailable",
+        },
+        "tools": catalog.tools.iter().map(|tool| json!({
+            "tool_id": tool.tool_id,
+            "status": tool.status.as_str(),
+            "executable_or_bundle": tool.executable_or_bundle,
+            "version": tool.version,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn invoke_tool(
+    tool_id: &str,
+    role: ToolRole,
+    paths: &[PathBuf],
+    working_directory: &Path,
+    resolved_executable: &Path,
+) -> Result<(), String> {
+    let targets = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path.to_string_lossy(),
+                "name": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+                "kind": if path.is_dir() { "directory" } else if kite_core::archive::is_supported_archive(path) { "archive" } else { "file" },
+            })
+        })
+        .collect::<Vec<_>>();
+    write(CoreRequest::ToolInvoke {
+        platform: "windows".to_string(),
+        tool_id: tool_id.to_string(),
+        role: role.as_str().to_string(),
+        targets: Value::Array(targets),
+        working_directory: working_directory.to_string_lossy().into_owned(),
+        resolved_executable: resolved_executable.to_string_lossy().into_owned(),
+        repository_root: None,
+    })
+    .map(|_| ())
+}
+
+pub fn load_agent_profiles() -> Result<AgentProfileSnapshot, String> {
+    read(CoreRequest::AgentProfilesList)
+        .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn agent_profile_default(snapshot: &AgentProfileSnapshot) -> Option<AgentProfile> {
+    snapshot.default_profile().cloned()
+}
+
+pub fn load_default_agent_profile() -> Option<AgentProfile> {
+    load_agent_profiles()
+        .ok()
+        .and_then(|snapshot| agent_profile_default(&snapshot))
+}
+
+pub fn new_agent_conversation_id() -> String {
+    kite_core::agent::new_agent_conversation_id()
+}
+
+pub fn save_agent_profile(
+    profile: AgentProfile,
+    credential: Option<String>,
+    clear_credential: bool,
+) -> Result<AgentProfileSnapshot, String> {
+    write(CoreRequest::AgentProfileSave {
+        profile,
+        credential,
+        clear_credential: Some(clear_credential),
+    })
+    .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn delete_agent_profile(
+    profile_id: String,
+    replacement_default_id: Option<String>,
+) -> Result<AgentProfileSnapshot, String> {
+    write(CoreRequest::AgentProfileDelete {
+        profile_id,
+        replacement_default_id,
+    })
+    .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn duplicate_agent_profile(profile_id: String) -> Result<AgentProfileSnapshot, String> {
+    write(CoreRequest::AgentProfileDuplicate { profile_id })
+        .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn set_default_agent_profile(profile_id: String) -> Result<AgentProfileSnapshot, String> {
+    write(CoreRequest::AgentProfileSetDefault { profile_id })
+        .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn load_agent_presets() -> Result<Vec<AgentPreset>, String> {
+    read(CoreRequest::AgentProfilePresets)
+        .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn agent_profile_from_preset(preset_id: &str) -> Result<AgentProfile, String> {
+    read(CoreRequest::AgentProfileFromPreset {
+        preset_id: preset_id.to_string(),
+    })
+    .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn new_agent_profile(transport: AgentTransport) -> Result<AgentProfile, String> {
+    let transport = serde_json::to_value(transport)
+        .ok()
+        .and_then(|value| value.as_str().map(ToOwned::to_owned))
+        .ok_or_else(|| "Agent 接入方式无效".to_string())?;
+    read(CoreRequest::AgentProfileNew { transport })
+        .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn empty_agent_diagnostics() -> AgentDiagnostics {
+    AgentDiagnostics {
+        generated_unix_ms: 0,
+        config_path: String::new(),
+        log_path: String::new(),
+        profiles: Vec::new(),
+        recent_entries: Vec::new(),
+    }
+}
+
+pub fn load_agent_diagnostics() -> Result<AgentDiagnostics, String> {
+    read(CoreRequest::AgentDiagnostics)
+        .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn clear_agent_diagnostics() -> Result<AgentDiagnostics, String> {
+    write(CoreRequest::AgentDiagnosticsClear)
+        .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn test_agent_profile(
+    profile: AgentProfile,
+    credential: Option<String>,
+) -> AgentConnectionResult {
+    match read(CoreRequest::AgentConnectionTest {
+        profile_id: None,
+        profile: Some(profile),
+        credential,
+    }) {
+        Ok(data) => serde_json::from_value(data).unwrap_or_else(|error| AgentConnectionResult {
+            success: false,
+            status: AgentConnectionStatus::Other,
+            message: format!("Agent 连接测试结果无效：{error}"),
+            agent_name: None,
+            agent_version: None,
+            protocol_version: None,
+            capabilities: Vec::new(),
+            auth_methods: Vec::new(),
+            elapsed_ms: 0,
+            session_supported: false,
+            profile_save_supported: false,
+        }),
+        Err(error) => AgentConnectionResult {
+            success: false,
+            status: AgentConnectionStatus::Other,
+            message: error,
+            agent_name: None,
+            agent_version: None,
+            protocol_version: None,
+            capabilities: Vec::new(),
+            auth_methods: Vec::new(),
+            elapsed_ms: 0,
+            session_supported: false,
+            profile_save_supported: false,
+        },
+    }
+}
+
+pub fn restore_agent_conversations() -> Result<AgentSessionRestore, String> {
+    read(CoreRequest::AgentConversationRestore)
+        .and_then(|data| serde_json::from_value(data).map_err(|error| error.to_string()))
+}
+
+pub fn restore_agent_conversations_or_default() -> AgentSessionRestore {
+    restore_agent_conversations().unwrap_or_else(|error| AgentSessionRestore {
+        store: AgentSessionStore::default(),
+        session_path: String::new(),
+        missing_paths: Vec::new(),
+        profile_missing: false,
+        working_directory_missing: false,
+        warning: Some(error),
+    })
+}
+
+pub fn save_agent_conversation(
+    conversation: AgentConversation,
+) -> Result<AgentSessionStore, String> {
+    write(CoreRequest::AgentConversationSave { conversation })
+        .and_then(|result| serde_json::from_value(result.data).map_err(|error| error.to_string()))
+}
+
+pub fn agent_path(path: impl Into<PathBuf>, is_dir: bool) -> AgentPath {
+    let path = path.into();
+    AgentPath::new(path, is_dir)
+}
+
+pub fn resolve_agent_context(
+    profile_id: &str,
+    primary_path: PathBuf,
+    paths: Vec<AgentPath>,
+    selected_working_directory: Option<&Path>,
+) -> Result<AgentContext, String> {
+    let data = read(CoreRequest::AgentWorkingDirectoryResolve {
+        profile_id: Some(profile_id.to_string()),
+        primary_path: primary_path.to_string_lossy().into_owned(),
+        selected_working_directory: selected_working_directory
+            .map(|path| path.to_string_lossy().into_owned()),
+    })?;
+    let status = data
+        .get("status")
+        .cloned()
+        .ok_or_else(|| "agent_working_directory_resolve 未返回状态".to_string())
+        .and_then(|value| {
+            serde_json::from_value::<AgentWorkingDirectoryStatus>(value)
+                .map_err(|error| error.to_string())
+        })?;
+    let working_directory = data.get("path").and_then(Value::as_str).map(PathBuf::from);
+    let mut context = AgentContext::new(primary_path, paths, working_directory.clone())?;
+    context.working_directory = working_directory.unwrap_or_default();
+    context.working_directory_status = status;
+    context.working_directory_message = data
+        .get("message")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    Ok(context)
+}
+
+pub fn agent_launch_request(
+    command: kite_core::agent::AgentMenuCommand,
+    primary_path: PathBuf,
+    paths: Vec<AgentPath>,
+    profile_id: &str,
+) -> Result<AgentLaunchRequest, String> {
+    let context = resolve_agent_context(profile_id, primary_path, paths, None)?;
+    Ok(AgentLaunchRequest {
+        command,
+        prompt: command.prompt().to_string(),
+        context,
+    })
+}
+
+pub fn load_favorites() -> Vec<FavoriteEntryDto> {
+    read(CoreRequest::FavoritesList)
+        .ok()
+        .and_then(|data| data.get("entries").cloned())
+        .and_then(|entries| serde_json::from_value(entries).ok())
+        .unwrap_or_default()
+}
+
+pub fn add_favorite(path: &Path, name: &str, is_directory: bool) -> Result<bool, String> {
+    write(CoreRequest::FavoritesAdd {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        is_directory,
+    })
+    .map(|result| {
+        result
+            .data
+            .get("added")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })
+}
+
+pub fn remove_favorite(path: &Path) -> Result<bool, String> {
+    write(CoreRequest::FavoritesRemove {
+        path: path.to_string_lossy().into_owned(),
+    })
+    .map(|result| {
+        result
+            .data
+            .get("removed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })
+}
+
+pub fn load_open_with_recent_application_ids() -> Vec<String> {
+    load_ui_preferences().open_with_recent_application_ids
+}
+
+pub fn record_open_with_recent_application(application_id: &str) -> Result<(), String> {
+    let mut preferences = load_ui_preferences();
+    preferences
+        .open_with_recent_application_ids
+        .retain(|existing| existing != application_id);
+    preferences
+        .open_with_recent_application_ids
+        .insert(0, application_id.to_string());
+    preferences.open_with_recent_application_ids.truncate(5);
+    save_ui_preferences(&mut preferences)
+}
+
+pub fn save_open_with_recent_application_ids(application_ids: &[String]) -> Result<(), String> {
+    let mut preferences = load_ui_preferences();
+    preferences.open_with_recent_application_ids =
+        application_ids.iter().take(5).cloned().collect();
+    save_ui_preferences(&mut preferences)
 }
 
 pub fn rebuild_search_index(roots: Vec<PathBuf>) -> Result<(), String> {
@@ -1471,6 +2075,7 @@ fn parse_updater_operation(data: &Value) -> Result<UpdaterOperationUi, UiCapabil
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiPreferences {
     pub revision: String,
+    pub open_with_recent_application_ids: Vec<String>,
     pub restore_session: bool,
     pub appearance: AppearancePreference,
     pub sidebar_visible: bool,
@@ -1493,6 +2098,7 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             revision: "rev_default".to_string(),
+            open_with_recent_application_ids: Vec::new(),
             restore_session: true,
             appearance: AppearancePreference::System,
             sidebar_visible: true,
@@ -1530,7 +2136,7 @@ impl UiPreferences {
             "layout": { "sidebar_visible": self.sidebar_visible, "preview_visible": self.preview_visible, "column_details_visible": self.column_details_visible, "date_column_visible": self.date_column_visible, "kind_column_visible": self.kind_column_visible, "size_column_visible": self.size_column_visible, "column_width": self.column_width },
             "columns": { "default_rule": self.default_column_rule, "rules": self.column_rules },
             "git": { "auto_fetch": self.git_auto_fetch, "auto_fetch_minutes": self.git_auto_fetch_minutes, "branch_favorites": self.git_branch_favorites, "protected_patterns": self.git_protected_patterns },
-            "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids },
+            "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids, "recent_applications": self.open_with_recent_application_ids },
         })
     }
 }
@@ -1624,6 +2230,8 @@ struct ToolsWire {
     order: Vec<String>,
     #[serde(default)]
     recent: Vec<String>,
+    #[serde(default)]
+    recent_applications: Vec<String>,
 }
 fn default_true() -> bool {
     true
@@ -1651,6 +2259,7 @@ fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
         .collect();
     Ok(UiPreferences {
         revision: wire.revision,
+        open_with_recent_application_ids: wire.tools.recent_applications,
         restore_session: wire.startup.restore_session,
         appearance: wire.appearance,
         sidebar_visible: wire.layout.sidebar_visible,
@@ -1789,12 +2398,6 @@ fn canonical_preference_key(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-pub fn record_tool_use(tool_id: &str) {
-    let mut preferences = load_ui_preferences();
-    preferences.tool_policy.record_recent(tool_id);
-    let _ = save_ui_preferences(&mut preferences);
-}
-
 // ---------------------------------------------------------------------------
 // Session, navigation, and window state
 // ---------------------------------------------------------------------------

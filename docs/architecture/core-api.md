@@ -202,7 +202,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Windows 高级 Git/SVN 窗口迁移新增 branch/tag/worktree、commit details/tree、rebase、stash、reset/revert/cherry-pick 和 structured diff 能力，并将版本从 `9` 推进到 `10`。 在此基础上，#251 新增三个 Mindmap 内容与导入工具，将合并后的契约推进到 `11`。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。当前 `CORE_API_CONTRACT_VERSION=11`：版本 `10` 合并了 Windows 高级 Git/SVN 窗口能力以及 Agent/设置/文件 Shell/工具收口；#251 再新增 Mindmap 内容、导入检查和导入转换能力。
 
 ## 错误契约
 
@@ -227,14 +227,15 @@ pub struct CoreError {
 
 当前 Core API 已注册：
 
-- Profile：`agent_profiles_list`、`agent_connection_test`。
+- Profile/Conversation：`agent_profiles_list`、`agent_profile_save`、`agent_profile_delete`、`agent_profile_duplicate`、`agent_profile_set_default`、`agent_profile_presets`、`agent_profile_from_preset`、`agent_profile_new`、`agent_connection_test`、`agent_conversation_restore`、`agent_conversation_save`。
 - Session：`agent_session_start`、`agent_session_prompt`、`agent_session_status`、`agent_session_events`、`agent_session_wait`、`agent_session_cancel`、`agent_session_permission`、`agent_session_close`。
 - One-shot：`agent_run`。
 - Diagnostics：`agent_diagnostics`。
-- Data：`files_list`、`files_stat`、`files_read_text`、`app_state`。
+- Data：`files_list`、`files_stat`、`files_read_text`、`files_create`、`files_open`、`favorites_list`、`favorites_add`、`favorites_remove`、`app_state`。
 - Archive：`archive_list`、`archive_create`、`archive_extract`、`archive_status`、`archive_cancel`。
 - Files write：`files_copy`、`files_move`、`files_delete`、`files_rename`、`files_operation_status`、`files_operation_cancel`。
 - Search：`search_status`、`search_rebuild`、`search_names`、`search_content`、`search_events`、`search_cancel`。
+- Tools：`tool_definitions`、`tool_catalog`、`tool_invoke`。
 - Git/SVN status、变更、历史与远程：`git_status`、`git_diff`、`git_history`、`git_stage`、`git_unstage`、`git_commit`、`git_fetch`、`git_pull`、`git_push`、`git_clean`、`svn_status`、`svn_diff`、`svn_history`、`svn_add`、`svn_revert`、`svn_commit`、`svn_update`、`svn_cleanup`、`svn_lock`、`svn_unlock`、`vcs_operation_status`、`vcs_operation_cancel`。
 - Git 高级窗口：`git_branch_snapshot`、`git_compare_branches`、`git_checkout`、`git_branch_create`、`git_branch_rename`、`git_branch_delete`、`git_remote_branch_delete`、`git_branch_set_upstream`、`git_tag_create`、`git_tag_delete`、`git_tag_push`、`git_tag_delete_remote`、`git_worktree_create`、`git_operation_control`、`git_operation_status`。
 - Git 历史、提交与 Diff：`git_graph_context`、`git_log`、`git_commit_state`、`git_commit_check`、`git_commit_details`、`git_commit_tree`、`git_diff_document`。
@@ -328,7 +329,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后版本为 `8`；Workbench/EditorProvider provider 路由加入后版本为 `9`；Windows 高级 Git/SVN 窗口 capability 加入后当前版本为 `10`，共 122 个工具。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后版本为 `8`；Workbench/EditorProvider provider 路由加入后版本为 `9`；Windows 高级 Git/SVN 与 Agent/文件 Shell/工具 capability 合并后当前版本为 `10`，共 140 个工具。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -380,10 +381,10 @@ Remove-Item Env:UPDATE_CORE_API_SNAPSHOT
 
 仍在迁移中的业务域：
 
-- Agent profile/session/settings、Agent review 原子多文件 apply/audit、权限与 reconfirm。
+- Agent review 原子多文件 apply/audit、权限与 reconfirm；Windows Agent profile/session/settings 已接入 canonical capability。
 - Git/SVN 高级操作与 VCS menu revalidation/control。
 - Mindmap provider 自动保存、外部恢复和 provider 生命周期。
-- 右键菜单 tool catalog、快照组装和业务查询。
+- 右键菜单的 VCS snapshot/revalidation/control；普通 tool catalog/invoke 已接入 canonical capability。
 - 设备/Shell 命名空间以外的残余 `fs` 与兼容 re-export 债务。
 
 当前边界不改变全局目标。迁移完成前，现有 UI 直接依赖和领域模块调用不能被视为新功能的实现范例。

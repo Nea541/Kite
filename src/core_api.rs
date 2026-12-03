@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,18 +20,29 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::{
     AgentPermissionDecision, AgentProfile, AgentProfileStore, AgentRuntime, AgentRuntimeSnapshot,
-    AgentRuntimeState, AgentWorkingDirectoryStatus, WorkingDirectoryPolicy,
-    agent_transport_capabilities, diagnose_agents, new_agent_conversation_id,
+    AgentRuntimeState, AgentTransport, AgentWorkingDirectoryStatus, WorkingDirectoryPolicy,
+    agent_presets, agent_session_path, agent_transport_capabilities, clear_agent_diagnostics,
+    diagnose_agents, load_agent_sessions_at, new_agent_conversation_id, preset_profile,
     resolve_profile_working_directory, resolve_working_directory_for_context,
-    test_agent_connection,
+    save_agent_sessions_at, test_agent_connection,
 };
 use crate::archive_capability::ArchiveOperationRegistry;
+use crate::context_menu_model::{ContextPlatform, ContextTarget, TargetKind, TargetSet};
 use crate::document_capability::{DocumentCapability, UntitledDocumentRequest};
+use crate::favorites::{add_favorite_at, favorites_path, load_favorites_at, remove_favorite_at};
 use crate::files_capability::FilesOperationRegistry;
-use crate::fs::{EntryKind, SortKey, SortSpec, load_directory};
+use crate::fs::{
+    EntryKind, SortKey, SortSpec, create_file, create_folder, load_directory, open_file,
+    validate_name,
+};
 use crate::search_capability::{SearchFiltersRequest, SearchOperationRegistry, SearchScopeRequest};
 use crate::session::load_session;
 use crate::settings_capability::SettingsCapability;
+use crate::tool_registry::{
+    DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus, ToolDefinition,
+    ToolLaunchKind, ToolPlatform, ToolPolicy, ToolRole, available_tools, build_tool_invocation,
+    builtin_tool_definitions,
+};
 use crate::ui_preferences::load_ui_preferences;
 use crate::updater_capability::UpdaterCapability;
 use crate::vcs_capability::VcsOperationRegistry;
@@ -279,6 +291,49 @@ pub enum CoreRequest {
     AgentConnectionTest {
         #[serde(default)]
         profile_id: Option<String>,
+        #[serde(default)]
+        profile: Option<AgentProfile>,
+        #[serde(default)]
+        credential: Option<String>,
+    },
+    AgentProfileSave {
+        profile: AgentProfile,
+        #[serde(default)]
+        credential: Option<String>,
+        #[serde(default)]
+        clear_credential: Option<bool>,
+    },
+    AgentProfileDelete {
+        profile_id: String,
+        #[serde(default)]
+        replacement_default_id: Option<String>,
+    },
+    AgentProfileDuplicate {
+        profile_id: String,
+    },
+    AgentProfileSetDefault {
+        profile_id: String,
+    },
+    AgentProfilePresets,
+    AgentProfileFromPreset {
+        preset_id: String,
+    },
+    AgentProfileNew {
+        transport: String,
+    },
+    AgentDiagnosticsClear,
+    AgentConversationRestore,
+    AgentConversationSave {
+        conversation: crate::agent::AgentConversation,
+    },
+    FavoritesList,
+    FavoritesAdd {
+        path: String,
+        name: String,
+        is_directory: bool,
+    },
+    FavoritesRemove {
+        path: String,
     },
     AgentWorkingDirectoryResolve {
         #[serde(default)]
@@ -356,6 +411,36 @@ pub enum CoreRequest {
         max_bytes: Option<u64>,
         #[serde(default)]
         truncate: Option<bool>,
+    },
+    FilesCreate {
+        parent: String,
+        name: String,
+        kind: String,
+    },
+    FilesOpen {
+        path: String,
+    },
+    ToolDefinitions {
+        #[serde(default)]
+        platform: Option<String>,
+    },
+    ToolCatalog {
+        platform: String,
+        role: String,
+        targets: Value,
+        working_directory: String,
+        catalog: Value,
+        policy: Value,
+    },
+    ToolInvoke {
+        platform: String,
+        tool_id: String,
+        role: String,
+        targets: Value,
+        working_directory: String,
+        resolved_executable: String,
+        #[serde(default)]
+        repository_root: Option<String>,
     },
     ArchiveList {
         source: String,
@@ -1129,9 +1214,72 @@ impl CoreRequest {
     pub fn into_parts(self) -> (&'static str, Value) {
         match self {
             Self::AgentProfilesList => ("agent_profiles_list", json!({})),
-            Self::AgentConnectionTest { profile_id } => {
-                ("agent_connection_test", json!({ "profile_id": profile_id }))
+            Self::AgentConnectionTest {
+                profile_id,
+                profile,
+                credential,
+            } => (
+                "agent_connection_test",
+                json!({
+                    "profile_id": profile_id,
+                    "profile": profile,
+                    "credential": credential,
+                }),
+            ),
+            Self::AgentProfileSave {
+                profile,
+                credential,
+                clear_credential,
+            } => (
+                "agent_profile_save",
+                json!({
+                    "profile": profile,
+                    "credential": credential,
+                    "clear_credential": clear_credential,
+                }),
+            ),
+            Self::AgentProfileDelete {
+                profile_id,
+                replacement_default_id,
+            } => (
+                "agent_profile_delete",
+                json!({
+                    "profile_id": profile_id,
+                    "replacement_default_id": replacement_default_id,
+                }),
+            ),
+            Self::AgentProfileDuplicate { profile_id } => (
+                "agent_profile_duplicate",
+                json!({ "profile_id": profile_id }),
+            ),
+            Self::AgentProfileSetDefault { profile_id } => (
+                "agent_profile_set_default",
+                json!({ "profile_id": profile_id }),
+            ),
+            Self::AgentProfilePresets => ("agent_profile_presets", json!({})),
+            Self::AgentProfileFromPreset { preset_id } => (
+                "agent_profile_from_preset",
+                json!({ "preset_id": preset_id }),
+            ),
+            Self::AgentProfileNew { transport } => {
+                ("agent_profile_new", json!({ "transport": transport }))
             }
+            Self::AgentDiagnosticsClear => ("agent_diagnostics_clear", json!({})),
+            Self::AgentConversationRestore => ("agent_conversation_restore", json!({})),
+            Self::AgentConversationSave { conversation } => (
+                "agent_conversation_save",
+                json!({ "conversation": conversation }),
+            ),
+            Self::FavoritesList => ("favorites_list", json!({})),
+            Self::FavoritesAdd {
+                path,
+                name,
+                is_directory,
+            } => (
+                "favorites_add",
+                json!({ "path": path, "name": name, "is_directory": is_directory }),
+            ),
+            Self::FavoritesRemove { path } => ("favorites_remove", json!({ "path": path })),
             Self::AgentWorkingDirectoryResolve {
                 profile_id,
                 primary_path,
@@ -1236,6 +1384,52 @@ impl CoreRequest {
             } => (
                 "files_read_text",
                 json!({ "path": path, "max_bytes": max_bytes, "truncate": truncate }),
+            ),
+            Self::FilesCreate { parent, name, kind } => (
+                "files_create",
+                json!({ "parent": parent, "name": name, "kind": kind }),
+            ),
+            Self::FilesOpen { path } => ("files_open", json!({ "path": path })),
+            Self::ToolDefinitions { platform } => {
+                ("tool_definitions", json!({ "platform": platform }))
+            }
+            Self::ToolCatalog {
+                platform,
+                role,
+                targets,
+                working_directory,
+                catalog,
+                policy,
+            } => (
+                "tool_catalog",
+                json!({
+                    "platform": platform,
+                    "role": role,
+                    "targets": targets,
+                    "working_directory": working_directory,
+                    "catalog": catalog,
+                    "policy": policy,
+                }),
+            ),
+            Self::ToolInvoke {
+                platform,
+                tool_id,
+                role,
+                targets,
+                working_directory,
+                resolved_executable,
+                repository_root,
+            } => (
+                "tool_invoke",
+                json!({
+                    "platform": platform,
+                    "tool_id": tool_id,
+                    "role": role,
+                    "targets": targets,
+                    "working_directory": working_directory,
+                    "resolved_executable": resolved_executable,
+                    "repository_root": repository_root,
+                }),
             ),
             Self::ArchiveList {
                 source,
@@ -2185,6 +2379,8 @@ struct IdempotentEntry {
 
 pub struct CoreApi {
     profiles: Arc<AgentProfileStore>,
+    agent_session_path: Option<PathBuf>,
+    favorites_path: Option<PathBuf>,
     sessions: HashMap<String, CoreSession>,
     idempotency: HashMap<String, IdempotentEntry>,
     archive: Arc<ArchiveOperationRegistry>,
@@ -2206,6 +2402,8 @@ impl CoreApi {
     pub fn new() -> Self {
         Self {
             profiles: AgentProfileStore::new(),
+            agent_session_path: None,
+            favorites_path: None,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
@@ -2221,6 +2419,28 @@ impl CoreApi {
     pub fn with_profile_store(profiles: Arc<AgentProfileStore>) -> Self {
         Self {
             profiles,
+            agent_session_path: None,
+            favorites_path: None,
+            sessions: HashMap::new(),
+            idempotency: HashMap::new(),
+            archive: Arc::new(ArchiveOperationRegistry::new()),
+            files: Arc::new(FilesOperationRegistry::new()),
+            search: Arc::new(SearchOperationRegistry::new()),
+            vcs: Arc::new(VcsOperationRegistry::new()),
+            settings: SettingsCapability::new(),
+            document: DocumentCapability::new(),
+            updater: UpdaterCapability::new(),
+        }
+    }
+
+    pub fn with_agent_capabilities(
+        profiles: Arc<AgentProfileStore>,
+        agent_session_path: PathBuf,
+    ) -> Self {
+        Self {
+            profiles,
+            agent_session_path: Some(agent_session_path),
+            favorites_path: None,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
@@ -2236,6 +2456,8 @@ impl CoreApi {
     pub fn with_settings_capability(settings: SettingsCapability) -> Self {
         Self {
             profiles: AgentProfileStore::new(),
+            agent_session_path: None,
+            favorites_path: None,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
@@ -2248,9 +2470,16 @@ impl CoreApi {
         }
     }
 
+    pub fn with_favorites_path(mut self, favorites_path: PathBuf) -> Self {
+        self.favorites_path = Some(favorites_path);
+        self
+    }
+
     pub fn with_updater_capability(updater: UpdaterCapability) -> Self {
         Self {
             profiles: AgentProfileStore::new(),
+            agent_session_path: None,
+            favorites_path: None,
             sessions: HashMap::new(),
             idempotency: HashMap::new(),
             archive: Arc::new(ArchiveOperationRegistry::new()),
@@ -2461,6 +2690,50 @@ impl CoreApi {
             "agent_connection_test" => self
                 .agent_connection_test(arguments)
                 .map(DispatchOutcome::unchanged),
+            "agent_profile_save" => self
+                .agent_profile_save(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_profile_delete" => self
+                .agent_profile_delete(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_profile_duplicate" => self
+                .agent_profile_duplicate(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_profile_set_default" => self
+                .agent_profile_set_default(arguments)
+                .map(DispatchOutcome::changed),
+            "agent_profile_presets" => self.agent_profile_presets().map(DispatchOutcome::unchanged),
+            "agent_profile_from_preset" => self
+                .agent_profile_from_preset(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_profile_new" => self
+                .agent_profile_new(arguments)
+                .map(DispatchOutcome::unchanged),
+            "agent_diagnostics_clear" => {
+                self.agent_diagnostics_clear().map(DispatchOutcome::changed)
+            }
+            "agent_conversation_restore" => self
+                .agent_conversation_restore()
+                .map(DispatchOutcome::unchanged),
+            "agent_conversation_save" => self
+                .agent_conversation_save(arguments)
+                .map(DispatchOutcome::changed),
+            "favorites_list" => self.favorites_list().map(DispatchOutcome::unchanged),
+            "favorites_add" => self.favorites_add(arguments).map(|data| DispatchOutcome {
+                changed: data.get("added").and_then(Value::as_bool).unwrap_or(false),
+                data,
+                idempotent_replay: false,
+            }),
+            "favorites_remove" => self
+                .favorites_remove(arguments)
+                .map(|data| DispatchOutcome {
+                    changed: data
+                        .get("removed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    data,
+                    idempotent_replay: false,
+                }),
             "agent_working_directory_resolve" => self
                 .agent_working_directory_resolve(arguments)
                 .map(DispatchOutcome::unchanged),
@@ -2495,6 +2768,13 @@ impl CoreApi {
             "files_read_text" => self
                 .files_read_text(arguments)
                 .map(DispatchOutcome::unchanged),
+            "files_create" => self.files_create(arguments).map(DispatchOutcome::changed),
+            "files_open" => self.files_open(arguments).map(DispatchOutcome::changed),
+            "tool_definitions" => self
+                .tool_definitions(arguments)
+                .map(DispatchOutcome::unchanged),
+            "tool_catalog" => self.tool_catalog(arguments).map(DispatchOutcome::unchanged),
+            "tool_invoke" => self.tool_invoke(arguments).map(DispatchOutcome::changed),
             "archive_list" | "archive_create" | "archive_extract" | "archive_status"
             | "archive_cancel" => self
                 .archive
@@ -2650,7 +2930,13 @@ impl CoreApi {
     }
 
     fn agent_profiles_list(&self) -> Result<Value, CoreError> {
-        let snapshot = self.profiles.snapshot();
+        self.agent_profile_snapshot_value(self.profiles.snapshot())
+    }
+
+    fn agent_profile_snapshot_value(
+        &self,
+        snapshot: crate::agent::AgentProfileSnapshot,
+    ) -> Result<Value, CoreError> {
         let mut value = serde_json::to_value(snapshot)
             .map_err(|error| CoreError::new("serialization", error.to_string()))?;
         let capabilities = serde_json::to_value(agent_transport_capabilities())
@@ -2661,12 +2947,126 @@ impl CoreApi {
         Ok(value)
     }
 
+    fn agent_profile_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let profile = serde_json::from_value::<AgentProfile>(
+            arguments
+                .get("profile")
+                .cloned()
+                .ok_or_else(|| CoreError::invalid_args("profile is required"))?,
+        )
+        .map_err(|error| CoreError::invalid_args(format!("invalid profile: {error}")))?;
+        let credential = arguments
+            .get("credential")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(ToOwned::to_owned);
+        let clear_credential = optional_bool(arguments, "clear_credential")?.unwrap_or(false);
+        let snapshot = self
+            .profiles
+            .save_profile_with_credential(profile, credential, clear_credential)
+            .map_err(|error| CoreError::new("agent_profile_save", error.to_string()))?;
+        self.agent_profile_snapshot_value(snapshot)
+    }
+
+    fn agent_profile_delete(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let profile_id = required_string(arguments, "profile_id")?.to_string();
+        let replacement_default_id =
+            optional_string(arguments, "replacement_default_id")?.map(ToOwned::to_owned);
+        let snapshot = self
+            .profiles
+            .delete_profile_with_replacement(profile_id, replacement_default_id)
+            .map_err(|error| CoreError::new("agent_profile_delete", error.to_string()))?;
+        self.agent_profile_snapshot_value(snapshot)
+    }
+
+    fn agent_profile_duplicate(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let profile_id = required_string(arguments, "profile_id")?.to_string();
+        let snapshot = self
+            .profiles
+            .duplicate_profile(profile_id)
+            .map_err(|error| CoreError::new("agent_profile_duplicate", error.to_string()))?;
+        self.agent_profile_snapshot_value(snapshot)
+    }
+
+    fn agent_profile_set_default(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, CoreError> {
+        let profile_id = required_string(arguments, "profile_id")?.to_string();
+        let snapshot = self
+            .profiles
+            .set_default_profile(profile_id)
+            .map_err(|error| CoreError::new("agent_profile_set_default", error.to_string()))?;
+        self.agent_profile_snapshot_value(snapshot)
+    }
+
+    fn agent_profile_presets(&self) -> Result<Value, CoreError> {
+        serde_json::to_value(agent_presets())
+            .map_err(|error| CoreError::new("serialization", error.to_string()))
+    }
+
+    fn agent_profile_from_preset(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, CoreError> {
+        let preset_id = required_string(arguments, "preset_id")?;
+        let Some(mut profile) = preset_profile(preset_id, crate::agent::new_profile_id()) else {
+            return Err(CoreError::not_found(
+                "agent_preset_not_found",
+                format!("unknown Agent preset: {preset_id}"),
+            ));
+        };
+        let snapshot = self.profiles.snapshot();
+        let base_name = profile.name.clone();
+        let mut suffix = 2;
+        while snapshot
+            .profiles
+            .iter()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&profile.name))
+        {
+            profile.name = format!("{base_name} ({suffix})");
+            suffix += 1;
+        }
+        serde_json::to_value(profile)
+            .map_err(|error| CoreError::new("serialization", error.to_string()))
+    }
+
+    fn agent_profile_new(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let transport = serde_json::from_value::<AgentTransport>(Value::String(
+            required_string(arguments, "transport")?.to_string(),
+        ))
+        .map_err(|_| CoreError::invalid_args("transport must be acp_stdio, acp_http, or cli"))?;
+        let profile = AgentProfile {
+            id: crate::agent::new_profile_id(),
+            transport,
+            permission: if transport == AgentTransport::Cli {
+                crate::agent::PermissionPolicy::AgentManaged
+            } else {
+                crate::agent::PermissionPolicy::ReadOnly
+            },
+            ..AgentProfile::default()
+        };
+        serde_json::to_value(profile)
+            .map_err(|error| CoreError::new("serialization", error.to_string()))
+    }
+
     fn agent_connection_test(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-        let profile = self.select_profile(optional_string(arguments, "profile_id")?)?;
-        let result = test_agent_connection(profile, None);
+        let profile = match arguments.get("profile") {
+            Some(Value::Null) | None => {
+                self.select_profile(optional_string(arguments, "profile_id")?)?
+            }
+            Some(value) => serde_json::from_value::<AgentProfile>(value.clone())
+                .map_err(|error| CoreError::invalid_args(format!("invalid profile: {error}")))?,
+        };
+        let credential = arguments
+            .get("credential")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let result = test_agent_connection(profile, credential);
         Ok(json!({
             "success": result.success,
-            "status": format!("{:?}", result.status),
+            "status": result.status,
             "message": result.message,
             "agent_name": result.agent_name,
             "agent_version": result.agent_version,
@@ -2677,6 +3077,82 @@ impl CoreApi {
             "session_supported": result.session_supported,
             "profile_save_supported": result.profile_save_supported,
         }))
+    }
+
+    fn agent_diagnostics_clear(&self) -> Result<Value, CoreError> {
+        clear_agent_diagnostics()
+            .map_err(|error| CoreError::new("agent_diagnostics_clear", error))?;
+        self.agent_diagnostics()
+    }
+
+    fn agent_conversation_path(&self) -> PathBuf {
+        self.agent_session_path
+            .clone()
+            .unwrap_or_else(agent_session_path)
+    }
+
+    fn agent_conversation_restore(&self) -> Result<Value, CoreError> {
+        serde_json::to_value(load_agent_sessions_at(&self.agent_conversation_path()))
+            .map_err(|error| CoreError::new("serialization", error.to_string()))
+    }
+
+    fn agent_conversation_save(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let conversation = serde_json::from_value::<crate::agent::AgentConversation>(
+            arguments
+                .get("conversation")
+                .cloned()
+                .ok_or_else(|| CoreError::invalid_args("conversation is required"))?,
+        )
+        .map_err(|error| CoreError::invalid_args(format!("invalid conversation: {error}")))?;
+        let path = self.agent_conversation_path();
+        let mut store = load_agent_sessions_at(&path).store;
+        store.active_conversation_id = Some(conversation.id.clone());
+        if let Some(existing) = store
+            .conversations
+            .iter_mut()
+            .find(|existing| existing.id == conversation.id)
+        {
+            *existing = conversation;
+        } else {
+            store.conversations.push(conversation);
+        }
+        let store = save_agent_sessions_at(&path, store)
+            .map_err(|error| CoreError::new("agent_conversation_save", error))?;
+        serde_json::to_value(store)
+            .map_err(|error| CoreError::new("serialization", error.to_string()))
+    }
+
+    fn resolved_favorites_path(&self) -> Result<PathBuf, CoreError> {
+        self.favorites_path
+            .clone()
+            .or_else(favorites_path)
+            .ok_or_else(|| CoreError::new("favorites_path", "favorites storage is unavailable"))
+    }
+
+    fn favorites_list(&self) -> Result<Value, CoreError> {
+        let path = self.resolved_favorites_path()?;
+        let entries = load_favorites_at(&path).unwrap_or_default();
+        Ok(json!({ "entries": entries }))
+    }
+
+    fn favorites_add(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = PathBuf::from(required_string(arguments, "path")?);
+        let name = optional_string(arguments, "name")?.unwrap_or_default();
+        let is_directory = optional_bool(arguments, "is_directory")?.unwrap_or(false);
+        let storage = self.resolved_favorites_path()?;
+        let added = add_favorite_at(&storage, &path, name, is_directory)
+            .map_err(|error| CoreError::new("favorites_add", error))?;
+        let entries = load_favorites_at(&storage).unwrap_or_default();
+        Ok(json!({ "added": added, "entries": entries }))
+    }
+
+    fn favorites_remove(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = PathBuf::from(required_string(arguments, "path")?);
+        let storage = self.resolved_favorites_path()?;
+        let removed = remove_favorite_at(&storage, &path)
+            .map_err(|error| CoreError::new("favorites_remove", error))?;
+        let entries = load_favorites_at(&storage).unwrap_or_default();
+        Ok(json!({ "removed": removed, "entries": entries }))
     }
 
     fn agent_working_directory_resolve(
@@ -3097,6 +3573,148 @@ impl CoreApi {
         }))
     }
 
+    fn files_create(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let parent = PathBuf::from(required_string(arguments, "parent")?);
+        let name = required_string(arguments, "name")?;
+        validate_name(name).map_err(CoreError::invalid_args)?;
+        let kind = required_string(arguments, "kind")?;
+        let path = match kind {
+            "file" => {
+                create_file(&parent, name).map_err(|error| CoreError::new("files_create", error))?
+            }
+            "directory" => create_folder(&parent, name)
+                .map_err(|error| CoreError::new("files_create", error))?,
+            other => {
+                return Err(CoreError::invalid_args(format!(
+                    "kind must be file or directory; got {other}"
+                )));
+            }
+        };
+        Ok(json!({ "path": path, "kind": kind }))
+    }
+
+    fn files_open(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let path = PathBuf::from(required_string(arguments, "path")?);
+        open_file(&path).map_err(|error| CoreError::new("files_open", error))?;
+        Ok(json!({ "path": path, "opened": true }))
+    }
+
+    fn tool_definitions(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let platform =
+            ToolPlatform::parse(optional_string(arguments, "platform")?.unwrap_or("any"));
+        let definitions = builtin_tool_definitions(platform)
+            .iter()
+            .map(tool_definition_value)
+            .collect::<Vec<_>>();
+        Ok(json!({ "platform": platform.as_str(), "tools": definitions }))
+    }
+
+    fn tool_catalog(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let platform = ContextPlatform::parse(required_string(arguments, "platform")?);
+        let role = parse_tool_role(required_string(arguments, "role")?)?;
+        let working_directory = required_string(arguments, "working_directory")?;
+        let targets = parse_tool_targets(arguments, working_directory)?;
+        let catalog = parse_tool_catalog(
+            arguments
+                .get("catalog")
+                .ok_or_else(|| CoreError::invalid_args("catalog is required"))?,
+        )?;
+        let policy = parse_tool_policy(
+            arguments
+                .get("policy")
+                .ok_or_else(|| CoreError::invalid_args("policy is required"))?,
+        )?;
+        let definitions = builtin_tool_definitions(ToolPlatform::from_context(platform));
+        let tools = available_tools(platform, &definitions, &catalog, &policy, &targets, role)
+            .into_iter()
+            .map(|definition| {
+                json!({
+                    "tool_id": definition.tool_id,
+                    "display_name": definition.display_name,
+                    "description": definition.description,
+                    "role": role.as_str(),
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({ "status": "ready", "tools": tools }))
+    }
+
+    fn tool_invoke(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+        let platform = ContextPlatform::parse(required_string(arguments, "platform")?);
+        let tool_id = required_string(arguments, "tool_id")?;
+        let role = parse_tool_role(required_string(arguments, "role")?)?;
+        let working_directory = required_string(arguments, "working_directory")?;
+        let targets = parse_tool_targets(arguments, working_directory)?;
+        let resolved_executable = required_string(arguments, "resolved_executable")?;
+        let repository_root = optional_string(arguments, "repository_root")?;
+        let definition = builtin_tool_definitions(ToolPlatform::from_context(platform))
+            .into_iter()
+            .find(|definition| definition.tool_id.eq_ignore_ascii_case(tool_id))
+            .ok_or_else(|| {
+                CoreError::not_found("tool_not_found", format!("unknown tool: {tool_id}"))
+            })?;
+        if definition.launch_kind == ToolLaunchKind::KiteInternal {
+            return Err(CoreError::invalid_args(format!(
+                "Kite internal tool must be dispatched by the shell: {tool_id}"
+            )));
+        }
+        let invocation = build_tool_invocation(&definition, role, &targets, repository_root)
+            .map_err(CoreError::invalid_args)?;
+        let mut command = Command::new(resolved_executable);
+        command.args(&invocation.arguments);
+        if let Some(directory) = invocation.working_directory {
+            command.current_dir(directory);
+        }
+        let child = command.spawn().map_err(|error| {
+            CoreError::new(
+                "tool_launch_failed",
+                format!("failed to launch {}: {error}", definition.display_name),
+            )
+        })?;
+        let warning = self
+            .record_tool_recent(&definition.tool_id)
+            .err()
+            .map(|error| error.to_string());
+        Ok(json!({
+            "tool_id": definition.tool_id,
+            "pid": child.id(),
+            "launched": true,
+            "warning": warning,
+        }))
+    }
+
+    fn record_tool_recent(&self, tool_id: &str) -> Result<(), CoreError> {
+        let (data, _) = self.settings.invoke("settings_get", &Map::new())?;
+        let settings = data
+            .get("settings")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                CoreError::new("settings_invalid", "settings document is unavailable")
+            })?;
+        let revision = settings
+            .get("revision")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::new("settings_invalid", "settings revision is missing"))?;
+        let tools = settings
+            .get("tools")
+            .ok_or_else(|| CoreError::new("settings_invalid", "tools settings are missing"))?;
+        let mut policy = parse_tool_policy(tools)?;
+        policy.record_recent(tool_id);
+        let patch = json!({
+            "tools": {
+                "pinned": policy.pinned_tool_ids,
+                "hidden": policy.hidden_tool_ids,
+                "order": policy.user_order,
+                "recent": policy.recent_tool_ids,
+            }
+        });
+        let mut update = Map::new();
+        update.insert("expected_revision".to_string(), json!(revision));
+        update.insert("mode".to_string(), json!("merge"));
+        update.insert("settings".to_string(), patch);
+        self.settings.invoke("settings_update", &update).map(|_| ())
+    }
+
     fn app_state(&self) -> Result<Value, CoreError> {
         let preferences = load_ui_preferences();
         Ok(json!({
@@ -3261,14 +3879,160 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "agent_connection_test",
-            "Probe a profile without starting a prompt. A successful result may be diagnostic-only when session_supported is false.",
+            "Probe a saved or draft profile without starting a prompt. A successful result may be diagnostic-only when session_supported is false.",
             schema(
                 json!({
-                    "profile_id": { "type": "string", "description": "Profile id; uses the default when omitted." }
+                    "profile_id": { "type": "string", "description": "Saved profile id; uses the default when profile is omitted." },
+                    "profile": { "type": "object", "description": "Unsaved profile draft." },
+                    "credential": { "type": "string", "description": "Ephemeral credential used only for this probe." }
                 }),
                 &[],
             ),
             true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "agent_profile_save",
+            "Create or update an Agent profile and optionally persist or clear its system credential.",
+            schema(
+                json!({
+                    "profile": { "type": "object" },
+                    "credential": { "type": ["string", "null"] },
+                    "clear_credential": { "type": "boolean" }
+                }),
+                &["profile"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "agent_profile_delete",
+            "Delete an Agent profile, optionally selecting a replacement default.",
+            schema(
+                json!({
+                    "profile_id": { "type": "string" },
+                    "replacement_default_id": { "type": ["string", "null"] }
+                }),
+                &["profile_id"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "agent_profile_duplicate",
+            "Duplicate an Agent profile without copying its credential.",
+            schema(
+                json!({ "profile_id": { "type": "string" } }),
+                &["profile_id"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "agent_profile_set_default",
+            "Select a runnable Agent profile as the default.",
+            schema(
+                json!({ "profile_id": { "type": "string" } }),
+                &["profile_id"],
+            ),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec(
+            "agent_profile_presets",
+            "List the canonical Agent profile presets and their installation metadata.",
+            schema(json!({}), &[]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "agent_profile_from_preset",
+            "Build an unsaved Agent profile draft from a canonical preset with a unique name.",
+            schema(json!({ "preset_id": { "type": "string" } }), &["preset_id"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "agent_profile_new",
+            "Build an empty unsaved Agent profile draft for a transport.",
+            schema(
+                json!({ "transport": { "type": "string", "enum": ["acp_stdio", "acp_http", "cli"] } }),
+                &["transport"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "agent_diagnostics_clear",
+            "Clear persisted Agent diagnostic records and return the refreshed diagnostics snapshot.",
+            schema(json!({}), &[]),
+            false,
+            true,
+            false,
+            true,
+        ),
+        spec(
+            "agent_conversation_restore",
+            "Restore persisted Agent conversation history and display state.",
+            schema(json!({}), &[]),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "agent_conversation_save",
+            "Persist one Agent conversation and mark it active.",
+            schema(
+                json!({ "conversation": { "type": "object" } }),
+                &["conversation"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec(
+            "favorites_list",
+            "List persisted file and directory favorites.",
+            schema(json!({}), &[]),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "favorites_add",
+            "Add a path to the canonical favorites store.",
+            schema(
+                json!({
+                    "path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "is_directory": { "type": "boolean" }
+                }),
+                &["path"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "favorites_remove",
+            "Remove a path from the canonical favorites store.",
+            schema(json!({ "path": { "type": "string" } }), &["path"]),
+            false,
+            false,
             false,
             true,
         ),
@@ -3453,6 +4217,94 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
             false,
             false,
+        ),
+        spec_with_idempotent(
+            "files_create",
+            "Create one file or directory under an existing parent after validating its name.",
+            schema(
+                json!({
+                    "parent": { "type": "string" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["file", "directory"] }
+                }),
+                &["parent", "name", "kind"],
+            ),
+            false,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "files_open",
+            "Open a regular file or directory with the platform default application.",
+            schema(json!({ "path": { "type": "string" } }), &["path"]),
+            false,
+            false,
+            true,
+            true,
+        ),
+        spec(
+            "tool_definitions",
+            "List canonical tool definitions for one platform.",
+            schema(
+                json!({ "platform": { "type": ["string", "null"], "enum": ["windows", "macos", "any", null] } }),
+                &[],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "tool_catalog",
+            "Match discovered tools to canonical definitions, role, target set, and policy.",
+            schema(
+                json!({
+                    "platform": { "type": "string", "enum": ["windows", "macos", "other"] },
+                    "role": { "type": "string", "enum": ["open", "compare", "merge", "execute"] },
+                    "targets": { "type": "array", "items": { "type": "object" } },
+                    "working_directory": { "type": "string" },
+                    "catalog": { "type": "object" },
+                    "policy": { "type": "object" }
+                }),
+                &[
+                    "platform",
+                    "role",
+                    "targets",
+                    "working_directory",
+                    "catalog",
+                    "policy",
+                ],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "tool_invoke",
+            "Launch an external tool using a resolved executable and canonical argument recipe.",
+            schema(
+                json!({
+                    "platform": { "type": "string", "enum": ["windows", "macos", "other"] },
+                    "tool_id": { "type": "string" },
+                    "role": { "type": "string", "enum": ["open", "compare", "merge", "execute"] },
+                    "targets": { "type": "array", "items": { "type": "object" } },
+                    "working_directory": { "type": "string" },
+                    "resolved_executable": { "type": "string" },
+                    "repository_root": { "type": ["string", "null"] }
+                }),
+                &[
+                    "platform",
+                    "tool_id",
+                    "role",
+                    "targets",
+                    "working_directory",
+                    "resolved_executable",
+                ],
+            ),
+            false,
+            false,
+            true,
+            true,
         ),
         spec(
             "archive_list",
@@ -5679,7 +6531,8 @@ fn settings_tools_schema() -> Value {
             "pinned": { "type": "array", "items": { "type": "string" } },
             "hidden": { "type": "array", "items": { "type": "string" } },
             "order": { "type": "array", "items": { "type": "string" } },
-            "recent": { "type": "array", "maxItems": 5, "items": { "type": "string" } }
+            "recent": { "type": "array", "maxItems": 5, "items": { "type": "string" } },
+            "recent_applications": { "type": "array", "maxItems": 5, "items": { "type": "string" } }
         },
         "additionalProperties": false
     })
@@ -6136,6 +6989,173 @@ fn session_not_found(session_id: &str) -> CoreError {
         format!("Agent session not found: {session_id}"),
     )
     .with_recovery("List status for a live session id or start a new session.")
+}
+
+fn tool_definition_value(definition: &ToolDefinition) -> Value {
+    json!({
+        "tool_id": definition.tool_id,
+        "display_name": definition.display_name,
+        "description": definition.description,
+        "platform": definition.platform.as_str(),
+        "launch_kind": definition.launch_kind.as_str(),
+        "category": definition.category.as_str(),
+        "executable_identity": definition.executable_identity,
+    })
+}
+
+fn parse_tool_role(value: &str) -> Result<ToolRole, CoreError> {
+    match value {
+        "open" => Ok(ToolRole::Open),
+        "compare" => Ok(ToolRole::Compare),
+        "merge" => Ok(ToolRole::Merge),
+        "execute" => Ok(ToolRole::Execute),
+        other => Err(CoreError::invalid_args(format!(
+            "role must be open, compare, merge, or execute; got {other}"
+        ))),
+    }
+}
+
+fn parse_tool_targets(
+    arguments: &Map<String, Value>,
+    working_directory: &str,
+) -> Result<TargetSet, CoreError> {
+    let entries = arguments
+        .get("targets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CoreError::invalid_args("targets must be an array"))?;
+    let targets = entries
+        .iter()
+        .map(|entry| {
+            let path = entry
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| CoreError::invalid_args("target path is required"))?;
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(path);
+            let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("file");
+            let kind = match kind {
+                "file" => TargetKind::File,
+                "directory" => TargetKind::Directory,
+                "archive" => TargetKind::Archive,
+                "repository-root" | "repository_root" => TargetKind::RepositoryRoot,
+                "workspace-root" | "workspace_root" => TargetKind::WorkspaceRoot,
+                other => {
+                    return Err(CoreError::invalid_args(format!(
+                        "unsupported tool target kind: {other}"
+                    )));
+                }
+            };
+            let mut target = ContextTarget::new(path, name, kind);
+            target.exists = entry
+                .get("exists")
+                .and_then(Value::as_bool)
+                .unwrap_or(target.exists);
+            target.readable = entry
+                .get("readable")
+                .and_then(Value::as_bool)
+                .unwrap_or(target.readable);
+            target.writable = entry
+                .get("writable")
+                .and_then(Value::as_bool)
+                .unwrap_or(target.writable);
+            Ok(target)
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(TargetSet::new(
+        targets.first().map(|target| target.id.clone()),
+        targets,
+        working_directory,
+    ))
+}
+
+fn parse_tool_catalog(value: &Value) -> Result<ToolCatalog, CoreError> {
+    let status = match value
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unavailable")
+    {
+        "ready" => ToolCatalogStatus::Ready,
+        "loading" => ToolCatalogStatus::Loading,
+        "unavailable" => ToolCatalogStatus::Unavailable,
+        other => {
+            return Err(CoreError::invalid_args(format!(
+                "unsupported tool catalog status: {other}"
+            )));
+        }
+    };
+    let tools = value
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|tool| {
+            let tool_id = tool
+                .get("tool_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CoreError::invalid_args("tool_id is required in catalog"))?;
+            let status = match tool
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+            {
+                "available" => ToolAvailability::Available,
+                "not_installed" => ToolAvailability::NotInstalled,
+                "invalidated" => ToolAvailability::Invalidated,
+                "unsupported" => ToolAvailability::Unsupported,
+                "denied" => ToolAvailability::Denied,
+                "unknown" => ToolAvailability::Unknown,
+                other => {
+                    return Err(CoreError::invalid_args(format!(
+                        "unsupported tool availability: {other}"
+                    )));
+                }
+            };
+            Ok(DiscoveredTool {
+                tool_id: tool_id.to_string(),
+                status,
+                executable_or_bundle: tool
+                    .get("executable_or_bundle")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                version: tool
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            })
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(ToolCatalog { status, tools })
+}
+
+fn parse_tool_policy(value: &Value) -> Result<ToolPolicy, CoreError> {
+    fn strings(value: &Value, key: &str) -> Result<Vec<String>, CoreError> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+                            CoreError::invalid_args(format!(
+                                "tool policy {key} must contain strings"
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, CoreError>>()
+            })
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+    Ok(ToolPolicy {
+        pinned_tool_ids: strings(value, "pinned")?,
+        hidden_tool_ids: strings(value, "hidden")?,
+        user_order: strings(value, "order")?,
+        recent_tool_ids: strings(value, "recent")?,
+    })
 }
 
 fn file_entry_value(entry: &crate::fs::FileEntry) -> Value {

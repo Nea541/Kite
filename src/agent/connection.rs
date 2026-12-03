@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::process::spawn_agent_process_guard;
@@ -12,7 +13,8 @@ use super::{AgentProfile, AgentTransport, PermissionPolicy, WorkingDirectoryPoli
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentConnectionStatus {
     #[default]
     Connected,
@@ -54,7 +56,7 @@ impl AgentConnectionStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct AgentConnectionResult {
     pub success: bool,
     pub status: AgentConnectionStatus,

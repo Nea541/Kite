@@ -3,6 +3,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::{AgentPromptFocusNext, AgentPromptFocusPrev};
 use crate::app::KiteApp;
+use crate::windows_capability_ui::{
+    self as ui_preferences, AgentContext, AgentContextMode, AgentConversation, AgentLaunchRequest,
+    AgentMessage, AgentMessageRole, AgentPath, AgentPermissionDecision, AgentProfile,
+    AgentProfileSnapshot, AgentRuntimeSnapshot, AgentRuntimeState, AgentSessionPhase,
+    AgentWorkingDirectoryStatus, WorkingDirectoryPolicy,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
@@ -13,13 +19,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::agent::{
-    AgentContext, AgentContextMode, AgentConversation, AgentLaunchRequest, AgentMessage,
-    AgentMessageRole, AgentPath, AgentPermissionDecision, AgentProfile, AgentProfileSnapshot,
-    AgentProfileStore, AgentRuntimeSnapshot, AgentRuntimeState, AgentSessionPhase,
-    AgentWorkingDirectoryStatus, WorkingDirectoryPolicy, load_agent_sessions,
-    new_agent_conversation_id, save_agent_conversation,
-};
 use kite_core::agent_permission_ui::{permission_action_enabled, permission_action_label};
 use kite_core::core_api::{CoreClient, CoreRequest};
 
@@ -89,7 +88,7 @@ impl AgentPanel {
             output_view,
             main_app: None,
             notice: None,
-            conversation_id: new_agent_conversation_id(),
+            conversation_id: ui_preferences::new_agent_conversation_id(),
             history: Vec::new(),
             turn_id: 0,
             sent_prompt: String::new(),
@@ -106,7 +105,7 @@ impl AgentPanel {
     }
 
     fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let restore = load_agent_sessions();
+        let restore = ui_preferences::restore_agent_conversations_or_default();
         let Some(profile_id) = self.profile.as_ref().map(|profile| profile.id.clone()) else {
             return;
         };
@@ -174,13 +173,13 @@ impl AgentPanel {
         let paths = conversation
             .context_paths
             .iter()
-            .map(|path| AgentPath::new(path.clone(), Path::new(path).is_dir()))
+            .map(|path| ui_preferences::agent_path(path.clone(), Path::new(path).is_dir()))
             .collect::<Vec<_>>();
         let primary_path = paths[0].path.clone();
         let Some(profile) = self.profile.as_ref() else {
             return;
         };
-        match AgentContext::new_for_profile(&primary_path, paths, profile, None) {
+        match ui_preferences::resolve_agent_context(&profile.id, primary_path, paths, None) {
             Ok(context) => {
                 let working_directory_message = context.working_directory_message.clone();
                 let working_directory_ready = context.has_resolved_working_directory();
@@ -214,8 +213,15 @@ impl AgentPanel {
     ) {
         self.profile = agent_profiles.default_profile().cloned();
         let selected_working_directory = self.working_directory_selection.clone();
-        if let (Some(profile), Some(context)) = (self.profile.as_ref(), self.context.as_mut()) {
-            context.apply_profile_policy(profile, selected_working_directory.as_deref());
+        if let (Some(profile), Some(context)) = (self.profile.as_ref(), self.context.as_mut())
+            && let Ok(resolved) = ui_preferences::resolve_agent_context(
+                &profile.id,
+                context.primary_path.clone(),
+                context.paths.clone(),
+                selected_working_directory.as_deref(),
+            )
+        {
+            *context = resolved;
         }
         if !self.profile.as_ref().is_some_and(|profile| {
             matches!(&profile.working_directory, WorkingDirectoryPolicy::Ask)
@@ -251,7 +257,7 @@ impl AgentPanel {
 
     pub(crate) fn persist_window_state(&mut self, width: u32, height: u32, draft: String) {
         self.window_size = (width.clamp(680, 3_840), height.clamp(560, 2_160));
-        let store = load_agent_sessions().store;
+        let store = ui_preferences::restore_agent_conversations_or_default().store;
         let Some(mut conversation) = store
             .conversations
             .into_iter()
@@ -264,7 +270,7 @@ impl AgentPanel {
         conversation.window_height = self.window_size.1;
         conversation.draft = draft;
         conversation.updated_unix_ms = now_unix_ms();
-        let _ = save_agent_conversation(conversation);
+        let _ = ui_preferences::save_agent_conversation(conversation);
     }
 
     pub(crate) fn present(
@@ -274,10 +280,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.stop_runtime();
-        self.profile = AgentProfileStore::new()
-            .snapshot()
-            .default_profile()
-            .cloned();
+        self.profile = ui_preferences::load_default_agent_profile();
         self.phase = if self.profile.is_some() {
             AgentSessionPhase::Ended
         } else {
@@ -304,7 +307,7 @@ impl AgentPanel {
                 .map(Into::into);
         }
         self.snapshot = AgentRuntimeSnapshot::default();
-        self.conversation_id = new_agent_conversation_id();
+        self.conversation_id = ui_preferences::new_agent_conversation_id();
         self.history.clear();
         self.turn_id = 0;
         self.prompt_input.update(cx, |input, cx| {
@@ -334,7 +337,7 @@ impl AgentPanel {
             return;
         };
         self.working_directory_selection = None;
-        match AgentContext::new_for_profile(&primary.path, paths, &profile, None) {
+        match ui_preferences::resolve_agent_context(&profile.id, primary.path, paths, None) {
             Ok(context) => {
                 let working_directory_message = context.working_directory_message.clone();
                 let working_directory_ready = context.has_resolved_working_directory();
@@ -378,7 +381,7 @@ impl AgentPanel {
                 return;
             };
             self.working_directory_selection = None;
-            match AgentContext::new_for_profile(&primary.path, paths, &profile, None) {
+            match ui_preferences::resolve_agent_context(&profile.id, primary.path, paths, None) {
                 Ok(context) => {
                     let working_directory_message = context.working_directory_message.clone();
                     let working_directory_ready = context.has_resolved_working_directory();
@@ -407,8 +410,15 @@ impl AgentPanel {
             return;
         };
         let selected_working_directory = self.working_directory_selection.clone();
-        if let Some(context) = self.context.as_mut() {
-            context.apply_profile_policy(&profile, selected_working_directory.as_deref());
+        if let Some(context) = self.context.as_ref().cloned()
+            && let Ok(resolved) = ui_preferences::resolve_agent_context(
+                &profile.id,
+                context.primary_path.clone(),
+                context.paths.clone(),
+                selected_working_directory.as_deref(),
+            )
+        {
+            self.context = Some(resolved);
         }
     }
 
@@ -457,7 +467,7 @@ impl AgentPanel {
             };
             let paths = selected
                 .into_iter()
-                .map(|path| AgentPath::new(path.clone(), path.is_dir()))
+                .map(|path| ui_preferences::agent_path(path.clone(), path.is_dir()))
                 .collect::<Vec<_>>();
             let _ = this.update_in(cx, |this, _, cx| this.add_paths(paths, cx));
         })
@@ -606,10 +616,7 @@ impl AgentPanel {
         if self.session_id.is_some() {
             self.stop_runtime();
         }
-        self.profile = AgentProfileStore::new()
-            .snapshot()
-            .default_profile()
-            .cloned();
+        self.profile = ui_preferences::load_default_agent_profile();
         let Some(profile) = self.profile.clone() else {
             self.phase = AgentSessionPhase::Unconfigured;
             self.notice = Some("请先在设置中配置 Agent".into());
@@ -884,7 +891,7 @@ impl AgentPanel {
             window_height: self.window_size.1,
             updated_unix_ms: now,
         };
-        let _ = save_agent_conversation(conversation);
+        let _ = ui_preferences::save_agent_conversation(conversation);
     }
 
     fn stop_runtime(&mut self) {
