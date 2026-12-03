@@ -203,7 +203,7 @@
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:editMindmapDocumentSheet": 1,
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:insertMindmapDate": 1,
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:openMindmapCoreDocument": 1,
-    "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:openMindmapDocument": 4,
+    "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:openMindmapDocument": 5,
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:readMindmapDocumentStyleFromContent": 3,
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:readMindmapRecoveryJournal": 1,
     "apps/macos/Sources/KiteMindmapWindow.swift\tswift-ffi-function:removeMindmapMarker": 1,
