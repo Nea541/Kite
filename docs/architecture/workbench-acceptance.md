@@ -1,6 +1,6 @@
 # Kite Workbench 双平台验收
 
-- 状态：#252 验收记录；#323 Core/CLI/MCP 与双平台 Workbench 路由自动化通过，Mindmap 内容宿主仍待 #251
+- 状态：#252 验收记录；macOS Mindmap 已接入统一文档生命周期，Windows Mindmap 与剩余直接领域 FFI 仍待 #251
 - 首轮验收：2026-12-01，识别 macOS 发布阻断
 - macOS 复验：2026-12-01，修复后通过 P0 功能验收
 - macOS 最终签收：2026-12-02，shell、只读文档、Git 性能和完整门禁通过
@@ -53,7 +53,7 @@
 | Workbench 会话只通过 `session_*` | PASS（Core） | `core_api_workbench` 覆盖 `session_save → session_restore` 的 Documents Tab 身份/Provider 保持 |
 | 文档生命周期只通过 `document_*` | PASS（Core） | 同一 fixture 覆盖 `document_open → status(dirty) → save → close` |
 | CLI/Core/MCP 共用 fixture | PASS | 真实 `kite-cli`、`kite-mcp` 与直接 `CoreApi` 均调用 `document_providers_list` / `document_resolve` / Workbench session/document 流程 |
-| Windows/macOS Workbench 最终内容宿主 | PARTIAL | Preview/TextEditor 已迁移；Mindmap 自动保存、外部修改和 Provider 能力边界仍由 #251 跟踪 |
+| Windows/macOS Workbench 最终内容宿主 | PARTIAL | macOS Preview/TextEditor/Mindmap 已接入 `document_*`；Windows Mindmap 和两端直接领域 FFI 收口仍由 #251 跟踪 |
 | #245–#252 关闭条件 | NOT MET | Core/UI 验收尚未同时完成，本 PR 不关闭这些 Issue |
 
 固定 fixture 顺序：
@@ -71,6 +71,21 @@ document_providers_list
 ```
 
 该 fixture 同时校验 `document_revision_conflict` 与 `session_revision_conflict` 的稳定错误码。`kite-cli` 验证跨进程 session 持久化，`kite-mcp` 验证同一服务进程内的 open/status/save/session/close 编排；剩余 Mindmap 内容宿主不得因此被误报为完成。
+
+## 2026-12-03 整合复验
+
+基线：`fd2c2f3`（PR #334 后 `origin/main`）。
+
+| 门禁 | 结果 | 说明 |
+|---|---|---|
+| Core Workbench/Document/Session/Settings | PASS | `core_api_document` 11/11；`core_api_workbench` 3/3；`core_api_session` 1/1；`core_api_settings` 11/11 |
+| Rust library | PASS | 503 passed / 0 failed / 8 ignored；使用隔离 `HOME` 避免本机常驻 Kite 实例占用内容索引锁 |
+| macOS smoke | PASS | Workbench shell、Git shared model、Document state、Mindmap lifecycle/router |
+| macOS App / verify | PASS | `apps/macos/verify.sh` 完成 15 项 smoke、Clippy 与 Release `Kite.app` 构建 |
+| Windows GPUI 生产目标 | PASS（交叉编译） | `cargo xwin clippy --target x86_64-pc-windows-msvc --features windows-ui --bin kite-explorer -- -D warnings` |
+| Windows GPUI interaction tests | PARTIAL | 新增可选 workflow dispatch 测试入口；本地交叉测试二进制在 rustc 宏展开阶段遇到 SIGBUS，仍需 Windows runner/真机结果 |
+
+本轮同时修复了 macOS `/var` ↔ `/private/var` 规范路径断言、只读源文件 Save As 后仍保持只读的缺陷、Windows 多 dirty 文档关闭只处理首个文档的问题，以及 Windows Git 弹窗复制状态的问题。
 
 ## 证据
 
@@ -110,7 +125,7 @@ document_providers_list
 | Git 弹出 | PASS（Changes/Diff） | PASS | popout 显示同一 section、scope、selected commit 和 diff 实体 |
 | Documents 文档 Tab | PASS | PASS | 稳定 identifier、标题、dirty/clean 状态和关闭入口 |
 | Markdown 编辑/预览 | PASS | PASS | 源码编辑、实时预览、保存、dirty 和关闭保护 |
-| XMind Provider | PASS | PASS | Workbench 内嵌、自动保存、外部修改轮询与重载 |
+| XMind Provider | PASS | PASS（Core 生命周期） | Workbench 内嵌；macOS 写穿后 `document_save` 对账，外部修改/恢复/关闭走统一 capability；Windows 仍待迁移 |
 | DOCX/XLSX | ExternalOpen | ExternalOpen | 不创建 Kite 文档 Tab，交给系统程序 |
 | 未知格式 | ExternalOpen | ExternalOpen | 安全降级 |
 | 单文档关闭保护 | PASS | PASS | Save / Don't Save / Cancel |
@@ -131,7 +146,7 @@ document_providers_list
 | Workbench 会话 `session_*` | PASS（既有 adapter） | PASS（既有 capability client） | 统一事实源已建立 |
 | Provider 目录与能力声明 | PASS（`document_providers_list`） | PASS（`document_providers_list`） | Core/CLI/MCP 同注册表 |
 | Provider 路由 | PASS（`document_resolve`） | PASS（`document_resolve`） | UI 私有枚举已删除 |
-| 文档 open/status/save/recover/close | PASS（Markdown/Text） | PASS（Markdown/Text） | Preview/TextEditor 已接入；Mindmap 归 #251 |
+| 文档 open/status/save/recover/close | PASS（Markdown/Text） | PASS（Markdown/Text/XMind） | macOS Mindmap 已接入；Windows Mindmap 归 #251 |
 | CLI/MCP capability fixture | PASS | PASS | 真实 `kite-cli` / `kite-mcp` + `tests/core_api_workbench.rs` |
 | UI boundary `src/tabs.rs` | PASS | PASS | 删除 6 个直接依赖键、12 个调用；无新增基线 |
 
@@ -242,3 +257,7 @@ bash apps/macos/verify.sh
 5. DOCX/XLSX 只验证外部打开路由，不承诺应用内编辑或 round-trip 保真。
 6. 多份同 bundle identifier 的测试 App 同时存在时，LaunchServices reopen 仍可能触发额外 WindowGroup 窗口；生产单副本安装不适用于该测试夹具，但最终发布前应再做一次单副本确认。
 7. Files 会话恢复仍会在 `makeTab` 路径执行 VCS discovery；上下文菜单初始化已改为懒加载，但整个启动路径尚未完全去除同步 VCS 工作。
+8. macOS Mindmap 的结构/样式编辑仍先调用既有领域 FFI，然后立即通过 `document_save` 对账；若写盘成功而对账失败，会进入 dirty/错误状态。更严格的事务边界仍由 #251 跟踪。
+9. Windows Mindmap 仍使用写穿式领域调用，尚未接入与 macOS 相同的 `document_status/recover/close` 生命周期。
+10. Markdown `view_state` 尚未持久化；当前切换 Tab 不会销毁活动视图，但应用重启后的光标与滚动位置恢复仍待补。
+11. 顶层模式栏的统一 `+` 菜单尚未双平台落地；Documents 内部入口和 Windows 快捷键已存在，完整交互仍由 #252 跟踪。

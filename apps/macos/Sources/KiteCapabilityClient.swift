@@ -167,6 +167,7 @@ struct KiteDocumentStateSnapshot: Sendable {
 struct KiteDocumentContent: Sendable {
     let kind: String
     let text: String
+    let contentJSON: String?
     let encoding: String
     let lineEnding: String
     let hasBOM: Bool
@@ -1703,6 +1704,15 @@ final class KiteCapabilityClient: @unchecked Sendable {
             .joined()
     }
 
+    func documentContentSHA256(_ content: String, providerID: String) -> String {
+        if providerID == "xmind" {
+            return SHA256.hash(data: Data(content.utf8))
+                .map { String(format: "%02x", $0) }
+                .joined()
+        }
+        return logicalContentSHA256(content)
+    }
+
     func previewInspect(
         path: String,
         includeContent: Bool = true,
@@ -1823,7 +1833,10 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 "expected_revision": session.state.revision,
                 "mode": "save",
                 "content": text,
-                "content_sha256": logicalContentSHA256(text),
+                "content_sha256": documentContentSHA256(
+                    text,
+                    providerID: session.descriptor.providerID
+                ),
             ], mutating: true, idempotencyKey: idempotencyKey, timeoutMs: 60_000)
             return try parseDocumentSession(result.object)
         } catch {
@@ -1859,7 +1872,10 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 "mode": "save_as",
                 "destination_path": destinationPath,
                 "content": text,
-                "content_sha256": logicalContentSHA256(text),
+                "content_sha256": documentContentSHA256(
+                    text,
+                    providerID: session.descriptor.providerID
+                ),
                 "overwrite": targetDiskSHA256 != nil && overwriteConfirmed,
             ]
             if let targetDiskSHA256 {
@@ -1893,7 +1909,10 @@ final class KiteCapabilityClient: @unchecked Sendable {
                 "expected_revision": session.state.revision,
                 "mode": "overwrite_external",
                 "content": text,
-                "content_sha256": logicalContentSHA256(text),
+                "content_sha256": documentContentSHA256(
+                    text,
+                    providerID: session.descriptor.providerID
+                ),
                 "change_token": changeToken,
             ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 60_000)
             return try parseDocumentSession(result.object)
@@ -2535,10 +2554,14 @@ private func parseDocumentState(_ value: Any?) throws -> KiteDocumentStateSnapsh
 
 private func parseDocumentContent(_ value: Any?) -> KiteDocumentContent? {
     guard let object = value as? [String: Any],
-          kiteString(object, "kind", fallback: "") == "text" else { return nil }
+          ["text", "mindmap"].contains(kiteString(object, "kind", fallback: "")) else {
+        return nil
+    }
+    let kind = kiteString(object, "kind", fallback: "text")
     return KiteDocumentContent(
-        kind: "text",
+        kind: kind,
         text: kiteString(object, "text", fallback: ""),
+        contentJSON: object["content_json"] as? String,
         encoding: kiteString(object, "encoding", fallback: "utf-8"),
         lineEnding: kiteString(object, "line_ending", fallback: "lf"),
         hasBOM: kiteBool(object, "has_bom", fallback: false),

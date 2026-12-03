@@ -40,6 +40,11 @@ on:
       - scripts/performance/**
   workflow_dispatch:
     inputs:
+      run_gpui_workbench_tests:
+        description: Run the slow Windows GPUI Workbench unit and interaction tests
+        required: false
+        type: boolean
+        default: false
       run_gpui_native_tests:
         description: Run the slow Windows GPUI headless keyboard test binary
         required: false
@@ -127,6 +132,25 @@ jobs:
           CARGO_PROFILE_TEST_OPT_LEVEL: "0"
           RUST_MIN_STACK: "33554432"
         run: cargo test --locked --features windows-ui --bin kite-explorer mindmap_window::keyboard_tests -- --test-threads=1
+
+      - name: Run Workbench GPUI tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gpui_workbench_tests }}
+        shell: pwsh
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          RUST_MIN_STACK: "33554432"
+        run: |
+          $tests = @(
+            'tabs::tests',
+            'git_workspace::tests',
+            'windows_capability_ui::tests',
+            'documents_workspace::tests'
+          )
+          foreach ($test in $tests) {
+            cargo test --locked --features windows-ui --bin kite-explorer $test -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Audit committed Mindmap release evidence
         run: |

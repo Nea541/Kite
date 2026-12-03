@@ -55,6 +55,13 @@ fn cleanup(root: &Path) {
     let _ = fs::remove_dir_all(root);
 }
 
+fn canonical_path_string(path: &Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn current_settings(api: &mut CoreApi, key: &str) -> Value {
     invoke(api, "settings_get", json!({}), key)["settings"].clone()
 }
@@ -512,7 +519,7 @@ fn session_restore_repairs_parent_replacement_and_preserves_file() {
     );
     assert_eq!(
         restored["session"]["workspaces"][0]["tabs"][0]["state"]["current_directory"],
-        project.to_string_lossy().to_string()
+        canonical_path_string(&project)
     );
     assert!(!restored["repairs"].as_array().unwrap().is_empty());
     assert_eq!(fs::read(root.join("session.json")).unwrap(), before);
@@ -537,7 +544,7 @@ fn session_restore_repairs_parent_replacement_and_preserves_file() {
     );
     assert_eq!(
         replaced["session"]["workspaces"][0]["tabs"][0]["state"]["current_directory"],
-        root.join("new").join("sub").to_string_lossy().to_string()
+        canonical_path_string(&root.join("new").join("sub"))
     );
     assert!(
         replaced["repairs"]
@@ -575,7 +582,7 @@ fn session_restore_fallback_and_unknown_state_schema_are_explicit() {
     assert_eq!(fallback_result["fallback_used"], true);
     assert_eq!(
         fallback_result["session"]["workspaces"][0]["tabs"][0]["state"]["current_directory"],
-        fallback.to_string_lossy().to_string()
+        canonical_path_string(&fallback)
     );
 
     let unknown = json!({
@@ -650,10 +657,7 @@ fn navigation_resolves_relative_home_file_fallback_and_invalid_inputs() {
         }),
         "nav-relative",
     );
-    assert_eq!(
-        relative["resolved_directory"],
-        docs.to_string_lossy().to_string()
-    );
+    assert_eq!(relative["resolved_directory"], canonical_path_string(&docs));
     assert_eq!(relative["history_effect"], "push");
 
     let home = invoke(
@@ -665,7 +669,7 @@ fn navigation_resolves_relative_home_file_fallback_and_invalid_inputs() {
     assert_eq!(home["input_kind"], "home");
     assert_eq!(
         home["resolved_directory"],
-        home_docs.to_string_lossy().to_string()
+        canonical_path_string(&home_docs)
     );
 
     let selected = invoke(
@@ -675,10 +679,7 @@ fn navigation_resolves_relative_home_file_fallback_and_invalid_inputs() {
         "nav-file",
     );
     assert_eq!(selected["target_kind"], "file");
-    assert_eq!(
-        selected["resolved_directory"],
-        docs.to_string_lossy().to_string()
-    );
+    assert_eq!(selected["resolved_directory"], canonical_path_string(&docs));
     assert_eq!(
         selected["selected_file"],
         file.to_string_lossy().to_string()
@@ -703,10 +704,7 @@ fn navigation_resolves_relative_home_file_fallback_and_invalid_inputs() {
         "nav-fallback",
     );
     assert_eq!(fallback["fallback_used"], true);
-    assert_eq!(
-        fallback["resolved_directory"],
-        src.to_string_lossy().to_string()
-    );
+    assert_eq!(fallback["resolved_directory"], canonical_path_string(&src));
 
     let nul = api
         .invoke(
