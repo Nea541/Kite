@@ -1,0 +1,63 @@
+{
+  "captured_at": "2026-12-03T09:34:07Z",
+  "captures": [
+    {
+      "backend": "screencapture",
+      "height": 1536,
+      "id": "issue-295-tabs-3",
+      "mode": "editor-tabs-3",
+      "path": "docs/acceptance/mindmap/physical-mac/issue-295/macos-mindmap-tabs-3.png",
+      "ready": {
+        "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.ready.json",
+        "sha256": "ba6c520af43213807e3357f41ba7ad6ba9ff660bdc3be629b353dce2fe759725",
+        "tabbed_window_count": 3
+      },
+      "report": {
+        "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.report.json",
+        "sha256": "1fb98bfc9b0cb6535239a1deeee38de5d9771670a3ee62743931e78388ec6eae",
+        "status": "passed"
+      },
+      "sha256": "96c9c48d697dcb447c69cd4a4c6414a21cdcdbf587b3d2f4265974dd08747e97",
+      "width": 2000
+    },
+    {
+      "backend": "screencapture",
+      "height": 1536,
+      "id": "issue-295-restore-tabs",
+      "mode": "editor-restore",
+      "path": "docs/acceptance/mindmap/physical-mac/issue-295/macos-mindmap-restore-tabs.png",
+      "ready": {
+        "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.ready.json",
+        "sha256": "b717ebbcd77fb7486972c3de6d6256d9ce80e81041cfd9927635efb65820d9dc",
+        "tabbed_window_count": 3
+      },
+      "report": {
+        "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.report.json",
+        "sha256": "8c1f3a470e35b62c0178f6472785ed7a5db1b278561a010f26768d2ba993b296",
+        "status": "passed"
+      },
+      "sha256": "44e3836bf2144e34ccf39395a66af7efe27b6263ef6a83a0014e78eff269e4b6",
+      "width": 2000
+    }
+  ],
+  "host": {
+    "chip": "Apple M1 Max",
+    "hypervisor_present": 0,
+    "memory_bytes": 68719476736,
+    "model": "MacBookPro18,2",
+    "os": "macOS 27.0.1",
+    "os_build": "26A434"
+  },
+  "issue": 295,
+  "platform": "macos",
+  "runtime": {
+    "app": "KiteMindmapDev",
+    "build": "debug app bundle from apps/macos/build/Kite.app; ad-hoc signed copy with a unique CFBundleIdentifier to avoid colliding with another running dev instance",
+    "built_app_executable_sha256": "7fa825f4be9e2e3762218ad76bc14c913c7ca837589c63595b930e4e6a9bff03",
+    "executable": "Kite.app/Contents/MacOS/KiteMindmapDev",
+    "executable_sha256": "98b2528de287e0de83f9094c4fe57e45a6833d33ea00724ca2f1598606c5b68f"
+  },
+  "schema_version": 1,
+  "scope": "functional multi-document tab lifecycle evidence; not a release gate or Windows sign-off",
+  "source_commit": "060fc21ee06344c9faab64703846638b34b7884d"
+}

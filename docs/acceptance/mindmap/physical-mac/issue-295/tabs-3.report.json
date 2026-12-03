@@ -1,0 +1,51 @@
+{
+  "active_tab" : "issue-295-secondary.xmind",
+  "captured_at" : "2026-12-03T09:34:07Z",
+  "checks" : {
+    "dirty_state_isolated" : true,
+    "distinct_document_tabs" : true,
+    "hardlink_duplicate_activated_existing" : true,
+    "inspector_state_isolated" : true,
+    "save_as_current_document_guarded" : true,
+    "save_as_hardlink_collision_refused" : true,
+    "save_as_symlink_collision_refused" : true,
+    "sheet_state_isolated" : true,
+    "symlink_duplicate_activated_existing" : true,
+    "undo_state_isolated" : true,
+    "window_titles_match_tabs" : true
+  },
+  "documents" : [
+    {
+      "dirty" : true,
+      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-primary.xmind",
+      "selected_id" : "kite-acceptance-sheet-2-root",
+      "sheet_count" : 2,
+      "sheet_index" : 1,
+      "title" : "issue-295-primary.xmind",
+      "undo_depth" : 1
+    },
+    {
+      "dirty" : false,
+      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
+      "selected_id" : "835a1871e0d85d2c262693e504ed274d",
+      "sheet_count" : 1,
+      "sheet_index" : 0,
+      "title" : "issue-295-secondary.xmind",
+      "undo_depth" : 1
+    },
+    {
+      "dirty" : false,
+      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-tertiary.xmind",
+      "selected_id" : "77fa25909c5a462197ceb44161e23cff",
+      "sheet_count" : 1,
+      "sheet_index" : 0,
+      "title" : "issue-295-tertiary.xmind",
+      "undo_depth" : 0
+    }
+  ],
+  "issue" : 295,
+  "platform" : "macos",
+  "schema_version" : 1,
+  "status" : "passed",
+  "window_tab_count" : 3
+}
