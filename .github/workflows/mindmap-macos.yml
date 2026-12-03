@@ -149,7 +149,15 @@ jobs:
 
       - name: Validate macOS release evidence helpers
         run: |
-          osacompile -l JavaScript -o "$RUNNER_TEMP/macos-window-info.scpt" scripts/acceptance/macos_window_info.js
+          xcrun swiftc -module-cache-path "$RUNNER_TEMP/swift-window-module-cache" \
+            -o "$RUNNER_TEMP/macos-window-info" scripts/acceptance/macos_window_info.swift
+          "$RUNNER_TEMP/macos-window-info" $$ > "$RUNNER_TEMP/macos-window-info.json"
+          python3 - "$RUNNER_TEMP/macos-window-info.json" <<'PY'
+          import json
+          import sys
+          payload = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert isinstance(payload, list), payload
+          PY
           osacompile -l JavaScript -o "$RUNNER_TEMP/macos-vision-ocr.scpt" scripts/acceptance/macos_vision_ocr.js
           osascript -l JavaScript scripts/acceptance/macos_vision_ocr.js \
             docs/acceptance/mindmap/physical-mac/release-gate/xmind27-capability-readback.png \

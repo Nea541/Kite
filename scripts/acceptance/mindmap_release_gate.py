@@ -39,7 +39,7 @@ ADVANCED_MANIFEST = Path(
 CANONICAL_BASELINE = Path("tests/fixtures/mindmap/acceptance/release-canonical.json")
 MANIFEST_SCHEMA = Path("docs/acceptance/mindmap/release-manifest.schema.json")
 NATIVE_UI_SCHEMA = Path("docs/acceptance/mindmap/native-ui-evidence.schema.json")
-MACOS_WINDOW_INFO_SCRIPT = Path("scripts/acceptance/macos_window_info.js")
+MACOS_WINDOW_INFO_SCRIPT = Path("scripts/acceptance/macos_window_info.swift")
 MACOS_VISION_OCR_SCRIPT = Path("scripts/acceptance/macos_vision_ocr.js")
 
 XMIND_VERSION = "27.01.05089"
@@ -461,7 +461,7 @@ def macos_window_info(pid: int) -> list[dict[str, Any]]:
         return []
     script = REPO_ROOT / MACOS_WINDOW_INFO_SCRIPT
     result = subprocess.run(
-        ["osascript", "-l", "JavaScript", str(script), str(pid)],
+        ["/usr/bin/xcrun", "swift", str(script), str(pid)],
         text=True,
         capture_output=True,
         check=False,
