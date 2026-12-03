@@ -74,6 +74,13 @@ Core API 是业务能力的唯一分发层。
 - 幂等 replay 返回首次成功调用的缓存结果，但设置 `idempotent_replay=true` 且 `changed=false`，因为 replay 不执行新的副作用。
 - 注解只描述权限和调用策略，不能替代真实执行结果。
 
+#### #251 Mindmap（Core API v10）
+
+- `mindmap_content` 对指定 sheet 的工作副本计算场景/样式或生成编辑结果，不写盘。macOS 自动保存、显式保存及撤销/重做只通过 `document_save`，由 Core 先检查 revision、内容哈希及磁盘状态。
+- `mindmap_import_inspect` 列出格式、检测来源或生成只读预览；`mindmap_import_convert` 要求非空执行幂等键、确认及与预览匹配的 SHA-256。不允许覆盖时由原子提交保证目标不被替换。提交后来源不可读或已变化时返回已生成路径及 `source_unchanged=false`，不把成功写入报为失败。导入能力不改变 DOCX、XLSX 或未知格式的普通打开路由。
+- 契约快照在本地显式更新并审阅；CI 只比对。真实 CLI/MCP 测试覆盖工具发现、预览、生成及不写盘的内容编辑。
+- macOS 静态边界 #251 三条例外已删除，Windows 五条保留。静态审计、候选提交的行为验收、全局 release readiness 是不同门禁，不能互相替代。
+
 ### CLI
 
 `kite-cli` 是能力的强制可执行契约。
@@ -203,7 +210,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | Workbench/EditorProvider | `session_*`、`document_providers_list`、`document_resolve`、`document_*` 已进入双平台 | 保持同一 session/document fixture；不得恢复 UI provider 枚举 |
 | 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
 | Agent review 写入 | save-as 走 document capability；原子多文件 apply/parse/reconfirm/permission/audit 仍直连 | #276 建立缺失能力或保持 release blocker |
-| Mindmap provider | provider lifecycle/save/external-change/recovery/import 仍直连 FFI/domain | #251 收口并删除 release-blocking fingerprint |
+| Mindmap provider | macOS 静态直连清零；Windows 仍保留 5 条 #251 规则 | Windows 完成迁移并删除 release-blocking fingerprint 后，再评估全局发布门禁 |
 | 右键菜单/tool catalog | 菜单展示可 UI-only；VCS snapshot、revalidation、tool catalog/invocation 仍为业务债 | #275 将查询/执行移入 canonical capability |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |

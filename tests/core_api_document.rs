@@ -1020,7 +1020,6 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
     );
     assert_eq!(result["source_unchanged"], true);
     assert_eq!(fs::read(&markdown).unwrap(), source_bytes);
-    let converted_bytes = fs::read(&output).unwrap();
     let opened = invoke(
         &mut api,
         "document_open",
@@ -1028,6 +1027,33 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         context(),
     );
     assert_eq!(opened["content"]["kind"], "mindmap");
+
+    // Replay does not rewrite even if the target changed since the original call.
+    let sentinel = b"a later writer owns these bytes";
+    fs::write(&output, sentinel).unwrap();
+    let replay = api
+        .invoke(
+            "mindmap_import_convert",
+            args.clone(),
+            with_key(confirmed(context()), "convert"),
+        )
+        .unwrap();
+    assert!(replay.idempotent_replay);
+    assert!(!replay.changed);
+    assert_eq!(replay.data, result);
+    assert_eq!(fs::read(&output).unwrap(), sentinel);
+    for ctx in [confirmed(context()), with_key(confirmed(context()), "  ")] {
+        let failure = invoke_error(&mut api, "mindmap_import_convert", args.clone(), ctx);
+        assert_eq!(failure.code, "idempotency_key_required");
+    }
+    let collision = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        args.clone(),
+        with_key(confirmed(context()), "collision"),
+    );
+    assert_eq!(collision.code, "mindmap_import_failed");
+    assert_eq!(fs::read(&output).unwrap(), sentinel);
 
     args["overwrite"] = json!(true);
     let confirmation = invoke_error(
@@ -1037,6 +1063,26 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         with_key(context(), "unconfirmed-convert"),
     );
     assert_eq!(confirmation.code, "confirmation_required");
+    for (index, invalid) in [
+        json!(""),
+        json!("  "),
+        json!("not-a-digest"),
+        json!("z".repeat(64)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid_args = args.clone();
+        invalid_args["expected_source_sha256"] = invalid;
+        let failure = invoke_error(
+            &mut api,
+            "mindmap_import_convert",
+            invalid_args,
+            with_key(confirmed(context()), &format!("bad-hash-{index}")),
+        );
+        assert_eq!(failure.code, "invalid_arguments");
+        assert_eq!(fs::read(&output).unwrap(), sentinel);
+    }
     fs::write(&markdown, b"# Changed after preview").unwrap();
     invoke_error(
         &mut api,
@@ -1044,5 +1090,5 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         args,
         with_key(confirmed(context()), "stale-source"),
     );
-    assert_eq!(fs::read(output).unwrap(), converted_bytes);
+    assert_eq!(fs::read(output).unwrap(), sentinel);
 }

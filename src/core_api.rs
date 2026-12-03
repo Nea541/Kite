@@ -42,7 +42,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 9;
+pub const CORE_API_CONTRACT_VERSION: u32 = 10;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -2331,7 +2331,7 @@ impl CoreApi {
         }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
-        if requires_document_idempotency(tool, &arguments)
+        if (requires_document_idempotency(tool, &arguments) || tool == "mindmap_import_convert")
             && context
                 .idempotency_key
                 .as_deref()
@@ -2339,7 +2339,7 @@ impl CoreApi {
         {
             return Err(CoreError::new(
                 "idempotency_key_required",
-                "idempotency_key is required for this document write capability",
+                "idempotency_key is required for this write capability",
             )
             .with_kind(CoreErrorKind::InvalidInput)
             .with_recovery(
@@ -2604,8 +2604,7 @@ impl CoreApi {
                 crate::mindmap_capability::import_inspect(arguments).map(DispatchOutcome::unchanged)
             }
             "mindmap_import_convert" => {
-                crate::mindmap_capability::import_convert(arguments, context.confirmed)
-                    .map(DispatchOutcome::changed)
+                crate::mindmap_capability::import_convert(arguments).map(DispatchOutcome::changed)
             }
             "preview_inspect"
             | "document_providers_list"
@@ -3933,16 +3932,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         spec(
             "mindmap_content",
             "Project style/scene or apply a sheet or formatting edit to an in-memory Mindmap working copy; never writes files.",
-            schema(
-                json!({
-                    "content_json": {"type": "string"},
-                    "sheet_index": {"type": "integer", "minimum": 0},
-                    "request": {"type": "object", "required": ["operation"], "properties": {
-                        "operation": {"enum": ["style", "scene", "sheet_edit", "graph_style", "topic_style", "priority", "task_progress", "add_marker", "remove_marker", "toggle_todo", "insert_date"]}
-                    }}
-                }),
-                &["content_json", "sheet_index", "request"],
-            ),
+            crate::mindmap_capability::schema::content(),
             true,
             false,
             false,
@@ -3950,31 +3940,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         spec(
             "mindmap_import_inspect",
             "List supported source formats, detect one source, or preview its conversion without writing files.",
-            schema(
-                json!({
-                    "operation": {"enum": ["formats", "detect", "preview"]},
-                    "source_path": {"type": "string"},
-                    "options": {"type": "object"}
-                }),
-                &["operation"],
-            ),
+            crate::mindmap_capability::schema::inspect(),
             true,
             false,
             false,
         ),
         spec_with_idempotent(
             "mindmap_import_convert",
-            "Convert a source matching the preview hash into an XMind package; replacing an existing output requires confirmation.",
-            schema(
-                json!({
-                    "source_path": {"type": "string", "minLength": 1},
-                    "expected_source_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
-                    "output_path": {"type": "string", "minLength": 1},
-                    "overwrite": {"type": "boolean", "default": false},
-                    "options": {"type": "object"}
-                }),
-                &["source_path", "expected_source_sha256", "output_path"],
-            ),
+            "Convert a source matching the preview hash into an XMind package. Requires a non-empty execution idempotency key and explicit confirmation; overwrite defaults to false.",
+            crate::mindmap_capability::schema::convert(),
             false,
             true,
             false,

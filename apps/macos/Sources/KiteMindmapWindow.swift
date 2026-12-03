@@ -678,9 +678,10 @@ final class MindmapEditorModel: ObservableObject {
         )), status: "已更新图结构与连线", fitAfter: true)
     }
 
-    func applyPriority(_ level: Int) {
-        guard let topicID = selectedID else { return }
-        performDocumentOperation(.priority(topic: topicID, level: UInt8(clamping: level)),
+    @discardableResult
+    func applyPriority(_ level: Int) -> Bool {
+        guard let topicID = selectedID else { return false }
+        return performDocumentOperation(.priority(topic: topicID, level: UInt8(clamping: level)),
             status: level == 0 ? "已清除优先级" : "已设置优先级 P\(level)")
     }
 
@@ -1008,18 +1009,24 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func reloadFromDisk() {
+        _ = reloadFromDisk {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "丢弃未保存的更改并重新载入？"
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+    }
+
+    @discardableResult
+    func reloadFromDisk(confirmDiscard: () -> Bool) -> Bool {
         do {
-            guard let current = try currentDocumentStatus() else { return }
-            if hasUnsavedChanges || current.state.dirty {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "丢弃未保存的更改并重新载入？"
-                alert.addButton(withTitle: "重新载入")
-                alert.addButton(withTitle: "取消")
-                guard alert.runModal() == .alertFirstButtonReturn else { return }
-            }
+            guard let current = try currentDocumentStatus() else { return false }
+            let dirty = hasUnsavedChanges || current.state.dirty
+            guard !dirty || confirmDiscard() else { return false }
             let reloaded = try capability.recoverDocument(current, action: "reload_from_disk",
-                includeContent: true, confirmed: hasUnsavedChanges || current.state.dirty)
+                includeContent: true, confirmed: dirty)
             try installDocument(reloaded)
             inlineEditSession.cancel()
             undoStack.removeAll()
@@ -1028,9 +1035,11 @@ final class MindmapEditorModel: ObservableObject {
             rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
             errorMessage = nil
             status = "已从磁盘重新载入"
+            return true
         } catch {
             errorMessage = error.localizedDescription
             status = "重新载入失败"
+            return false
         }
     }
 
@@ -1060,15 +1069,16 @@ final class MindmapEditorModel: ObservableObject {
         case newest
     }
 
+    @discardableResult
     private func performDocumentOperation(
         _ edit: KiteMindmapContentEdit,
         status successStatus: String,
         fitAfter: Bool = false
-    ) {
-        guard !inlineEditSession.isEditing || commitInlineEdit() else { return }
-        if applyAndSave(edit, selecting: .keep(selectedID ?? rootID ?? ""), status: successStatus), fitAfter {
-            fit()
-        }
+    ) -> Bool {
+        guard !inlineEditSession.isEditing || commitInlineEdit() else { return false }
+        let saved = applyAndSave(edit, selecting: .keep(selectedID ?? rootID ?? ""), status: successStatus)
+        if saved && fitAfter { fit() }
+        return saved
     }
 
     private func seedInspector(from topic: MindmapTopic?) {

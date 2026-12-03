@@ -1,6 +1,6 @@
 # Kite Workbench 双平台验收
 
-- 状态：#252 验收记录；#323 Core/CLI/MCP 与双平台 Workbench 路由自动化通过，Mindmap 内容宿主仍待 #251
+- 状态：#252 验收记录；#323 Core/CLI/MCP 与双平台 Workbench 路由自动化通过，追加 #251 macOS 候选行为验证；Windows Mindmap 迁移仍待完成
 - 首轮验收：2026-12-01，识别 macOS 发布阻断
 - macOS 复验：2026-12-01，修复后通过 P0 功能验收
 - macOS 最终签收：2026-12-02，shell、只读文档、Git 性能和完整门禁通过
@@ -134,6 +134,12 @@ document_providers_list
 | 文档 open/status/save/recover/close | PASS（Markdown/Text） | PASS（Markdown/Text） | Preview/TextEditor 已接入；Mindmap 归 #251 |
 | CLI/MCP capability fixture | PASS | PASS | 真实 `kite-cli` / `kite-mcp` + `tests/core_api_workbench.rs` |
 | UI boundary `src/tabs.rs` | PASS | PASS | 删除 6 个直接依赖键、12 个调用；无新增基线 |
+
+## #251 macOS 候选验收（2026-12-03）
+
+- **静态边界**：`check-ui-boundary.py` 通过；#251 macOS 例外 `3 → 0`，Windows 保持 5 条。此结果不表示功能验收或全局 release-ready。
+- **候选行为**：本提交的 `apps/macos/verify.sh` 运行 release 构建和 `MindmapDocumentHostSmoke`。宿主测试通过真实导入模型与 Workbench router 打开 Documents 页签，验证无宿主时输出保留、双 Sheet 隔离、格式/undo/redo 冲突不改盘、reload 取消/确认进入真实 Core 流程、另存为与关闭。真实 Core/CLI/MCP 另测契约对齐、来源哈希、提交竞争及重放不写盘。可用本提交 SHA 重跑；未实际点击原生确认框，也不替换下方历史真机截图证据。
+- **发布门禁**：全局仍阻断；保留 Windows #251 和其他能力债，不据此更改总体 release-ready 状态。
 
 ## macOS 真机证据
 

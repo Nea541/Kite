@@ -108,7 +108,7 @@ pub struct MindmapImportSourceDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapImportPresetDto {
     StructureFirst,
     ExpandedContent,
@@ -117,27 +117,28 @@ pub enum MindmapImportPresetDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapImportTableStrategyDto {
     Note,
     RowsAsTopics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapImportCodeStrategyDto {
     TopicNote,
     ParentNote,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapImportImageStrategyDto {
     TopicLink,
     ParentNote,
 }
 
 #[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MindmapConversionOptionsDto {
     pub preset: MindmapImportPresetDto,
     pub split_content: bool,
@@ -220,7 +221,7 @@ pub struct MindmapConversionResultDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapGraphStructureDto {
     MindMap,
     LogicRight,
@@ -231,7 +232,7 @@ pub enum MindmapGraphStructureDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapConnectorKindDto {
     Curved,
     Straight,
@@ -251,6 +252,7 @@ pub struct MindmapDocumentStyleDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MindmapDocumentStylePatchDto {
     pub structure: MindmapGraphStructureDto,
     pub connector_kind: MindmapConnectorKindDto,
@@ -299,6 +301,7 @@ pub struct MindmapTodoDto {
 #[derive(
     Clone, Debug, Default, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize,
 )]
+#[serde(deny_unknown_fields)]
 pub struct MindmapTopicStyleDto {
     pub font_family: Option<String>,
     pub font_size: Option<f64>,
@@ -318,7 +321,7 @@ pub struct MindmapTopicStyleDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDateStyleDto {
     Iso,
     Chinese,
@@ -327,7 +330,7 @@ pub enum MindmapDateStyleDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDatePrecisionDto {
     DateOnly,
     Minutes,
@@ -335,28 +338,28 @@ pub enum MindmapDatePrecisionDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDateTargetDto {
     Title,
     Note,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDatePlacementDto {
     Start,
     End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDateKindDto {
     Date,
     Due,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapDatePartOrderDto {
     YearMonthDay,
     MonthDayYear,
@@ -364,6 +367,7 @@ pub enum MindmapDatePartOrderDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MindmapDateRequestDto {
     pub date: String,
     pub time: Option<String>,
@@ -383,20 +387,21 @@ pub struct MindmapDateInsertionResultDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapFieldValueDto {
     Set { value_json: String },
     Delete,
 }
 
 #[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MindmapObjectFieldPatchDto {
     pub path: Vec<String>,
     pub value: MindmapFieldValueDto,
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapNoteEditDto {
     Set {
         fields: Vec<MindmapObjectFieldPatchDto>,
@@ -405,7 +410,7 @@ pub enum MindmapNoteEditDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapImageEditDto {
     Set {
         fields: Vec<MindmapObjectFieldPatchDto>,
@@ -414,7 +419,7 @@ pub enum MindmapImageEditDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapAttachmentEditDto {
     Add {
         parent_topic_id: String,
@@ -435,7 +440,7 @@ pub enum MindmapAttachmentEditDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapRelationshipEditDto {
     Add {
         relationship_id: String,
@@ -453,7 +458,7 @@ pub enum MindmapRelationshipEditDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapBoundaryEditDto {
     Add {
         owner_topic_id: String,
@@ -471,7 +476,7 @@ pub enum MindmapBoundaryEditDto {
 }
 
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapSummaryEditDto {
     Add {
         owner_topic_id: String,
@@ -495,7 +500,7 @@ pub enum MindmapSummaryEditDto {
 
 /// Sheet-aware structural and advanced-object edit contract.
 #[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum MindmapSheetEditDto {
     Rename {
         topic_id: String,

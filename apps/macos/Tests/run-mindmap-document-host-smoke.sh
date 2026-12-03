@@ -20,4 +20,4 @@ xcrun swiftc -parse-as-library -target arm64-apple-macos13.0 \
     "${SOURCES[@]}" "$GEN_DIR/kite_core.swift" \
     "$ROOT/apps/macos/Tests/MindmapDocumentHostSmoke.swift" -o "$WORK_DIR/host-smoke"
 
-"$WORK_DIR/host-smoke"
+KITE_SESSION_PATH="$WORK_DIR/session.json" "$WORK_DIR/host-smoke"

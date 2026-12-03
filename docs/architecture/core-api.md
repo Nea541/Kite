@@ -202,7 +202,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。当前 `CORE_API_CONTRACT_VERSION=9`；Workbench/EditorProvider 收口新增 `document_providers_list` 与 `document_resolve`，并将版本从 `8` 推进到 `9`。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Workbench/EditorProvider 收口新增 `document_providers_list` 与 `document_resolve`，将版本从 `8` 推进到 `9`。#251 新增 Mindmap 内容和导入工具，将 `CORE_API_CONTRACT_VERSION` 推进到 `10`。
 
 ## 错误契约
 

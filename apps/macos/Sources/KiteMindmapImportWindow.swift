@@ -122,22 +122,22 @@ private struct ImportPreviewRow: Identifiable {
 }
 
 @MainActor
-private final class KiteMindmapImportModel: ObservableObject {
+final class KiteMindmapImportModel: ObservableObject {
     let source: MindmapImportSourceDto
     let formats: [MindmapImportFormatDto]
     private let capability: KiteCapabilityClient
 
     @Published var outputPath: String
-    @Published var preset: ImportPresetChoice = .structureFirst
+    @Published fileprivate var preset: ImportPresetChoice = .structureFirst
     @Published var splitContent = true
     @Published var preserveOriginalParagraphs = true
     @Published var mergeShortFragments = true
     @Published var minFragmentChars: UInt32 = 12
-    @Published var tableChoice: ImportTableChoice = .note
-    @Published var codeChoice: ImportCodeChoice = .topicNote
-    @Published var imageChoice: ImportImageChoice = .topicLink
+    @Published fileprivate var tableChoice: ImportTableChoice = .note
+    @Published fileprivate var codeChoice: ImportCodeChoice = .topicNote
+    @Published fileprivate var imageChoice: ImportImageChoice = .topicLink
     @Published private(set) var preview: MindmapConversionPreviewDto?
-    @Published private(set) var previewRows: [ImportPreviewRow] = []
+    @Published fileprivate var previewRows: [ImportPreviewRow] = []
     @Published private(set) var isPreviewing = false
     @Published private(set) var isConverting = false
     @Published var status = "正在分析源文档…"
@@ -145,7 +145,6 @@ private final class KiteMindmapImportModel: ObservableObject {
 
     private var previewTask: Task<Void, Never>?
     private var conversionTask: Task<Void, Never>?
-    private var overwriteApprovedPath: String?
 
     init(source: MindmapImportSourceDto, formats: [MindmapImportFormatDto], capability: KiteCapabilityClient) {
         self.source = source
@@ -182,7 +181,7 @@ private final class KiteMindmapImportModel: ObservableObject {
         return values.isEmpty ? nil : values.joined(separator: " · ")
     }
 
-    func setPreset(_ choice: ImportPresetChoice) {
+    fileprivate func setPreset(_ choice: ImportPresetChoice) {
         preset = choice
         switch choice {
         case .structureFirst:
@@ -201,7 +200,8 @@ private final class KiteMindmapImportModel: ObservableObject {
         requestPreview()
     }
 
-    func requestPreview(debounce: Bool = true) {
+    @discardableResult
+    func requestPreview(debounce: Bool = true) -> Task<Void, Never> {
         previewTask?.cancel()
         let options = makeOptions()
         let sourcePath = source.path
@@ -210,7 +210,7 @@ private final class KiteMindmapImportModel: ObservableObject {
         errorMessage = nil
         status = "正在生成预览…"
 
-        previewTask = Task { [weak self] in
+        let task = Task { [weak self] in
             if debounce {
                 try? await Task.sleep(for: .milliseconds(180))
             }
@@ -236,6 +236,8 @@ private final class KiteMindmapImportModel: ObservableObject {
                 self.status = "无法生成预览"
             }
         }
+        previewTask = task
+        return task
     }
 
     func chooseOutputPath() {
@@ -254,24 +256,23 @@ private final class KiteMindmapImportModel: ObservableObject {
             url = url.appendingPathExtension("xmind")
         }
         outputPath = url.path
-        overwriteApprovedPath = url.path
         requestPreview(debounce: false)
     }
 
-    func convert() {
-        guard let preview, canConvert else { return }
+    @discardableResult
+    func convert() -> Task<Void, Never>? {
+        guard let preview, canConvert else { return nil }
         let outputURL = URL(fileURLWithPath: outputPath)
-        var overwrite = overwriteApprovedPath == outputPath
-        if FileManager.default.fileExists(atPath: outputPath) && !overwrite {
+        var overwrite = false
+        if FileManager.default.fileExists(atPath: outputPath) {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "替换已有 Mindmap？"
             alert.informativeText = "\(outputURL.lastPathComponent) 已存在。源文档不会被修改。"
             alert.addButton(withTitle: "替换")
             alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
             overwrite = true
-            overwriteApprovedPath = outputPath
         }
 
         let options = makeOptions()
@@ -282,7 +283,7 @@ private final class KiteMindmapImportModel: ObservableObject {
         errorMessage = nil
         status = "正在生成 XMind…"
         conversionTask?.cancel()
-        conversionTask = Task { [weak self] in
+        let task = Task { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try capability.mindmapImportConvert(
@@ -295,11 +296,19 @@ private final class KiteMindmapImportModel: ObservableObject {
                 }.value
                 guard !Task.isCancelled, let self else { return }
                 self.isConverting = false
-                if !result.sourceUnchanged {
-                    self.errorMessage = "转换期间源文件发生了变化；生成结果仍保留，但请检查内容。"
+                self.outputPath = result.outputPath
+                let opened = KiteWorkbenchCommandRouter.shared.openDocuments([result.outputPath], queueIfUnavailable: false)
+                self.status = opened ? "已生成并打开" : "已生成、未打开"
+                if !opened {
+                    self.errorMessage = "无法在 Workbench 打开。生成结果已保留：\(result.outputPath)"
                 }
-                KiteMindmapWindowController.open(path: result.outputPath)
-                KiteMindmapImportWindowController.close(sourcePath: self.source.path)
+                if !result.sourceUnchanged {
+                    let warning = "转换后无法确认源文件未改变，请检查生成结果。"
+                    self.errorMessage = [self.errorMessage, warning].compactMap { $0 }.joined(separator: "\n")
+                }
+                if opened && result.sourceUnchanged {
+                    KiteMindmapImportWindowController.close(sourcePath: self.source.path)
+                }
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.isConverting = false
@@ -307,6 +316,8 @@ private final class KiteMindmapImportModel: ObservableObject {
                 self.status = "转换失败"
             }
         }
+        conversionTask = task
+        return task
     }
 
     private func makeOptions() -> MindmapConversionOptionsDto {

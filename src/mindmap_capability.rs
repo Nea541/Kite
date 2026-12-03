@@ -5,9 +5,10 @@ use serde_json::{Map, Value, json};
 
 use crate::core_api::CoreError;
 use crate::mindmap_ffi::*;
+pub(crate) mod schema;
 
 #[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum ContentOperation {
     Style,
     Scene {
@@ -132,43 +133,73 @@ pub(crate) fn content(arguments: &Map<String, Value>) -> Result<Value, CoreError
     }
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum ImportInspection {
+    Formats {},
+    Detect {
+        source_path: String,
+    },
+    Preview {
+        source_path: String,
+        #[serde(default)]
+        options: MindmapConversionOptionsDto,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportConversion {
+    source_path: String,
+    expected_source_sha256: String,
+    output_path: String,
+    #[serde(default)]
+    overwrite: bool,
+    #[serde(default)]
+    options: MindmapConversionOptionsDto,
+}
+
+fn import_path(path: String) -> Result<String, CoreError> {
+    if path.trim().is_empty() {
+        return Err(CoreError::invalid_args(
+            "Mindmap import paths must not be empty",
+        ));
+    }
+    Ok(path)
+}
+
 pub(crate) fn import_inspect(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
-    match string(arguments, "operation")? {
-        "formats" => Ok(json!({"formats": supported_mindmap_import_formats()})),
-        "detect" => Ok(
-            json!({"source": detect_mindmap_import_source(string(arguments, "source_path")?.into())}),
-        ),
-        "preview" => {
-            let source = string(arguments, "source_path")?;
-            let options = options(arguments)?;
-            Ok(json!(
-                preview_mindmap_conversion(source.into(), options).map_err(import_error)?
-            ))
+    let request = serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|error| CoreError::invalid_args(error.to_string()))?;
+    match request {
+        ImportInspection::Formats {} => Ok(json!({"formats": supported_mindmap_import_formats()})),
+        ImportInspection::Detect { source_path } => {
+            Ok(json!({"source": detect_mindmap_import_source(import_path(source_path)?)}))
         }
-        _ => Err(invalid("operation must be formats, detect, or preview")),
+        ImportInspection::Preview {
+            source_path,
+            options,
+        } => Ok(json!(
+            preview_mindmap_conversion(import_path(source_path)?, options).map_err(import_error)?
+        )),
     }
 }
 
-pub(crate) fn import_convert(
-    arguments: &Map<String, Value>,
-    confirmed: bool,
-) -> Result<Value, CoreError> {
-    let overwrite = arguments
-        .get("overwrite")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if overwrite && !confirmed {
-        return Err(CoreError::new(
-            "confirmation_required",
-            "Overwriting a conversion destination requires confirmation",
+pub(crate) fn import_convert(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    // The Core registry checks write authorization and the idempotency key before dispatch.
+    let request: ImportConversion = serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|error| CoreError::invalid_args(error.to_string()))?;
+    if !crate::mindmap_import::valid_source_sha256(&request.expected_source_sha256) {
+        return Err(CoreError::invalid_args(
+            "expected_source_sha256 must be 64 hexadecimal characters",
         ));
     }
     let result = convert_mindmap_file(
-        string(arguments, "source_path")?.into(),
-        string(arguments, "expected_source_sha256")?.into(),
-        string(arguments, "output_path")?.into(),
-        overwrite,
-        options(arguments)?,
+        import_path(request.source_path)?,
+        request.expected_source_sha256,
+        import_path(request.output_path)?,
+        request.overwrite,
+        request.options,
     )
     .map_err(import_error)?;
     Ok(json!(result))
@@ -176,14 +207,6 @@ pub(crate) fn import_convert(
 
 fn import_error(error: impl ToString) -> CoreError {
     CoreError::new("mindmap_import_failed", error.to_string())
-}
-
-fn options(arguments: &Map<String, Value>) -> Result<MindmapConversionOptionsDto, CoreError> {
-    if arguments.contains_key("options") {
-        field(arguments, "options")
-    } else {
-        Ok(MindmapConversionOptionsDto::default())
-    }
 }
 
 fn string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, CoreError> {
