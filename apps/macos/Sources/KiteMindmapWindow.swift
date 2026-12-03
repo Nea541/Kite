@@ -44,6 +44,52 @@ struct MindmapDateDraft: Equatable {
 }
 
 typealias MindmapNodeLayout = MindmapCoreSceneNode
+typealias MindmapLayout = MindmapCoreSceneLayout
+
+@MainActor
+struct MindmapInspectorProjection {
+    var topicFormat = MindmapTopicFormatDraft()
+    var topicMarkers: [MindmapMarkerChip] = []
+    var priorityLevel = 0
+    var taskProgressMarkerID = ""
+    var topicIsComplete = false
+    var noteDraft = ""
+    var hyperlinkDraft = ""
+    var imageSourceDraft = ""
+    var attachmentTitleDraft = ""
+    var attachmentHrefDraft = ""
+    var relationshipTargetDraft = ""
+    var boundaryRangeDraft = "(0,1)"
+    var summaryRangeDraft = "(0,1)"
+    var summaryTitleDraft = "概要"
+}
+
+@MainActor
+struct MindmapDerivedProjection {
+    let document: MindmapDocumentDto
+    let sheetTitles: [String]
+    let sheetIndex: Int
+    let parsed: MindmapTreeParseResult
+    let graphDraft: MindmapGraphDraft
+    let collapsedIDs: Set<String>
+    let layout: MindmapLayout
+    let selectedID: String?
+    let inspector: MindmapInspectorProjection
+
+    func replacingDocument(_ document: MindmapDocumentDto) -> Self {
+        Self(
+            document: document,
+            sheetTitles: sheetTitles,
+            sheetIndex: sheetIndex,
+            parsed: parsed,
+            graphDraft: graphDraft,
+            collapsedIDs: collapsedIDs,
+            layout: layout,
+            selectedID: selectedID,
+            inspector: inspector
+        )
+    }
+}
 
 @MainActor
 struct MindmapOutlineRow: Identifiable {
@@ -178,6 +224,7 @@ final class MindmapEditorModel: ObservableObject {
         self.documentSession = session
         applyDocumentState(session)
         rebuildFromDocument(initial: true)
+        refreshRecoverySnapshot()
         if sceneFailure == nil { status = "Rust Core 已读取 \(topics.count) 个主题" }
     }
 
@@ -487,8 +534,22 @@ final class MindmapEditorModel: ObservableObject {
     func selectSheet(_ index: Int) {
         guard sheetTitles.indices.contains(index), index != sheetIndex else { return }
         guard !inlineEditSession.isEditing || commitInlineEdit() else { return }
-        rebuildFromDocument(initial: true, targetSheet: index)
-        if sceneFailure == nil { status = "已切换到 \(sheetTitles[index])" }
+        do {
+            let projection = try derivedProjection(
+                contentJSON: document.contentJson,
+                requestedSheetIndex: index,
+                collapsedIDs: [],
+                document: document,
+                initial: true,
+                previousIDs: [],
+                selectionRule: .specific("")
+            )
+            applyProjection(projection, initial: true)
+            status = "已切换到 \(projection.sheetTitles[projection.sheetIndex])"
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "sheet 切换失败，保留当前视图"
+        }
     }
 
     func beginEditingSelected() {
@@ -556,20 +617,22 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func undo() {
-        guard canUndo, let snapshot = undoStack.last else { return }
+        guard canUndo, let snapshot = undoStack.popLast() else { return }
         let current = historySnapshot(on: snapshot.sheetIndex)
         if restore(snapshot) {
-            undoStack.removeLast()
             redoStack.append(current)
+        } else {
+            undoStack.append(snapshot)
         }
     }
 
     func redo() {
-        guard canRedo, let snapshot = redoStack.last else { return }
+        guard canRedo, let snapshot = redoStack.popLast() else { return }
         let current = historySnapshot(on: snapshot.sheetIndex)
         if restore(snapshot) {
-            redoStack.removeLast()
             undoStack.append(current)
+        } else {
+            redoStack.append(snapshot)
         }
     }
 
@@ -890,10 +953,29 @@ final class MindmapEditorModel: ObservableObject {
         }
         guard !inlineEditSession.isEditing || commitInlineEdit() else { return false }
         do {
-            try persist(document.contentJson)
+            let previousIDs = Set(topics.keys)
+            let rule = SelectionRule.keep(selectedID ?? rootID ?? "")
+            let projection = try derivedProjection(
+                contentJSON: document.contentJson,
+                requestedSheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: document,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
+            let saved = try saveSession(document.contentJson)
+            try validateAndCommit(
+                session: saved,
+                requestedContent: document.contentJson,
+                requestedProjection: projection,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
             status = "已保存"
             errorMessage = sceneFailure
-            refreshRecoveryJournal()
+            refreshRecoverySnapshot()
             return true
         } catch {
             reportSaveFailure(error, status: "保存失败")
@@ -904,6 +986,7 @@ final class MindmapEditorModel: ObservableObject {
     @discardableResult
     func saveAs(to destination: URL) -> URL? {
         let normalized = MindmapPathIdentity.canonicalURL(destination)
+        let oldPath = path
         guard canSaveAs else {
             errorMessage = "当前 Provider 不允许另存为。"
             return nil
@@ -927,13 +1010,36 @@ final class MindmapEditorModel: ObservableObject {
             }
             // Apply the inline draft in memory. Never write it to the old path.
             let content = try contentIncludingInlineDraft()
-            let projection = try projectDocument(contentJSON: content, index: sheetIndex, initial: false)
-            let oldPath = path
-            try persist(content, destination: normalized.path, confirmedTargetHash: targetHash)
+            let previousIDs = Set(topics.keys)
+            let rule = SelectionRule.keep(selectedID ?? rootID ?? "")
+            let projection = try derivedProjection(
+                contentJSON: content,
+                requestedSheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: document,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
+            let saved = try saveSession(
+                content,
+                destination: normalized.path,
+                confirmedTargetHash: targetHash
+            )
+            try validateAndCommit(
+                session: saved,
+                requestedContent: content,
+                requestedProjection: projection,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
             inlineEditSession.finish(committed: true)
-            publishProjection(projection, selectionRule: .keep(selectedID ?? rootID ?? ""))
-            recoveryStore.removeJournal(for: oldPath)
-            refreshRecoveryJournal()
+            refreshRecoverySnapshot()
+            if oldPath != path {
+                try? FileManager.default.removeItem(at: recoveryStore.journalURL(for: oldPath))
+                recoveryStore.removeSnapshot(for: oldPath)
+            }
             status = "已另存为 \(normalized.lastPathComponent)"
             errorMessage = nil
             return URL(fileURLWithPath: path)
@@ -954,20 +1060,51 @@ final class MindmapEditorModel: ObservableObject {
             edit: .sheet(.rename(topicId: id, title: title)))
     }
 
-    private func persist(_ content: String, destination: String? = nil, confirmedTargetHash: String? = nil) throws {
+    private func saveSession(
+        _ content: String,
+        destination: String? = nil,
+        confirmedTargetHash: String? = nil
+    ) throws -> KiteDocumentSession {
         guard let session = documentSession else {
             throw KiteCapabilityClientError.operationFailed("Mindmap 会话已关闭。")
         }
         isWorking = true
         defer { isWorking = false }
-        let saved: KiteDocumentSession
         if let destination {
-            saved = try capability.saveDocumentAs(session, text: content, destinationPath: destination,
+            return try capability.saveDocumentAs(session, text: content, destinationPath: destination,
                 overwriteConfirmed: confirmedTargetHash != nil, confirmedTargetSHA256: confirmedTargetHash)
-        } else {
-            saved = try capability.saveDocument(session, text: content)
         }
-        try installDocument(saved)
+        return try capability.saveDocument(session, text: content)
+    }
+
+    @discardableResult
+    private func validateAndCommit(
+        session: KiteDocumentSession,
+        requestedContent: String?,
+        requestedProjection: MindmapDerivedProjection?,
+        initial: Bool,
+        previousIDs: Set<String>,
+        selectionRule: SelectionRule
+    ) throws -> MindmapDerivedProjection {
+        let accepted = try Self.projectDocument(session)
+        let projection: MindmapDerivedProjection
+        if let requestedProjection, let requestedContent, accepted.contentJson == requestedContent {
+            projection = requestedProjection.replacingDocument(accepted)
+        } else {
+            projection = try derivedProjection(
+                contentJSON: accepted.contentJson,
+                requestedSheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: accepted,
+                initial: initial,
+                previousIDs: previousIDs,
+                selectionRule: selectionRule
+            )
+        }
+        try installDocument(session)
+        applyProjection(projection, initial: initial)
+        refreshRecoverySnapshot()
+        return projection
     }
 
     private func reportSaveFailure(_ error: Error, status: String) {
@@ -1020,7 +1157,31 @@ final class MindmapEditorModel: ObservableObject {
         document = accepted
         path = accepted.path
         lastSavedContentJson = accepted.contentJson
+        sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: accepted.contentJson)
+        sheetIndex = min(sheetIndex, max(0, sheetTitles.count - 1))
         applyDocumentState(session)
+    }
+
+    private func refreshRecoverySnapshot() {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        do {
+            if hasUnsavedChanges {
+                _ = try writeMindmapRecoveryJournal(
+                    path: path,
+                    expectedSourceSha256: document.sourceSha256,
+                    contentJson: document.contentJson,
+                    journalPath: recoveryStore.journalURL(for: path).path
+                )
+            } else {
+                recoveryStore.removeJournal(for: path)
+            }
+            try recoveryStore.writeSnapshot(
+                from: URL(fileURLWithPath: path),
+                for: path
+            )
+        } catch {
+            status = "恢复快照写入失败：\(error.localizedDescription)"
+        }
     }
 
     func reloadFromDisk() {
@@ -1043,16 +1204,25 @@ final class MindmapEditorModel: ObservableObject {
             let reloaded = try capability.recoverDocument(current, action: "reload_from_disk",
                 includeContent: true, confirmed: dirty)
             let accepted = try Self.projectDocument(reloaded)
-            let index = min(sheetIndex, max(0, Int(accepted.sheetCount) - 1))
-            let projection = try projectDocument(contentJSON: accepted.contentJson, index: index, initial: false)
+            let previousIDs = Set(topics.keys)
+            let rule = SelectionRule.keep(selectedID ?? rootID ?? "")
+            let projection = try derivedProjection(
+                contentJSON: accepted.contentJson,
+                requestedSheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: accepted,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
             try installDocument(reloaded)
+            applyProjection(projection, initial: false)
             inlineEditSession.cancel()
             undoStack.removeAll()
             redoStack.removeAll()
-            publishProjection(projection, selectionRule: .keep(selectedID ?? rootID ?? ""))
+            refreshRecoverySnapshot()
             errorMessage = nil
             status = "已从磁盘重新载入"
-            refreshRecoveryJournal()
             return true
         } catch {
             reportSceneFailure(error)
@@ -1099,41 +1269,30 @@ final class MindmapEditorModel: ObservableObject {
         return saved
     }
 
-    private func seedInspector(from topic: MindmapTopic?) {
-        guard let topic else {
-            topicFormat = MindmapTopicFormatDraft()
-            topicMarkers = []
-            priorityLevel = 0
-            taskProgressMarkerID = ""
-            topicIsComplete = false
-            noteDraft = ""
-            hyperlinkDraft = ""
-            imageSourceDraft = ""
-            attachmentTitleDraft = ""
-            attachmentHrefDraft = ""
-            relationshipTargetDraft = ""
-            boundaryRangeDraft = "(0,1)"
-            summaryRangeDraft = "(0,1)"
-            summaryTitleDraft = "概要"
-            return
+    private struct MindmapProjectionError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func inspectorProjection(from topic: MindmapTopic?) throws -> MindmapInspectorProjection {
+        guard let topic else { return MindmapInspectorProjection() }
+        guard topic.style.fontSize.isFinite,
+              topic.style.borderWidth.isFinite,
+              (topic.style.cornerRadius ?? 0).isFinite else {
+            throw MindmapProjectionError(message: "主题 \(topic.id) 的 Inspector 数值无效")
         }
-        topicMarkers = topic.markers
-        topicIsComplete = topic.isComplete
-        noteDraft = topic.note ?? ""
-        hyperlinkDraft = topic.hyperlink ?? ""
-        imageSourceDraft = topic.imageSource ?? ""
-        attachmentTitleDraft = ""
-        attachmentHrefDraft = ""
-        relationshipTargetDraft = ""
-        boundaryRangeDraft = "(0,1)"
-        summaryRangeDraft = "(0,1)"
-        summaryTitleDraft = "概要"
-        priorityLevel = topic.markers.first(where: { $0.family == "priority" })
+        var projection = MindmapInspectorProjection()
+        projection.topicMarkers = topic.markers
+        projection.topicIsComplete = topic.isComplete
+        projection.noteDraft = topic.note ?? ""
+        projection.hyperlinkDraft = topic.hyperlink ?? ""
+        projection.imageSourceDraft = topic.imageSource ?? ""
+        projection.priorityLevel = topic.markers.first(where: { $0.family == "priority" })
             .flatMap { Int($0.id.split(separator: "-").last ?? "") } ?? 0
-        taskProgressMarkerID = topic.markers.first(where: { $0.family == "task" })?.id
+        projection.taskProgressMarkerID = topic.markers.first(where: { $0.family == "task" })?.id
             ?? topic.task?.effectiveTaskMarkerID
             ?? ""
-        topicFormat = MindmapTopicFormatDraft(
+        projection.topicFormat = MindmapTopicFormatDraft(
             fontFamily: topic.style.fontFamily ?? "",
             fontSize: topic.style.fontSize,
             fontWeight: topic.style.fontWeight ?? "normal",
@@ -1150,18 +1309,136 @@ final class MindmapEditorModel: ObservableObject {
             lineHeight: topic.style.lineHeight ?? "",
             letterSpacing: topic.style.letterSpacing ?? ""
         )
+        return projection
     }
 
-    private func refreshRecoveryJournal() {
+    private func applyInspector(_ projection: MindmapInspectorProjection) {
+        topicFormat = projection.topicFormat
+        topicMarkers = projection.topicMarkers
+        priorityLevel = projection.priorityLevel
+        taskProgressMarkerID = projection.taskProgressMarkerID
+        topicIsComplete = projection.topicIsComplete
+        noteDraft = projection.noteDraft
+        hyperlinkDraft = projection.hyperlinkDraft
+        imageSourceDraft = projection.imageSourceDraft
+        attachmentTitleDraft = projection.attachmentTitleDraft
+        attachmentHrefDraft = projection.attachmentHrefDraft
+        relationshipTargetDraft = projection.relationshipTargetDraft
+        boundaryRangeDraft = projection.boundaryRangeDraft
+        summaryRangeDraft = projection.summaryRangeDraft
+        summaryTitleDraft = projection.summaryTitleDraft
+    }
+
+    private func seedInspector(from topic: MindmapTopic?) {
         do {
-            if document.contentJson == lastSavedContentJson {
-                recoveryStore.removeJournal(for: path)
-            } else {
-                try recoveryStore.writeWorkingCopy(document)
-            }
+            applyInspector(try inspectorProjection(from: topic))
         } catch {
-            status = "恢复日志写入失败：\(error.localizedDescription)"
+            applyInspector(MindmapInspectorProjection())
+            errorMessage = error.localizedDescription
         }
+    }
+
+    private func resolveSelectionID(
+        parsed: MindmapTreeParseResult,
+        initial: Bool,
+        previousIDs: Set<String>,
+        rule: SelectionRule
+    ) -> String? {
+        if initial { return parsed.rootID }
+        switch rule {
+        case .keep(let id), .specific(let id):
+            return parsed.topics[id] == nil ? parsed.rootID : id
+        case .newest:
+            return Set(parsed.topics.keys).subtracting(previousIDs).sorted().first ?? parsed.rootID
+        }
+    }
+
+    private func derivedProjection(
+        contentJSON: String,
+        requestedSheetIndex: Int,
+        collapsedIDs: Set<String>,
+        document: MindmapDocumentDto,
+        initial: Bool,
+        previousIDs: Set<String>,
+        selectionRule: SelectionRule
+    ) throws -> MindmapDerivedProjection {
+        let sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: contentJSON)
+        guard !sheetTitles.isEmpty else {
+            throw MindmapProjectionError(message: "Mindmap 内容没有可用的 sheet")
+        }
+        let sheetIndex = min(max(0, requestedSheetIndex), sheetTitles.count - 1)
+        let parsed = try MindmapTreeCanonicalizer.parse(
+            contentJSON: contentJSON,
+            sheetIndex: sheetIndex
+        )
+        guard let rootID = parsed.rootID, parsed.topics[rootID] != nil else {
+            throw MindmapProjectionError(message: "Mindmap 内容缺少 root topic")
+        }
+        let style = try capability.mindmapStyle(contentJSON, sheet: sheetIndex)
+        let graphDraft = Self.graphDraft(from: style)
+        let selectedID = resolveSelectionID(
+            parsed: parsed,
+            initial: initial,
+            previousIDs: previousIDs,
+            rule: selectionRule
+        )
+        let switchingSheet = requestedSheetIndex != self.sheetIndex
+        var effectiveCollapsed = initial || switchingSheet
+            ? Set(parsed.topics.values.lazy.filter { $0.depth >= 1 && $0.hasChildren }.map(\.id))
+            : collapsedIDs.intersection(parsed.topics.keys)
+        var ancestor = selectedID.flatMap { parsed.topics[$0]?.parentID }
+        while let id = ancestor {
+            effectiveCollapsed.remove(id)
+            ancestor = parsed.topics[id]?.parentID
+        }
+        let layout = try coreSceneLayout(
+            contentJSON: contentJSON,
+            index: sheetIndex,
+            collapsed: effectiveCollapsed,
+            graph: graphDraft
+        )
+        try layout.validate(tree: parsed, collapsed: effectiveCollapsed)
+        guard layout.nodeMap[rootID] != nil,
+              layout.order.allSatisfy({ layout.nodeMap[$0] != nil }) else {
+            throw MindmapProjectionError(message: "Core scene 与主题树不一致")
+        }
+        let inspector = try inspectorProjection(from: selectedID.flatMap { parsed.topics[$0] })
+        return MindmapDerivedProjection(
+            document: document,
+            sheetTitles: sheetTitles,
+            sheetIndex: sheetIndex,
+            parsed: parsed,
+            graphDraft: graphDraft,
+            collapsedIDs: effectiveCollapsed,
+            layout: layout,
+            selectedID: selectedID,
+            inspector: inspector
+        )
+    }
+
+    private func applyProjection(_ projection: MindmapDerivedProjection, initial: Bool) {
+        document = projection.document
+        path = projection.document.path
+        sheetTitles = projection.sheetTitles
+        sheetIndex = projection.sheetIndex
+        topics = projection.parsed.topics
+        rootID = projection.parsed.rootID
+        relationshipCount = projection.parsed.relationshipCount
+        boundaryCount = projection.parsed.boundaryCount
+        summaryCount = projection.parsed.summaryCount
+        relationships = projection.parsed.relationships
+        boundaries = projection.parsed.boundaries
+        summaries = projection.parsed.summaries
+        projectedTree = projection.parsed
+        graphDraft = projection.graphDraft
+        renderedGraphDraft = projection.graphDraft
+        collapsedIDs = projection.collapsedIDs
+        layout = projection.layout
+        if let sceneFailure, errorMessage == sceneFailure { errorMessage = nil }
+        sceneFailure = nil
+        selectedID = projection.selectedID
+        titleDraft = projection.selectedID.flatMap { projection.parsed.topics[$0]?.title } ?? ""
+        applyInspector(projection.inspector)
     }
 
     private static func graphDraft(from style: MindmapDocumentStyleDto) -> MindmapGraphDraft {
@@ -1236,16 +1513,31 @@ final class MindmapEditorModel: ObservableObject {
         let snapshot = historySnapshot()
         do {
             let content = try capability.mindmapEditedContent(snapshot.contentJson, sheet: sheetIndex, edit: edit)
-            let projection = try projectDocument(contentJSON: content, index: sheetIndex, initial: false)
-            try persist(content)
+            let projection = try derivedProjection(
+                contentJSON: content,
+                requestedSheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: document,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
+            let saved = try saveSession(content)
+            try validateAndCommit(
+                session: saved,
+                requestedContent: content,
+                requestedProjection: projection,
+                initial: false,
+                previousIDs: previousIDs,
+                selectionRule: rule
+            )
             if content != snapshot.contentJson {
                 undoStack.append(snapshot)
                 redoStack.removeAll()
             }
-            publishProjection(projection, previousIDs: previousIDs, selectionRule: rule)
             errorMessage = nil
             status = "\(successStatus) · 已保存"
-            refreshRecoveryJournal()
+            refreshRecoverySnapshot()
             return true
         } catch {
             reportSaveFailure(error, status: "编辑未保存")
@@ -1402,52 +1694,66 @@ final class MindmapEditorModel: ObservableObject {
             errorMessage = "该文档当前为只读，不能恢复历史版本。"
             return false
         }
+        guard !inlineEditSession.isEditing else {
+            errorMessage = "请先提交或取消当前标题编辑，再撤销/重做。"
+            status = "撤销/重做已跳过"
+            return false
+        }
+        let previousGraphDraft = graphDraft
+        let previousIDs = Set(topics.keys)
+        let switchingSheet = sheetIndex != snapshot.sheetIndex
+        let restoredSelection = switchingSheet
+            ? snapshot.selection
+            : selectedID ?? snapshot.selection
+        let rule = SelectionRule.specific(restoredSelection ?? "")
         do {
-            let index = snapshot.sheetIndex
-            let tree = try MindmapTreeCanonicalizer.parse(
-                contentJSON: snapshot.contentJson,
-                sheetIndex: index
-            )
-            let graph = Self.graphDraft(from: try capability.mindmapStyle(snapshot.contentJson, sheet: index))
-            let switchingSheet = sheetIndex != index
-            let restoredSelection = [switchingSheet ? nil : selectedID, snapshot.selection]
-                .compactMap { $0 }.first { tree.topics[$0] != nil } ?? tree.rootID
-            var restoredCollapse = switchingSheet
-                ? Set(tree.topics.values.lazy.filter { $0.depth >= 1 }.map(\.id))
-                : collapsedIDs.intersection(tree.topics.keys)
-            let selectionWasVisible = restoredSelection.map { layout.nodeMap[$0] != nil } ?? false
-            if switchingSheet || selectionWasVisible {
-                // Moving a visible topic under a collapsed parent must not hide the selection.
-                var parent = restoredSelection.flatMap { tree.topics[$0]?.parentID }
-                while let id = parent {
-                    restoredCollapse.remove(id)
-                    parent = tree.topics[id]?.parentID
-                }
-            }
-            let restoredLayout = try coreSceneLayout(contentJSON: snapshot.contentJson, index: index, collapsed: restoredCollapse, graph: graph)
-            try restoredLayout.validate(tree: tree, collapsed: restoredCollapse)
-            let projection = Projection(tree: tree, collapsed: restoredCollapse, graph: graph, layout: restoredLayout)
-            let shouldFit = switchingSheet || graph != renderedGraphDraft
-
-            // Nothing above has changed the working copy. The embedded editor's
-            // auto-save must also succeed before we swap in the prepared state.
+            let applied: MindmapDerivedProjection
             if autosavesHistory {
-                try persist(snapshot.contentJson)
+                let projection = try derivedProjection(
+                    contentJSON: snapshot.contentJson,
+                    requestedSheetIndex: snapshot.sheetIndex,
+                    collapsedIDs: collapsedIDs,
+                    document: document,
+                    initial: false,
+                    previousIDs: previousIDs,
+                    selectionRule: rule
+                )
+                let saved = try saveSession(snapshot.contentJson)
+                applied = try validateAndCommit(
+                    session: saved,
+                    requestedContent: snapshot.contentJson,
+                    requestedProjection: projection,
+                    initial: false,
+                    previousIDs: previousIDs,
+                    selectionRule: rule
+                )
             } else {
-                document = MindmapDocumentDto(
-                    path: document.path, contentJson: snapshot.contentJson,
-                    sourceSha256: document.sourceSha256, sheetCount: UInt32(tree.sheetCount),
+                let titles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: snapshot.contentJson)
+                let inMemoryDocument = MindmapDocumentDto(
+                    path: document.path,
+                    contentJson: snapshot.contentJson,
+                    sourceSha256: document.sourceSha256,
+                    sheetCount: UInt32(titles.count),
                     entryCount: document.entryCount
                 )
+                applied = try derivedProjection(
+                    contentJSON: snapshot.contentJson,
+                    requestedSheetIndex: snapshot.sheetIndex,
+                    collapsedIDs: collapsedIDs,
+                    document: inMemoryDocument,
+                    initial: false,
+                    previousIDs: previousIDs,
+                    selectionRule: rule
+                )
+                applyProjection(applied, initial: false)
                 documentDirty = document.contentJson != lastSavedContentJson
+                refreshRecoverySnapshot()
             }
-            publishProjection(projection, selectionRule: .specific(restoredSelection ?? ""))
-            if shouldFit { fit() }
+            if previousGraphDraft != applied.graphDraft { fit() }
             errorMessage = nil
             status = hasUnsavedChanges
                 ? "已恢复历史版本，保存后写入文件"
                 : "已恢复历史版本"
-            refreshRecoveryJournal()
             return true
         } catch {
             reportSaveFailure(error, status: "撤销/重做失败")
@@ -1464,25 +1770,6 @@ final class MindmapEditorModel: ObservableObject {
         select(siblings[target])
     }
 
-    private struct Projection {
-        let tree: MindmapTreeParseResult
-        let collapsed: Set<String>
-        let graph: MindmapGraphDraft
-        let layout: MindmapCoreSceneLayout
-    }
-
-    private func projectDocument(contentJSON: String, index: Int, initial: Bool) throws -> Projection {
-        let tree = try MindmapTreeCanonicalizer.parse(contentJSON: contentJSON, sheetIndex: index)
-        let collapsed = initial
-            ? Set(tree.topics.values.lazy.filter { $0.depth >= 1 && $0.hasChildren }.map(\.id))
-            : collapsedIDs.intersection(tree.topics.keys)
-        let style = try capability.mindmapStyle(contentJSON, sheet: index)
-        let graph = Self.graphDraft(from: style)
-        let layout = try coreSceneLayout(contentJSON: contentJSON, index: index, collapsed: collapsed, graph: graph)
-        try layout.validate(tree: tree, collapsed: collapsed)
-        return Projection(tree: tree, collapsed: collapsed, graph: graph, layout: layout)
-    }
-
     private func rebuildFromDocument(
         initial: Bool,
         targetSheet: Int? = nil,
@@ -1490,44 +1777,19 @@ final class MindmapEditorModel: ObservableObject {
         selectionRule: SelectionRule = .specific("")
     ) {
         do {
-            let projection = try projectDocument(
-                contentJSON: document.contentJson, index: targetSheet ?? sheetIndex, initial: initial
+            let projection = try derivedProjection(
+                contentJSON: document.contentJson,
+                requestedSheetIndex: targetSheet ?? sheetIndex,
+                collapsedIDs: collapsedIDs,
+                document: document,
+                initial: initial,
+                previousIDs: previousIDs,
+                selectionRule: selectionRule
             )
-            publishProjection(projection, previousIDs: previousIDs, selectionRule: selectionRule)
+            applyProjection(projection, initial: initial)
             status = "已自动保存 · \(topics.count) 个主题"
         } catch {
             reportSceneFailure(error)
-        }
-    }
-
-    private func publishProjection(
-        _ projection: Projection,
-        previousIDs: Set<String> = [],
-        selectionRule: SelectionRule
-    ) {
-        let tree = projection.tree
-        sheetIndex = tree.sheetIndex
-        sheetTitles = tree.sheetTitles
-        topics = tree.topics
-        rootID = tree.rootID
-        projectedTree = tree
-        relationshipCount = tree.relationshipCount
-        boundaryCount = tree.boundaryCount
-        summaryCount = tree.summaryCount
-        relationships = tree.relationships
-        boundaries = tree.boundaries
-        summaries = tree.summaries
-        collapsedIDs = projection.collapsed
-        graphDraft = projection.graph
-        renderedGraphDraft = projection.graph
-        layout = projection.layout
-        if let sceneFailure, errorMessage == sceneFailure { errorMessage = nil }
-        sceneFailure = nil
-        switch selectionRule {
-        case .keep(let id), .specific(let id):
-            publishSelection(topics[id] == nil ? rootID : id)
-        case .newest:
-            publishSelection(Set(topics.keys).subtracting(previousIDs).first ?? rootID)
         }
     }
 
@@ -3140,6 +3402,7 @@ extension Notification.Name {
     )
 }
 
+@MainActor
 final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private static let capability = KiteCapabilityClient(core: KiteCore())
     private static var controllers: [String: KiteMindmapWindowController] = [:]
