@@ -417,6 +417,14 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertIn("welcome to xmind", result["forbidden_terms_found"])
 
+    def test_ocr_terms_match_word_split_by_vision_line_break(self) -> None:
+        result = GATE.evaluate_ocr_terms(
+            "attachment\ntest\naccept\nance.",
+            ("attachment", "test", "acceptance"),
+        )
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["missing_terms"], [])
+
     def test_macos_window_validation_rejects_wrong_owner(self) -> None:
         window = {
             "window_id": 99,

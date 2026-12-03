@@ -86,7 +86,7 @@ OUTPUT_ROLES = (
 )
 MACOS_XMIND_REQUIRED_TERMS = {
     OUTPUT_ROLES[0]: ("Rust", "GPUI", "3019"),
-    OUTPUT_ROLES[1]: ("acceptance", "attachment", "test"),
+    OUTPUT_ROLES[1]: ("attachment", "test", "0.jpeg"),
 }
 MACOS_XMIND_FORBIDDEN_TERMS = (
     "sign in",
@@ -345,15 +345,17 @@ def evaluate_ocr_terms(
     forbidden_terms: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     normalized = normalize_ocr_text(text)
-    matched = [
-        term for term in required_terms if normalize_ocr_text(term) in normalized
-    ]
-    missing = [
-        term for term in required_terms if normalize_ocr_text(term) not in normalized
-    ]
-    forbidden = [
-        term for term in forbidden_terms if normalize_ocr_text(term) in normalized
-    ]
+    compact = normalized.replace(" ", "")
+
+    def present(term: str) -> bool:
+        normalized_term = normalize_ocr_text(term)
+        if normalized_term in normalized:
+            return True
+        return " " not in normalized_term and normalized_term in compact
+
+    matched = [term for term in required_terms if present(term)]
+    missing = [term for term in required_terms if not present(term)]
+    forbidden = [term for term in forbidden_terms if present(term)]
     return {
         "status": "passed" if not missing and not forbidden else "failed",
         "passed": not missing and not forbidden,
