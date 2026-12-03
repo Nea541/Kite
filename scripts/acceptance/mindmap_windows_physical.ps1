@@ -6,7 +6,7 @@ param(
     [string]$NativeUIEvidence = "",
     [string]$XMindExe = "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe",
     [string]$XMindVersion = "27.01.05089",
-    [string]$XMindBuild = "2026111606400",
+    [string]$XMindBuild = "202611160719",
     [switch]$BuildCore,
     [switch]$RunGpuNativeTests,
     [switch]$Force
@@ -22,6 +22,17 @@ if ($env:GITHUB_ACTIONS -eq "true" -or $env:CI -eq "true") {
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $repo
+$expectedXMindVersion = "27.01.05089"
+$expectedXMindBuild = "202611160719"
+$expectedXMindSha256 = "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
+if ($XMindVersion -ne $expectedXMindVersion -or $XMindBuild -ne $expectedXMindBuild) {
+    throw "Windows acceptance requires XMind $expectedXMindVersion build $expectedXMindBuild."
+}
+$XMindExe = (Resolve-Path $XMindExe).Path
+$actualXMindSha256 = (Get-FileHash -LiteralPath $XMindExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualXMindSha256 -ne $expectedXMindSha256) {
+    throw "XMind executable SHA-256 mismatch: expected $expectedXMindSha256, observed $actualXMindSha256."
+}
 $kite = (Resolve-Path $KiteExe).Path
 $output = Join-Path $repo $OutputDir
 $screenshots = Join-Path $output "screenshots"
