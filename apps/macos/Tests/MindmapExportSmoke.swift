@@ -7,7 +7,6 @@ struct MindmapExportSmoke {
     static func main() throws {
         let root = MindmapExportNode(
             id: "root",
-            parentID: nil,
             title: "Root & <Plan>",
             rect: CGRect(x: 0, y: 0, width: 180, height: 44),
             fillHex: "#1B1D20",
@@ -30,7 +29,6 @@ struct MindmapExportSmoke {
         )
         let child = MindmapExportNode(
             id: "child",
-            parentID: "root",
             title: "Line one\nLine two",
             rect: CGRect(x: 260, y: 70, width: 220, height: 62),
             fillHex: "#FBFAF2",
@@ -61,13 +59,14 @@ struct MindmapExportSmoke {
             connectorRadius: 12,
             connectorColorHex: "#C05524",
             connectorWidth: 3,
-            connectorPattern: .dashDot
+            connectorPattern: .dashDot,
+            edgeAnchors: ["child": .init(start: CGPoint(x: 150, y: 25), end: CGPoint(x: 275, y: 85), vertical: false)]
         )
 
         let svg = try MindmapExportRenderer.svgData(snapshot: snapshot).unwrap()
         let svgText = try String(data: svg, encoding: .utf8).unwrap()
         guard svgText.contains("Root &amp; &lt;Plan&gt;"),
-              svgText.contains("<path d=\"M"),
+              svgText.contains("<path d=\"M 150.00 25.00"),
               svgText.contains("<rect"),
               svgText.contains("Line one"),
               svgText.contains("Line two"),

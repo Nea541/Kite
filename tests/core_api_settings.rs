@@ -493,6 +493,59 @@ fn session_v1_migrates_to_legacy_files_workspace() {
 }
 
 #[test]
+fn session_legacy_active_document_alias_survives_migration() {
+    let root = temporary_root("session-active-alias");
+    let source = root.join("source.xmind");
+    let alias = root.join("alias.xmind");
+    let unrelated = root.join("other.xmind");
+    fs::write(&source, "source").unwrap();
+    fs::write(&unrelated, "other").unwrap();
+    fs::hard_link(&source, &alias).unwrap();
+    fs::write(
+        root.join("session.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 2,
+            "active_tab": 0,
+            "tabs": [{"current_directory": root, "view_mode": "columns", "show_path_bar": true}],
+            "workbench_tabs": [{
+                "id": "documents", "kind": "documents", "title": "Documents", "closable": false,
+                "active_document_tab": "active-alias",
+                "documents": [
+                    {"document_id": "other", "path": unrelated, "provider_id": "mindmap"},
+                    {"document_id": "retained", "path": source, "provider_id": "mindmap"},
+                    {"document_id": "active-alias", "path": alias, "provider_id": "mindmap"}
+                ]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut api = api_for(&root);
+    let loaded = invoke(
+        &mut api,
+        "session_get",
+        json!({}),
+        "session-legacy-active-alias",
+    );
+    assert_eq!(loaded["migrated"], true);
+    let documents = loaded["session"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workspace| workspace["kind"] == "documents")
+        .expect("migrated document workspace");
+    let active = documents["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["tab_id"] == documents["active_tab_id"])
+        .expect("active document tab");
+    assert_eq!(active["state"]["path"], alias.to_string_lossy().as_ref());
+    cleanup(&root);
+}
+
+#[test]
 fn session_restore_repairs_parent_replacement_and_preserves_file() {
     let root = temporary_root("session-restore");
     let project = root.join("project");

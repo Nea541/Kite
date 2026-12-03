@@ -393,22 +393,18 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = activeTab.title
         guard panel.runModal() == .OK, let url = panel.url else { return false }
+        return saveAsActive(to: url)
+    }
 
+    @discardableResult
+    func saveAsActive(to url: URL) -> Bool {
+        guard let activeTab, activeTab.canSaveAs else { return false }
         let destination = KiteWorkbenchPathPolicy.canonicalPath(url.path)
-        let otherPaths = tabs
-            .filter { $0.id != activeTab.id }
-            .map(\.path)
-        if let conflictingPath = KiteWorkbenchPathPolicy.conflictingPath(
-            for: destination,
-            among: otherPaths
-        ) {
-            if let existing = tabs.first(where: {
-                $0.id != activeTab.id
-                    && KiteWorkbenchPathPolicy.sameFile($0.path, conflictingPath)
-            }) {
-                activeTabID = existing.id
-                syncSession()
-            }
+        if let existing = tabs.first(where: {
+            $0.id != activeTab.id && KiteWorkbenchPathPolicy.sameFile($0.path, destination)
+        }) {
+            activeTabID = existing.id
+            syncSession()
             presentFailure(
                 "另存为失败",
                 "目标文档已在当前 Workbench 中打开，已切换到现有 Tab：\(destination)。"
@@ -416,8 +412,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             return false
         }
 
-        let activePath = KiteWorkbenchPathPolicy.canonicalPath(activeTab.path)
-        if KiteWorkbenchPathPolicy.sameFile(destination, activePath) {
+        if KiteWorkbenchPathPolicy.sameFile(destination, activeTab.path) {
             // Save As to the original path must still use the external-change
             // guarded save path instead of TextEditorDocumentModel.saveAs.
             guard activeTab.save() else {

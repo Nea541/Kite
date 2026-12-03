@@ -71,6 +71,7 @@ struct MindmapTopic: Identifiable {
     let parentID: String?
     let depth: Int
     let childIDs: [String]
+    let detachedChildIDs: [String]
     let style: MindmapTopicVisualStyle
     let shapeClass: String?
     let markers: [MindmapMarkerChip]
@@ -120,11 +121,13 @@ struct MindmapSummaryVisual: Identifiable {
 struct MindmapTreeParseResult {
     let topics: [String: MindmapTopic]
     let rootID: String?
+    let detachedRootIDs: [String]
     let structure: String
     let structureClass: String?
     let connector: MindmapCanonicalConnector
     let sheetIndex: Int
     let sheetTitle: String
+    let sheetTitles: [String]
     let sheetCount: Int
     let relationshipCount: Int
     let boundaryCount: Int
@@ -212,7 +215,11 @@ enum MindmapTreeCanonicalizer {
               let sheets = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }
-        return sheets.enumerated().map { index, sheet in
+        return normalizedTitles(sheets)
+    }
+
+    private static func normalizedTitles(_ sheets: [[String: Any]]) -> [String] {
+        sheets.enumerated().map { index, sheet in
             let title = (sheet["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             return title.flatMap { $0.isEmpty ? nil : $0 } ?? "Sheet \(index + 1)"
         }
@@ -240,6 +247,7 @@ enum MindmapTreeCanonicalizer {
         var topics: [String: MindmapTopic] = [:]
         var seenIDs = Set<String>()
         var rootID: String?
+        var detachedRootIDs: [String] = []
         var boundaryCount = 0
         var summaryCount = 0
         var boundaries: [MindmapBoundaryVisual] = []
@@ -273,24 +281,33 @@ enum MindmapTreeCanonicalizer {
             summaryCount += topicSummaries.count
             boundaries.append(contentsOf: topicBoundaries)
             summaries.append(contentsOf: topicSummaries)
-            let childObjects = ((object["children"] as? [String: Any])?["attached"] as? [Any]) ?? []
-            var childObjectsByID: [(String, [String: Any])] = []
-            for (index, value) in childObjects.enumerated() {
-                guard let child = value as? [String: Any] else {
-                    throw MindmapTreeCanonicalizationError.invalidTopic("\(path).children.attached[\(index)]")
+            let children = object["children"] as? [String: Any]
+            func branch(_ name: String) throws -> [(String, [String: Any], String)] {
+                guard let value = children?[name] else { return [] }
+                guard let values = value as? [Any] else {
+                    throw MindmapTreeCanonicalizationError.invalidTopic("\(path).children.\(name)")
                 }
-                guard let childID = child["id"] as? String, !childID.isEmpty else {
-                    throw MindmapTreeCanonicalizationError.missingTopicID("\(path).children.attached[\(index)]")
+                return try values.enumerated().map { index, value in
+                    let childPath = "\(path).children.\(name)[\(index)]"
+                    guard let child = value as? [String: Any] else {
+                        throw MindmapTreeCanonicalizationError.invalidTopic(childPath)
+                    }
+                    guard let childID = child["id"] as? String, !childID.isEmpty else {
+                        throw MindmapTreeCanonicalizationError.missingTopicID(childPath)
+                    }
+                    return (childID, child, childPath)
                 }
-                childObjectsByID.append((childID, child))
             }
+            let attached = try branch("attached")
+            let detached = try branch("detached")
 
             topics[id] = MindmapTopic(
                 id: id,
                 title: title,
                 parentID: parentID,
                 depth: depth,
-                childIDs: childObjectsByID.map { $0.0 },
+                childIDs: attached.map { $0.0 },
+                detachedChildIDs: detached.map { $0.0 },
                 style: style,
                 shapeClass: shapeClass,
                 markers: markers,
@@ -303,25 +320,28 @@ enum MindmapTreeCanonicalizer {
                 hyperlink: parseHyperlink(object),
                 summaryCount: collectionCount(object["summaries"])
             )
-            for (childID, child) in childObjectsByID {
-                try walk(child, parentID: id, depth: depth + 1, path: "\(path).children.attached[\(childID)]")
+            for (_, child, childPath) in attached {
+                try walk(child, parentID: id, depth: depth + 1, path: childPath)
+            }
+            for (childID, child, childPath) in detached {
+                detachedRootIDs.append(childID)
+                try walk(child, parentID: id, depth: depth + 1, path: childPath)
             }
         }
 
         try walk(rootTopic, parentID: nil, depth: 0, path: "rootTopic")
         let structureClass = rootTopic["structureClass"] as? String
-        let sheetTitle = (sheet["title"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedSheetTitle = sheetTitle.flatMap { $0.isEmpty ? nil : $0 }
-            ?? "Sheet \(sheetIndex + 1)"
+        let sheetTitles = normalizedTitles(sheets)
         return MindmapTreeParseResult(
             topics: topics,
             rootID: rootID,
+            detachedRootIDs: detachedRootIDs,
             structure: structureName(structureClass),
             structureClass: structureClass,
             connector: parseConnector(sheet: sheet, rootTopic: rootTopic),
             sheetIndex: sheetIndex,
-            sheetTitle: normalizedSheetTitle,
+            sheetTitle: sheetTitles[sheetIndex],
+            sheetTitles: sheetTitles,
             sheetCount: sheets.count,
             relationshipCount: parseRelationshipVisuals(value: sheet["relationships"]).count,
             boundaryCount: boundaryCount + collectionCount(sheet["boundaries"]),
@@ -345,7 +365,8 @@ enum MindmapTopicClipboard {
         func find(_ value: Any) -> [String: Any]? {
             if let object = value as? [String: Any] {
                 if object["id"] as? String == topicID { return object }
-                if let children = (object["children"] as? [String: Any])?["attached"] as? [Any] {
+                for branch in ["attached", "detached"] {
+                    let children = (object["children"] as? [String: Any])?[branch] as? [Any] ?? []
                     for child in children {
                         if let found = find(child) { return found }
                     }
@@ -831,5 +852,28 @@ enum MindmapCanonicalJSONWriter {
             }
         }
         output += "\""
+    }
+}
+
+extension MindmapCoreSceneLayout {
+    func validate(tree: MindmapTreeParseResult, collapsed: Set<String>) throws {
+        guard sheetIndex == tree.sheetIndex, let root = tree.rootID else {
+            throw ProjectionError.invalid("Core scene 与当前 sheet 不一致")
+        }
+        let detached = Set(tree.detachedRootIDs)
+        var visible = Set<String>()
+        var pending = tree.detachedRootIDs + [root]
+        while let id = pending.popLast() {
+            guard visible.insert(id).inserted, let topic = tree.topics[id],
+                  let node = nodeMap[id], node.parentID == topic.parentID,
+                  node.depth == topic.depth, node.detached == detached.contains(id),
+                  node.collapsed == collapsed.contains(id) else {
+                throw ProjectionError.invalid("Core scene 与主题层级或折叠状态不一致：\(id)")
+            }
+            if !node.collapsed { pending.append(contentsOf: topic.childIDs) }
+        }
+        guard nodeMap.count == visible.count else {
+            throw ProjectionError.invalid("Core scene 包含不应可见的主题")
+        }
     }
 }

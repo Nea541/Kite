@@ -66,7 +66,6 @@ final class MindmapExportCancellationToken: @unchecked Sendable {
 
 struct MindmapExportNode {
     let id: String
-    let parentID: String?
     let title: String
     let rect: CGRect
     let fillHex: String
@@ -88,6 +87,12 @@ struct MindmapExportNode {
     let contentBadges: [String]
 }
 
+struct MindmapExportEdgeAnchors {
+    let start: CGPoint
+    let end: CGPoint
+    let vertical: Bool
+}
+
 struct MindmapExportSnapshot {
     let documentTitle: String
     let sheetTitle: String
@@ -99,6 +104,7 @@ struct MindmapExportSnapshot {
     let connectorColorHex: String?
     let connectorWidth: CGFloat
     let connectorPattern: MindmapExportStrokePattern
+    let edgeAnchors: [String: MindmapExportEdgeAnchors]
 
     var nodeByID: [String: MindmapExportNode] {
         Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
@@ -147,10 +153,8 @@ enum MindmapExportRenderer {
         let byID = snapshot.nodeByID
         for (index, id) in snapshot.order.enumerated() {
             guard cancellation?.isCancelled != true else { return nil }
-            guard let child = byID[id], let parentID = child.parentID, let parent = byID[parentID] else {
-                continue
-            }
-            drawConnector(parent: parent, child: child, snapshot: snapshot, canvasHeight: height)
+            guard let child = byID[id], let anchors = snapshot.edgeAnchors[id] else { continue }
+            drawConnector(anchors: anchors, child: child, snapshot: snapshot, canvasHeight: height)
             report(progress, completed: index + 1, total: snapshot.order.count, range: 0.05...0.45)
         }
         for (index, id) in snapshot.order.enumerated() {
@@ -188,13 +192,11 @@ enum MindmapExportRenderer {
 
         for (index, id) in snapshot.order.enumerated() {
             guard cancellation?.isCancelled != true else { return nil }
-            guard let child = byID[id], let parentID = child.parentID, let parent = byID[parentID] else {
-                continue
-            }
+            guard let child = byID[id], let anchors = snapshot.edgeAnchors[id] else { continue }
             let color = snapshot.connectorColorHex ?? child.accentHex ?? "#3D3E3C"
             let opacity = child.isComplete ? "0.28" : "0.58"
             let dash = snapshot.connectorPattern.svgDashArray.map { " stroke-dasharray=\"\($0)\"" } ?? ""
-            output += "    <path d=\"\(svgConnectorPath(parent: parent, child: child, snapshot: snapshot))\" fill=\"none\" stroke=\"\(escape(color))\" stroke-opacity=\"\(opacity)\" stroke-width=\"\(number(max(0.5, min(12, snapshot.connectorWidth))))\"\(dash)/>\n"
+            output += "    <path d=\"\(svgConnectorPath(anchors: anchors, snapshot: snapshot))\" fill=\"none\" stroke=\"\(escape(color))\" stroke-opacity=\"\(opacity)\" stroke-width=\"\(number(max(0.5, min(12, snapshot.connectorWidth))))\"\(dash)/>\n"
             report(progress, completed: index + 1, total: snapshot.order.count, range: 0.05...0.45)
         }
 
@@ -237,33 +239,20 @@ enum MindmapExportRenderer {
     }
 
     private static func drawConnector(
-        parent: MindmapExportNode,
+        anchors: MindmapExportEdgeAnchors,
         child: MindmapExportNode,
         snapshot: MindmapExportSnapshot,
         canvasHeight: CGFloat
     ) {
-        let rawStart: CGPoint
-        let rawEnd: CGPoint
-        let vertical = parent.rect.midX == child.rect.midX && child.rect.minY >= parent.rect.maxY - 1
-        if vertical {
-            rawStart = CGPoint(x: parent.rect.midX, y: parent.rect.maxY)
-            rawEnd = CGPoint(x: child.rect.midX, y: child.rect.minY)
-        } else if child.rect.midX >= parent.rect.midX {
-            rawStart = CGPoint(x: parent.rect.maxX, y: parent.rect.midY)
-            rawEnd = CGPoint(x: child.rect.minX, y: child.rect.midY)
-        } else {
-            rawStart = CGPoint(x: parent.rect.minX, y: parent.rect.midY)
-            rawEnd = CGPoint(x: child.rect.maxX, y: child.rect.midY)
-        }
-        let start = flip(rawStart, snapshot: snapshot, canvasHeight: canvasHeight)
-        let end = flip(rawEnd, snapshot: snapshot, canvasHeight: canvasHeight)
+        let start = flip(anchors.start, snapshot: snapshot, canvasHeight: canvasHeight)
+        let end = flip(anchors.end, snapshot: snapshot, canvasHeight: canvasHeight)
         let path = NSBezierPath()
         path.move(to: start)
         appendPath(
             path,
             start: start,
             end: end,
-            vertical: vertical,
+            vertical: anchors.vertical,
             connector: snapshot.connector,
             radius: snapshot.connectorRadius
         )
@@ -478,23 +467,10 @@ enum MindmapExportRenderer {
     }
 
     private static func svgConnectorPath(
-        parent: MindmapExportNode,
-        child: MindmapExportNode,
+        anchors: MindmapExportEdgeAnchors,
         snapshot: MindmapExportSnapshot
     ) -> String {
-        let vertical = parent.rect.midX == child.rect.midX && child.rect.minY >= parent.rect.maxY - 1
-        let start: CGPoint
-        let end: CGPoint
-        if vertical {
-            start = CGPoint(x: parent.rect.midX, y: parent.rect.maxY)
-            end = CGPoint(x: child.rect.midX, y: child.rect.minY)
-        } else if child.rect.midX >= parent.rect.midX {
-            start = CGPoint(x: parent.rect.maxX, y: parent.rect.midY)
-            end = CGPoint(x: child.rect.minX, y: child.rect.midY)
-        } else {
-            start = CGPoint(x: parent.rect.minX, y: parent.rect.midY)
-            end = CGPoint(x: child.rect.maxX, y: child.rect.midY)
-        }
+        let (start, end, vertical) = (anchors.start, anchors.end, anchors.vertical)
         switch snapshot.connector {
         case .straight:
             return "M \(number(start.x)) \(number(start.y)) L \(number(end.x)) \(number(end.y))"
