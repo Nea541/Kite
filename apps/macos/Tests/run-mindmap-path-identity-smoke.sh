@@ -9,6 +9,7 @@ xcrun swiftc \
     -parse-as-library \
     -framework Foundation \
     "$ROOT/apps/macos/Sources/MindmapPathIdentity.swift" \
+    "$ROOT/apps/macos/Sources/MindmapTabPolicy.swift" \
     "$ROOT/apps/macos/Tests/MindmapPathIdentitySmoke.swift" \
     -o "$WORK_DIR/mindmap-path-identity-smoke"
 

@@ -3354,18 +3354,34 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
         let oldPath = controller.model.path
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        if let existing = controllerMatching(url: destination) {
+        let openPaths = controllers.values.map(\.model.path)
+        switch MindmapTabPolicy.resolveSaveAs(
+            destination: destination.path,
+            currentPath: controller.model.path,
+            openPaths: openPaths
+        ) {
+        case .currentDocument:
+            controller.model.saveCurrentContent()
+        case .openElsewhere(let existingPath):
+            guard let existing = controllerMatching(
+                url: URL(fileURLWithPath: existingPath)
+            ) else { return }
             mostRecentController = existing
+            windowSession.activate(path: existing.model.path)
+            persistWindowSession()
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
+            existing.window?.makeFirstResponder(existing.window?.contentView)
+            NSApp.activate(ignoringOtherApps: true)
+            refreshDocumentTabs()
             presentAlert(
                 title: "目标文件已在 Kite 中打开",
-                message: "请先关闭或切换到该文档，或选择另一个另存为路径。未覆盖任何文件。"
+                message: "已切换到现有文档标签页，未覆盖任何文件。请选择另一个另存为路径。"
             )
-            return
+        case .available:
+            guard let savedURL = controller.model.saveAs(to: destination) else { return }
+            controller.didChangePath(from: oldPath, to: savedURL.path)
         }
-        guard let savedURL = controller.model.saveAs(to: destination) else { return }
-        controller.didChangePath(from: oldPath, to: savedURL.path)
     }
 
     static func exportKeyWindow(_ format: MindmapExportFormat) {
@@ -3492,16 +3508,46 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     static func restoreSessionIfNeeded() {
         guard !didRestoreSession else { return }
         didRestoreSession = true
-        windowSession = loadWindowSession()
-        for tab in windowSession.tabs where FileManager.default.fileExists(atPath: tab.path) {
+        let plan = loadWindowSession().restorePlan(
+            canonicalPath: { MindmapPathIdentity.canonicalPath($0) },
+            pathExists: { FileManager.default.fileExists(atPath: $0) },
+            sameFile: { lhs, rhs in
+                MindmapPathIdentity.sameFile(
+                    URL(fileURLWithPath: lhs),
+                    URL(fileURLWithPath: rhs)
+                )
+            }
+        )
+        applyRestorePlan(plan, showMissingWarning: true)
+    }
+
+    private static func applyRestorePlan(
+        _ plan: MindmapWindowRestorePlan,
+        showMissingWarning: Bool
+    ) {
+        let plannedActivePath = plan.session.activePath
+        windowSession = plan.session
+        persistWindowSession()
+        for tab in plan.session.tabs {
             open(path: tab.path)
             if let controller = controllerMatching(url: URL(fileURLWithPath: tab.path)) {
                 controller.model.selectSheet(tab.sheetIndex)
+                windowSession.setSheet(
+                    path: tab.path,
+                    sheetIndex: controller.model.sheetIndex
+                )
             }
         }
-        if let activePath = windowSession.activePath,
+        persistWindowSession()
+        if let activePath = plannedActivePath,
            FileManager.default.fileExists(atPath: activePath) {
             activateDocumentTab(path: activePath)
+        }
+        if showMissingWarning, !plan.missingPaths.isEmpty {
+            let missingPaths = plan.missingPaths
+            DispatchQueue.main.async {
+                presentRestoreWarning(missingPaths)
+            }
         }
     }
 
@@ -3523,6 +3569,395 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
         if beginEditing {
             controller.model.beginEditingSelected()
+        }
+    }
+
+    private struct TabsIsolationFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private static func requireScenario(
+        _ condition: @autoclosure () -> Bool,
+        _ message: String
+    ) throws {
+        if !condition() {
+            throw TabsIsolationFailure(message: message)
+        }
+    }
+
+    private static func scenarioController(
+        for path: String,
+        label: String
+    ) throws -> KiteMindmapWindowController {
+        let canonical = MindmapPathIdentity.canonicalPath(path)
+        guard let controller = controllerMatching(
+            url: URL(fileURLWithPath: canonical)
+        ) else {
+            throw TabsIsolationFailure(message: "\(label) controller was not opened: \(canonical)")
+        }
+        return controller
+    }
+
+    /// Exercises the three-document tab contract without synthetic mouse input.
+    /// Dirty, undo, Inspector and sheet state are mutated through the same model
+    /// entry points the SwiftUI controls call.
+    static func runTabsIsolationScenario(
+        primaryPath: String,
+        secondaryPath: String,
+        tertiaryPath: String
+    ) {
+        do {
+            let primary = try scenarioController(for: primaryPath, label: "primary")
+            let secondary = try scenarioController(for: secondaryPath, label: "secondary")
+            let tertiary = try scenarioController(for: tertiaryPath, label: "tertiary")
+            try requireScenario(
+                controllers.count == 3,
+                "expected exactly three editable document controllers, got \(controllers.count)"
+            )
+            try requireScenario(
+                Set([primary.model.path, secondary.model.path, tertiary.model.path]).count == 3,
+                "the three acceptance documents did not resolve to distinct identities"
+            )
+            try requireScenario(
+                !primary.model.hasUnsavedChanges
+                    && !secondary.model.hasUnsavedChanges
+                    && !tertiary.model.hasUnsavedChanges,
+                "documents opened dirty before any acceptance edit"
+            )
+            guard let primaryRoot = primary.model.rootID,
+                  let secondaryRoot = secondary.model.rootID,
+                  let tertiaryRoot = tertiary.model.rootID else {
+                throw TabsIsolationFailure(message: "an acceptance document had no root topic")
+            }
+            let primaryOriginalNote = primary.model.topics[primaryRoot]?.note
+            let tertiaryOriginalNote = tertiary.model.topics[tertiaryRoot]?.note
+
+            primary.model.select(primaryRoot)
+            primary.model.titleDraft = "Issue 295 primary root"
+            primary.model.renameSelected()
+            primary.model.noteDraft = "Primary inspector note"
+            primary.model.applyNote()
+
+            secondary.model.select(secondaryRoot)
+            secondary.model.noteDraft = "Secondary inspector note"
+            secondary.model.applyNote()
+
+            let primaryNote = primary.model.topics[primaryRoot]?.note
+            let secondaryNote = secondary.model.topics[secondaryRoot]?.note
+            let tertiaryNote = tertiary.model.topics[tertiaryRoot]?.note
+            try requireScenario(primaryNote == "Primary inspector note", "primary Inspector note was not applied")
+            try requireScenario(secondaryNote == "Secondary inspector note", "secondary Inspector note was not applied")
+            try requireScenario(
+                tertiaryNote == tertiaryOriginalNote,
+                "tertiary document inherited another tab's Inspector note"
+            )
+
+            primary.model.beginEditing(primaryRoot)
+            try requireScenario(
+                primary.model.hasUnsavedChanges
+                    && !secondary.model.hasUnsavedChanges
+                    && !tertiary.model.hasUnsavedChanges,
+                "active inline-edit dirty state leaked across tabs"
+            )
+            primary.model.cancelInlineEdit()
+            try requireScenario(
+                !primary.model.hasUnsavedChanges
+                    && !secondary.model.hasUnsavedChanges
+                    && !tertiary.model.hasUnsavedChanges,
+                "cancelling the inline editor did not clear the primary dirty state"
+            )
+            try requireScenario(
+                primary.model.undoDepth == 2
+                    && secondary.model.undoDepth == 1
+                    && tertiary.model.undoDepth == 0,
+                "undo stacks were not isolated per document"
+            )
+
+            primary.model.undo()
+            try requireScenario(
+                primary.model.topics[primaryRoot]?.note == primaryOriginalNote,
+                "undo in the primary tab did not restore its own prior content "
+                    + "(note=\(String(describing: primary.model.topics[primaryRoot]?.note)) "
+                    + "expected=\(String(describing: primaryOriginalNote)) "
+                    + "depth=\(primary.model.undoDepth) "
+                    + "status=\(primary.model.status) "
+                    + "error=\(primary.model.errorMessage ?? "nil"))"
+            )
+            try requireScenario(
+                secondary.model.topics[secondaryRoot]?.note == "Secondary inspector note",
+                "undo in the primary tab changed the secondary document"
+            )
+            try requireScenario(
+                tertiary.model.topics[tertiaryRoot]?.note == tertiaryOriginalNote
+                    && tertiary.model.undoDepth == 0,
+                "undo in the primary tab changed the clean tertiary document"
+            )
+            try requireScenario(
+                primary.model.hasUnsavedChanges
+                    && !secondary.model.hasUnsavedChanges
+                    && !tertiary.model.hasUnsavedChanges,
+                "undo dirty state leaked across tabs"
+            )
+            try requireScenario(
+                secondary.model.noteDraft == "Secondary inspector note"
+                    && tertiary.model.noteDraft.isEmpty,
+                "Inspector draft state leaked across tabs"
+            )
+
+            guard primary.model.sheetTitles.count > 1 else {
+                throw TabsIsolationFailure(message: "primary acceptance document needs at least two sheets")
+            }
+            primary.model.selectSheet(1)
+            try requireScenario(primary.model.sheetIndex == 1, "primary sheet switch did not take effect")
+            try requireScenario(
+                secondary.model.sheetIndex == 0 && tertiary.model.sheetIndex == 0,
+                "sheet selection leaked across tabs"
+            )
+            try requireScenario(
+                secondary.model.selectedID == secondaryRoot,
+                "sheet switching in the primary tab cleared another tab's selection"
+            )
+
+            let scratch = FileManager.default.temporaryDirectory
+                .appendingPathComponent("kite-issue-295-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let symlink = scratch.appendingPathComponent("secondary-symlink.xmind")
+            let hardlink = scratch.appendingPathComponent("secondary-hardlink.xmind")
+            let fresh = scratch.appendingPathComponent("fresh-target.xmind")
+            try FileManager.default.createSymbolicLink(
+                at: symlink,
+                withDestinationURL: URL(fileURLWithPath: secondary.model.path)
+            )
+            try FileManager.default.linkItem(
+                at: URL(fileURLWithPath: secondary.model.path),
+                to: hardlink
+            )
+
+            open(path: symlink.path)
+            try requireScenario(controllers.count == 3, "opening a symlink created a duplicate tab")
+            try requireScenario(
+                controllerMatching(url: symlink) === secondary,
+                "symlink open did not resolve to the existing tab"
+            )
+            open(path: hardlink.path)
+            try requireScenario(controllers.count == 3, "opening a hardlink created a duplicate tab")
+            try requireScenario(
+                controllerMatching(url: hardlink) === secondary,
+                "hardlink open did not resolve to the existing tab"
+            )
+            try requireScenario(
+                windowSession.activePath == secondary.model.path,
+                "duplicate opens did not activate the existing tab"
+            )
+
+            let openPaths = controllers.values.map(\.model.path)
+            let symlinkResolution = MindmapTabPolicy.resolveSaveAs(
+                destination: symlink.path,
+                currentPath: primary.model.path,
+                openPaths: openPaths
+            )
+            let hardlinkResolution = MindmapTabPolicy.resolveSaveAs(
+                destination: hardlink.path,
+                currentPath: primary.model.path,
+                openPaths: openPaths
+            )
+            try requireScenario(
+                symlinkResolution == .openElsewhere(path: secondary.model.path),
+                "Save As did not detect the symlink target as an open tab"
+            )
+            try requireScenario(
+                hardlinkResolution == .openElsewhere(path: secondary.model.path),
+                "Save As did not detect the hardlink target as an open tab"
+            )
+            try requireScenario(
+                MindmapTabPolicy.resolveSaveAs(
+                    destination: primary.model.path,
+                    currentPath: primary.model.path,
+                    openPaths: openPaths
+                ) == .currentDocument,
+                "Save As to the current document was not routed through the guarded save path"
+            )
+            try requireScenario(
+                MindmapTabPolicy.resolveSaveAs(
+                    destination: fresh.path,
+                    currentPath: primary.model.path,
+                    openPaths: openPaths
+                ) == .available,
+                "Save As to a fresh path was incorrectly treated as a conflict"
+            )
+
+            let secondaryBytesBefore = try Data(contentsOf: URL(fileURLWithPath: secondary.model.path))
+            _ = MindmapTabPolicy.resolveSaveAs(
+                destination: hardlink.path,
+                currentPath: primary.model.path,
+                openPaths: openPaths
+            )
+            let secondaryBytesAfter = try Data(contentsOf: URL(fileURLWithPath: secondary.model.path))
+            try requireScenario(
+                secondaryBytesBefore == secondaryBytesAfter,
+                "Save As conflict resolution modified the existing document"
+            )
+
+            for controller in [primary, secondary, tertiary] {
+                let expectedTitle = "Mindmap — \(URL(fileURLWithPath: controller.model.path).lastPathComponent)"
+                try requireScenario(
+                    controller.window?.title == expectedTitle,
+                    "window title drifted from the document tab title: \(controller.window?.title ?? "<nil>")"
+                )
+            }
+            let tabbedWindowCount = primary.window?.tabbedWindows?.count ?? 1
+            try requireScenario(
+                tabbedWindowCount == 3,
+                "expected one window with three native document tabs, got \(tabbedWindowCount)"
+            )
+
+            let report: [String: Any] = [
+                "schema_version": 1,
+                "issue": 295,
+                "platform": "macos",
+                "status": "passed",
+                "captured_at": ISO8601DateFormatter().string(from: Date()),
+                "window_tab_count": tabbedWindowCount,
+                "active_tab": secondary.model.documentName,
+                "documents": [
+                    [
+                        "path": primary.model.path,
+                        "title": primary.model.documentName,
+                        "sheet_index": primary.model.sheetIndex,
+                        "sheet_count": primary.model.sheetTitles.count,
+                        "dirty": primary.model.hasUnsavedChanges,
+                        "undo_depth": primary.model.undoDepth,
+                        "selected_id": primary.model.selectedID ?? "",
+                    ],
+                    [
+                        "path": secondary.model.path,
+                        "title": secondary.model.documentName,
+                        "sheet_index": secondary.model.sheetIndex,
+                        "sheet_count": secondary.model.sheetTitles.count,
+                        "dirty": secondary.model.hasUnsavedChanges,
+                        "undo_depth": secondary.model.undoDepth,
+                        "selected_id": secondary.model.selectedID ?? "",
+                    ],
+                    [
+                        "path": tertiary.model.path,
+                        "title": tertiary.model.documentName,
+                        "sheet_index": tertiary.model.sheetIndex,
+                        "sheet_count": tertiary.model.sheetTitles.count,
+                        "dirty": tertiary.model.hasUnsavedChanges,
+                        "undo_depth": tertiary.model.undoDepth,
+                        "selected_id": tertiary.model.selectedID ?? "",
+                    ],
+                ],
+                "checks": [
+                    "distinct_document_tabs": true,
+                    "dirty_state_isolated": true,
+                    "undo_state_isolated": true,
+                    "inspector_state_isolated": true,
+                    "sheet_state_isolated": true,
+                    "symlink_duplicate_activated_existing": true,
+                    "hardlink_duplicate_activated_existing": true,
+                    "save_as_symlink_collision_refused": true,
+                    "save_as_hardlink_collision_refused": true,
+                    "save_as_current_document_guarded": true,
+                    "window_titles_match_tabs": true,
+                ],
+            ]
+            KiteAcceptanceCapture.writeReport(report)
+        } catch {
+            KiteAcceptanceCapture.fail(
+                "issue 295 macOS tab isolation failed: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// Replays the persisted-session restore path with real files and one
+    /// deliberately missing path, without requiring a previous app process.
+    static func runRestoreScenario(
+        primaryPath: String,
+        secondaryPath: String,
+        tertiaryPath: String,
+        missingPath: String
+    ) {
+        do {
+            didRestoreSession = true
+            var planned = MindmapWindowSession()
+            planned.addTab(path: primaryPath, sheetIndex: 1)
+            planned.addTab(path: secondaryPath, sheetIndex: 0)
+            planned.addTab(path: tertiaryPath, sheetIndex: 0)
+            planned.addTab(path: missingPath, sheetIndex: 0)
+            planned.activate(path: secondaryPath)
+            let plan = planned.restorePlan(
+                canonicalPath: { MindmapPathIdentity.canonicalPath($0) },
+                pathExists: { FileManager.default.fileExists(atPath: $0) },
+                sameFile: { lhs, rhs in
+                    MindmapPathIdentity.sameFile(
+                        URL(fileURLWithPath: lhs),
+                        URL(fileURLWithPath: rhs)
+                    )
+                }
+            )
+            try requireScenario(
+                plan.missingPaths == [missingPath],
+                "restore plan did not report the invalid path exactly once"
+            )
+            try requireScenario(
+                plan.session.tabs.count == 3,
+                "restore plan kept \(plan.session.tabs.count) tabs instead of three valid tabs"
+            )
+            applyRestorePlan(plan, showMissingWarning: false)
+            try requireScenario(
+                controllers.count == 3 && windowSession.tabs.count == 3,
+                "restored session did not produce three document tabs"
+            )
+            let primary = try scenarioController(for: primaryPath, label: "primary")
+            let secondary = try scenarioController(for: secondaryPath, label: "secondary")
+            let tertiary = try scenarioController(for: tertiaryPath, label: "tertiary")
+            try requireScenario(
+                primary.model.sheetIndex == 1,
+                "restore did not reapply the primary tab's sheet index"
+            )
+            try requireScenario(
+                secondary.model.sheetIndex == 0 && tertiary.model.sheetIndex == 0,
+                "restore leaked the primary tab's sheet index"
+            )
+            try requireScenario(
+                windowSession.activePath == secondary.model.path,
+                "restore did not activate the recorded active tab"
+            )
+            let tabbedWindowCount = primary.window?.tabbedWindows?.count ?? 1
+            try requireScenario(
+                tabbedWindowCount == 3,
+                "restored session did not create one window with three tabs"
+            )
+            let report: [String: Any] = [
+                "schema_version": 1,
+                "issue": 295,
+                "platform": "macos",
+                "status": "passed",
+                "captured_at": ISO8601DateFormatter().string(from: Date()),
+                "window_tab_count": tabbedWindowCount,
+                "restored_tabs": windowSession.tabs.map {
+                    ["path": $0.path, "sheet_index": $0.sheetIndex]
+                },
+                "missing_paths": plan.missingPaths,
+                "duplicate_paths": plan.duplicatePaths,
+                "active_path": windowSession.activePath ?? "",
+                "primary_sheet_index": primary.model.sheetIndex,
+                "checks": [
+                    "invalid_path_reported": true,
+                    "valid_tabs_restored": true,
+                    "per_tab_sheet_restored": true,
+                    "active_tab_restored": true,
+                    "window_tab_count_is_three": true,
+                ],
+            ]
+            KiteAcceptanceCapture.writeReport(report)
+        } catch {
+            KiteAcceptanceCapture.fail(
+                "issue 295 macOS session restore failed: \(error.localizedDescription)"
+            )
         }
     }
 
@@ -3836,7 +4271,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
 
     private func scheduleAcceptanceCapture() {
         guard let mode = KiteAcceptanceCapture.mode,
-              ["editor", "editor-tabs", "editor-sheet", "editor-edit", "editor-full", "editor-advanced"]
+              ["editor", "editor-tabs", "editor-tabs-3", "editor-restore", "editor-sheet", "editor-edit", "editor-full", "editor-advanced"]
                 .contains(mode),
               let window else { return }
         let captureWindow = window.tabbedWindows?.first(where: { $0.isVisible })
@@ -3910,6 +4345,23 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         alert.alertStyle = .critical
         alert.messageText = title
         alert.informativeText = message
+        alert.runModal()
+    }
+
+    private static func presentRestoreWarning(_ missingPaths: [String]) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "部分 Mindmap 文档未能恢复"
+        let shown = missingPaths.prefix(5).map { "• \($0)" }.joined(separator: "\n")
+        let remainder = missingPaths.count > 5
+            ? "\n…以及另外 \(missingPaths.count - 5) 个路径。"
+            : ""
+        alert.informativeText = """
+        以下路径已失效，已从本次会话移除：
+
+        \(shown)\(remainder)
+        """
+        alert.addButton(withTitle: "好")
         alert.runModal()
     }
 
