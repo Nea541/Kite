@@ -5,24 +5,25 @@
 //! registry. Launching always uses an argument vector, never a shell string.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-use kite_core::tool_registry::{
-    DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus, ToolPlatform, ToolPolicy,
-    ToolRole, build_tool_invocation, builtin_tool_definitions,
-};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
-use crate::windows_capability_ui as ui_preferences;
+use crate::windows_capability_ui::{
+    self as ui_preferences, DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus,
+    ToolPolicy, ToolRole,
+};
 
 static DISCOVERED: OnceLock<Mutex<Option<Vec<DiscoveredTool>>>> = OnceLock::new();
 
 pub(crate) fn catalog(target: &crate::context_menu::ContextMenuTarget) -> ToolCatalog {
-    let definitions = builtin_tool_definitions(ToolPlatform::Windows);
+    let definitions = ui_preferences::tool_definitions().unwrap_or_default();
     let mut tools = discovered_tools();
     for definition in &definitions {
+        if definition.launch_kind != "kite_internal" {
+            continue;
+        }
         if definition.tool_id == "kite.text-editor" {
             tools.retain(|tool| tool.tool_id != definition.tool_id);
             tools.push(DiscoveredTool::available(
@@ -50,10 +51,25 @@ pub(crate) fn catalog(target: &crate::context_menu::ContextMenuTarget) -> ToolCa
             }
         }
     }
-    ToolCatalog {
-        status: ToolCatalogStatus::Ready,
-        tools,
-    }
+    let targets = if target.paths.is_empty() {
+        vec![target.path.clone()]
+    } else {
+        target.paths.clone()
+    };
+    let owner = ui_preferences::load_ui_preferences().tool_policy;
+    ui_preferences::tool_catalog_union(
+        &targets,
+        &target.working_directory,
+        &ToolCatalog {
+            status: ToolCatalogStatus::Ready,
+            tools,
+        },
+        &owner,
+    )
+    .unwrap_or_else(|_| ToolCatalog {
+        status: ToolCatalogStatus::Unavailable,
+        tools: Vec::new(),
+    })
 }
 
 pub(crate) fn policy() -> ToolPolicy {
@@ -87,54 +103,27 @@ pub(crate) fn launch(
     paths: &[PathBuf],
     working_directory: &Path,
 ) -> Result<(), String> {
-    let definition = builtin_tool_definitions(ToolPlatform::Windows)
+    let discovered = discovered_tools()
         .into_iter()
-        .find(|definition| definition.tool_id == tool_id)
+        .find(|tool| tool.tool_id.eq_ignore_ascii_case(tool_id))
         .ok_or_else(|| format!("未知工具：{tool_id}"))?;
-    if definition.launch_kind == kite_core::tool_registry::ToolLaunchKind::KiteInternal {
+    if !discovered.status.is_available() {
+        return Err(format!("工具不可用：{tool_id}"));
+    }
+    let executable = discovered
+        .executable_or_bundle
+        .ok_or_else(|| format!("工具没有可执行文件：{tool_id}"))?;
+    if executable.starts_with("kite-internal:") {
         return Err(format!("Kite 内建工具应由应用分发器处理：{tool_id}"));
     }
-    let targets = kite_core::context_menu_model::TargetSet::new(
-        paths.first().map(|path| path.display().to_string()),
-        paths
-            .iter()
-            .map(|path| {
-                let kind = if path.is_dir() {
-                    kite_core::context_menu_model::TargetKind::Directory
-                } else if kite_core::archive::is_supported_archive(path) {
-                    kite_core::context_menu_model::TargetKind::Archive
-                } else {
-                    kite_core::context_menu_model::TargetKind::File
-                };
-                kite_core::context_menu_model::ContextTarget::new(
-                    path.display().to_string(),
-                    path.file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string()),
-                    kind,
-                )
-            })
-            .collect(),
-        working_directory.display().to_string(),
-    );
-    let invocation = build_tool_invocation(&definition, role, &targets, None)?;
-    let mut command = Command::new(resolve_executable(&invocation.executable)?);
-    command.args(invocation.arguments);
-    if let Some(directory) = invocation.working_directory {
-        command.current_dir(directory);
-    }
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("无法启动 {}：{error}", definition.display_name))?;
-    ui_preferences::record_tool_use(tool_id);
-    Ok(())
+    let resolved = resolve_executable(&executable)?;
+    ui_preferences::invoke_tool(tool_id, role, paths, working_directory, &resolved)
 }
 
 fn discover_external_tools() -> Vec<DiscoveredTool> {
     let mut tools = Vec::new();
-    for definition in builtin_tool_definitions(ToolPlatform::Windows) {
-        if definition.launch_kind == kite_core::tool_registry::ToolLaunchKind::KiteInternal {
+    for definition in ui_preferences::tool_definitions().unwrap_or_default() {
+        if definition.launch_kind == "kite_internal" {
             continue;
         }
         let Some(identity) = definition.executable_identity.as_deref() else {

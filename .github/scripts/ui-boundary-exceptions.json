@@ -312,22 +312,6 @@
       "issue": null
     },
     {
-      "id": "windows-agent-panel-rs-rust-agent",
-      "platform": "windows",
-      "files": [
-        "src/agent_panel.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "agent",
-      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
-      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
       "id": "windows-agent-review-window-rs-rust-agent-review",
       "platform": "windows",
       "files": [
@@ -342,22 +326,6 @@
       "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
       "release_blocking": false,
       "issue": null
-    },
-    {
-      "id": "windows-app-rs-rust-agent",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "agent",
-      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
-      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
     },
     {
       "id": "windows-app-rs-rust-agent-review",
@@ -424,22 +392,6 @@
       "issue": null
     },
     {
-      "id": "windows-app-rs-rust-favorites",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):favorites(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "filesystem",
-      "reason": "Favorites persistence is still read or mutated outside a canonical capability.",
-      "acceptance": "Move favorites persistence into settings/favorites capability and pass migration plus dual-platform shell smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
       "id": "windows-app-rs-rust-file-watcher",
       "platform": "windows",
       "files": [
@@ -454,22 +406,6 @@
       "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
       "release_blocking": false,
       "issue": null
-    },
-    {
-      "id": "windows-app-rs-rust-fs",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "filesystem",
-      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
-      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
     },
     {
       "id": "windows-app-rs-rust-git",
@@ -534,22 +470,6 @@
       "acceptance": "Use document_* capability for editor lifecycle and remove direct text-editor imports from UI orchestration.",
       "release_blocking": true,
       "issue": "https://github.com/wyz541/Kite/issues/276"
-    },
-    {
-      "id": "windows-app-rs-rust-tool-registry",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
-      ],
-      "category": "ui-only",
-      "owner": "ui-presentation",
-      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
-      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
-      "release_blocking": false,
-      "issue": null
     },
     {
       "id": "windows-app-rs-rust-update-notes",
@@ -706,74 +626,10 @@
       ],
       "category": "system-native",
       "owner": "platform-shell",
-      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
-      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "reason": "Windows Shell handler enumeration and default-application handoff are OS-native discovery/launch operations; the shared Open With catalog remains a presentation DTO.",
+      "acceptance": "Windows ci:full enumerates handlers, launches selected/default applications, rejects stale handlers, and verifies recent applications persist only through settings_* with no UI-owned MRU file.",
       "release_blocking": false,
       "issue": null
-    },
-    {
-      "id": "windows-context-menu-open-with-windows-rs-rust-fs",
-      "platform": "windows",
-      "files": [
-        "src/context_menu/open_with_windows.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
-      ],
-      "category": "system-native",
-      "owner": "platform-shell",
-      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
-      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
-      "release_blocking": false,
-      "issue": null
-    },
-    {
-      "id": "windows-context-menu-tool-registry-windows-rs-rust-archive",
-      "platform": "windows",
-      "files": [
-        "src/context_menu/tool_registry_windows.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):archive(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "archive",
-      "reason": "Archive format detection still reaches into the archive domain directly.",
-      "acceptance": "Use archive_* format metadata/capabilities instead of direct archive-domain detection.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/276"
-    },
-    {
-      "id": "windows-context-menu-tool-registry-windows-rs-rust-context-menu-model",
-      "platform": "windows",
-      "files": [
-        "src/context_menu/tool_registry_windows.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):context_menu_model(?::.*)?$"
-      ],
-      "category": "ui-only",
-      "owner": "ui-presentation",
-      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
-      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
-      "release_blocking": false,
-      "issue": null
-    },
-    {
-      "id": "windows-context-menu-tool-registry-windows-rs-rust-tool-registry",
-      "platform": "windows",
-      "files": [
-        "src/context_menu/tool_registry_windows.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "tools",
-      "reason": "Tool catalog, policy, or invocation construction is still owned by UI code.",
-      "acceptance": "Define canonical tool catalog/invocation capability or a native adapter contract, then remove UI-owned policy/invocation construction.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
     },
     {
       "id": "windows-main-rs-rust-archive",
@@ -1096,38 +952,6 @@
       "issue": "https://github.com/wyz541/Kite/issues/251"
     },
     {
-      "id": "windows-settings-window-rs-rust-agent",
-      "platform": "windows",
-      "files": [
-        "src/settings_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):agent(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "agent",
-      "reason": "Agent profile/session/menu orchestration still calls Rust domain APIs directly.",
-      "acceptance": "Route Agent profile/session UI through agent_* Core capabilities, delete direct profile-store/session persistence, and pass Windows/macOS Agent smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
-      "id": "windows-settings-window-rs-rust-tool-registry",
-      "platform": "windows",
-      "files": [
-        "src/settings_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):tool_registry(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "tools",
-      "reason": "Tool catalog, policy, or invocation construction is still owned by UI code.",
-      "acceptance": "Define canonical tool catalog/invocation capability or a native adapter contract, then remove UI-owned policy/invocation construction.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
       "id": "windows-shell-fs-rs-rust-devices",
       "platform": "windows",
       "files": [
@@ -1138,8 +962,8 @@
       ],
       "category": "system-native",
       "owner": "platform-shell",
-      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
-      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "reason": "Device and portable-volume discovery requires Windows Shell/WPD APIs rather than portable Core filesystem calls.",
+      "acceptance": "Windows ci:full covers portable-device enumeration, stale device failure, and unsupported-volume behavior; no device business state is persisted in UI.",
       "release_blocking": false,
       "issue": null
     },
@@ -1154,8 +978,8 @@
       ],
       "category": "system-native",
       "owner": "platform-shell",
-      "reason": "OS Shell namespace, device enumeration, or file-watch notifications are platform infrastructure without portable Core filesystem semantics.",
-      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "reason": "Windows Shell namespace and WPD operations use IShellItem, IFileOperation, and shell-specific directory/sort metadata that cannot be represented as portable Core file semantics.",
+      "acceptance": "Windows ci:full covers WPD/device listing, copy/move/delete/rename capability gating, progress/cancel paths, and unsupported-volume errors; ordinary filesystem paths use files_* capabilities.",
       "release_blocking": false,
       "issue": null
     },
@@ -1170,8 +994,8 @@
       ],
       "category": "system-native",
       "owner": "platform-shell",
-      "reason": "Native OS application/menu integration is platform-specific presentation and discovery.",
-      "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
+      "reason": "Path identity and Shell namespace checks depend on Windows-native path semantics.",
+      "acceptance": "Windows ci:full covers case-insensitive path identity, UNC paths, namespace roots, and parent navigation.",
       "release_blocking": false,
       "issue": null
     },
@@ -1192,22 +1016,6 @@
       "issue": null
     },
     {
-      "id": "windows-table-rs-rust-fs",
-      "platform": "windows",
-      "files": [
-        "src/table.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "filesystem",
-      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
-      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
       "id": "windows-table-rs-rust-vcs",
       "platform": "windows",
       "files": [
@@ -1220,22 +1028,6 @@
       "owner": "vcs",
       "reason": "VCS snapshot/status projection is still called directly.",
       "acceptance": "Move VCS status/snapshot projection into a canonical capability and verify both platform shells render the same snapshot.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
-    },
-    {
-      "id": "windows-workspace-window-rs-rust-fs",
-      "platform": "windows",
-      "files": [
-        "src/workspace_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):fs(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "filesystem",
-      "reason": "File listing, sorting, validation, or open helpers still call the filesystem domain directly.",
-      "acceptance": "Route filesystem operations through files_* or define an explicit device/Shell capability; remove direct fs calls.",
       "release_blocking": true,
       "issue": "https://github.com/wyz541/Kite/issues/275"
     },

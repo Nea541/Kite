@@ -469,6 +469,8 @@ pub struct SettingsTools {
     pub hidden: Vec<String>,
     pub order: Vec<String>,
     pub recent: Vec<String>,
+    #[serde(default)]
+    pub recent_applications: Vec<String>,
 }
 
 struct LoadedSettings {
@@ -696,6 +698,7 @@ fn settings_from_legacy(legacy: LegacyUiPreferencesFile) -> SettingsDocument {
             hidden: legacy.tool_policy.hidden_tool_ids,
             order: legacy.tool_policy.user_order,
             recent: legacy.tool_policy.recent_tool_ids,
+            recent_applications: Vec::new(),
         },
         ..SettingsDocument::default()
     }
@@ -873,10 +876,12 @@ fn normalize_settings(document: &mut SettingsDocument) -> Result<(), CoreError> 
         &mut document.tools.hidden,
         &mut document.tools.order,
         &mut document.tools.recent,
+        &mut document.tools.recent_applications,
     ] {
         dedupe_stable(values);
     }
     document.tools.recent.truncate(5);
+    document.tools.recent_applications.truncate(5);
     Ok(())
 }
 
@@ -957,6 +962,9 @@ fn changed_settings_fields(before: &SettingsDocument, after: &SettingsDocument) 
     }
     if before.tools.recent != after.tools.recent {
         fields.push("tools.recent".to_string());
+    }
+    if before.tools.recent_applications != after.tools.recent_applications {
+        fields.push("tools.recent_applications".to_string());
     }
     fields
 }

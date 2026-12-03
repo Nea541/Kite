@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 13,
+  "schemaVersion": 14,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -40,13 +40,21 @@
       "name": "agent_connection_test",
       "capability": "agent_connection_test",
       "schemaVersion": 1,
-      "description": "Probe a profile without starting a prompt. A successful result may be diagnostic-only when session_supported is false.",
+      "description": "Probe a saved or draft profile without starting a prompt. A successful result may be diagnostic-only when session_supported is false.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "profile_id": {
             "type": "string",
-            "description": "Profile id; uses the default when omitted."
+            "description": "Saved profile id; uses the default when profile is omitted."
+          },
+          "profile": {
+            "type": "object",
+            "description": "Unsaved profile draft."
+          },
+          "credential": {
+            "type": "string",
+            "description": "Ephemeral credential used only for this probe."
           }
         },
         "required": [],
@@ -64,6 +72,541 @@
       },
       "effects": {
         "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_save",
+      "capability": "agent_profile_save",
+      "schemaVersion": 1,
+      "description": "Create or update an Agent profile and optionally persist or clear its system credential.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "object"
+          },
+          "credential": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clear_credential": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_save",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_delete",
+      "capability": "agent_profile_delete",
+      "schemaVersion": 1,
+      "description": "Delete an Agent profile, optionally selecting a replacement default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string"
+          },
+          "replacement_default_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_duplicate",
+      "capability": "agent_profile_duplicate",
+      "schemaVersion": 1,
+      "description": "Duplicate an Agent profile without copying its credential.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_duplicate",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_set_default",
+      "capability": "agent_profile_set_default",
+      "schemaVersion": 1,
+      "description": "Select a runnable Agent profile as the default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_set_default",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_presets",
+      "capability": "agent_profile_presets",
+      "schemaVersion": 1,
+      "description": "List the canonical Agent profile presets and their installation metadata.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_presets",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_from_preset",
+      "capability": "agent_profile_from_preset",
+      "schemaVersion": 1,
+      "description": "Build an unsaved Agent profile draft from a canonical preset with a unique name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "preset_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_from_preset",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_profile_new",
+      "capability": "agent_profile_new",
+      "schemaVersion": 1,
+      "description": "Build an empty unsaved Agent profile draft for a transport.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "transport": {
+            "type": "string",
+            "enum": [
+              "acp_stdio",
+              "acp_http",
+              "cli"
+            ]
+          }
+        },
+        "required": [
+          "transport"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_profile_new",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_diagnostics_clear",
+      "capability": "agent_diagnostics_clear",
+      "schemaVersion": 1,
+      "description": "Clear persisted Agent diagnostic records and return the refreshed diagnostics snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_diagnostics_clear",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_conversation_restore",
+      "capability": "agent_conversation_restore",
+      "schemaVersion": 1,
+      "description": "Restore persisted Agent conversation history and display state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_conversation_restore",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "agent_conversation_save",
+      "capability": "agent_conversation_save",
+      "schemaVersion": 1,
+      "description": "Persist one Agent conversation and mark it active.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "conversation": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "conversation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "agent_conversation_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "favorites_list",
+      "capability": "favorites_list",
+      "schemaVersion": 1,
+      "description": "List persisted file and directory favorites.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "favorites_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "favorites_add",
+      "capability": "favorites_add",
+      "schemaVersion": 1,
+      "description": "Add a path to the canonical favorites store.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "is_directory": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "favorites_add",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "favorites_remove",
+      "capability": "favorites_remove",
+      "schemaVersion": 1,
+      "description": "Remove a path from the canonical favorites store.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "favorites_remove",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
         "destructive": false,
         "idempotent": true,
         "cancellable": false
@@ -711,6 +1254,304 @@
       },
       "effects": {
         "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_create",
+      "capability": "files_create",
+      "schemaVersion": 1,
+      "description": "Create one file or directory under an existing parent after validating its name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          }
+        },
+        "required": [
+          "parent",
+          "name",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_create",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "files_open",
+      "capability": "files_open",
+      "schemaVersion": 1,
+      "description": "Open a regular file or directory with the platform default application.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "files_open",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "tool_definitions",
+      "capability": "tool_definitions",
+      "schemaVersion": 1,
+      "description": "List canonical tool definitions for one platform.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "windows",
+              "macos",
+              "any",
+              null
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "tool_definitions",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "tool_catalog",
+      "capability": "tool_catalog",
+      "schemaVersion": 1,
+      "description": "Match discovered tools to canonical definitions, role, target set, and policy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "windows",
+              "macos",
+              "other"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "open",
+              "compare",
+              "merge",
+              "execute"
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "catalog": {
+            "type": "object"
+          },
+          "policy": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "platform",
+          "role",
+          "targets",
+          "working_directory",
+          "catalog",
+          "policy"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "tool_catalog",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "tool_invoke",
+      "capability": "tool_invoke",
+      "schemaVersion": 1,
+      "description": "Launch an external tool using a resolved executable and canonical argument recipe.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "windows",
+              "macos",
+              "other"
+            ]
+          },
+          "tool_id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "open",
+              "compare",
+              "merge",
+              "execute"
+            ]
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "working_directory": {
+            "type": "string"
+          },
+          "resolved_executable": {
+            "type": "string"
+          },
+          "repository_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "platform",
+          "tool_id",
+          "role",
+          "targets",
+          "working_directory",
+          "resolved_executable"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "tool_invoke",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
         "destructive": false,
         "idempotent": true,
         "cancellable": false
@@ -3581,6 +4422,13 @@
                     }
                   },
                   "recent": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "recent_applications": {
                     "type": "array",
                     "maxItems": 5,
                     "items": {

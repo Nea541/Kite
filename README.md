@@ -300,7 +300,7 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - v0.6.99 的 capability release gate 仍被高级 Git、Agent session/settings/review、Mindmap provider 和 context-menu/tool catalog 业务债阻断；详见 [v0.6.99 release notes](docs/RELEASE_NOTES_v0.6.99.md)。
-- UI boundary 当前为 540 个 fingerprint / 727 次调用，其中 462 个 fingerprint / 616 次调用是 release-blocking business debt。
+- UI boundary 当前为 340 个 fingerprint / 447 次调用，其中 265 个 fingerprint / 343 次调用是 release-blocking business debt。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
 - Workbench 的 Windows 路径已通过自动化、交叉编译和 CI 构建；Windows 真机交互/截图与最终双平台发布签收仍按 #252 记录。macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。

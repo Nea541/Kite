@@ -1,17 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-
-use kite_core::agent::{
-    AgentCapabilities, AgentConnectionResult, AgentConnectionStatus, AgentDiagnostics,
-    AgentEnvironmentVariable, AgentProfile, AgentProfileSnapshot, AgentProfileStore,
-    AgentTransport, PermissionPolicy, WorkingDirectoryPolicy, agent_presets,
-    clear_agent_diagnostics, diagnose_agents, preset_profile,
-};
-use kite_core::tool_registry::{ToolPlatform, ToolPolicy, builtin_tool_definitions};
 
 use crate::app::{KiteApp, SettingsUpdateState, UpdateDownloadProgress};
-use crate::windows_capability_ui::{self as ui_preferences, AppearancePreference, UiPreferences};
+use crate::windows_capability_ui::{
+    self as ui_preferences, AgentCapabilities, AgentConnectionResult, AgentConnectionStatus,
+    AgentDiagnostics, AgentEnvironmentVariable, AgentProfile, AgentProfileSnapshot, AgentTransport,
+    AppearancePreference, PermissionPolicy, ToolPolicy, UiPreferences, WorkingDirectoryPolicy,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -519,7 +514,6 @@ pub(crate) struct SettingsWindow {
     status: Option<SharedString>,
     agent_config: AgentProfileSnapshot,
     agent_diagnostics: AgentDiagnostics,
-    agent_store: Arc<AgentProfileStore>,
     agent_warning: Option<SharedString>,
     agent_message: Option<SharedString>,
     agent_editor: Option<AgentEditorState>,
@@ -536,14 +530,26 @@ impl SettingsWindow {
         main_app: Entity<KiteApp>,
         initial_update_state: SettingsUpdateState,
         initial_page: SettingsPage,
-        agent_store: Arc<AgentProfileStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // The main app is mutably leased while its click handler opens this window.
         // Use the caller's snapshot instead of reading the entity here.
         let preferences = ui_preferences::load_ui_preferences();
-        let agent_snapshot = agent_store.snapshot();
+        let (agent_snapshot, load_warning) = match ui_preferences::load_agent_profiles() {
+            Ok(snapshot) => (snapshot, None),
+            Err(error) => (
+                AgentProfileSnapshot {
+                    schema_version: 1,
+                    profiles: Vec::new(),
+                    default_profile_id: None,
+                    warning: None,
+                },
+                Some(SharedString::from(error)),
+            ),
+        };
+        let agent_diagnostics = ui_preferences::load_agent_diagnostics()
+            .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
         let subscription = cx.observe_in(&main_app, window, |this, main_app, _, cx| {
             this.update_state = main_app.read(cx).settings_update_state();
             this.status = this.update_state.status.clone();
@@ -556,12 +562,13 @@ impl SettingsWindow {
             status: initial_update_state.status.clone(),
             update_state: initial_update_state,
             agent_config: agent_snapshot.clone(),
-            agent_diagnostics: diagnose_agents(),
-            agent_store,
-            agent_warning: agent_snapshot
-                .warning
-                .as_ref()
-                .map(|warning| SharedString::from(warning.message())),
+            agent_diagnostics,
+            agent_warning: load_warning.or_else(|| {
+                agent_snapshot
+                    .warning
+                    .as_ref()
+                    .map(|warning| SharedString::from(warning.message()))
+            }),
             agent_message: None,
             agent_editor: None,
             agent_pending_delete: None,
@@ -683,17 +690,21 @@ impl SettingsWindow {
     }
 
     fn reload_agents(&mut self) {
-        let snapshot = self.agent_store.snapshot();
-        self.agent_warning = snapshot
-            .warning
-            .as_ref()
-            .map(|warning| SharedString::from(warning.message()));
-        self.agent_config = snapshot;
-        self.agent_diagnostics = diagnose_agents();
+        match ui_preferences::load_agent_profiles() {
+            Ok(snapshot) => {
+                self.agent_warning = snapshot
+                    .warning
+                    .as_ref()
+                    .map(|warning| SharedString::from(warning.message()));
+                self.agent_config = snapshot;
+            }
+            Err(error) => self.agent_warning = Some(error.into()),
+        }
+        self.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+            .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
     }
 
-    fn notify_agents_changed(&self, cx: &mut Context<Self>) {
-        let snapshot = self.agent_store.snapshot();
+    fn notify_agents_changed(&self, snapshot: AgentProfileSnapshot, cx: &mut Context<Self>) {
         self.main_app
             .update(cx, |app, cx| app.apply_agent_profiles(snapshot, cx));
     }
@@ -704,14 +715,12 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let profile = AgentProfile {
-            transport,
-            permission: if transport == AgentTransport::Cli {
-                PermissionPolicy::AgentManaged
-            } else {
-                PermissionPolicy::ReadOnly
-            },
-            ..AgentProfile::default()
+        let profile = match ui_preferences::new_agent_profile(transport) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.agent_message = Some(error.into());
+                return;
+            }
         };
         self.agent_editor = Some(AgentEditorState::new(profile, true, window, cx));
         self.agent_pending_delete = None;
@@ -725,23 +734,14 @@ impl SettingsWindow {
     }
 
     fn add_agent_preset(&mut self, preset_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut profile) = preset_profile(preset_id, kite_core::agent::new_profile_id())
-        else {
-            self.agent_message = Some("未知的 Agent 预设".into());
-            cx.notify();
-            return;
+        let profile = match ui_preferences::agent_profile_from_preset(preset_id) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.agent_message = Some(error.into());
+                cx.notify();
+                return;
+            }
         };
-        let base_name = profile.name.clone();
-        let mut suffix = 2;
-        while self
-            .agent_config
-            .profiles
-            .iter()
-            .any(|existing| existing.name.eq_ignore_ascii_case(&profile.name))
-        {
-            profile.name = format!("{base_name} ({suffix})");
-            suffix += 1;
-        }
         self.agent_editor = Some(AgentEditorState::new(profile, true, window, cx));
         self.agent_pending_delete = None;
         self.agent_message = Some("请检查预设字段并测试连接后再保存".into());
@@ -815,18 +815,15 @@ impl SettingsWindow {
             (!value.is_empty()).then_some(value)
         };
         let clear_credential = editor.clear_credential;
-        match self
-            .agent_store
-            .save_profile_with_credential(profile, credential, clear_credential)
-        {
+        match ui_preferences::save_agent_profile(profile, credential, clear_credential) {
             Ok(config) => {
-                self.agent_config = config;
+                self.agent_config = config.clone();
                 self.agent_warning = None;
                 self.agent_message = Some("Agent 配置已保存".into());
                 self.agent_editor = None;
                 self.agent_pending_delete = None;
                 self.reload_agents();
-                self.notify_agents_changed(cx);
+                self.notify_agents_changed(config, cx);
             }
             Err(error) => {
                 if let Some(editor) = self.agent_editor.as_mut() {
@@ -844,18 +841,19 @@ impl SettingsWindow {
             .iter()
             .map(|profile| profile.id.clone())
             .collect::<std::collections::BTreeSet<_>>();
-        match self.agent_store.duplicate_profile(profile_id.to_string()) {
+        match ui_preferences::duplicate_agent_profile(profile_id.to_string()) {
             Ok(config) => {
                 let duplicate = config
                     .profiles
                     .iter()
                     .find(|profile| !before.contains(&profile.id))
                     .cloned();
-                self.agent_config = config;
+                self.agent_config = config.clone();
                 self.agent_warning = None;
                 self.agent_message = Some("已创建副本，请检查名称和凭据".into());
-                self.agent_diagnostics = diagnose_agents();
-                self.notify_agents_changed(cx);
+                self.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+                    .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
+                self.notify_agents_changed(config, cx);
                 if let Some(duplicate) = duplicate {
                     self.open_edit_agent(duplicate, window, cx);
                 }
@@ -866,13 +864,14 @@ impl SettingsWindow {
     }
 
     fn set_default_agent(&mut self, profile_id: &str, cx: &mut Context<Self>) {
-        match self.agent_store.set_default_profile(profile_id.to_string()) {
+        match ui_preferences::set_default_agent_profile(profile_id.to_string()) {
             Ok(config) => {
-                self.agent_config = config;
+                self.agent_config = config.clone();
                 self.agent_warning = None;
                 self.agent_message = Some("默认 Agent 已更新".into());
-                self.agent_diagnostics = diagnose_agents();
-                self.notify_agents_changed(cx);
+                self.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+                    .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
+                self.notify_agents_changed(config, cx);
             }
             Err(error) => self.agent_message = Some(error.to_string().into()),
         }
@@ -910,18 +909,16 @@ impl SettingsWindow {
             return;
         };
         let profile = pending.profile.clone();
-        match self
-            .agent_store
-            .delete_profile_with_replacement(profile.id.clone(), replacement_default_id)
-        {
+        match ui_preferences::delete_agent_profile(profile.id.clone(), replacement_default_id) {
             Ok(config) => {
-                self.agent_config = config;
+                self.agent_config = config.clone();
                 self.agent_warning = None;
                 self.agent_message = Some(format!("已删除 {}", profile.name).into());
                 self.agent_pending_delete = None;
                 self.agent_tests.remove(&profile.id);
-                self.agent_diagnostics = diagnose_agents();
-                self.notify_agents_changed(cx);
+                self.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+                    .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
+                self.notify_agents_changed(config, cx);
             }
             Err(error) => self.agent_message = Some(error.to_string().into()),
         }
@@ -938,16 +935,15 @@ impl SettingsWindow {
         self._agent_test_task = cx.spawn(async move |this, cx| {
             let profile_id = profile.id.clone();
             let result = cx
-                .background_spawn(
-                    async move { kite_core::agent::test_agent_connection(profile, None) },
-                )
+                .background_spawn(async move { ui_preferences::test_agent_profile(profile, None) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.agent_testing_id.as_deref() == Some(profile_id.as_str()) {
                     this.agent_testing_id = None;
                 }
                 this.agent_tests.insert(profile_id, result);
-                this.agent_diagnostics = diagnose_agents();
+                this.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+                    .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
                 this.agent_message = None;
                 cx.notify();
             });
@@ -977,9 +973,9 @@ impl SettingsWindow {
         cx.notify();
         self._agent_test_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    kite_core::agent::test_agent_connection(profile, credential)
-                })
+                .background_spawn(
+                    async move { ui_preferences::test_agent_profile(profile, credential) },
+                )
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(editor) = this.agent_editor.as_mut()
@@ -988,7 +984,8 @@ impl SettingsWindow {
                     editor.testing = false;
                     editor.test_result = Some(result);
                 }
-                this.agent_diagnostics = diagnose_agents();
+                this.agent_diagnostics = ui_preferences::load_agent_diagnostics()
+                    .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
                 cx.notify();
             });
         });
@@ -1486,7 +1483,8 @@ impl SettingsWindow {
 
     fn render_agent_presets(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = v_flex();
-        for (index, preset) in agent_presets().into_iter().enumerate() {
+        let presets = ui_preferences::load_agent_presets().unwrap_or_default();
+        for (index, preset) in presets.into_iter().enumerate() {
             if index > 0 {
                 rows = rows.child(self.separator(cx));
             }
@@ -1589,9 +1587,9 @@ impl SettingsWindow {
                                 .ghost()
                                 .label("清除日志")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    match clear_agent_diagnostics() {
-                                        Ok(()) => {
-                                            this.agent_diagnostics = diagnose_agents();
+                                    match ui_preferences::clear_agent_diagnostics() {
+                                        Ok(diagnostics) => {
+                                            this.agent_diagnostics = diagnostics;
                                             this.agent_message =
                                                 Some("Agent 诊断日志已清除".into());
                                         }
@@ -2853,12 +2851,7 @@ impl SettingsWindow {
     }
 
     fn render_tool_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let definitions = builtin_tool_definitions(ToolPlatform::Windows)
-            .into_iter()
-            .filter(|tool| {
-                tool.platform == ToolPlatform::Any || tool.platform == ToolPlatform::Windows
-            })
-            .collect::<Vec<_>>();
+        let definitions = ui_preferences::tool_definitions().unwrap_or_default();
         let tool_ids = definitions
             .iter()
             .map(|tool| tool.tool_id.clone())
@@ -3550,38 +3543,23 @@ fn move_tool_in_policy(policy: &mut ToolPolicy, tool_id: &str, delta: isize, too
 pub(crate) fn open_settings_window(
     main_app: Entity<KiteApp>,
     initial_update_state: SettingsUpdateState,
-    agent_store: Arc<AgentProfileStore>,
     cx: &mut App,
 ) -> Result<(), String> {
-    open_settings_window_at(
-        main_app,
-        initial_update_state,
-        SettingsPage::General,
-        agent_store,
-        cx,
-    )
+    open_settings_window_at(main_app, initial_update_state, SettingsPage::General, cx)
 }
 
 pub(crate) fn open_agent_settings_window(
     main_app: Entity<KiteApp>,
     initial_update_state: SettingsUpdateState,
-    agent_store: Arc<AgentProfileStore>,
     cx: &mut App,
 ) -> Result<(), String> {
-    open_settings_window_at(
-        main_app,
-        initial_update_state,
-        SettingsPage::Agent,
-        agent_store,
-        cx,
-    )
+    open_settings_window_at(main_app, initial_update_state, SettingsPage::Agent, cx)
 }
 
 fn open_settings_window_at(
     main_app: Entity<KiteApp>,
     initial_update_state: SettingsUpdateState,
     initial_page: SettingsPage,
-    agent_store: Arc<AgentProfileStore>,
     cx: &mut App,
 ) -> Result<(), String> {
     let options = WindowOptions {
@@ -3599,7 +3577,6 @@ fn open_settings_window_at(
                 main_app.clone(),
                 initial_update_state,
                 initial_page,
-                agent_store.clone(),
                 window,
                 cx,
             )

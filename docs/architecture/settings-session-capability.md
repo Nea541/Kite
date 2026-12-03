@@ -156,7 +156,8 @@ Core API 仍返回统一 `CoreResult`：
     "pinned": [],
     "hidden": [],
     "order": [],
-    "recent": []
+    "recent": [],
+    "recent_applications": []
   }
 }
 ```
@@ -182,7 +183,7 @@ Core API 仍返回统一 `CoreResult`：
 | `git.auto_fetch_minutes` | integer | `15` | `5..240` |
 | `git.branch_favorites` | object | `{}` | key 为规范化仓库根；最多 128 项 |
 | `git.protected_patterns` | object | `{}` | 每个仓库为字符串数组 |
-| `tools.pinned` / `hidden` / `order` / `recent` | string[] | `[]` | tool id；recent 由 Core 截断 |
+| `tools.pinned` / `hidden` / `order` / `recent` / `recent_applications` | string[] | `[]` | tool/Open With application id；recent 由 Core 截断 |
 
 规范化规则：
 
@@ -245,7 +246,8 @@ Core API 仍返回统一 `CoreResult`：
       "pinned": [],
       "hidden": [],
       "order": [],
-      "recent": []
+      "recent": [],
+      "recent_applications": []
     }
   },
   "warnings": []
@@ -328,7 +330,8 @@ Core API 仍返回统一 `CoreResult`：
       "pinned": [],
       "hidden": [],
       "order": [],
-      "recent": []
+      "recent": [],
+      "recent_applications": []
     }
   },
   "changed_fields": [

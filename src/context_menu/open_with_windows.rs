@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
-use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kite_core::context_menu_model::{OpenWithApplication, OpenWithCatalog, OpenWithCatalogStatus};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IDataObject};
@@ -13,8 +12,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::PCWSTR;
 
+use crate::windows_capability_ui as ui_preferences;
+
 const MRU_LIMIT: usize = 5;
-const MRU_FILE: &str = "open-with-mru.json";
 
 #[derive(Clone, Debug)]
 struct HandlerRecord {
@@ -123,7 +123,7 @@ pub(crate) fn launch(path: &Path, application_id: &str) -> Result<(), String> {
     }
 
     if requested_key.starts_with("default:") {
-        crate::fs::open_file(path)?;
+        ui_preferences::open_file(path)?;
         remember_application(&requested_key);
         return Ok(());
     }
@@ -321,11 +321,7 @@ fn is_regular_readable_file(path: &Path) -> bool {
 }
 
 fn remember_application(application_id: &str) {
-    let mut mru = load_mru();
-    mru.retain(|existing| existing != application_id);
-    mru.insert(0, application_id.to_string());
-    mru.truncate(MRU_LIMIT);
-    let _ = save_mru(&mru);
+    let _ = ui_preferences::record_open_with_recent_application(application_id);
 }
 
 fn sanitized_mru(current_keys: &HashSet<&str>) -> Vec<String> {
@@ -338,14 +334,7 @@ fn sanitized_mru(current_keys: &HashSet<&str>) -> Vec<String> {
 }
 
 fn load_mru() -> Vec<String> {
-    let Some(path) = mru_path() else {
-        return Vec::new();
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    serde_json::from_slice::<Vec<String>>(&bytes)
-        .unwrap_or_default()
+    ui_preferences::load_open_with_recent_application_ids()
         .into_iter()
         .map(|key| canonical_handler_key(&key))
         .filter(|key| !key.is_empty())
@@ -353,20 +342,7 @@ fn load_mru() -> Vec<String> {
 }
 
 fn save_mru(mru: &[String]) -> Result<(), String> {
-    let path = mru_path().ok_or_else(|| "无法定位 Kite 配置目录".to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("无法创建 Kite 配置目录：{error}"))?;
-    }
-    let bytes = serde_json::to_vec_pretty(mru)
-        .map_err(|error| format!("无法序列化打开方式记录：{error}"))?;
-    atomicwrites::AtomicFile::new(&path, atomicwrites::AllowOverwrite)
-        .write(|file| file.write_all(&bytes))
-        .map_err(|error| format!("无法保存打开方式记录：{error}"))
-}
-
-fn mru_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|directory| directory.join("Kite").join(MRU_FILE))
+    ui_preferences::save_open_with_recent_application_ids(mru)
 }
 
 fn wide_null(value: &str) -> Vec<u16> {
