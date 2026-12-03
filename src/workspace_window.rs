@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::fs::{EntryKind, FileEntry, load_directory};
 use crate::preview_window::{PreviewOpenTarget, PreviewWindow};
 use crate::shell_fs;
+use crate::windows_capability_ui::{EntryKind, FileEntry, SortKey, SortSpec, list_directory};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex};
@@ -294,10 +294,10 @@ fn append_tree(
     if !visited.insert(canonical) {
         return Ok(());
     }
-    let snapshot = load_directory(
+    let snapshot = list_directory(
         path,
-        crate::fs::SortSpec {
-            key: crate::fs::SortKey::Name,
+        SortSpec {
+            key: SortKey::Name,
             ascending: true,
         },
     )?;

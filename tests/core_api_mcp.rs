@@ -70,6 +70,13 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
             .any(|tool| tool["name"] == "agent_session_prompt")
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
+    assert!(tools.iter().any(|tool| tool["name"] == "files_create"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "agent_profile_save")
+    );
+    assert!(tools.iter().any(|tool| tool["name"] == "tool_definitions"));
     assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
     assert!(
         tools

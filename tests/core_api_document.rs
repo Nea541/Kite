@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{Rgba, RgbaImage};
-use kite_core::core_api::{CoreApi, CoreError, ExecutionContext};
+use kite_core::core_api::{CoreApi, CoreError, CoreErrorKind, ExecutionContext};
 use kite_core::document_capability::logical_content_sha256;
 use serde_json::{Value, json};
 
@@ -22,7 +22,9 @@ impl Fixture {
             std::process::id()
         ));
         fs::create_dir_all(&root).expect("create document fixture");
-        Self { root }
+        Self {
+            root: fs::canonicalize(root).expect("canonicalize document fixture"),
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -739,28 +741,68 @@ fn mindmap_provider_uses_document_lifecycle_and_opaque_content_json() {
         .unwrap()
         .to_string();
     let revision = opened["state"]["revision"].as_str().unwrap().to_string();
-    let original_disk_hash = opened["state"]["baseline"]["disk_sha256"]
-        .as_str()
-        .unwrap()
-        .to_string();
     let original_content = opened["content"]["content_json"]
         .as_str()
         .unwrap()
         .to_string();
     assert_eq!(opened["state"]["dirty"], false);
 
-    let mut content: Value = serde_json::from_str(&original_content).unwrap();
-    assert!(replace_first_title(
-        &mut content,
-        "Document lifecycle edited"
-    ));
-    let edited_content = serde_json::to_string(&content).unwrap();
-    kite_core::mindmap_ffi::save_mindmap_content(
-        path.to_string_lossy().into_owned(),
-        original_disk_hash,
-        edited_content.clone(),
-    )
-    .expect("provider write-through save");
+    let before = fs::read(&path).unwrap();
+    let content: Value = serde_json::from_str(&original_content).unwrap();
+    let topic_id = &content[0]["rootTopic"]["id"];
+    let edited = invoke(
+        &mut api,
+        "mindmap_content",
+        json!({
+            "content_json": original_content, "sheet_index": 0,
+            "request": {"operation": "sheet_edit", "edit": {"rename": {"topic_id": topic_id, "title": "Canonical sheet edit"}}}
+        }),
+        read_only_context(),
+    );
+    let formatted = invoke(
+        &mut api,
+        "mindmap_content",
+        json!({
+            "content_json": edited["content_json"], "sheet_index": 0,
+            "request": {"operation": "topic_style", "topic_id": topic_id, "style": {"font_size": 24.0}}
+        }),
+        read_only_context(),
+    );
+    let edited_content = formatted["content_json"].as_str().unwrap().to_owned();
+    let edited_json: Value = serde_json::from_str(&edited_content).unwrap();
+    assert_eq!(edited_json[0]["rootTopic"]["title"], "Canonical sheet edit");
+    assert_ne!(formatted["content_json"], edited["content_json"]);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "editing and formatting must not write"
+    );
+
+    for (key, rev, digest, code) in [
+        (
+            "stale",
+            "stale",
+            logical_content_sha256(&edited_content),
+            "document_revision_conflict",
+        ),
+        (
+            "bad-hash",
+            &revision,
+            "0".repeat(64),
+            "document_content_hash_mismatch",
+        ),
+    ] {
+        let failure = invoke_error(
+            &mut api,
+            "document_save",
+            json!({
+                "document_id": document_id, "expected_revision": rev, "content": edited_content, "content_sha256": digest,
+            }),
+            with_key(context(), key),
+        );
+        assert_eq!(failure.code, code);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
 
     let saved = invoke(
         &mut api,
@@ -772,7 +814,7 @@ fn mindmap_provider_uses_document_lifecycle_and_opaque_content_json() {
             "content": edited_content,
             "content_sha256": logical_content_sha256(&edited_content),
         }),
-        with_key(context(), "mindmap-sync-save"),
+        with_key(context(), "mindmap-canonical-save"),
     );
     assert_eq!(saved["state"]["dirty"], false);
     let saved_disk_hash = saved["state"]["disk"]["disk_sha256"]
@@ -790,6 +832,20 @@ fn mindmap_provider_uses_document_lifecycle_and_opaque_content_json() {
         external_content.clone(),
     )
     .expect("external provider edit");
+
+    let externally_changed_bytes = fs::read(&path).unwrap();
+    // Matching edited content is not permission to adopt an out-of-band write.
+    let exact_conflict = invoke_error(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id, "expected_revision": saved["state"]["revision"],
+            "content": external_content, "content_sha256": logical_content_sha256(&external_content),
+        }),
+        with_key(context(), "mindmap-matching-external"),
+    );
+    assert_eq!(exact_conflict.code, "document_external_change_detected");
+    assert_eq!(fs::read(&path).unwrap(), externally_changed_bytes);
 
     let changed = status(&mut api, &document_id, &saved_content_hash);
     assert_eq!(changed["state"]["external_changed"], true);
@@ -877,6 +933,10 @@ fn mindmap_provider_save_as_preserves_package_capabilities() {
         .as_str()
         .unwrap()
         .to_string();
+    let original_bytes = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    let missing = status(&mut api, &document_id, &logical_content_sha256(&content));
+    assert_eq!(missing["state"]["external_change"]["kind"], "missing");
     let saved = invoke(
         &mut api,
         "document_save",
@@ -900,6 +960,209 @@ fn mindmap_provider_save_as_preserves_package_capabilities() {
         kite_core::mindmap_ffi::open_mindmap_document(destination.to_string_lossy().into_owned())
             .expect("open save-as copy");
     assert_eq!(copied.content_json, content);
+    assert_eq!(fs::read(&destination).unwrap(), original_bytes);
+    assert!(!path.exists());
+    assert_eq!(saved["document"]["document_id"], document_id);
+}
+
+#[test]
+fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
+    let fixture = Fixture::new("mindmap-import");
+    let markdown = fixture.path("outline.md");
+    let output = fixture.path("outline.xmind");
+    fs::write(&markdown, "# Outline\n\n## Section\n\nOne paragraph.\n").unwrap();
+    let mut api = CoreApi::new();
+    let formats = invoke(
+        &mut api,
+        "mindmap_import_inspect",
+        json!({"operation": "formats"}),
+        read_only_context(),
+    );
+    assert!(
+        formats["formats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|format| format["supported"] == true)
+    );
+    for (name, supported) in [
+        ("can-convert.docx", Some(true)),
+        ("spreadsheet.xlsx", None),
+        ("unknown.zzz-kite", None),
+    ] {
+        let path = fixture.path(name);
+        fs::write(&path, b"fixture").unwrap();
+        let source = invoke(
+            &mut api,
+            "mindmap_import_inspect",
+            json!({"operation": "detect", "source_path": path}),
+            read_only_context(),
+        );
+        assert_eq!(source["source"]["format"]["supported"].as_bool(), supported);
+        let open = invoke(
+            &mut api,
+            "document_open",
+            json!({"path": path, "mode": "edit"}),
+            context(),
+        );
+        assert_eq!(open["outcome"], "external_required");
+    }
+    let preview = invoke(
+        &mut api,
+        "mindmap_import_inspect",
+        json!({"operation": "preview", "source_path": markdown}),
+        read_only_context(),
+    );
+    assert!(!output.exists());
+    let source_bytes = fs::read(&markdown).unwrap();
+    let mut args = json!({"source_path": markdown, "expected_source_sha256": preview["source_sha256"], "output_path": output});
+    let result = invoke(
+        &mut api,
+        "mindmap_import_convert",
+        args.clone(),
+        with_key(confirmed(context()), "convert"),
+    );
+    assert_eq!(result["source_unchanged"], true);
+    assert_eq!(fs::read(&markdown).unwrap(), source_bytes);
+    let opened = invoke(
+        &mut api,
+        "document_open",
+        json!({"path": output, "mode": "edit"}),
+        context(),
+    );
+    assert_eq!(opened["content"]["kind"], "mindmap");
+
+    // Replay does not rewrite even if the target changed since the original call.
+    let sentinel = b"a later writer owns these bytes";
+    fs::write(&output, sentinel).unwrap();
+    let replay = api
+        .invoke(
+            "mindmap_import_convert",
+            args.clone(),
+            with_key(confirmed(context()), "convert"),
+        )
+        .unwrap();
+    assert!(replay.idempotent_replay);
+    assert!(!replay.changed);
+    assert_eq!(replay.data, result);
+    assert_eq!(fs::read(&output).unwrap(), sentinel);
+    for ctx in [confirmed(context()), with_key(confirmed(context()), "  ")] {
+        let failure = invoke_error(&mut api, "mindmap_import_convert", args.clone(), ctx);
+        assert_eq!(failure.code, "idempotency_key_required");
+    }
+    let collision = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        args.clone(),
+        with_key(confirmed(context()), "collision"),
+    );
+    assert_eq!(collision.code, "target_exists");
+    assert_eq!(collision.kind, CoreErrorKind::Conflict);
+    assert_eq!(fs::read(&output).unwrap(), sentinel);
+
+    args["overwrite"] = json!(true);
+    let confirmation = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        args.clone(),
+        with_key(context(), "unconfirmed-convert"),
+    );
+    assert_eq!(confirmation.code, "confirmation_required");
+    for (index, invalid) in [
+        json!(""),
+        json!("  "),
+        json!("not-a-digest"),
+        json!("z".repeat(64)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid_args = args.clone();
+        invalid_args["expected_source_sha256"] = invalid;
+        let failure = invoke_error(
+            &mut api,
+            "mindmap_import_convert",
+            invalid_args,
+            with_key(confirmed(context()), &format!("bad-hash-{index}")),
+        );
+        assert_eq!(failure.code, "invalid_arguments");
+        assert_eq!(fs::read(&output).unwrap(), sentinel);
+    }
+    fs::write(&markdown, b"# Changed after preview").unwrap();
+    let stale = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        args,
+        with_key(confirmed(context()), "stale-source"),
+    );
+    assert_eq!(stale.code, "source_changed");
+    assert_eq!(stale.kind, CoreErrorKind::PreconditionFailed);
+    assert_eq!(fs::read(output).unwrap(), sentinel);
+}
+
+#[test]
+fn mindmap_import_preserves_typed_errors_at_the_core_boundary() {
+    use kite_core::mindmap_ffi::MindmapConversionOptionsDto;
+
+    let fixture = Fixture::new("mindmap-import-errors");
+    let markdown = fixture.path("valid.md");
+    let pdf = fixture.path("unsupported.pdf");
+    let docx = fixture.path("invalid.docx");
+    let oversized = fixture.path("oversized.md");
+    let existing = fixture.path("existing.xmind");
+    fs::write(&markdown, b"# Source").unwrap();
+    fs::write(&pdf, b"PDF").unwrap();
+    fs::write(&docx, b"not an OOXML package").unwrap();
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+    let sentinel = b"existing output is not changed by invalid options";
+    fs::write(&existing, sentinel).unwrap();
+    let mut api = CoreApi::new();
+    for (source, code) in [
+        (&pdf, "unsupported_format"),
+        (&docx, "invalid_source"),
+        (&oversized, "limit_exceeded"),
+    ] {
+        let error = invoke_error(
+            &mut api,
+            "mindmap_import_inspect",
+            json!({"operation": "preview", "source_path": source}),
+            read_only_context(),
+        );
+        assert_eq!(error.code, code);
+        assert_eq!(error.kind, CoreErrorKind::InvalidInput);
+        assert!(error.recovery.is_some());
+        if code == "limit_exceeded" {
+            assert_eq!(error.details.unwrap()["maximum"], 256 * 1024 * 1024);
+        }
+    }
+
+    let hash = logical_content_sha256("# Source");
+    let missing_parent = fixture.path("missing/output.xmind");
+    let write = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        json!({"source_path": markdown, "output_path": missing_parent, "expected_source_sha256": hash}),
+        with_key(confirmed(context()), "write-failed"),
+    );
+    assert_eq!(write.code, "write_failed");
+    assert_eq!(write.kind, CoreErrorKind::External);
+    assert!(!missing_parent.exists());
+
+    let invalid = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        json!({"source_path": markdown, "output_path": existing, "expected_source_sha256": hash,
+        "overwrite": true, "options": MindmapConversionOptionsDto {
+            max_nodes: 0, ..MindmapConversionOptionsDto::default()
+        }}),
+        with_key(confirmed(context()), "invalid-options"),
+    );
+    assert_eq!(invalid.code, "invalid_options");
+    assert_eq!(invalid.kind, CoreErrorKind::InvalidInput);
+    assert_eq!(fs::read(existing).unwrap(), sentinel);
 }
 
 #[cfg(unix)]
