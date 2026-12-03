@@ -2919,7 +2919,7 @@ struct KiteMindmapEditorView: View {
     ) -> Int {
         var path = Path()
         var count = 0
-        let extremeOverview = visibleIDs.count >= 3_000
+        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
         for id in visibleIDs {
             guard let child = model.layout.nodes[id],
                   let parentID = child.parentID,
@@ -2940,10 +2940,10 @@ struct KiteMindmapEditorView: View {
             switch model.graphDraft.connectorKind {
             case .straight, .elbow, .roundedElbow:
                 path.addLine(to: end)
-            case .curved, .unknown where extremeOverview:
-                path.addLine(to: end)
             case .curved, .unknown:
-                if model.graphDraft.structure == .orgChart {
+                if extremeOverview {
+                    path.addLine(to: end)
+                } else if model.graphDraft.structure == .orgChart {
                     let midY = (start.y + end.y) / 2
                     path.addCurve(
                         to: end,
@@ -2977,7 +2977,7 @@ struct KiteMindmapEditorView: View {
         var roots = Path()
         var selected = Path()
         var complete = Path()
-        let extremeOverview = visibleIDs.count >= 3_000
+        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
         for id in visibleIDs {
             guard let node = model.layout.nodes[id],
                   let topic = model.topics[id] else { continue }
