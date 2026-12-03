@@ -91,6 +91,13 @@ fn open_text(api: &mut CoreApi, path: &Path) -> Value {
     )
 }
 
+fn canonical_path_string(path: &Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn status(api: &mut CoreApi, document_id: &str, working_copy_sha256: &str) -> Value {
     invoke(
         api,
@@ -330,10 +337,7 @@ fn save_as_preserves_identity_and_reopened_source_gets_a_unique_session() {
         .as_str()
         .expect("reopened id");
     assert_ne!(reopened_id, document_id);
-    assert_eq!(
-        reopened["document"]["path"],
-        source.to_string_lossy().to_string()
-    );
+    assert_eq!(reopened["document"]["path"], canonical_path_string(&source));
 }
 
 #[test]
@@ -638,7 +642,7 @@ fn untitled_document_requires_key_and_saves_as_new_file() {
     assert!(saved.changed);
     assert_eq!(
         saved.data["document"]["path"],
-        destination.to_string_lossy().as_ref()
+        canonical_path_string(&destination)
     );
     assert_eq!(fs::read_to_string(&destination).unwrap(), content);
 }
@@ -687,7 +691,7 @@ fn missing_document_can_rebind_and_reload_from_disk() {
     );
     assert_eq!(
         rebound["document"]["path"],
-        replacement.to_string_lossy().as_ref()
+        canonical_path_string(&replacement)
     );
     assert_eq!(rebound["state"]["external_changed"], true);
     let rebound_token = rebound["state"]["external_change"]["change_token"]
@@ -950,7 +954,7 @@ fn mindmap_provider_save_as_preserves_package_capabilities() {
     assert_eq!(saved["state"]["dirty"], false);
     assert_eq!(
         saved["document"]["path"],
-        destination.to_string_lossy().as_ref()
+        canonical_path_string(&destination)
     );
     let copied =
         kite_core::mindmap_ffi::open_mindmap_document(destination.to_string_lossy().into_owned())
@@ -1159,4 +1163,60 @@ fn mindmap_import_preserves_typed_errors_at_the_core_boundary() {
     assert_eq!(invalid.code, "invalid_options");
     assert_eq!(invalid.kind, CoreErrorKind::InvalidInput);
     assert_eq!(fs::read(existing).unwrap(), sentinel);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_source_rejects_in_place_save_but_allows_save_as() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("read-only-save-as");
+    let source = fixture.path("source.md");
+    let destination = fixture.path("copy.md");
+    fs::write(&source, "source\n").expect("write source");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).expect("make source read-only");
+    let mut api = CoreApi::new();
+    let opened = open_text(&mut api, &source);
+    let document_id = opened["document"]["document_id"]
+        .as_str()
+        .expect("document id")
+        .to_string();
+    let revision = opened["state"]["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+    assert_eq!(opened["state"]["read_only"], true);
+
+    let save_error = invoke_error(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save",
+            "content": "source\n",
+            "content_sha256": logical_content_sha256("source\n"),
+        }),
+        with_key(context(), "read-only-save"),
+    );
+    assert_eq!(save_error.code, "document_read_only");
+
+    let saved = invoke(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save_as",
+            "destination_path": destination,
+            "content": "edited copy\n",
+            "content_sha256": logical_content_sha256("edited copy\n"),
+            "overwrite": false,
+        }),
+        with_key(context(), "read-only-save-as"),
+    );
+    assert_eq!(saved["state"]["read_only"], false);
+    assert_eq!(saved["state"]["dirty"], false);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source\n");
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "edited copy\n");
 }

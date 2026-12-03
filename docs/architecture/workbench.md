@@ -1,6 +1,6 @@
 # Kite Workbench 架构
 
-- 状态：P0 规范；#323 已收口 Core/CLI/MCP session/document/provider 契约与双平台 Workbench 路由，Mindmap 内容宿主仍由 #251 跟踪
+- 状态：P0 规范；macOS Mindmap 已接入 `document_*`、`mindmap_content` 和 `mindmap_import_*`；Windows Mindmap 适配仍由 #251 跟踪
 - 总 Issue：[#244](https://github.com/wyz541/Kite/issues/244)
 - 设计讨论：[#192](https://github.com/wyz541/Kite/discussions/192)
 - Core：[#245](https://github.com/wyz541/Kite/issues/245)
@@ -174,17 +174,18 @@ macOS 使用窗口标题，不额外使用 subtitle 取代标题。Windows 保�
 pub enum WorkbenchTabKind { Files, Git, Documents }
 
 pub struct WorkbenchTab {
-    pub id: String,             // 稳定标识；P0 可为 "files"/"git"/"documents"
+    pub id: String,             // 稳定标识；P0 为 "files"/"git"/"documents"
     pub kind: WorkbenchTabKind,
     pub title: String,          // 本地化显示名
-    pub icon: WorkbenchIcon,    // 语义图标 token，不是资源路径
-    pub context: ProjectContext,
     pub closable: bool,         // P0 恒为 false
+    pub documents: Vec<DocumentTab>,
+    pub active_document_tab: Option<String>,
 }
 ```
 
 - 身份稳定：会话、快捷键和焦点恢复都按 `kind` 定位，不按数组下标。
-- `icon` 是语义枚举，由各平台映射到各自图标系统。
+- 图标不是 Core DTO 字段；两端按 `kind` 映射到各自图标系统，避免把资源路径写进会话。
+- 项目上下文属于窗口/session，而不是复制到每个 `WorkbenchTab`；当前项目根、仓库和 Git scope 由宿主上下文条读取同一份状态。
 - 不把文档、格式或文件类型写进 `WorkbenchTabKind`。
 
 ### DocumentTab 与 DocumentDescriptor
@@ -331,7 +332,7 @@ pub struct EditorResolution {
 
 - Core、CLI、MCP 已有统一 provider/session/document 契约与 `core_api_workbench` 固定 fixture。
 - Windows/macOS Workbench host 已使用 `session_*`，Provider 路由已改为 `document_resolve` 的 `view_kind`，不再保留 UI 私有 Provider 路由表。
-- Windows Preview/Document 与 macOS TextEditor/Workbench 文档宿主已由 #328/#322 接入 `document_*`；Mindmap 的自动保存、内联编辑和 #251 能力边界仍是唯一未完成的内容宿主切片。
+- Windows Preview/Document 与 macOS TextEditor/Workbench 文档宿主已接入 `document_*`。macOS Mindmap 先在 `mindmap_content` 中生成工作副本，再由 `document_save` 检查 revision、内容哈希与外部修改后写盘；状态、恢复和关闭也统一走 `document_*`。导入走 `mindmap_import_*`，并将输出交给 Workbench Documents；Windows 对应收口仍由 #251 跟踪。
 - `src/tabs.rs` 的 6 个 `workbench` 直接依赖键、12 个调用已迁到 `windows_capability_ui` 的 DTO 边界，没有保留无说明例外。
 
 ## 格式能力矩阵
@@ -339,7 +340,7 @@ pub struct EditorResolution {
 | Provider | 扩展名 | P0 等级 | 保存 | 另存为 | 外部修改 | 说明 |
 |---|---|---|---|---|---|---|
 | `markdown` | `.md` `.markdown` `.mdx` `.mk` | BasicEdit | 是 | 是 | 脏时提示，干净时自动重载 | 源码编辑 + 实时预览 |
-| `xmind` | `.xmind` | LosslessEdit | 是（Provider 内部自动保存） | 是 | 拒绝覆盖，提示重载 | 复用既有 XMind 容器与迁移能力 |
+| `xmind` | `.xmind` | LosslessEdit | 是（Provider 写穿后 `document_save` 对账） | 是 | 拒绝覆盖，提示重载 | 复用既有 XMind 容器与迁移能力 |
 | `docx` | `.docx` | ExternalOpen（可升级 Preview） | 否 | 否 | 只读重载 | 只有能完整渲染的 Provider 才可声明 Preview |
 | `xlsx` | `.xlsx` | ExternalOpen（可升级 Preview） | 否 | 否 | 只读重载 | 同上 |
 | `external` | `*` | ExternalOpen | 否 | 否 | 不适用 | 所有未命中格式的兜底 |
@@ -371,10 +372,10 @@ Mindmap 规则：
 - Provider 内部自动保存可以保留；保存成功后必须报告 `dirty=false`。
 - 外部修改保护沿用现有 Core 不变量：外部内容变化后拒绝覆盖，要求用户重载或另存为。
 - 现有 XMind 8 只读解析和现代包迁移继续作为 Provider 内部行为，不暴露为顶层格式。
-- 迁移现状（#251 必须补齐）：
-  - Windows `MindmapWindow` 是写穿式编辑：每次结构修改直接调用 `edit_mindmap_document`，没有内存缓冲区、dirty 和关闭保护；外部修改只在写入时以 SHA 检测，且窗口没有“重新载入”入口。
-  - macOS `KiteMindmapEditorView` 有 1.25 s 外部修改轮询和“重新载入”横幅，但同样没有 dirty 和关闭提示，头部直接标注“自动保存”。
-  - 因此 Workbench 接入不能只做视图搬家：必须增加 Provider 级重载、关闭保护和 dirty 上报，同时保留“每次编辑已持久化”的现状，避免用户误以为改动未保存。
+- 迁移现状：
+  - macOS `KiteMindmapEditorView` 已持有本地文档 session；写穿保存后调用 `document_save` 对账，外部修改、恢复和关闭分别走 `document_status`、`document_recover`、`document_close`，页签 dirty/read-only/Save As 来自 Core capability。
+  - Windows `MindmapWindow` 仍是写穿式编辑，结构修改直接调用 `edit_mindmap_document`；统一文档生命周期、外部修改和关闭保护仍需按 macOS 路径补齐。
+  - 两端都保留“每次编辑已持久化”的 Provider 行为；额外的 `document_save` 对账用于保证 revision、baseline 和外部修改状态一致。
 
 DOCX/XLSX 规则：
 

@@ -74,7 +74,7 @@ Core API 是业务能力的唯一分发层。
 - 幂等 replay 返回首次成功调用的缓存结果，但设置 `idempotent_replay=true` 且 `changed=false`，因为 replay 不执行新的副作用。
 - 注解只描述权限和调用策略，不能替代真实执行结果。
 
-#### #251 Mindmap（Core API v10）
+#### #251 Mindmap（Core API v11）
 
 - `mindmap_content` 对指定 sheet 的工作副本计算场景/样式或生成编辑结果，不写盘。macOS 自动保存、显式保存及撤销/重做只通过 `document_save`，由 Core 先检查 revision、内容哈希及磁盘状态。
 - `mindmap_import_inspect` 列出格式、检测来源或生成只读预览；`mindmap_import_convert` 要求非空执行幂等键、确认及与预览匹配的 SHA-256。不允许覆盖时由原子提交保证目标不被替换。提交后来源不可读或已变化时返回已生成路径及 `source_unchanged=false`，不把成功写入报为失败。导入能力不改变 DOCX、XLSX 或未知格式的普通打开路由。
@@ -204,7 +204,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
 | 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
 | Git/SVN 已支持路径 | status/diff/history/stage/unstage/commit/fetch/pull/push/clean、SVN 写操作与 operation 已进入双平台 | 保持同一 capability id 和失败语义 |
-| Git 高级路径 | branch/tag/worktree、stash/reset/revert/cherry-pick、rebase、remote、line selection、VCS menu 仍直接调用领域 | #275 建立 canonical capability 后删除 release-blocking fingerprint |
+| Git 高级路径 | Windows 高级窗口的 branch/tag/worktree、commit details/tree、stash/reset/revert/cherry-pick、rebase 与 structured diff 已走 canonical `git_*`；macOS 高级 UI、`app.rs` 最终接线、line selection 与 VCS menu 仍为残余债务 | 集成阶段统一 UI 入口并清除剩余 release-blocking fingerprint |
 | 设置/会话/导航 | `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` 已进入双平台 | 保持 revision/冲突/恢复 fixture |
 | 压缩/解压 | `archive_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 operation/cancel fixture |
 | 预览/编辑器 | `preview_inspect` 与 `document_*` 已迁移现有双平台内容宿主 | #271/#315 独立 Preview/Edit 宿主另行验收 |
@@ -215,7 +215,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 右键菜单/tool catalog | 菜单展示可 UI-only；VCS snapshot、revalidation、tool catalog/invocation 仍为业务债 | #275 将查询/执行移入 canonical capability |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
-| UI 边界门禁 | 540 keys / 727 calls；91 条机器可读规则；462 keys / 616 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
+| UI 边界门禁 | 403 keys / 554 calls；74 条机器可读规则；325 keys / 443 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。

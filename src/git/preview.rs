@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 
+use serde::{Deserialize, Serialize};
+
 use super::GitService;
 use super::command::GitCommandResult;
 use super::error::GitError;
@@ -56,7 +58,8 @@ impl GitChangeCounts {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitDiffLineKind {
     Context,
     Added,
@@ -64,7 +67,7 @@ pub enum GitDiffLineKind {
     Hunk,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDiffLine {
     pub kind: GitDiffLineKind,
     pub text: String,

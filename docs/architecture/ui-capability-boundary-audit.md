@@ -4,7 +4,7 @@
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：P4.7 Workbench/EditorProvider（删除 6 个指纹键、12 个直接调用；基线 546 → 540）
+- 最近收缩：#340 Windows 高级 Git（540 → 424）与 #251 macOS Mindmap（424 → 403）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -20,11 +20,10 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 继续通过 `CoreClient` + `CoreRequest` 调用 Agent session 能力。
-- macOS 有 58 个被审计的 Swift 文件。
-  其中 13 个仍直接依赖领域形状 UniFFI，合计 128 个指纹键、148 个调用。
+- macOS 有 59 个被审计的 Swift 文件；#251 的三个入口已无直接领域依赖。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 540 个直接依赖指纹、727 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 再删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 403 个直接依赖指纹、554 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 再删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -39,7 +38,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 | --- | ---: | ---: | --- |
 | `ui-only` | 44 | 67 | 允许 |
 | `system-native` | 34 | 44 | 允许，需平台 shell 验收 |
-| `business-debt` | 462 | 616 | 阻止发布 |
+| `business-debt` | 325 | 443 | 阻止发布 |
 
 `python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
 
@@ -69,7 +68,7 @@ python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-pa
 - P4.6 macOS 内容域：基线 `558 → 546`，删除 12 个指纹键、17 个直接调用。
 - P4.7 #323 Workbench：基线 `546 → 540`，删除 `src/tabs.rs` 的 6 个 `workbench` 指纹键、12 个调用；没有新增键。Workbench DTO 通过 `windows_capability_ui` 能力适配层消费。
 
-- #251 macOS Mindmap：基线 `540 → 519`，只删除 21 个 macOS 指纹键（29 次基线调用）；#251 macOS 例外 `3 → 0`，Windows 的 5 条规则不变。编辑先经 `mindmap_content` 在内存应用，再通过 `document_save` 校验 revision、内容哈希与磁盘状态；导入通过 `mindmap_import_inspect` / `mindmap_import_convert` 独立触发，不改变普通打开的 Provider 路由。
+- #251 macOS Mindmap：合并 #340 后基线 `424 → 403`，只删除 21 个 macOS 指纹键（29 次基线调用）；#251 macOS 例外 `3 → 0`，Windows 的 5 条规则不变。编辑先经 `mindmap_content` 在内存应用，再通过 `document_save` 校验 revision、内容哈希与磁盘状态；导入通过 `mindmap_import_inspect` / `mindmap_import_convert` 独立触发，不改变普通打开的 Provider 路由。
 
 残余边界：
 

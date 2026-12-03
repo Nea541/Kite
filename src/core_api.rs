@@ -42,7 +42,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 10;
+pub const CORE_API_CONTRACT_VERSION: u32 = 11;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -2561,42 +2561,25 @@ impl CoreApi {
                         idempotent_replay: false,
                     })
             }
-            "git_status"
-            | "git_diff"
-            | "git_history"
-            | "git_stage"
-            | "git_unstage"
-            | "git_commit"
-            | "git_fetch"
-            | "git_pull"
-            | "git_push"
-            | "git_clean"
-            | "svn_status"
-            | "svn_diff"
-            | "svn_history"
-            | "svn_add"
-            | "svn_revert"
-            | "svn_commit"
-            | "svn_update"
-            | "svn_cleanup"
-            | "svn_lock"
-            | "svn_unlock"
-            | "vcs_operation_status"
-            | "vcs_operation_cancel" => self
-                .vcs
-                .invoke(
-                    tool,
-                    arguments,
-                    &context.trace_id,
-                    context.idempotency_key.as_deref(),
-                    context.confirmed,
-                    context.deadline_unix_ms,
-                )
-                .map(|(data, changed, idempotent_replay)| DispatchOutcome {
-                    data,
-                    changed,
-                    idempotent_replay,
-                }),
+            tool if tool.starts_with("git_")
+                || tool.starts_with("svn_")
+                || tool.starts_with("vcs_operation_") =>
+            {
+                self.vcs
+                    .invoke(
+                        tool,
+                        arguments,
+                        &context.trace_id,
+                        context.idempotency_key.as_deref(),
+                        context.confirmed,
+                        context.deadline_unix_ms,
+                    )
+                    .map(|(data, changed, idempotent_replay)| DispatchOutcome {
+                        data,
+                        changed,
+                        idempotent_replay,
+                    })
+            }
             "mindmap_content" => {
                 crate::mindmap_capability::content(arguments).map(DispatchOutcome::unchanged)
             }
@@ -3267,7 +3250,7 @@ pub fn contract_snapshot() -> Value {
 }
 
 pub fn tool_specs() -> Vec<ToolSpec> {
-    vec![
+    let mut specs = vec![
         spec(
             "agent_profiles_list",
             "List Agent profiles, the runnable default, and the shared transport capability matrix.",
@@ -4667,6 +4650,629 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             false,
         ),
+    ];
+    specs.extend(git_advanced_tool_specs());
+    specs
+}
+
+fn git_diff_document_endpoint_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "string",
+                "enum": ["index", "working_tree"]
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "revision": { "type": "string", "minLength": 1 }
+                },
+                "required": ["revision"],
+                "additionalProperties": false
+            }
+        ]
+    })
+}
+
+fn git_rebase_spec_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "upstream": { "type": "string", "minLength": 1 },
+            "onto": { "type": "string", "minLength": 1 },
+            "options": {
+                "type": "object",
+                "properties": {
+                    "update_refs": { "type": "boolean", "default": false },
+                    "autosquash": { "type": "boolean", "default": false },
+                    "preserve_merges": { "type": "boolean", "default": false },
+                    "allow_rewrite_pushed": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            },
+            "todo": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "commit": { "type": "string", "minLength": 1 },
+                        "action": { "type": "string", "enum": ["Pick", "Reword", "Edit", "Squash", "Fixup", "Drop"] },
+                        "message": { "type": ["string", "null"] }
+                    },
+                    "required": ["commit", "action"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["upstream", "onto", "options", "todo"],
+        "additionalProperties": false
+    })
+}
+
+fn git_advanced_schema(mut properties: Value, required: &[&str]) -> Value {
+    let Some(object) = properties.as_object_mut() else {
+        return schema(properties, required);
+    };
+    object.insert(
+        "schema_version".into(),
+        json!({"type": ["integer", "null"], "enum": [1, null]}),
+    );
+    object.insert(
+        "repository".into(),
+        json!({"type": "string", "minLength": 1}),
+    );
+    schema(properties, required)
+}
+
+fn git_advanced_read_schema(properties: Value, required: &[&str]) -> Value {
+    git_advanced_schema(properties, required)
+}
+
+fn git_advanced_write_schema(mut properties: Value, required: &[&str]) -> Value {
+    if let Some(object) = properties.as_object_mut() {
+        object.insert(
+            "wait_ms".into(),
+            json!({"type": ["integer", "null"], "minimum": 0, "maximum": 30000}),
+        );
+        object.insert(
+            "operation_timeout_ms".into(),
+            json!({"type": ["integer", "null"], "minimum": 1, "maximum": 86400000}),
+        );
+    }
+    git_advanced_schema(properties, required)
+}
+
+fn git_advanced_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            "git_branch_snapshot",
+            "Read canonical Git HEAD, local/remote branches, tags, merged state, and linked worktrees.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_compare_branches",
+            "Compare two Git refs and return ahead/behind counts, commits, and changed-file statistics.",
+            git_advanced_read_schema(
+                json!({
+                    "base": {"type": "string", "minLength": 1},
+                    "head": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "base", "head"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_operation_status",
+            "Read the current Git operation, branch, conflict state, and stash count.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_commit_state",
+            "Read staged changes, identity, templates, recent messages, conflicts, and signing defaults for the commit window.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_commit_check",
+            "Validate a draft commit message with the same non-blocking subject warning used by the commit window.",
+            git_advanced_read_schema(
+                json!({"message": {"type": "string"}}),
+                &["repository", "message"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_graph_context",
+            "Resolve a Git log scope and return HEAD, branches, and refs for deterministic graph rendering.",
+            git_advanced_read_schema(json!({"scope": vcs_scope_schema()}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_log",
+            "Read a deterministic paged Git graph with repository, file, or directory scope and history filters.",
+            git_advanced_read_schema(
+                json!({
+                    "scope": vcs_scope_schema(),
+                    "filters": vcs_history_filters_schema(),
+                    "limit": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
+                    "cursor": {"type": ["string", "null"]}
+                }),
+                &["repository"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_commit_details",
+            "Read a commit body, signature, containing branches, changed files, and cherry-pick state.",
+            git_advanced_read_schema(
+                json!({
+                    "scope": vcs_scope_schema(),
+                    "commit": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "commit"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_commit_tree",
+            "Read the full tree of a Git commit with path, mode, object id, and byte size.",
+            git_advanced_read_schema(
+                json!({
+                    "scope": vcs_scope_schema(),
+                    "commit": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "commit"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_rebase_plan",
+            "Build an interactive rebase plan without rewriting history.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_rebase_status",
+            "Read whether Kite or Git currently has a rebase in progress.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_diff_document",
+            "Read a structured Git diff document for the standalone diff viewer, including rows, hunks, syntax spans, and images.",
+            git_advanced_read_schema(
+                json!({
+                    "path": {"type": "string", "minLength": 1},
+                    "old": git_diff_document_endpoint_schema(),
+                    "new": git_diff_document_endpoint_schema(),
+                    "ignore_whitespace": {"type": ["boolean", "null"]}
+                }),
+                &["repository", "path", "old", "new"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_stash_list",
+            "List Git stashes newest first with stable selectors and commit metadata.",
+            git_advanced_read_schema(json!({}), &["repository"]),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "git_stash_diff",
+            "Read a bounded patch for one Git stash.",
+            git_advanced_read_schema(
+                json!({"index": {"type": "integer", "minimum": 0}}),
+                &["repository", "index"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_checkout",
+            "Checkout a local/remote branch, tag, or commit with explicit dirty-worktree policy.",
+            git_advanced_write_schema(
+                json!({
+                    "target": {"type": "string", "minLength": 1},
+                    "kind": {"type": "string", "enum": ["local_branch", "remote_branch", "tag", "commit"]},
+                    "dirty_policy": {"type": ["string", "null"], "enum": ["cancel", "stash", null], "default": "cancel"}
+                }),
+                &["repository", "target", "kind"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_branch_create",
+            "Create a local Git branch from HEAD or a specified start point.",
+            git_advanced_write_schema(
+                json!({
+                    "name": {"type": "string", "minLength": 1},
+                    "start_point": {"type": ["string", "null"]}
+                }),
+                &["repository", "name"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_branch_rename",
+            "Rename a local Git branch.",
+            git_advanced_write_schema(
+                json!({
+                    "old_name": {"type": "string", "minLength": 1},
+                    "new_name": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "old_name", "new_name"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_branch_delete",
+            "Delete one or more local Git branches; force requires explicit confirmation.",
+            git_advanced_write_schema(
+                json!({
+                    "names": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                    "force": {"type": "boolean", "default": false}
+                }),
+                &["repository", "names"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_remote_branch_delete",
+            "Delete a remote Git branch after explicit confirmation.",
+            git_advanced_write_schema(
+                json!({
+                    "remote": {"type": "string", "minLength": 1},
+                    "branch": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "remote", "branch"],
+            ),
+            false,
+            true,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_branch_set_upstream",
+            "Set or clear a local Git branch upstream.",
+            git_advanced_write_schema(
+                json!({
+                    "branch": {"type": "string", "minLength": 1},
+                    "upstream": {"type": ["string", "null"]}
+                }),
+                &["repository", "branch"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_tag_create",
+            "Create a lightweight or annotated Git tag.",
+            git_advanced_write_schema(
+                json!({
+                    "name": {"type": "string", "minLength": 1},
+                    "target": {"type": "string", "minLength": 1},
+                    "annotated": {"type": "boolean", "default": false},
+                    "message": {"type": ["string", "null"]}
+                }),
+                &["repository", "name", "target"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_tag_delete",
+            "Delete a local Git tag after explicit confirmation.",
+            git_advanced_write_schema(
+                json!({"name": {"type": "string", "minLength": 1}}),
+                &["repository", "name"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_tag_push",
+            "Push one Git tag to a remote.",
+            git_advanced_write_schema(
+                json!({
+                    "remote": {"type": "string", "minLength": 1},
+                    "name": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "remote", "name"],
+            ),
+            false,
+            false,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_tag_delete_remote",
+            "Delete one Git tag from a remote after explicit confirmation.",
+            git_advanced_write_schema(
+                json!({
+                    "remote": {"type": "string", "minLength": 1},
+                    "name": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "remote", "name"],
+            ),
+            false,
+            true,
+            true,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_worktree_create",
+            "Create a linked Git worktree for an existing branch.",
+            git_advanced_write_schema(
+                json!({
+                    "destination": {"type": "string", "minLength": 1},
+                    "branch": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "destination", "branch"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_operation_control",
+            "Continue, skip, or abort the current merge/rebase/cherry-pick/revert operation.",
+            git_advanced_write_schema(
+                json!({"action": {"type": "string", "enum": ["continue", "skip", "abort"]}}),
+                &["repository", "action"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_rebase_start",
+            "Rewrite Git history using an explicit interactive rebase plan.",
+            git_advanced_write_schema(
+                json!({"spec": git_rebase_spec_schema()}),
+                &["repository", "spec"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_rebase_control",
+            "Continue, skip, or abort an in-progress Git rebase.",
+            git_advanced_write_schema(
+                json!({"action": {"type": "string", "enum": ["continue", "skip", "abort"]}}),
+                &["repository", "action"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_rebase_fixup_worktree",
+            "Fold current tracked worktree changes into a selected historical commit.",
+            git_advanced_write_schema(
+                json!({
+                    "commit": {"type": "string", "minLength": 1},
+                    "allow_rewrite_pushed": {"type": "boolean", "default": false}
+                }),
+                &["repository", "commit"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_save",
+            "Save all or selected Git worktree changes to a stash.",
+            git_advanced_write_schema(
+                json!({
+                    "message": {"type": ["string", "null"]},
+                    "include_untracked": {"type": "boolean", "default": false},
+                    "keep_index": {"type": "boolean", "default": false},
+                    "paths": {"type": "array", "items": {"type": "string", "minLength": 1}}
+                }),
+                &["repository"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_apply",
+            "Apply one Git stash without removing it.",
+            git_advanced_write_schema(
+                json!({"index": {"type": "integer", "minimum": 0}}),
+                &["repository", "index"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_pop",
+            "Apply one Git stash and remove it when Git can do so safely.",
+            git_advanced_write_schema(
+                json!({"index": {"type": "integer", "minimum": 0}}),
+                &["repository", "index"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_drop",
+            "Permanently drop one Git stash after explicit confirmation.",
+            git_advanced_write_schema(
+                json!({"index": {"type": "integer", "minimum": 0}}),
+                &["repository", "index"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_clear",
+            "Permanently clear all Git stashes after explicit confirmation.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_stash_branch",
+            "Create and checkout a new branch from one Git stash.",
+            git_advanced_write_schema(
+                json!({
+                    "index": {"type": "integer", "minimum": 0},
+                    "branch": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "index", "branch"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_reset",
+            "Reset the current Git branch using soft, mixed, hard, or keep mode.",
+            git_advanced_write_schema(
+                json!({
+                    "mode": {"type": "string", "enum": ["soft", "mixed", "hard", "keep"]},
+                    "target": {"type": "string", "minLength": 1}
+                }),
+                &["repository", "mode", "target"],
+            ),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_revert",
+            "Revert one or more commits in caller-supplied order.",
+            git_advanced_write_schema(
+                json!({"commits": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}),
+                &["repository", "commits"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_revert_continue",
+            "Continue an in-progress Git revert.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_revert_abort",
+            "Abort an in-progress Git revert.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_cherry_pick",
+            "Cherry-pick one or more commits in caller-supplied order.",
+            git_advanced_write_schema(
+                json!({"commits": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}),
+                &["repository", "commits"],
+            ),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_cherry_pick_continue",
+            "Continue an in-progress Git cherry-pick.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_cherry_pick_skip",
+            "Skip the current commit in an in-progress Git cherry-pick.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            false,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "git_cherry_pick_abort",
+            "Abort an in-progress Git cherry-pick.",
+            git_advanced_write_schema(json!({}), &["repository"]),
+            false,
+            true,
+            false,
+            false,
+        ),
     ]
 }
 
@@ -5284,6 +5890,7 @@ fn vcs_history_filters_schema() -> Value {
             "until": { "type": ["string", "null"] },
             "text": { "type": ["string", "null"] },
             "regex": { "type": ["boolean", "null"] },
+            "path": { "type": ["string", "null"] },
             "hash": { "type": ["string", "null"] }
         },
         "additionalProperties": false

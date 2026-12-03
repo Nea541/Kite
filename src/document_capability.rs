@@ -969,6 +969,7 @@ impl DocumentCapability {
             session.matched = match_reason(&resolution.matched);
             session.content_class = content_class_for(&resolution.provider_id, &target_path);
             session.language = language_for(&resolution.provider_id, &target_path);
+            session.read_only = disk_read_only(&target_path);
         }
         session.baseline = Baseline {
             logical_sha256: actual_hash.clone(),

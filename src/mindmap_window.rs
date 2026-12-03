@@ -17,6 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+// gpui_kit::* re-exports GPUI's `test` attribute. Keep Rust's built-in
+// test attribute in scope so #[test] and #[gpui_kit::test] expand once.
 use kite_core::mindmap::new_topic_id;
 use kite_core::mindmap::path_identity::paths_refer_to_same_file;
 use kite_core::mindmap_ffi::{
@@ -31,6 +34,8 @@ use kite_core::mindmap_ffi::{
 use kite_core::mindmap_ui_perf::{MindmapFrameInteraction, MindmapRenderCounts, MindmapUiMetrics};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::prelude::v1::test;
 
 use crate::actions::*;
 use crate::mindmap_actions::MindmapToggleTodo;
@@ -2778,6 +2783,20 @@ impl MindmapWindow {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_switch_sheet(
+        &mut self,
+        sheet_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_sheet(sheet_index, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_note_plain_value(&self, cx: &App) -> String {
+        self.note_plain_input.read(cx).value().to_string()
+    }
     fn request_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.embedded {
             cx.emit(MindmapDocumentEvent::SaveAsRequested);
@@ -6672,7 +6691,6 @@ mod keyboard_tests {
     use super::*;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-    use std::io::Write as _;
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
 
@@ -7232,7 +7250,7 @@ mod keyboard_tests {
         cx.run_until_parked();
 
         let new_child_id = view.read_with(cx, |view, _| {
-            assert!(view.dirty);
+            assert!(view.dirty, "detached edit was not dirty: {:?}", view.error);
             assert_eq!(view.tree.topics["detached-root"].title, "Detached Renamed");
             let new_child_id = view
                 .selection
@@ -7307,17 +7325,10 @@ mod keyboard_tests {
         });
         let recovery_path = view.read_with(cx, |view, _| view.recovery_path.clone());
         assert!(!recovery_path.exists());
-        view.update(cx, |view, _| view.zoom = f32::NAN);
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.run_edit(
-                    MindmapEditDto::Rename {
-                        topic_id: "detached-root".to_string(),
-                        title: "Rejected Rename".to_string(),
-                    },
-                    window,
-                    cx,
-                );
+                let previous = view.document.clone();
+                view.apply_local_content(previous, "[]".to_string(), "invalid content", window, cx);
             });
         });
 
@@ -7378,7 +7389,7 @@ mod keyboard_tests {
                 );
             });
         });
-        view.update(cx, |view, _| view.zoom = f32::NAN);
+        view.update(cx, |view, _| view.sheet_index = 99);
         let before = view.read_with(cx, |view, _| {
             (
                 view.path.clone(),
@@ -7535,7 +7546,20 @@ mod keyboard_tests {
                 view.graph.structure,
                 view.graph.connector,
             );
-            assert_eq!(after, before);
+            assert_eq!(
+                (
+                    &after.0, &after.1, &after.2, &after.3, &after.4, &after.5, &after.6, &after.7,
+                    &after.8, &after.9,
+                ),
+                (
+                    &before.0, &before.1, &before.2, &before.3, &before.4, &before.5, &before.6,
+                    &before.7, &before.8, &before.9,
+                )
+            );
+            assert_eq!(
+                (&after.10, &after.11, &after.12, &after.13, &after.14),
+                (&before.10, &before.11, &before.12, &before.13, &before.14)
+            );
             assert!(
                 view.error
                     .as_ref()

@@ -229,15 +229,15 @@ class ScreenshotEvidenceTests(unittest.TestCase):
             "xmind": {
                 "sha256": self.xmind_hash,
                 "declared_version": "27.01.05089",
-                "declared_build": "2026111606400",
-                "detected_version": "27.1.5089.2026111606400",
+                "declared_build": "202611160719",
+                "detected_version": "27.1.5089.202611160719",
                 "detected_normalized_version": "27.01.05089",
-                "detected_build": "2026111606400",
-                "version": "27.1.5089.2026111606400",
+                "detected_build": "202611160719",
+                "version": "27.1.5089.202611160719",
                 "normalized_version": "27.01.05089",
-                "build": "2026111606400",
+                "build": "202611160719",
                 "required_version": SHOTS.REQUIRED_XMIND_VERSION,
-                "required_build": SHOTS.REQUIRED_XMIND_BUILD,
+                "required_build": SHOTS.REQUIRED_XMIND_WINDOWS_BUILD,
                 "detected_version_matches_required": True,
                 "detected_build_matches_required": True,
                 "version_matches_required": True,
@@ -602,12 +602,40 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         self.assertTrue((output / "manifest.json").is_file())
         self.assertFalse(backup.exists())
 
+    def test_xmind_identity_pins_windows_build_and_executable_hash(self) -> None:
+        with mock.patch.object(
+            SHOTS,
+            "windows_file_version",
+            return_value="27.1.5089.202611160719",
+        ), mock.patch.object(
+            SHOTS,
+            "sha256_file",
+            return_value=SHOTS.REQUIRED_XMIND_WINDOWS_SHA256,
+        ):
+            identity = SHOTS.xmind_identity(
+                self.fixture,
+                declared_version="27.01.05089",
+                declared_build="202611160719",
+            )
+        self.assertEqual(identity["required_build"], "202611160719")
+        self.assertEqual(identity["build"], "202611160719")
+        self.assertTrue(identity["version_matches_required"])
+        self.assertEqual(identity["executable_pin_status"], "pinned")
+        self.assertTrue(identity["pinned_sha256_matches"])
+
+    def test_capture_expectations_use_windows_build_0719(self) -> None:
+        expectations = SHOTS.load_expectations(
+            REPO_ROOT / SHOTS.EXPECTATIONS_PATH,
+            REPO_ROOT,
+        )
+        self.assertIn("windows-conversion-preview", expectations)
+
     def test_declared_xmind_version_cannot_replace_missing_detection(self) -> None:
         with mock.patch.object(SHOTS, "windows_file_version", return_value=None):
             identity = SHOTS.xmind_identity(
                 self.fixture,
                 declared_version="27.01.05089",
-                declared_build="2026111606400",
+                declared_build="202611160719",
             )
         self.assertIsNone(identity["detected_version"])
         self.assertIsNone(identity["version"])

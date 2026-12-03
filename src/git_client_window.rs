@@ -10,13 +10,16 @@ use crate::actions::{
 
 use crate::diff_viewer_window;
 use crate::git_tools_window::open_git_tools_window;
+use crate::git_workspace::GitWorkspace;
+use crate::windows_capability_ui::DiffEndpoint;
 use crate::windows_capability_ui::{
     GitChangeGroup, GitClientWindowState as GitClientWindowSessionDto, GitDiffHunk, GitDiffScope,
-    GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection,
+    GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection, GitOperationAction,
     GitOperationState as GitUiOperationState, GitRepositoryChanges, VcsStatus,
     cancel_vcs_operation, git_diff, git_status, load_git_client_window_state,
-    save_git_client_window_state, start_git_commit, start_git_fetch, start_git_pull,
-    start_git_push, start_git_stage, start_git_unstage, wait_vcs_operation,
+    save_git_client_window_state, start_git_commit, start_git_fetch, start_git_operation_control,
+    start_git_pull, start_git_push, start_git_stage, start_git_stash_save, start_git_unstage,
+    wait_vcs_operation,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -29,8 +32,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::diff::DiffEndpoint;
-use kite_core::git::{GitOperationAction, run_git_operation_control};
 use serde_json::{Value, json};
 
 const DEFAULT_WINDOW_WIDTH: u32 = 1_180;
@@ -165,6 +166,7 @@ enum GitClientOperation {
     Pull,
     Push,
     Commit(String),
+    Stash,
     Stage(Vec<Value>),
     Unstage(Vec<Value>),
 }
@@ -381,10 +383,6 @@ impl GitClientWindow {
         window.focus(&self.focus_handle, cx);
     }
 
-    pub(crate) fn repository_root(&self) -> &Path {
-        &self.repository_root
-    }
-
     pub(crate) fn set_view_name(&mut self, view: &str, cx: &mut Context<Self>) {
         self.set_view(GitClientView::from_str(view), cx);
     }
@@ -433,6 +431,7 @@ impl GitClientWindow {
             GitClientOperation::Pull => start_git_pull(&repository_root),
             GitClientOperation::Push => start_git_push(&repository_root),
             GitClientOperation::Commit(message) => start_git_commit(&repository_root, message),
+            GitClientOperation::Stash => start_git_stash_save(&repository_root),
             GitClientOperation::Stage(targets) => start_git_stage(&repository_root, targets),
             GitClientOperation::Unstage(targets) => start_git_unstage(&repository_root, targets),
         };
@@ -503,17 +502,25 @@ impl GitClientWindow {
         }
         self.task_generation = self.task_generation.wrapping_add(1);
         let generation = self.task_generation;
+        let repository_root = self.repository_root.clone();
+        let ticket = match start_git_operation_control(&repository_root, action) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.push_console(format!("{verb}失败：{error}"));
+                self.notification = Some(notice_for_error(verb, error));
+                cx.notify();
+                return;
+            }
+        };
+        let operation_id = ticket.operation_id;
         self.task = Some(GitClientTask {
             label: format!("{verb} Git 操作").into(),
-            operation_id: None,
+            operation_id: Some(operation_id.clone()),
         });
         self.push_console(format!("{verb}进行中的 Git 操作…"));
-        let repository_root = self.repository_root.clone();
         self._operation_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { run_git_operation_control(&repository_root, action) },
-                )
+                .background_spawn(async move { wait_vcs_operation(&operation_id) })
                 .await;
             let _ = this.update_in(cx, |this, _window, cx| {
                 if this.task_generation != generation {
@@ -662,15 +669,8 @@ impl GitClientWindow {
         self.commit(window, cx);
     }
 
-    fn on_stash(&mut self, _: &GitClientStash, _window: &mut Window, cx: &mut Context<Self>) {
-        self.notification = Some(GitNotice {
-            kind: GitNoticeKind::Warning,
-            title: "Git 贮藏尚未迁移".into(),
-            message: "当前 Core API 尚未定义 git_stash；请使用 Git 工具窗口或终端。".into(),
-            action: None,
-            action_label: None,
-        });
-        cx.notify();
+    fn on_stash(&mut self, _: &GitClientStash, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_vcs_operation(GitClientOperation::Stash, "Git 贮藏", false, window, cx);
     }
 
     fn on_toggle_console(
@@ -1267,55 +1267,71 @@ pub(crate) fn open_git_client_window(
     Ok(())
 }
 
-pub(crate) struct GitClientHost {
-    client: Entity<GitClientWindow>,
-    _client_subscription: Subscription,
+pub(crate) struct GitWorkspaceHost {
+    workspace: Entity<GitWorkspace>,
+    _workspace_subscription: Subscription,
 }
 
-impl GitClientHost {
-    fn new(client: Entity<GitClientWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let repository_root = client.read(cx).repository_root().to_path_buf();
-        let weak_client = client.downgrade();
+impl GitWorkspaceHost {
+    pub(crate) fn new(
+        workspace: Entity<GitWorkspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let repository_root = workspace.read(cx).repository_root().to_path_buf();
+        let weak_workspace = workspace.downgrade();
         window.on_window_should_close(cx, move |window, app| {
-            if let Some(client) = weak_client.upgrade() {
-                client.update(app, |this, cx| this.persist_session(window, cx));
+            if let Some(workspace) = weak_workspace.upgrade() {
+                let bounds = window.bounds();
+                let width = bounds.size.width.as_f32().round().max(1.0) as u32;
+                let height = bounds.size.height.as_f32().round().max(1.0) as u32;
+                workspace.update(app, |workspace, cx| {
+                    workspace.persist_session(width, height, cx);
+                });
             }
             forget_open_window(&repository_root);
             true
         });
-        let _client_subscription = cx.observe_in(&client, window, |_, _, _, cx| cx.notify());
-        let focus_client = client.clone();
+        let _workspace_subscription = cx.observe_in(&workspace, window, |_, _, _, cx| cx.notify());
+        let focus_workspace = workspace.clone();
         cx.defer_in(window, move |_, window, cx| {
-            focus_client.update(cx, |this, cx| this.focus_embedded(window, cx));
+            focus_workspace.update(cx, |workspace, cx| {
+                workspace.focus_active(window, cx);
+            });
         });
         Self {
-            client,
-            _client_subscription,
+            workspace,
+            _workspace_subscription,
         }
     }
-}
 
-impl Focusable for GitClientHost {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.client.read(cx).focus_handle.clone()
+    #[cfg(test)]
+    pub(crate) fn workspace_entity_id(&self) -> EntityId {
+        self.workspace.entity_id()
     }
 }
 
-impl Render for GitClientHost {
+impl Focusable for GitWorkspaceHost {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.workspace.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for GitWorkspaceHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(self.client.clone())
+            .child(self.workspace.clone())
     }
 }
 
-pub(crate) fn open_git_client_window_for_entity(
-    client: Entity<GitClientWindow>,
+pub(crate) fn open_git_workspace_window(
+    workspace: Entity<GitWorkspace>,
     saved: Option<GitClientWindowSessionDto>,
     cx: &mut App,
 ) -> Result<(), String> {
-    let repository_root = client.read(cx).repository_root().to_path_buf();
+    let repository_root = workspace.read(cx).repository_root().to_path_buf();
     let key = repository_key(&repository_root);
     if let Ok(windows) = open_windows().lock()
         && let Some(handle) = windows.get(&key).copied()
@@ -1358,7 +1374,7 @@ pub(crate) fn open_git_client_window_for_entity(
         ..Default::default()
     };
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| GitClientHost::new(client, window, cx))
+        cx.new(|cx| GitWorkspaceHost::new(workspace, window, cx))
     })
     .map_err(|error| format!("无法打开 Git 客户端窗口：{error}"))?;
     open_windows()

@@ -10,6 +10,7 @@ import io
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +58,21 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         self.core.write_bytes(b"core executable")
         self.xmind_exe = self.files / "Xmind.exe"
         self.xmind_exe.write_bytes(b"xmind executable")
+        self.xmind_pin_patch = mock.patch.object(
+            GATE, "XMIND_WINDOWS_SHA256", sha(self.xmind_exe)
+        )
+        self.xmind_pin_patch.start()
+        self.addCleanup(self.xmind_pin_patch.stop)
+        schema = (REPO_ROOT / GATE.MANIFEST_SCHEMA).read_text(encoding="utf-8")
+        schema = schema.replace(
+            "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5",
+            sha(self.xmind_exe),
+        )
+        test_schema = self.root / "release-manifest.schema.json"
+        test_schema.write_text(schema, encoding="utf-8")
+        schema_patch = mock.patch.object(GATE, "MANIFEST_SCHEMA", test_schema)
+        schema_patch.start()
+        self.addCleanup(schema_patch.stop)
         self.fixture_capability = self.files / "capability.xmind"
         self.fixture_advanced = self.files / "advanced.xmind"
         write_zip(self.fixture_capability)
@@ -291,7 +307,7 @@ class ReleaseGateRegressionTests(unittest.TestCase):
                 "platform": "windows",
                 "evidence_available": True,
                 "version": GATE.XMIND_VERSION,
-                "build": GATE.XMIND_BUILD,
+                "build": GATE.XMIND_WINDOWS_BUILD,
                 "executable": {
                     "path": str(self.xmind_exe),
                     "sha256": sha(self.xmind_exe),
@@ -343,6 +359,39 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         self.assertNotIn("schema_version", loaded)
         self.assertIn("recorded_evidence", loaded)
 
+    def test_release_manifest_rejects_unpinned_windows_xmind_hash(self) -> None:
+        self.manifest["xmind"]["executable"]["sha256"] = "0" * 64
+        failures = self.failures()
+        self.assertIn("XMind Windows executable SHA-256 mismatch", failures)
+
+    def test_windows_xmind_identity_uses_windows_build_and_pinned_hash(self) -> None:
+        expected_hash = sha(self.xmind_exe)
+        with mock.patch.object(GATE, "XMIND_WINDOWS_SHA256", expected_hash):
+            evidence = GATE.windows_xmind_evidence(
+                self.xmind_exe,
+                version=GATE.XMIND_VERSION,
+                build=GATE.XMIND_WINDOWS_BUILD,
+                readbacks=[],
+            )
+        self.assertEqual(evidence["build"], "202611160719")
+        self.assertEqual(evidence["executable"]["sha256"], expected_hash)
+        self.assertEqual(GATE.XMIND_MACOS_BUILD, "2026111606400")
+        with self.assertRaisesRegex(RuntimeError, "version/build"):
+            GATE.windows_xmind_evidence(
+                self.xmind_exe,
+                version=GATE.XMIND_VERSION,
+                build=GATE.XMIND_MACOS_BUILD,
+                readbacks=[],
+            )
+        with mock.patch.object(GATE, "XMIND_WINDOWS_SHA256", "0" * 64):
+            with self.assertRaisesRegex(RuntimeError, "executable SHA-256 mismatch"):
+                GATE.windows_xmind_evidence(
+                    self.xmind_exe,
+                    version=GATE.XMIND_VERSION,
+                    build=GATE.XMIND_WINDOWS_BUILD,
+                    readbacks=[],
+                )
+
     def test_failed_advanced_objects_fails_even_if_marked_eligible(self) -> None:
         self.manifest["core_evidence"]["advanced_objects"]["status"] = "failed"
         self.manifest["core_evidence"]["advanced_objects"]["notes"] = 0
@@ -372,7 +421,7 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             "platform": "macOS",
             "evidence_available": True,
             "version": GATE.XMIND_VERSION,
-            "build": GATE.XMIND_BUILD,
+            "build": GATE.XMIND_MACOS_BUILD,
             "dmg_sha256": GATE.XMIND_DMG_SHA256,
             "app_sha256": GATE.XMIND_APP_SHA256,
             "quick_start_overlay_dismissed": True,
@@ -422,7 +471,7 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             "platform": "macOS",
             "evidence_available": True,
             "version": GATE.XMIND_VERSION,
-            "build": GATE.XMIND_BUILD,
+            "build": GATE.XMIND_MACOS_BUILD,
             "dmg_sha256": GATE.XMIND_DMG_SHA256,
             "app_sha256": GATE.XMIND_APP_SHA256,
             "quick_start_overlay_dismissed": True,

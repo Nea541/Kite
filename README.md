@@ -215,7 +215,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | 界面体验 | 符合 Windows 习惯 | 符合 macOS 习惯 |
 | 分栏导航 | 已支持 | 已支持 |
 | 页签与会话恢复 | 已支持 | 已支持 |
-| Workbench Files/Git/Documents 三模式 | 已支持（本轮验收通过） | 已支持（P0 功能与真机验收通过） |
+| Workbench Files/Git/Documents 三模式 | 已支持（自动化和交叉编译通过，Windows 真机交互待 #252） | 已支持（P0 功能与真机验收通过） |
 | 详细信息列 | 已支持 | 已支持 |
 | 分栏排序方向 | 已支持 | 已支持 |
 | 分栏排序字段、筛选和分组 | 已支持 | 已支持 |
@@ -271,7 +271,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | Workbench/EditorProvider | `session_*`, `document_providers_list`, `document_resolve`, `document_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Updater | `updater_check`, `updater_download`, `updater_verify`, `updater_install`, `updater_status`, `updater_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Git/SVN supported operations | `git_status`, `git_diff`, `git_history`, `git_stage`, `git_unstage`, `git_commit`, `git_fetch`, `git_pull`, `git_push`, `git_clean`, `svn_*`, `vcs_operation_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
-| Git advanced operations | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
+| Git advanced operations | `git_*`（branch/tag/worktree、commit details/tree、stash/rebase、reset/revert/cherry-pick、structured diff 等） | 已覆盖 | 已覆盖 | 高级窗口已迁移，仍有残余直连 | 直接 FFI | release-blocking |
 | Agent settings/diagnostics | `agent_profiles_list`, `agent_connection_test`, `agent_diagnostics` | 已覆盖 | 已覆盖 | 部分迁移 | 直接 FFI | release-blocking |
 | Agent review writes | `document_*` (save-as only); multi-file apply 未覆盖 | 部分覆盖 | 部分覆盖 | 部分迁移 | 直接 FFI | release-blocking |
 | Mindmap provider lifecycle | `document_*`, `mindmap_content`, `mindmap_import_*` | Core registry | Core registry | 直接 FFI | Core API（会话、保存、转换） | release-blocking |
@@ -287,10 +287,10 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - v0.6.99 的 capability release gate 仍被高级 Git、Agent session/settings/review、Mindmap provider 和 context-menu/tool catalog 业务债阻断；详见 [v0.6.99 release notes](docs/RELEASE_NOTES_v0.6.99.md)。
-- UI boundary 当前为 540 个 fingerprint / 727 次调用，其中 462 个 fingerprint / 616 次调用是 release-blocking business debt。
+- UI boundary 当前为 403 个 fingerprint / 554 次调用，其中 325 个 fingerprint / 443 次调用是 release-blocking business debt。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
-- Workbench 的 Windows 路径已完成本轮验收；macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。双平台最终发布签收仍按 #252 记录。
+- Workbench 的 Windows 路径已通过自动化、交叉编译和 CI 构建；Windows 真机交互/截图与最终双平台发布签收仍按 #252 记录。macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。
 - Workbench 中 DOCX/XLSX 与未知格式按 ExternalOpen 交给系统程序；Markdown/文本与 XMind 使用 1.25 秒外部变更轮询，保存时再校验内容哈希。
 - 分栏视图支持批量选择。列表视图仍只保留一个当前行。
 - 文件名搜索最多显示 1000 个结果。

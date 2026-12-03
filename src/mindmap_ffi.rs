@@ -2594,25 +2594,44 @@ fn apply_edit_in_sheet(
     Ok(())
 }
 
-fn find_topic_mut<'a>(topic: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+fn find_topic_pointer(topic: &Value, id: &str, path: &str) -> Option<String> {
     if topic.get("id").and_then(Value::as_str) == Some(id) {
-        return Some(topic);
+        return Some(path.to_string());
     }
-    for child in attached_children_mut(topic).into_iter().flatten() {
-        if let Some(found) = find_topic_mut(child, id) {
-            return Some(found);
+    let children = topic.get("children").and_then(Value::as_object)?;
+    for branch in ["attached", "detached"] {
+        let Some(branch_children) = children.get(branch).and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, child) in branch_children.iter().enumerate() {
+            let child_path = format!("{path}/children/{branch}/{index}");
+            if let Some(found) = find_topic_pointer(child, id, &child_path) {
+                return Some(found);
+            }
         }
     }
     None
 }
 
+fn find_topic_mut<'a>(topic: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    let path = find_topic_pointer(topic, id, "")?;
+    if path.is_empty() {
+        Some(topic)
+    } else {
+        topic.pointer_mut(&path)
+    }
+}
+
 fn find_parent_id(topic: &Value, id: &str) -> Option<String> {
     let parent_id = topic.get("id").and_then(Value::as_str)?;
-    if let Some(children) = topic
-        .get("children")
-        .and_then(|children| children.get("attached"))
-        .and_then(Value::as_array)
-    {
+    for branch in ["attached", "detached"] {
+        let Some(children) = topic
+            .get("children")
+            .and_then(|children| children.get(branch))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
         for child in children {
             if child.get("id").and_then(Value::as_str) == Some(id) {
                 return Some(parent_id.to_string());
@@ -2623,13 +2642,6 @@ fn find_parent_id(topic: &Value, id: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn attached_children_mut(topic: &mut Value) -> Option<&mut Vec<Value>> {
-    topic
-        .get_mut("children")
-        .and_then(|children| children.get_mut("attached"))
-        .and_then(Value::as_array_mut)
 }
 
 fn insert_sibling(

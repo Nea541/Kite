@@ -43,10 +43,16 @@ from PIL import Image, ImageFilter, ImageOps, ImageStat
 SCHEMA_VERSION = 2
 CAPTURE_BACKEND = "PrintWindow(PW_RENDERFULLCONTENT)"
 REQUIRED_XMIND_VERSION = "27.01.05089"
-REQUIRED_XMIND_BUILD = "2026111606400"
-# There is no repository-pinned Windows XMind executable hash yet. Acceptance
-# must fail closed until a reviewed hash is added here.
-REQUIRED_XMIND_WINDOWS_SHA256: str | None = None
+# The signed Windows installer Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe
+# contains Xmind.exe 27.1.5089.202611160719. Windows and macOS use different
+# build identifiers for the same 27.01.05089 release.
+REQUIRED_XMIND_WINDOWS_BUILD = "202611160719"
+REQUIRED_XMIND_WINDOWS_SHA256 = (
+    "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
+)
+REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256 = (
+    "4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c"
+)
 PHYSICAL_ATTESTATION = "I confirm this is physical hardware, not a VM or hosted runner."
 CAPTURE_ENVIRONMENTS = {"ci", "hosted", "physical"}
 VALIDATION_CLASSES = {"diagnostic", "acceptance"}
@@ -301,13 +307,13 @@ def xmind_identity(
         "normalized_version": normalized_detected,
         "build": detected_build,
         "required_version": REQUIRED_XMIND_VERSION,
-        "required_build": REQUIRED_XMIND_BUILD,
+        "required_build": REQUIRED_XMIND_WINDOWS_BUILD,
         "detected_version_matches_required": normalized_detected
         == REQUIRED_XMIND_VERSION,
-        "detected_build_matches_required": detected_build == REQUIRED_XMIND_BUILD,
+        "detected_build_matches_required": detected_build == REQUIRED_XMIND_WINDOWS_BUILD,
         "version_matches_required": (
             normalized_detected == REQUIRED_XMIND_VERSION
-            and detected_build == REQUIRED_XMIND_BUILD
+            and detected_build == REQUIRED_XMIND_WINDOWS_BUILD
         ),
         "declaration_matches_detection": (
             declaration_matches_detection and declared_build_matches_detection
@@ -422,6 +428,15 @@ def load_expectations(path: Path, repo_root: Path) -> dict[str, CaptureExpectati
     config = read_json(path)
     if config.get("schema_version") != 1:
         raise ValueError("capture expectations schema_version must be 1")
+    xmind = config.get("xmind", {})
+    if xmind.get("required_version") != REQUIRED_XMIND_VERSION:
+        raise ValueError(
+            "capture expectations XMind version does not match the Windows collector"
+        )
+    if xmind.get("required_build") != REQUIRED_XMIND_WINDOWS_BUILD:
+        raise ValueError(
+            "capture expectations XMind build does not match the Windows collector"
+        )
     rows: dict[str, CaptureExpectation] = {}
     for raw in config.get("captures", []):
         fixture = (repo_root / str(raw["fixture"])).resolve()
@@ -1799,9 +1814,9 @@ def evaluate_manifest(
             )
         if not detected_build:
             failures.append("acceptance requires a detected XMind build")
-        elif detected_build != REQUIRED_XMIND_BUILD:
+        elif detected_build != REQUIRED_XMIND_WINDOWS_BUILD:
             failures.append(
-                f"detected XMind build must be {REQUIRED_XMIND_BUILD}; "
+                f"detected XMind build must be {REQUIRED_XMIND_WINDOWS_BUILD}; "
                 f"observed {detected_build!r}"
             )
         if not xmind.get("sha256"):

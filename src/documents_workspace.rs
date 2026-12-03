@@ -1,6 +1,7 @@
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
-use crate::actions::SaveEditorAs;
+use crate::actions::{NewDocument, OpenWorkbenchDocument, SaveEditorAs};
 use crate::document::{EditorRegistry, PROVIDER_XMIND};
 use crate::fs::{EntryKind, FileEntry};
 use crate::mindmap_window::{
@@ -18,6 +19,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+// gpui_kit::* re-exports GPUI's `test` attribute. Keep Rust's built-in
+// test attribute in scope so #[test] and #[gpui_kit::test] expand once.
+#[cfg(test)]
+use std::prelude::v1::test;
 const DOCUMENT_TAB_BAR_HEIGHT: f32 = 34.;
 const DOCUMENT_TAB_HEIGHT: f32 = 26.;
 const DOCUMENT_TAB_WIDTH: f32 = 188.;
@@ -37,6 +42,11 @@ struct ConflictPrompt {
     document_id: String,
     message: SharedString,
     overwriting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentsWorkspaceEvent {
+    ReadyToCloseWindow,
 }
 
 struct DocumentEntry {
@@ -129,6 +139,7 @@ pub(crate) struct DocumentsWorkspace {
     close_prompt: Option<ClosePrompt>,
     conflict_prompt: Option<ConflictPrompt>,
     error: Option<SharedString>,
+    close_window_when_clean: bool,
     focus_handle: FocusHandle,
 }
 
@@ -210,6 +221,7 @@ impl DocumentsWorkspace {
             close_prompt: None,
             conflict_prompt: None,
             error: None,
+            close_window_when_clean: false,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -475,6 +487,110 @@ impl DocumentsWorkspace {
         self.begin_save_as(entity_id, window, cx);
     }
 
+    fn on_new_document_action(
+        &mut self,
+        _: &NewDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .active_entry()
+            .and_then(|entry| Path::new(&entry.document.path).parent())
+            .filter(|path| path.is_dir())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let receiver = cx.prompt_for_new_path(&directory, Some("Untitled.md"));
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = match receiver.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(format!("无法打开新建文档对话框：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(selected) = selected else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.create_and_open_document(selected, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn create_and_open_document(
+        &mut self,
+        selected: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = normalize_new_document_path(selected);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => drop(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.error = Some(format!("目标文件已存在：{}", path.display()).into());
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.error = Some(format!("无法创建文档：{error}").into());
+                cx.notify();
+                return;
+            }
+        }
+        match self.open_path(&path, window, cx) {
+            Ok(OpenDocumentOutcome::Opened) => self.error = None,
+            Ok(OpenDocumentOutcome::External) => {
+                self.error = Some("新建格式需要由系统应用打开，未加入文档页签".into());
+            }
+            Err(error) => self.error = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    fn on_open_document_action(
+        &mut self,
+        _: &OpenWorkbenchDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("打开文档".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(format!("无法打开文档选择器：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut failures = Vec::new();
+                for path in paths {
+                    if let Err(error) = this.open_path(&path, window, cx) {
+                        failures.push(format!("{}：{error}", path.display()));
+                    }
+                }
+                this.error = (!failures.is_empty()).then(|| failures.join("；").into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn begin_save_as(&mut self, entity_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self
             .entries
@@ -718,6 +834,7 @@ impl DocumentsWorkspace {
     }
 
     fn keep_conflict_changes(&mut self, cx: &mut Context<Self>) {
+        self.close_window_when_clean = false;
         self.conflict_prompt = None;
         cx.notify();
     }
@@ -763,7 +880,7 @@ impl DocumentsWorkspace {
         self.close_document(&document_id, window, cx);
     }
 
-    pub(crate) fn close_first_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_first_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document_id) = self
             .entries
             .iter()
@@ -774,6 +891,16 @@ impl DocumentsWorkspace {
         };
         self.tab.activate_document(&document_id);
         self.close_document(&document_id, window, cx);
+    }
+
+    pub(crate) fn begin_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window_when_clean = true;
+        if self.has_dirty_documents(cx) {
+            self.close_first_dirty(window, cx);
+        } else {
+            self.close_window_when_clean = false;
+            cx.emit(DocumentsWorkspaceEvent::ReadyToCloseWindow);
+        }
     }
 
     pub(crate) fn next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -890,7 +1017,16 @@ impl DocumentsWorkspace {
         self.tab.close_document(document_id);
         self.entries
             .retain(|entry| entry.document.document_id != document_id);
-        self.focus_active(window, cx);
+        if self.close_window_when_clean {
+            if self.has_dirty_documents(cx) {
+                self.close_first_dirty(window, cx);
+            } else {
+                self.close_window_when_clean = false;
+                cx.emit(DocumentsWorkspaceEvent::ReadyToCloseWindow);
+            }
+        } else {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
@@ -918,6 +1054,7 @@ impl DocumentsWorkspace {
     }
 
     fn cancel_close(&mut self, cx: &mut Context<Self>) {
+        self.close_window_when_clean = false;
         self.close_prompt = None;
         cx.notify();
     }
@@ -1217,6 +1354,8 @@ impl Render for DocumentsWorkspace {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::on_new_document_action))
+            .on_action(cx.listener(Self::on_open_document_action))
             .on_action(cx.listener(Self::on_save_as_action))
             .child(tab_bar)
             .when_some(self.error.as_ref(), |this, error| {
@@ -1278,9 +1417,19 @@ fn normalize_save_as_path(original: &Path, selected: PathBuf, provider_id: &str)
     selected
 }
 
+fn normalize_new_document_path(selected: PathBuf) -> PathBuf {
+    if selected.extension().is_none() {
+        selected.with_extension("md")
+    } else {
+        selected
+    }
+}
+
+impl EventEmitter<DocumentsWorkspaceEvent> for DocumentsWorkspace {}
+
 #[cfg(test)]
 mod tests {
-    use super::normalize_save_as_path;
+    use super::{normalize_new_document_path, normalize_save_as_path};
     use crate::document::{PROVIDER_EXTERNAL, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
     use std::path::{Path, PathBuf};
 
@@ -1331,6 +1480,18 @@ mod tests {
             "XMind Save As must normalize before the final overwrite check"
         );
     }
+
+    #[test]
+    fn new_document_defaults_to_markdown() {
+        assert_eq!(
+            normalize_new_document_path(PathBuf::from("Untitled")),
+            PathBuf::from("Untitled.md")
+        );
+        assert_eq!(
+            normalize_new_document_path(PathBuf::from("notes.txt")),
+            PathBuf::from("notes.txt")
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -1361,10 +1522,19 @@ mod controller_tests {
         }
 
         fn xmind(&self, name: &str) -> PathBuf {
+            self.copy_xmind(name, "kite-rust-gpui-capability.xmind")
+        }
+
+        fn multisheet_xmind(&self, name: &str) -> PathBuf {
+            self.copy_xmind(name, "xmind-zen-multisheet.xmind")
+        }
+
+        fn copy_xmind(&self, name: &str, fixture_name: &str) -> PathBuf {
             let path = self.directory.join(name);
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"),
+                    .join("tests/fixtures/mindmap")
+                    .join(fixture_name),
                 &path,
             )
             .expect("copy xmind fixture");
@@ -1407,6 +1577,19 @@ mod controller_tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+    }
+
+    fn note_input_value(
+        workspace: &Entity<DocumentsWorkspace>,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        workspace.read_with(cx, |workspace, cx| {
+            let entry = workspace.active_entry().expect("active document");
+            match &entry.view {
+                DocumentView::Mindmap(view) => view.read(cx).test_note_plain_value(cx),
+                DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+            }
+        })
     }
 
     fn focus_active(workspace: &Entity<DocumentsWorkspace>, cx: &mut VisualTestContext) {
@@ -1483,6 +1666,61 @@ mod controller_tests {
     }
 
     #[gpui_kit::test]
+    fn empty_documents_ctrl_n_creates_a_markdown_document(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("empty-ctrl-n");
+        let (workspace, cx) = add_workspace(cx, WorkbenchTab::new(WorkbenchTabKind::Documents));
+        draw(cx);
+        focus_active(&workspace, cx);
+        let selected_without_extension = fixture.directory.join("new-document");
+
+        cx.simulate_keystrokes("ctrl-n");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(move |_| Some(selected_without_extension.clone()));
+        cx.run_until_parked();
+        draw(cx);
+
+        let created = fixture.directory.join("new-document.md");
+        assert!(
+            created.is_file(),
+            "Ctrl+N must create the default Markdown file"
+        );
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 1);
+            assert_eq!(workspace.tab.documents.len(), 1);
+            assert!(document_paths_equal(
+                Path::new(&workspace.entries[0].document.path),
+                &created
+            ));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn empty_documents_ctrl_o_opens_a_provider_routed_document(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("empty-ctrl-o");
+        let markdown = fixture.directory.join("notes.md");
+        fs::write(&markdown, "# Notes\n").expect("write markdown fixture");
+        let (workspace, cx) = add_workspace(cx, WorkbenchTab::new(WorkbenchTabKind::Documents));
+        draw(cx);
+        focus_active(&workspace, cx);
+
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![markdown.clone()]));
+        cx.run_until_parked();
+        draw(cx);
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 1);
+            assert_eq!(
+                workspace.entries[0].document.provider_id,
+                crate::document::PROVIDER_MARKDOWN
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn opening_a_hard_link_alias_does_not_create_a_second_controller_tab(cx: &mut TestAppContext) {
         init(cx);
         let fixture = WorkspaceFixture::new("hard-link-open");
@@ -1553,9 +1791,9 @@ mod controller_tests {
         init(cx);
         let fixture = WorkspaceFixture::new("three-xmind-isolation");
         let paths = [
-            fixture.xmind("first.xmind"),
-            fixture.xmind("second.xmind"),
-            fixture.xmind("third.xmind"),
+            fixture.multisheet_xmind("first.xmind"),
+            fixture.multisheet_xmind("second.xmind"),
+            fixture.multisheet_xmind("third.xmind"),
         ];
         let mut tab = documents_tab(&paths);
         let ids = tab
@@ -1593,6 +1831,7 @@ mod controller_tests {
                 .map(|entry| entry.view.dirty(cx))
                 .collect::<Vec<_>>()
         };
+        let note_on_first_sheet = "note infonew line of note";
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1600,6 +1839,38 @@ mod controller_tests {
             });
         });
         draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the first tab must start at its root without an Inspector note"
+        );
+        cx.simulate_keystrokes("right right");
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "the first tab Inspector must follow the selected note topic on sheet 1"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let entry = workspace.active_entry().expect("active first");
+                let view = match &entry.view {
+                    DocumentView::Mindmap(view) => view.clone(),
+                    DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+                };
+                view.update(cx, |view, cx| view.test_switch_sheet(1, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "switching the first tab to sheet 2 must refresh its Inspector content"
+        );
+        focus_active(&workspace, cx);
+
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
@@ -1616,26 +1887,64 @@ mod controller_tests {
                 entity_for(&first_id)
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "editing sheet 2 must not restore the first tab's sheet 1 Inspector note"
+        );
 
-        for clean_id in [&second_id, &third_id] {
-            cx.update(|window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.activate_document(clean_id, window, cx);
-                });
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&second_id, window, cx);
             });
-            draw(cx);
-            workspace.read_with(cx, |workspace, cx| {
-                assert_eq!(
-                    workspace.tab.active_document_tab.as_deref(),
-                    Some(clean_id.as_str())
-                );
-                assert_eq!(
-                    dirty_states(workspace, cx),
-                    vec![true, false, false],
-                    "switching to another tab must not leak or clear the first tab's dirty state"
-                );
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(second_id.as_str())
+            );
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false, false],
+                "switching to another tab must not leak or clear the first tab's dirty state"
+            );
+        });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the second tab must not inherit the first tab's sheet or Inspector state"
+        );
+        cx.simulate_keystrokes("right right");
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "the second tab Inspector must independently follow its own sheet 1 note topic"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&third_id, window, cx);
             });
-        }
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(third_id.as_str())
+            );
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false, false],
+                "inspecting another tab's sheet must not dirty any document"
+            );
+        });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the third tab must retain its own sheet 1 root Inspector state"
+        );
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1654,6 +1963,11 @@ mod controller_tests {
                 entity_for(&first_id)
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the first tab must retain its own sheet 2 Inspector state after switching tabs"
+        );
 
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -1665,6 +1979,33 @@ mod controller_tests {
                 "undo must stay scoped to the first tab"
             );
         });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&second_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "undo in the first tab must not reset the second tab's Inspector selection"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(dirty_states(workspace, cx), vec![true, false, false]);
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&first_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "returning to the first tab must preserve its sheet 2 Inspector state"
+        );
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1696,6 +2037,23 @@ mod controller_tests {
                 "closing another tab must preserve the remaining editor entity"
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "closing the second tab must not change the first tab's sheet 2 Inspector state"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&third_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the remaining third tab must retain its independent Inspector state"
+        );
     }
 
     #[gpui_kit::test]
@@ -1772,5 +2130,81 @@ mod controller_tests {
                 );
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn window_close_walks_every_dirty_document(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("window-close-dirty-queue");
+        let paths = [fixture.xmind("first.xmind"), fixture.xmind("second.xmind")];
+        let mut tab = documents_tab(&paths);
+        let ids = tab
+            .documents
+            .iter()
+            .map(|document| document.document_id.clone())
+            .collect::<Vec<_>>();
+        tab.activate_document(&ids[0]);
+        let (workspace, cx) = add_workspace(cx, tab);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        for id in &ids {
+            cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.activate_document(id, window, cx);
+                });
+            });
+            draw(cx);
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.entries.iter().all(|entry| entry.view.dirty(cx)));
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.begin_window_close(window, cx);
+            });
+        });
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.close_window_when_clean);
+            assert_eq!(
+                workspace
+                    .close_prompt
+                    .as_ref()
+                    .map(|prompt| prompt.document_id.as_str()),
+                Some(ids[0].as_str())
+            );
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.force_close_document(&ids[0], window, cx);
+            });
+        });
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace
+                    .close_prompt
+                    .as_ref()
+                    .map(|prompt| prompt.document_id.as_str()),
+                Some(ids[1].as_str()),
+                "after resolving one dirty document the next close prompt must appear"
+            );
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.force_close_document(&ids[1], window, cx);
+            });
+        });
+        workspace.read_with(cx, |workspace, _| {
+            assert!(workspace.entries.is_empty());
+            assert!(!workspace.close_window_when_clean);
+        });
     }
 }
