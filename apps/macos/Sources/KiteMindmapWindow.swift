@@ -1679,6 +1679,7 @@ final class MindmapEditorModel: ObservableObject {
 struct KiteMindmapEditorView: View {
     @ObservedObject var model: MindmapEditorModel
     let embedsInWorkbench: Bool
+    private let performanceMode: Bool
     private let onOpenDocument: ((URL) -> Void)?
     private let onSaveAs: ((URL) -> Bool)?
     @State private var dragOrigin: CGSize?
@@ -1695,43 +1696,14 @@ struct KiteMindmapEditorView: View {
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.performanceMode =
+            ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
         self.onOpenDocument = onOpenDocument
         self.onSaveAs = onSaveAs
     }
 
     var body: some View {
-        ZStack {
-            Color(red: 0.075, green: 0.078, blue: 0.082)
-                .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                if !model.zenMode {
-                    header
-                    Divider().overlay(Color.white.opacity(0.08))
-                    if model.documentTabs.count > 1 {
-                        documentTabBar
-                        Divider().overlay(Color.white.opacity(0.08))
-                    }
-                    if model.externalChangeDetected {
-                        externalChangeBanner
-                        Divider().overlay(Color.white.opacity(0.08))
-                    }
-                }
-                HStack(spacing: 0) {
-                    if model.showSidebar && !model.zenMode {
-                        sidebar
-                        Rectangle()
-                            .fill(Color.white.opacity(0.08))
-                            .frame(width: 1)
-                    }
-                    canvas
-                }
-                if !model.zenMode {
-                    Divider().overlay(Color.white.opacity(0.08))
-                    statusBar
-                }
-            }
-        }
+        editorBody
         .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 700)
         .preferredColorScheme(.dark)
         .onAppear {
@@ -1773,6 +1745,46 @@ struct KiteMindmapEditorView: View {
             Button("好") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var editorBody: some View {
+        if performanceMode {
+            canvas
+        } else {
+            ZStack {
+                Color(red: 0.075, green: 0.078, blue: 0.082)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    if !model.zenMode {
+                        header
+                        Divider().overlay(Color.white.opacity(0.08))
+                        if model.documentTabs.count > 1 {
+                            documentTabBar
+                            Divider().overlay(Color.white.opacity(0.08))
+                        }
+                        if model.externalChangeDetected {
+                            externalChangeBanner
+                            Divider().overlay(Color.white.opacity(0.08))
+                        }
+                    }
+                    HStack(spacing: 0) {
+                        if model.showSidebar && !model.zenMode {
+                            sidebar
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(width: 1)
+                        }
+                        canvas
+                    }
+                    if !model.zenMode {
+                        Divider().overlay(Color.white.opacity(0.08))
+                        statusBar
+                    }
+                }
+            }
         }
     }
 
