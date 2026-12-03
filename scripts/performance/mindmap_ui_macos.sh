@@ -25,6 +25,57 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+find_app_pid() {
+    local candidate command_line
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        command_line="$(ps -p "$candidate" -o command= 2>/dev/null || true)"
+        if [[ "$command_line" == "$APP_EXE" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done < <(pgrep -f "$APP_EXE" 2>/dev/null || true)
+    return 1
+}
+
+launch_acceptance_app() {
+    local log="$1" fixture="$2" ready_file="$3"
+    local bundle="" existing="" candidate="" deadline
+    if [[ "$APP_EXE" == *"/Contents/MacOS/"* ]]; then
+        bundle="${APP_EXE%%/Contents/MacOS/*}"
+    fi
+    existing="$(find_app_pid || true)"
+    if [[ -n "$existing" ]]; then
+        echo "quit the existing Kite Mindmap process before performance capture: $existing" >&2
+        return 1
+    fi
+    if [[ -n "$bundle" && "$bundle" == *.app ]]; then
+        open -n --fresh -a "$bundle" \
+            --env KITE_MINDMAP_ACCEPTANCE=editor \
+            --env KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
+            --env KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
+            --env KITE_MINDMAP_PERF_TRACE=1 \
+            -o "$log" --stderr "$log"
+        deadline=$((SECONDS + 20))
+        while (( SECONDS < deadline )); do
+            candidate="$(find_app_pid || true)"
+            if [[ -n "$candidate" ]]; then
+                PID="$candidate"
+                return 0
+            fi
+            sleep 0.2
+        done
+        echo "timed out launching the Kite Mindmap app bundle" >&2
+        return 1
+    fi
+    KITE_MINDMAP_ACCEPTANCE=editor \
+    KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
+    KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
+    KITE_MINDMAP_PERF_TRACE=1 \
+        "$APP_EXE" >"$log" 2>&1 &
+    PID=$!
+}
+
 test -x "$APP_EXE" || { echo "missing app executable: $APP_EXE" >&2; exit 1; }
 [[ "$INPUT_DRIVER_MODE" =~ ^(auto|native|manual)$ ]] || {
     echo "KITE_MINDMAP_PERF_DRIVER must be auto, native, or manual" >&2
@@ -126,12 +177,7 @@ run_case() {
     local driver_status=0
 
     rm -f "$log" "$ready_file" "$driver_report"
-    KITE_MINDMAP_ACCEPTANCE=editor \
-    KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
-    KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
-    KITE_MINDMAP_PERF_TRACE=1 \
-        "$APP_EXE" >"$log" 2>&1 &
-    PID=$!
+    launch_acceptance_app "$log" "$fixture" "$ready_file"
 
     for _ in $(seq 1 150); do
         [[ -s "$ready_file" ]] && break
