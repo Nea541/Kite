@@ -164,12 +164,19 @@ struct KiteMacApp: App {
 
     var body: some Scene {
         WindowGroup {
-            KiteWorkbenchShell(model: model) {
-                ContentView(model: model, embedsInWorkbench: true)
-            } git: {
-                KiteGitWorkspace(model: model)
-            } documents: {
-                KiteDocumentsWorkspace(model: model)
+            Group {
+                if ProcessInfo.processInfo.environment["KITE_MINDMAP_ACCEPTANCE"] != nil {
+                    Color(red: 0.075, green: 0.078, blue: 0.082)
+                        .ignoresSafeArea()
+                } else {
+                    KiteWorkbenchShell(model: model) {
+                        ContentView(model: model, embedsInWorkbench: true)
+                    } git: {
+                        KiteGitWorkspace(model: model)
+                    } documents: {
+                        KiteDocumentsWorkspace(model: model)
+                    }
+                }
             }
                 .preferredColorScheme(preferredColorScheme)
                 .onAppear {
