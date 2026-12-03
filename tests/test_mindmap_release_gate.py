@@ -444,6 +444,30 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         )
         self.assertFalse(invalid["passed"])
 
+    def test_macos_window_metadata_waits_for_delayed_window(self) -> None:
+        ready_window = {
+            "window_id": 99,
+            "owner_pid": 10,
+            "owner_name": "Kite Mindmap Dev",
+            "title": "Mindmap — kite-capability-output.xmind",
+            "layer": 0,
+            "onscreen": True,
+            "bounds": {"Width": 1480, "Height": 896},
+        }
+        with mock.patch.object(
+            GATE,
+            "macos_window_info",
+            side_effect=[[], [ready_window]],
+        ), mock.patch.object(GATE.time, "sleep") as sleep:
+            matched = GATE.wait_for_macos_window_metadata(
+                pid=10,
+                window_number=99,
+                expected_title=str(ready_window["title"]),
+                timeout_seconds=1,
+            )
+        self.assertEqual(matched, ready_window)
+        sleep.assert_called_once_with(0.2)
+
     def test_xmind_capture_records_live_bound_ocr_evidence(self) -> None:
         app = self.files / "Xmind.app"
         executable = app / "Contents/MacOS/Xmind"

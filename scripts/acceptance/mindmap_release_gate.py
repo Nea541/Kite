@@ -959,6 +959,54 @@ def validate_macos_window(
     }
 
 
+def wait_for_macos_window_metadata(
+    *,
+    pid: int,
+    window_number: int,
+    expected_title: str,
+    timeout_seconds: float = 15,
+) -> dict[str, Any]:
+    """Wait for app-authored window metadata to become visible to WindowServer."""
+    deadline = time.monotonic() + timeout_seconds
+    last_windows: list[dict[str, Any]] = []
+    while time.monotonic() < deadline:
+        last_windows = macos_window_info(pid)
+        exact = next(
+            (
+                window
+                for window in last_windows
+                if window.get("window_id") == window_number
+                and window.get("owner_pid") == pid
+                and window.get("layer") == 0
+                and window.get("onscreen") is True
+            ),
+            None,
+        )
+        if exact is not None:
+            return exact
+        title_matches = [
+            window
+            for window in last_windows
+            if window.get("owner_pid") == pid
+            and window.get("layer") == 0
+            and window.get("onscreen") is True
+            and str(window.get("title") or "") == expected_title
+        ]
+        if len(title_matches) == 1:
+            return title_matches[0]
+        if len(title_matches) > 1:
+            raise RuntimeError(
+                "multiple macOS windows match the acceptance-ready title: "
+                f"{title_matches!r}"
+            )
+        time.sleep(0.2)
+    raise RuntimeError(
+        "acceptance-ready Kite window is not present in live macOS window metadata "
+        f"after {timeout_seconds:.1f}s: window_number={window_number}, "
+        f"title={expected_title!r}, observed={last_windows!r}"
+    )
+
+
 def wait_for_macos_window(
     *,
     pid: int,
@@ -1265,20 +1313,13 @@ def capture_macos_app(
             raise RuntimeError(f"timed out waiting for {ready}")
         if payload.get("status") != "ready":
             raise RuntimeError(f"acceptance app failed: {payload}")
-        window_number = int(payload["windowNumber"])
-        windows = macos_window_info(process.pid)
-        matching_window = next(
-            (
-                window
-                for window in windows
-                if window.get("window_id") == window_number
-            ),
-            None,
+        ready_title = str(payload.get("windowTitle") or "")
+        matching_window = wait_for_macos_window_metadata(
+            pid=process.pid,
+            window_number=int(payload["windowNumber"]),
+            expected_title=ready_title,
         )
-        if matching_window is None:
-            raise RuntimeError(
-                "acceptance-ready Kite window is not present in live macOS window metadata"
-            )
+        window_number = int(matching_window["window_id"])
         capture = subprocess.run(
             ["/usr/sbin/screencapture", "-x", "-o", "-l", str(window_number), str(output)],
             text=True,
@@ -1300,7 +1341,6 @@ def capture_macos_app(
             image_width=width,
             image_height=height,
         )
-        ready_title = str(payload.get("windowTitle") or "")
         if ready_title and window_validation.get("title") != ready_title:
             window_validation["passed"] = False
             window_validation["failures"].append(
