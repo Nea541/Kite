@@ -23,6 +23,16 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::core_api::{CoreError, CoreErrorKind};
+use crate::diff::{DiffEndpoint as DomainDiffEndpoint, GitDiffRequest as DomainGitDiffRequest};
+use crate::git::GitOperationAction;
+use crate::git_branches::{GitDirtyPolicy, GitRefKind, compare_branches, git_branch_snapshot};
+use crate::git_ops::{
+    GitResetMode, GitStashSaveOptions, git_cherry_pick, git_cherry_pick_abort,
+    git_cherry_pick_continue, git_cherry_pick_skip, git_operation_status, git_reset, git_revert,
+    git_revert_abort, git_revert_continue, git_stash_apply, git_stash_branch, git_stash_clear,
+    git_stash_diff, git_stash_drop, git_stash_list, git_stash_pop, git_stash_save,
+};
+use crate::git_rebase::{self, GitRebaseSpec, GitRebaseState};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -78,6 +88,7 @@ enum OperationPhase {
     Preparing,
     Discovering,
     Validating,
+    CheckingOut,
     Reading,
     Comparing,
     Graphing,
@@ -106,6 +117,7 @@ impl OperationPhase {
             Self::Preparing => "preparing",
             Self::Discovering => "discovering",
             Self::Validating => "validating",
+            Self::CheckingOut => "checking_out",
             Self::Reading => "reading",
             Self::Comparing => "comparing",
             Self::Graphing => "graphing",
@@ -587,7 +599,25 @@ impl VcsOperationRegistry {
             "vcs_operation_cancel" => self
                 .cancel(arguments)
                 .map(|(value, changed)| (value, changed, false)),
-            "git_status" | "git_diff" | "git_history" | "svn_status" | "svn_diff"
+            "git_status"
+            | "git_diff"
+            | "git_history"
+            | "git_branch_snapshot"
+            | "git_compare_branches"
+            | "git_operation_status"
+            | "git_commit_state"
+            | "git_commit_check"
+            | "git_graph_context"
+            | "git_log"
+            | "git_commit_details"
+            | "git_commit_tree"
+            | "git_rebase_plan"
+            | "git_rebase_status"
+            | "git_diff_document"
+            | "git_stash_list"
+            | "git_stash_diff"
+            | "svn_status"
+            | "svn_diff"
             | "svn_history" => {
                 let request = parse_request(tool, arguments)?;
                 self.execute_read(request, deadline_unix_ms)
@@ -777,6 +807,24 @@ impl VcsOperationRegistry {
             VcsRequest::GitStatus(request) => git_status(&request, &prepared, &cancel, deadline),
             VcsRequest::GitDiff(request) => git_diff(&request, &prepared, &cancel, deadline),
             VcsRequest::GitHistory(request) => git_history(&request, &prepared, &cancel, deadline),
+            VcsRequest::GitBranchSnapshot(request) => git_branch_snapshot_read(&request, &prepared),
+            VcsRequest::GitCompareBranches(request) => {
+                git_compare_branches_read(&request, &prepared)
+            }
+            VcsRequest::GitOperationStatus(request) => {
+                git_operation_status_read(&request, &prepared)
+            }
+            VcsRequest::GitCommitState(request) => git_commit_state_read(&request, &prepared),
+            VcsRequest::GitCommitCheck(request) => git_commit_check_read(&request, &prepared),
+            VcsRequest::GitGraphContext(request) => git_graph_context_read(&request, &prepared),
+            VcsRequest::GitLog(request) => git_log_read(&request, &prepared),
+            VcsRequest::GitCommitDetails(request) => git_commit_details_read(&request, &prepared),
+            VcsRequest::GitCommitTree(request) => git_commit_tree_read(&request, &prepared),
+            VcsRequest::GitRebasePlan(request) => git_rebase_plan_read(&request, &prepared),
+            VcsRequest::GitRebaseStatus(request) => git_rebase_status_read(&request, &prepared),
+            VcsRequest::GitDiffDocument(request) => git_diff_document_read(&request, &prepared),
+            VcsRequest::GitStashList(request) => git_stash_list_read(&request, &prepared),
+            VcsRequest::GitStashDiff(request) => git_stash_diff_read(&request, &prepared),
             VcsRequest::SvnStatus(request) => svn_status(&request, &prepared, &cancel, deadline),
             VcsRequest::SvnDiff(request) => svn_diff(&request, &prepared, &cancel, deadline),
             VcsRequest::SvnHistory(request) => svn_history(&request, &prepared, &cancel, deadline),
@@ -1008,6 +1056,49 @@ fn parse_request(tool: &str, arguments: &Map<String, Value>) -> Result<VcsReques
         "git_pull" => parse_value(value).map(VcsRequest::GitPull),
         "git_push" => parse_value(value).map(VcsRequest::GitPush),
         "git_clean" => parse_value(value).map(VcsRequest::GitClean),
+        "git_branch_snapshot" => parse_value(value).map(VcsRequest::GitBranchSnapshot),
+        "git_compare_branches" => parse_value(value).map(VcsRequest::GitCompareBranches),
+        "git_checkout" => parse_value(value).map(VcsRequest::GitCheckout),
+        "git_branch_create" => parse_value(value).map(VcsRequest::GitBranchCreate),
+        "git_branch_rename" => parse_value(value).map(VcsRequest::GitBranchRename),
+        "git_branch_delete" => parse_value(value).map(VcsRequest::GitBranchDelete),
+        "git_remote_branch_delete" => parse_value(value).map(VcsRequest::GitRemoteBranchDelete),
+        "git_branch_set_upstream" => parse_value(value).map(VcsRequest::GitBranchSetUpstream),
+        "git_tag_create" => parse_value(value).map(VcsRequest::GitTagCreate),
+        "git_tag_delete" => parse_value(value).map(VcsRequest::GitTagDelete),
+        "git_tag_push" => parse_value(value).map(VcsRequest::GitTagPush),
+        "git_tag_delete_remote" => parse_value(value).map(VcsRequest::GitTagDeleteRemote),
+        "git_worktree_create" => parse_value(value).map(VcsRequest::GitWorktreeCreate),
+        "git_operation_control" => parse_value(value).map(VcsRequest::GitOperationControl),
+        "git_operation_status" => parse_value(value).map(VcsRequest::GitOperationStatus),
+        "git_commit_state" => parse_value(value).map(VcsRequest::GitCommitState),
+        "git_commit_check" => parse_value(value).map(VcsRequest::GitCommitCheck),
+        "git_graph_context" => parse_value(value).map(VcsRequest::GitGraphContext),
+        "git_log" => parse_value(value).map(VcsRequest::GitLog),
+        "git_commit_details" => parse_value(value).map(VcsRequest::GitCommitDetails),
+        "git_commit_tree" => parse_value(value).map(VcsRequest::GitCommitTree),
+        "git_rebase_plan" => parse_value(value).map(VcsRequest::GitRebasePlan),
+        "git_rebase_status" => parse_value(value).map(VcsRequest::GitRebaseStatus),
+        "git_rebase_start" => parse_value(value).map(VcsRequest::GitRebaseStart),
+        "git_rebase_control" => parse_value(value).map(VcsRequest::GitRebaseControl),
+        "git_rebase_fixup_worktree" => parse_value(value).map(VcsRequest::GitRebaseFixupWorktree),
+        "git_diff_document" => parse_value(value).map(VcsRequest::GitDiffDocument),
+        "git_stash_list" => parse_value(value).map(VcsRequest::GitStashList),
+        "git_stash_diff" => parse_value(value).map(VcsRequest::GitStashDiff),
+        "git_stash_save" => parse_value(value).map(VcsRequest::GitStashSave),
+        "git_stash_apply" => parse_value(value).map(VcsRequest::GitStashApply),
+        "git_stash_pop" => parse_value(value).map(VcsRequest::GitStashPop),
+        "git_stash_drop" => parse_value(value).map(VcsRequest::GitStashDrop),
+        "git_stash_clear" => parse_value(value).map(VcsRequest::GitStashClear),
+        "git_stash_branch" => parse_value(value).map(VcsRequest::GitStashBranch),
+        "git_reset" => parse_value(value).map(VcsRequest::GitReset),
+        "git_revert" => parse_value(value).map(VcsRequest::GitRevert),
+        "git_revert_continue" => parse_value(value).map(VcsRequest::GitRevertContinue),
+        "git_revert_abort" => parse_value(value).map(VcsRequest::GitRevertAbort),
+        "git_cherry_pick" => parse_value(value).map(VcsRequest::GitCherryPick),
+        "git_cherry_pick_continue" => parse_value(value).map(VcsRequest::GitCherryPickContinue),
+        "git_cherry_pick_skip" => parse_value(value).map(VcsRequest::GitCherryPickSkip),
+        "git_cherry_pick_abort" => parse_value(value).map(VcsRequest::GitCherryPickAbort),
         "svn_status" => parse_value(value).map(VcsRequest::SvnStatus),
         "svn_diff" => parse_value(value).map(VcsRequest::SvnDiff),
         "svn_history" => parse_value(value).map(VcsRequest::SvnHistory),
@@ -1049,6 +1140,49 @@ enum VcsRequest {
     GitPull(GitPullRequest),
     GitPush(GitPushRequest),
     GitClean(GitCleanRequest),
+    GitBranchSnapshot(GitRepositoryRequest),
+    GitCompareBranches(GitCompareBranchesRequest),
+    GitCheckout(GitCheckoutRequest),
+    GitBranchCreate(GitBranchCreateRequest),
+    GitBranchRename(GitBranchRenameRequest),
+    GitBranchDelete(GitBranchDeleteRequest),
+    GitRemoteBranchDelete(GitRemoteBranchDeleteRequest),
+    GitBranchSetUpstream(GitBranchUpstreamRequest),
+    GitTagCreate(GitTagCreateRequest),
+    GitTagDelete(GitTagNameRequest),
+    GitTagPush(GitTagRemoteRequest),
+    GitTagDeleteRemote(GitTagRemoteRequest),
+    GitWorktreeCreate(GitWorktreeCreateRequest),
+    GitOperationControl(GitOperationControlRequest),
+    GitOperationStatus(GitRepositoryRequest),
+    GitCommitState(GitRepositoryRequest),
+    GitCommitCheck(GitCommitCheckRequest),
+    GitGraphContext(GitGraphRequest),
+    GitLog(GitLogRequest),
+    GitCommitDetails(GitCommitRefRequest),
+    GitCommitTree(GitCommitRefRequest),
+    GitRebasePlan(GitRepositoryRequest),
+    GitRebaseStatus(GitRepositoryRequest),
+    GitRebaseStart(GitRebaseStartRequest),
+    GitRebaseControl(GitRebaseControlRequest),
+    GitRebaseFixupWorktree(GitRebaseFixupRequest),
+    GitDiffDocument(GitDiffDocumentRequest),
+    GitStashList(GitRepositoryRequest),
+    GitStashDiff(GitStashDiffRequest),
+    GitStashSave(GitStashSaveRequest),
+    GitStashApply(GitStashIndexRequest),
+    GitStashPop(GitStashIndexRequest),
+    GitStashDrop(GitStashIndexRequest),
+    GitStashClear(GitStashClearRequest),
+    GitStashBranch(GitStashBranchRequest),
+    GitReset(GitResetRequest),
+    GitRevert(GitCommitsRequest),
+    GitRevertContinue(GitSimpleOperationRequest),
+    GitRevertAbort(GitSimpleOperationRequest),
+    GitCherryPick(GitCommitsRequest),
+    GitCherryPickContinue(GitSimpleOperationRequest),
+    GitCherryPickSkip(GitSimpleOperationRequest),
+    GitCherryPickAbort(GitSimpleOperationRequest),
     SvnStatus(SvnStatusRequest),
     SvnDiff(SvnDiffRequest),
     SvnHistory(SvnHistoryRequest),
@@ -1074,6 +1208,49 @@ impl VcsRequest {
             Self::GitPull(_) => "git_pull",
             Self::GitPush(_) => "git_push",
             Self::GitClean(_) => "git_clean",
+            Self::GitBranchSnapshot(_) => "git_branch_snapshot",
+            Self::GitCompareBranches(_) => "git_compare_branches",
+            Self::GitCheckout(_) => "git_checkout",
+            Self::GitBranchCreate(_) => "git_branch_create",
+            Self::GitBranchRename(_) => "git_branch_rename",
+            Self::GitBranchDelete(_) => "git_branch_delete",
+            Self::GitRemoteBranchDelete(_) => "git_remote_branch_delete",
+            Self::GitBranchSetUpstream(_) => "git_branch_set_upstream",
+            Self::GitTagCreate(_) => "git_tag_create",
+            Self::GitTagDelete(_) => "git_tag_delete",
+            Self::GitTagPush(_) => "git_tag_push",
+            Self::GitTagDeleteRemote(_) => "git_tag_delete_remote",
+            Self::GitWorktreeCreate(_) => "git_worktree_create",
+            Self::GitOperationControl(_) => "git_operation_control",
+            Self::GitOperationStatus(_) => "git_operation_status",
+            Self::GitCommitState(_) => "git_commit_state",
+            Self::GitCommitCheck(_) => "git_commit_check",
+            Self::GitGraphContext(_) => "git_graph_context",
+            Self::GitLog(_) => "git_log",
+            Self::GitCommitDetails(_) => "git_commit_details",
+            Self::GitCommitTree(_) => "git_commit_tree",
+            Self::GitRebasePlan(_) => "git_rebase_plan",
+            Self::GitRebaseStatus(_) => "git_rebase_status",
+            Self::GitRebaseStart(_) => "git_rebase_start",
+            Self::GitRebaseControl(_) => "git_rebase_control",
+            Self::GitRebaseFixupWorktree(_) => "git_rebase_fixup_worktree",
+            Self::GitDiffDocument(_) => "git_diff_document",
+            Self::GitStashList(_) => "git_stash_list",
+            Self::GitStashDiff(_) => "git_stash_diff",
+            Self::GitStashSave(_) => "git_stash_save",
+            Self::GitStashApply(_) => "git_stash_apply",
+            Self::GitStashPop(_) => "git_stash_pop",
+            Self::GitStashDrop(_) => "git_stash_drop",
+            Self::GitStashClear(_) => "git_stash_clear",
+            Self::GitStashBranch(_) => "git_stash_branch",
+            Self::GitReset(_) => "git_reset",
+            Self::GitRevert(_) => "git_revert",
+            Self::GitRevertContinue(_) => "git_revert_continue",
+            Self::GitRevertAbort(_) => "git_revert_abort",
+            Self::GitCherryPick(_) => "git_cherry_pick",
+            Self::GitCherryPickContinue(_) => "git_cherry_pick_continue",
+            Self::GitCherryPickSkip(_) => "git_cherry_pick_skip",
+            Self::GitCherryPickAbort(_) => "git_cherry_pick_abort",
             Self::SvnStatus(_) => "svn_status",
             Self::SvnDiff(_) => "svn_diff",
             Self::SvnHistory(_) => "svn_history",
@@ -1086,21 +1263,23 @@ impl VcsRequest {
             Self::SvnUnlock(_) => "svn_unlock",
         }
     }
+
     fn vcs(&self) -> VcsKind {
         match self {
-            Self::GitStatus(_)
-            | Self::GitDiff(_)
-            | Self::GitHistory(_)
-            | Self::GitStage(_)
-            | Self::GitUnstage(_)
-            | Self::GitCommit(_)
-            | Self::GitFetch(_)
-            | Self::GitPull(_)
-            | Self::GitPush(_)
-            | Self::GitClean(_) => VcsKind::Git,
-            _ => VcsKind::Svn,
+            Self::SvnStatus(_)
+            | Self::SvnDiff(_)
+            | Self::SvnHistory(_)
+            | Self::SvnAdd(_)
+            | Self::SvnRevert(_)
+            | Self::SvnCommit(_)
+            | Self::SvnUpdate(_)
+            | Self::SvnCleanup(_)
+            | Self::SvnLock(_)
+            | Self::SvnUnlock(_) => VcsKind::Svn,
+            _ => VcsKind::Git,
         }
     }
+
     fn repository(&self) -> &str {
         match self {
             Self::GitStatus(request) => &request.repository,
@@ -1112,6 +1291,46 @@ impl VcsRequest {
             Self::GitPull(request) => &request.repository,
             Self::GitPush(request) => &request.repository,
             Self::GitClean(request) => &request.repository,
+            Self::GitBranchSnapshot(request) | Self::GitOperationStatus(request) => {
+                &request.repository
+            }
+            Self::GitCompareBranches(request) => &request.repository,
+            Self::GitCheckout(request) => &request.repository,
+            Self::GitBranchCreate(request) => &request.repository,
+            Self::GitBranchRename(request) => &request.repository,
+            Self::GitBranchDelete(request) => &request.repository,
+            Self::GitRemoteBranchDelete(request) => &request.repository,
+            Self::GitBranchSetUpstream(request) => &request.repository,
+            Self::GitTagCreate(request) => &request.repository,
+            Self::GitTagDelete(request) => &request.repository,
+            Self::GitTagPush(request) | Self::GitTagDeleteRemote(request) => &request.repository,
+            Self::GitWorktreeCreate(request) => &request.repository,
+            Self::GitOperationControl(request) => &request.repository,
+            Self::GitCommitState(request) => &request.repository,
+            Self::GitCommitCheck(request) => &request.repository,
+            Self::GitGraphContext(request) => &request.repository,
+            Self::GitLog(request) => &request.repository,
+            Self::GitCommitDetails(request) | Self::GitCommitTree(request) => &request.repository,
+            Self::GitRebasePlan(request) | Self::GitRebaseStatus(request) => &request.repository,
+            Self::GitRebaseStart(request) => &request.repository,
+            Self::GitRebaseControl(request) => &request.repository,
+            Self::GitRebaseFixupWorktree(request) => &request.repository,
+            Self::GitDiffDocument(request) => &request.repository,
+            Self::GitStashList(request) => &request.repository,
+            Self::GitStashDiff(request) => &request.repository,
+            Self::GitStashSave(request) => &request.repository,
+            Self::GitStashApply(request)
+            | Self::GitStashPop(request)
+            | Self::GitStashDrop(request) => &request.repository,
+            Self::GitStashClear(request) => &request.repository,
+            Self::GitStashBranch(request) => &request.repository,
+            Self::GitReset(request) => &request.repository,
+            Self::GitRevert(request) | Self::GitCherryPick(request) => &request.repository,
+            Self::GitRevertContinue(request)
+            | Self::GitRevertAbort(request)
+            | Self::GitCherryPickContinue(request)
+            | Self::GitCherryPickSkip(request)
+            | Self::GitCherryPickAbort(request) => &request.repository,
             Self::SvnStatus(request) => &request.repository,
             Self::SvnDiff(request) => &request.repository,
             Self::SvnHistory(request) => &request.repository,
@@ -1124,9 +1343,25 @@ impl VcsRequest {
             Self::SvnUnlock(request) => &request.repository,
         }
     }
+
     fn operation_timeout_ms(&self) -> u64 {
         match self {
-            Self::GitStatus(_) | Self::SvnStatus(_) => 120_000,
+            Self::GitStatus(_)
+            | Self::GitBranchSnapshot(_)
+            | Self::GitCompareBranches(_)
+            | Self::GitOperationStatus(_)
+            | Self::GitCommitState(_)
+            | Self::GitCommitCheck(_)
+            | Self::GitGraphContext(_)
+            | Self::GitLog(_)
+            | Self::GitCommitDetails(_)
+            | Self::GitCommitTree(_)
+            | Self::GitRebasePlan(_)
+            | Self::GitRebaseStatus(_)
+            | Self::GitDiffDocument(_)
+            | Self::GitStashList(_)
+            | Self::GitStashDiff(_)
+            | Self::SvnStatus(_) => 120_000,
             Self::GitDiff(request) => request.operation_timeout_ms.unwrap_or(120_000),
             Self::GitHistory(request) => request.operation_timeout_ms.unwrap_or(120_000),
             Self::GitStage(request) | Self::GitUnstage(request) => {
@@ -1137,6 +1372,44 @@ impl VcsRequest {
             Self::GitPull(request) => request.operation_timeout_ms.unwrap_or(1_800_000),
             Self::GitPush(request) => request.operation_timeout_ms.unwrap_or(1_800_000),
             Self::GitClean(request) => request.operation_timeout_ms.unwrap_or(3_600_000),
+            Self::GitCheckout(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitBranchCreate(request) => request.operation_timeout_ms.unwrap_or(120_000),
+            Self::GitBranchRename(request) => request.operation_timeout_ms.unwrap_or(120_000),
+            Self::GitBranchDelete(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitRemoteBranchDelete(request) => {
+                request.operation_timeout_ms.unwrap_or(1_800_000)
+            }
+            Self::GitBranchSetUpstream(request) => request.operation_timeout_ms.unwrap_or(120_000),
+            Self::GitTagCreate(request) => request.operation_timeout_ms.unwrap_or(120_000),
+            Self::GitTagDelete(request) => request.operation_timeout_ms.unwrap_or(120_000),
+            Self::GitTagPush(request) | Self::GitTagDeleteRemote(request) => {
+                request.operation_timeout_ms.unwrap_or(1_800_000)
+            }
+            Self::GitWorktreeCreate(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitOperationControl(request) => request.operation_timeout_ms.unwrap_or(1_800_000),
+            Self::GitRebaseStart(request) => request.operation_timeout_ms.unwrap_or(3_600_000),
+            Self::GitRebaseControl(request) => request.operation_timeout_ms.unwrap_or(1_800_000),
+            Self::GitRebaseFixupWorktree(request) => {
+                request.operation_timeout_ms.unwrap_or(1_800_000)
+            }
+            Self::GitStashSave(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitStashApply(request) | Self::GitStashPop(request) => {
+                request.operation_timeout_ms.unwrap_or(600_000)
+            }
+            Self::GitStashDrop(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitStashClear(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitStashBranch(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitReset(request) => request.operation_timeout_ms.unwrap_or(600_000),
+            Self::GitRevert(request) | Self::GitCherryPick(request) => {
+                request.operation_timeout_ms.unwrap_or(1_800_000)
+            }
+            Self::GitRevertContinue(request)
+            | Self::GitRevertAbort(request)
+            | Self::GitCherryPickContinue(request)
+            | Self::GitCherryPickSkip(request)
+            | Self::GitCherryPickAbort(request) => {
+                request.operation_timeout_ms.unwrap_or(1_800_000)
+            }
             Self::SvnDiff(request) => request.operation_timeout_ms.unwrap_or(120_000),
             Self::SvnHistory(request) => request.operation_timeout_ms.unwrap_or(120_000),
             Self::SvnAdd(request) => request.operation_timeout_ms.unwrap_or(600_000),
@@ -1148,16 +1421,31 @@ impl VcsRequest {
             Self::SvnUnlock(request) => request.operation_timeout_ms.unwrap_or(600_000),
         }
     }
+
     fn requires_confirmation(&self) -> bool {
         match self {
             Self::GitCommit(request) => {
                 request.amend.unwrap_or(false) || request.push_after.is_some()
             }
-            Self::GitPush(_) | Self::GitClean(_) | Self::SvnRevert(_) | Self::SvnCommit(_) => true,
+            Self::GitPush(_) | Self::GitClean(_) => true,
+            Self::GitRemoteBranchDelete(_)
+            | Self::GitTagDelete(_)
+            | Self::GitTagDeleteRemote(_)
+            | Self::GitStashDrop(_)
+            | Self::GitStashClear(_)
+            | Self::GitRebaseStart(_)
+            | Self::GitRebaseFixupWorktree(_) => true,
+            Self::GitBranchDelete(request) => request.force.unwrap_or(false),
+            Self::GitReset(request) => request.mode == GitResetMode::Hard,
+            Self::GitOperationControl(request) => {
+                request.action.trim().eq_ignore_ascii_case("abort")
+            }
+            Self::SvnRevert(_) | Self::SvnCommit(_) => true,
             Self::SvnUnlock(request) => request.break_lock.unwrap_or(false),
             _ => false,
         }
     }
+
     fn prepare(&self) -> Result<PreparedRepository, CoreError> {
         let path = PathBuf::from(required_nonempty(self.repository(), "repository")?);
         match self.vcs() {
@@ -1256,6 +1544,8 @@ struct GitHistoryFilters {
     since: Option<String>,
     #[serde(default)]
     until: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -1400,6 +1690,309 @@ struct GitCleanRequest {
     repository: String,
     scope: Option<ScopeRequest>,
     include_ignored: Option<bool>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitRepositoryRequest {
+    schema_version: Option<u64>,
+    repository: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitCompareBranchesRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    base: String,
+    head: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitCheckoutRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    target: String,
+    kind: String,
+    dirty_policy: Option<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitBranchCreateRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    name: String,
+    start_point: Option<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitBranchRenameRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    old_name: String,
+    new_name: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitBranchDeleteRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    names: Vec<String>,
+    force: Option<bool>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitRemoteBranchDeleteRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    remote: String,
+    branch: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitBranchUpstreamRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    branch: String,
+    upstream: Option<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitTagCreateRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    name: String,
+    target: String,
+    annotated: Option<bool>,
+    message: Option<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitTagNameRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    name: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitTagRemoteRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    remote: String,
+    name: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitWorktreeCreateRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    destination: String,
+    branch: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitOperationControlRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    action: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitGraphRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    scope: Option<ScopeRequest>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitLogRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    scope: Option<ScopeRequest>,
+    filters: Option<GitHistoryFilters>,
+    limit: Option<u64>,
+    cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitCommitRefRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    scope: Option<ScopeRequest>,
+    commit: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitCommitCheckRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    message: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitDiffDocumentRequest {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    repository: String,
+    path: String,
+    old: DomainDiffEndpoint,
+    new: DomainDiffEndpoint,
+    #[serde(default)]
+    ignore_whitespace: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitStashSaveRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    message: Option<String>,
+    include_untracked: Option<bool>,
+    keep_index: Option<bool>,
+    paths: Vec<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitStashIndexRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    index: u32,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitStashDiffRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    index: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitStashBranchRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    index: u32,
+    branch: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitStashClearRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitResetRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    mode: GitResetMode,
+    target: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitCommitsRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    commits: Vec<String>,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitSimpleOperationRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitRebaseStartRequest {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    repository: String,
+    spec: GitRebaseSpec,
+    #[allow(dead_code)]
+    #[serde(default)]
+    wait_ms: Option<u64>,
+    #[serde(default)]
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitRebaseControlRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    action: String,
+    wait_ms: Option<u64>,
+    operation_timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GitRebaseFixupRequest {
+    schema_version: Option<u64>,
+    repository: String,
+    commit: String,
+    allow_rewrite_pushed: Option<bool>,
     wait_ms: Option<u64>,
     operation_timeout_ms: Option<u64>,
 }
@@ -2834,8 +3427,16 @@ fn git_history(
     deadline: Instant,
 ) -> Result<Value, CoreError> {
     validate_schema_version(request.schema_version)?;
-    let paths = normalise_scope(prepared, request.scope.as_ref())?;
+    let mut paths = normalise_scope(prepared, request.scope.as_ref())?;
     let filters = request.filters.clone().unwrap_or_default();
+    if let Some(path) = filters
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        paths.push(safe_relative_path(&prepared.root, path)?);
+    }
     let head = git_head_oid(prepared, cancel, deadline)?;
     let limit = request
         .limit
@@ -3037,6 +3638,113 @@ fn run_operation(
         VcsRequest::GitClean(request) => {
             git_clean(operation, &request, &prepared, cancel, deadline)
         }
+        VcsRequest::GitCheckout(request) => {
+            git_checkout_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitBranchCreate(request) => {
+            git_branch_create_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitBranchRename(request) => {
+            git_branch_rename_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitBranchDelete(request) => {
+            git_branch_delete_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitRemoteBranchDelete(request) => {
+            git_remote_branch_delete_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitBranchSetUpstream(request) => {
+            git_branch_upstream_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitTagCreate(request) => {
+            git_tag_create_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitTagDelete(request) => {
+            git_tag_delete_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitTagPush(request) => {
+            git_tag_push_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitTagDeleteRemote(request) => {
+            git_tag_delete_remote_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitWorktreeCreate(request) => {
+            git_worktree_create_operation(operation, &request, &prepared, cancel, deadline)
+        }
+        VcsRequest::GitOperationControl(request) => {
+            git_operation_control_operation(operation, &request, &prepared)
+        }
+        VcsRequest::GitRebaseStart(request) => {
+            git_rebase_start_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitRebaseControl(request) => {
+            git_rebase_control_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitRebaseFixupWorktree(request) => {
+            git_rebase_fixup_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitStashSave(request) => {
+            git_stash_save_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitStashApply(request) => {
+            git_stash_index_operation(operation, &request, &prepared, StashAction::Apply, cancel)
+        }
+        VcsRequest::GitStashPop(request) => {
+            git_stash_index_operation(operation, &request, &prepared, StashAction::Pop, cancel)
+        }
+        VcsRequest::GitStashDrop(request) => {
+            git_stash_index_operation(operation, &request, &prepared, StashAction::Drop, cancel)
+        }
+        VcsRequest::GitStashClear(request) => {
+            git_stash_clear_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitStashBranch(request) => {
+            git_stash_branch_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitReset(request) => {
+            git_reset_operation(operation, &request, &prepared, cancel)
+        }
+        VcsRequest::GitRevert(request) => {
+            git_revert_operation(operation, &request, &prepared, false, cancel)
+        }
+        VcsRequest::GitCherryPick(request) => {
+            git_revert_operation(operation, &request, &prepared, true, cancel)
+        }
+        VcsRequest::GitRevertContinue(request) => git_sequence_control_operation(
+            operation,
+            &request,
+            &prepared,
+            SequenceControl::RevertContinue,
+            cancel,
+        ),
+        VcsRequest::GitRevertAbort(request) => git_sequence_control_operation(
+            operation,
+            &request,
+            &prepared,
+            SequenceControl::RevertAbort,
+            cancel,
+        ),
+        VcsRequest::GitCherryPickContinue(request) => git_sequence_control_operation(
+            operation,
+            &request,
+            &prepared,
+            SequenceControl::CherryPickContinue,
+            cancel,
+        ),
+        VcsRequest::GitCherryPickSkip(request) => git_sequence_control_operation(
+            operation,
+            &request,
+            &prepared,
+            SequenceControl::CherryPickSkip,
+            cancel,
+        ),
+        VcsRequest::GitCherryPickAbort(request) => git_sequence_control_operation(
+            operation,
+            &request,
+            &prepared,
+            SequenceControl::CherryPickAbort,
+            cancel,
+        ),
         VcsRequest::SvnAdd(request) => svn_add(operation, &request, &prepared, cancel, deadline),
         VcsRequest::SvnRevert(request) => {
             svn_revert(operation, &request, &prepared, cancel, deadline)
@@ -4614,4 +5322,957 @@ fn current_svn_state_revision(
         "svnrev",
         &[&output.stdout, info["revision"].to_string().as_bytes()],
     ))
+}
+
+fn domain_json<T: serde::Serialize>(label: &str, value: T) -> Result<Value, CoreError> {
+    serde_json::to_value(value).map_err(|error| vcs_internal(format!("serialize {label}: {error}")))
+}
+
+fn domain_error(label: &str, error: String) -> CoreError {
+    let detail = sanitize_output(&error);
+    let lower = detail.to_ascii_lowercase();
+    let (code, kind, retryable, recovery) = if lower.contains("not a git repository")
+        || lower.contains("不在 git")
+    {
+        (
+            "vcs_not_repository",
+            CoreErrorKind::NotFound,
+            false,
+            "Select a path inside a Git worktree.",
+        )
+    } else if lower.contains("冲突") || lower.contains("conflict") || lower.contains("未合并")
+    {
+        (
+            "git_operation_conflict",
+            CoreErrorKind::Conflict,
+            true,
+            "Resolve conflicts or refresh the repository state, then retry.",
+        )
+    } else if lower.contains("尚未配置") || lower.contains("没有可") || lower.contains("没有进行中")
+    {
+        (
+            "git_operation_precondition",
+            CoreErrorKind::PreconditionFailed,
+            false,
+            "Refresh the Git workspace and choose an operation that is currently valid.",
+        )
+    } else if lower.contains("确认") {
+        (
+            "confirmation_required",
+            CoreErrorKind::Forbidden,
+            false,
+            "Review the operation scope and retry with explicit confirmation.",
+        )
+    } else {
+        (
+            "git_operation_failed",
+            CoreErrorKind::External,
+            true,
+            "Inspect the repository state and command output, then retry.",
+        )
+    };
+    vcs_error(
+        code,
+        kind,
+        format!("{label} failed: {detail}"),
+        retryable,
+        recovery,
+        Value::Null,
+    )
+}
+
+fn graph_scope(scope: Option<&ScopeRequest>) -> Result<crate::git::log::GitGraphScope, CoreError> {
+    match scope {
+        None | Some(ScopeRequest::Repository) => Ok(crate::git::log::GitGraphScope::Repository),
+        Some(ScopeRequest::Directory { path }) => Ok(crate::git::log::GitGraphScope::directory(
+            PathBuf::from(path),
+        )),
+        Some(ScopeRequest::File { path }) => {
+            Ok(crate::git::log::GitGraphScope::file(PathBuf::from(path)))
+        }
+        Some(ScopeRequest::Paths { .. }) => Err(CoreError::invalid_args(
+            "git graph/log scope must be repository, directory, or file",
+        )),
+    }
+}
+
+fn git_branch_snapshot_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let snapshot = git_branch_snapshot(&prepared.root)
+        .map_err(|error| domain_error("Git branch snapshot", error))?;
+    domain_json("Git branch snapshot", snapshot)
+}
+
+fn git_compare_branches_read(
+    request: &GitCompareBranchesRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let base = required_nonempty(&request.base, "base")?;
+    let head = required_nonempty(&request.head, "head")?;
+    let result = compare_branches(&prepared.root, base, head)
+        .map_err(|error| domain_error("Git branch compare", error))?;
+    domain_json("Git branch compare", result)
+}
+
+fn git_operation_status_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let status = git_operation_status(&prepared.root)
+        .map_err(|error| domain_error("Git operation status", error))?;
+    domain_json("Git operation status", status)
+}
+
+fn git_commit_state_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let state = crate::git::git_commit_state(&prepared.root)
+        .map_err(|error| domain_error("Git commit state", error))?;
+    domain_json("Git commit state", state)
+}
+
+fn git_commit_check_read(
+    request: &GitCommitCheckRequest,
+    _prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let message = request.message.as_str();
+    let subject = message.lines().next().unwrap_or_default().trim_end();
+    Ok(json!({
+        "warning": crate::git::commit_subject_warning(message),
+        "subject_chars": subject.chars().count(),
+        "empty": message.trim().is_empty(),
+    }))
+}
+
+fn git_graph_context_read(
+    request: &GitGraphRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let scope = graph_scope(request.scope.as_ref())?;
+    let context = crate::git::log::git_graph_context(&prepared.root, &scope)
+        .map_err(|error| domain_error("Git graph context", error.to_string()))?;
+    domain_json("Git graph context", context)
+}
+
+fn git_log_read(
+    request: &GitLogRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let scope = graph_scope(request.scope.as_ref())?;
+    let filters = request.filters.clone().unwrap_or_default();
+    let filter = crate::git::log::GitLogFilter {
+        branch: filters.branch,
+        author: filters.author,
+        since: filters.since,
+        until: filters.until,
+        path: filters.path,
+        text: filters.text,
+        regex: filters.regex.unwrap_or(false),
+        hash: filters.hash,
+    };
+    let page = crate::git::log::git_graph_page(
+        &prepared.root,
+        &scope,
+        filter,
+        request.cursor.as_deref(),
+        request
+            .limit
+            .unwrap_or(DEFAULT_HISTORY_LIMIT)
+            .clamp(1, MAX_HISTORY_LIMIT) as u32,
+    )
+    .map_err(|error| domain_error("Git log page", error.to_string()))?;
+    domain_json("Git log page", page)
+}
+
+fn git_commit_details_read(
+    request: &GitCommitRefRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let scope = graph_scope(request.scope.as_ref())?;
+    let hash = required_nonempty(&request.commit, "commit")?;
+    let details = crate::git::log::git_graph_commit_details(&prepared.root, &scope, hash)
+        .map_err(|error| domain_error("Git commit details", error.to_string()))?;
+    domain_json("Git commit details", details)
+}
+
+fn git_commit_tree_read(
+    request: &GitCommitRefRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let scope = graph_scope(request.scope.as_ref())?;
+    let hash = required_nonempty(&request.commit, "commit")?;
+    let entries = crate::git::log::git_graph_commit_tree(&prepared.root, &scope, hash)
+        .map_err(|error| domain_error("Git commit tree", error.to_string()))?;
+    domain_json("Git commit tree", entries)
+}
+
+fn git_rebase_plan_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let plan = git_rebase::git_rebase_plan(&prepared.root)
+        .map_err(|error| domain_error("Git rebase plan", error))?;
+    domain_json("Git rebase plan", plan)
+}
+
+fn git_rebase_status_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let status = git_rebase::git_rebase_status(&prepared.root)
+        .map_err(|error| domain_error("Git rebase status", error))?;
+    Ok(json!({ "state": status }))
+}
+
+fn git_diff_document_read(
+    request: &GitDiffDocumentRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let relative = safe_relative_path(&prepared.root, &request.path)?;
+    let document = crate::diff::git_diff(&DomainGitDiffRequest {
+        path: prepared.root.join(relative),
+        old: request.old.clone(),
+        new: request.new.clone(),
+        ignore_whitespace: request.ignore_whitespace.unwrap_or(false),
+    })
+    .map_err(|error| domain_error("Git diff document", error))?;
+    domain_json("Git diff document", document)
+}
+
+fn git_stash_list_read(
+    request: &GitRepositoryRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let entries =
+        git_stash_list(&prepared.root).map_err(|error| domain_error("Git stash list", error))?;
+    domain_json("Git stash list", entries)
+}
+
+fn git_stash_diff_read(
+    request: &GitStashDiffRequest,
+    prepared: &PreparedRepository,
+) -> Result<Value, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let lines = git_stash_diff(&prepared.root, request.index)
+        .map_err(|error| domain_error("Git stash diff", error))?;
+    domain_json("Git stash diff", lines)
+}
+
+fn cancelled_error() -> CoreError {
+    vcs_error(
+        "vcs_cancelled",
+        CoreErrorKind::Cancelled,
+        "VCS operation was cancelled",
+        true,
+        "Refresh status before retrying.",
+        Value::Null,
+    )
+}
+
+fn ensure_not_cancelled(cancel: &AtomicBool) -> Result<(), CoreError> {
+    if cancel.load(Ordering::SeqCst) {
+        Err(cancelled_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn run_git_success(
+    operation: &VcsOperation,
+    label: &str,
+    phase: OperationPhase,
+    args: impl IntoIterator<Item = impl Into<OsString>>,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<CommandOutput, CoreError> {
+    operation.phase(phase, label, None)?;
+    ensure_not_cancelled(cancel)?;
+    checked_output(
+        VcsKind::Git,
+        label,
+        run_git(args, prepared, cancel, deadline, Some(operation))?,
+    )
+}
+
+fn finish_message(message: String) -> FinishOutcome {
+    FinishOutcome::Success(OperationRunResult {
+        result: json!({ "message": message }),
+        changed: true,
+        warnings: Vec::new(),
+    })
+}
+
+fn git_checkout_kind(value: &str) -> Result<GitRefKind, CoreError> {
+    match value.trim() {
+        "local_branch" => Ok(GitRefKind::LocalBranch),
+        "remote_branch" => Ok(GitRefKind::RemoteBranch),
+        "tag" => Ok(GitRefKind::Tag),
+        "commit" => Ok(GitRefKind::Commit),
+        _ => Err(CoreError::invalid_args(
+            "kind must be local_branch, remote_branch, tag, or commit",
+        )),
+    }
+}
+
+fn git_checkout_operation(
+    operation: &VcsOperation,
+    request: &GitCheckoutRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let target = required_nonempty(&request.target, "target")?;
+    let kind = git_checkout_kind(&request.kind)?;
+    let dirty_policy = match request.dirty_policy.as_deref().unwrap_or("cancel") {
+        "cancel" => GitDirtyPolicy::Cancel,
+        "stash" => GitDirtyPolicy::Stash,
+        _ => {
+            return Err(CoreError::invalid_args(
+                "dirty_policy must be cancel or stash",
+            ));
+        }
+    };
+    operation.phase(OperationPhase::Validating, "checking worktree state", None)?;
+    let status = checked_output(
+        VcsKind::Git,
+        "git checkout status",
+        run_git(
+            ["status", "--porcelain=v1", "--untracked-files=normal"],
+            prepared,
+            cancel,
+            deadline,
+            Some(operation),
+        )?,
+    )?;
+    if !status.stdout_text().trim().is_empty() && dirty_policy == GitDirtyPolicy::Cancel {
+        return Err(vcs_error(
+            "git_worktree_dirty",
+            CoreErrorKind::Conflict,
+            "the worktree has uncommitted changes",
+            true,
+            "Commit, stage, or choose the stash dirty policy before checkout.",
+            Value::Null,
+        ));
+    }
+    if !status.stdout_text().trim().is_empty() {
+        let message = crate::git_branches::git_checkout(&prepared.root, target, kind, dirty_policy)
+            .map_err(|error| domain_error("Git checkout", error))?;
+        return Ok(finish_message(message));
+    }
+    let mut args = vec!["checkout".to_string()];
+    match kind {
+        GitRefKind::LocalBranch => {}
+        GitRefKind::RemoteBranch => args.push("--track".into()),
+        GitRefKind::Tag | GitRefKind::Commit => args.push("--detach".into()),
+    }
+    args.push(target.to_string());
+    run_git_success(
+        operation,
+        "git checkout",
+        OperationPhase::CheckingOut,
+        args,
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已切换到 {target}")))
+}
+
+fn git_branch_create_operation(
+    operation: &VcsOperation,
+    request: &GitBranchCreateRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let name = required_nonempty(&request.name, "name")?;
+    let start = request.start_point.as_deref().unwrap_or("HEAD").trim();
+    let mut args = vec!["branch".to_string(), name.to_string()];
+    if !start.is_empty() && start != "HEAD" {
+        args.push(start.to_string());
+    }
+    run_git_success(
+        operation,
+        "git branch create",
+        OperationPhase::Finalizing,
+        args,
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已创建分支 {name}")))
+}
+
+fn git_branch_rename_operation(
+    operation: &VcsOperation,
+    request: &GitBranchRenameRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let old = required_nonempty(&request.old_name, "old_name")?;
+    let new = required_nonempty(&request.new_name, "new_name")?;
+    run_git_success(
+        operation,
+        "git branch rename",
+        OperationPhase::Finalizing,
+        ["branch", "-m", old, new],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已将分支 {old} 重命名为 {new}")))
+}
+
+fn git_branch_delete_operation(
+    operation: &VcsOperation,
+    request: &GitBranchDeleteRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    if request.names.is_empty() {
+        return Err(CoreError::invalid_args(
+            "names must contain at least one branch",
+        ));
+    }
+    let flag = if request.force.unwrap_or(false) {
+        "-D"
+    } else {
+        "-d"
+    };
+    let total = request.names.len();
+    let mut deleted = Vec::new();
+    for (index, name) in request.names.iter().enumerate() {
+        operation.progress(Some(index as u64), Some(total as u64), "branches")?;
+        let name = required_nonempty(name, "branch name")?;
+        match run_git_success(
+            operation,
+            "git branch delete",
+            OperationPhase::Finalizing,
+            ["branch", flag, name],
+            prepared,
+            cancel,
+            deadline,
+        ) {
+            Ok(_) => deleted.push(name.to_string()),
+            Err(error) => {
+                let result = json!({
+                    "deleted_branches": deleted,
+                    "failed_branch": name,
+                    "force": request.force.unwrap_or(false),
+                });
+                return Ok(FinishOutcome::Partial(
+                    result,
+                    error,
+                    vec![json!({
+                        "code": "git_branch_delete_partial",
+                        "message": "Some branches were deleted before the command failed."
+                    })],
+                ));
+            }
+        }
+    }
+    operation.progress(Some(total as u64), Some(total as u64), "branches")?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: json!({"deleted_branches": deleted, "force": request.force.unwrap_or(false)}),
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_remote_branch_delete_operation(
+    operation: &VcsOperation,
+    request: &GitRemoteBranchDeleteRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let remote = required_nonempty(&request.remote, "remote")?;
+    let branch = required_nonempty(&request.branch, "branch")?;
+    run_git_success(
+        operation,
+        "git remote branch delete",
+        OperationPhase::Pushing,
+        ["push", "--force-with-lease", "--delete", remote, branch],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已删除远程分支 {remote}/{branch}")))
+}
+
+fn git_branch_upstream_operation(
+    operation: &VcsOperation,
+    request: &GitBranchUpstreamRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let branch = required_nonempty(&request.branch, "branch")?;
+    let mut args = vec!["branch".to_string()];
+    match request
+        .upstream
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(upstream) => args.push(format!("--set-upstream-to={upstream}")),
+        None => args.push("--unset-upstream".into()),
+    }
+    args.push(branch.to_string());
+    run_git_success(
+        operation,
+        "git branch upstream",
+        OperationPhase::Finalizing,
+        args,
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已更新 {branch} 的上游")))
+}
+
+fn git_tag_create_operation(
+    operation: &VcsOperation,
+    request: &GitTagCreateRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let name = required_nonempty(&request.name, "name")?;
+    let target = required_nonempty(&request.target, "target")?;
+    let annotated = request.annotated.unwrap_or(false);
+    let message = request.message.as_deref().unwrap_or("").trim();
+    if annotated && message.is_empty() {
+        return Err(CoreError::invalid_args("annotated tags require a message"));
+    }
+    let args = if annotated {
+        vec![
+            "tag".to_string(),
+            "-a".into(),
+            name.into(),
+            target.into(),
+            "-m".into(),
+            message.into(),
+        ]
+    } else {
+        vec!["tag".to_string(), name.into(), target.into()]
+    };
+    run_git_success(
+        operation,
+        "git tag create",
+        OperationPhase::Finalizing,
+        args,
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已创建标签 {name}")))
+}
+
+fn git_tag_delete_operation(
+    operation: &VcsOperation,
+    request: &GitTagNameRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let name = required_nonempty(&request.name, "name")?;
+    run_git_success(
+        operation,
+        "git tag delete",
+        OperationPhase::Finalizing,
+        ["tag", "-d", name],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已删除标签 {name}")))
+}
+
+fn git_tag_push_operation(
+    operation: &VcsOperation,
+    request: &GitTagRemoteRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let remote = required_nonempty(&request.remote, "remote")?;
+    let name = required_nonempty(&request.name, "name")?;
+    run_git_success(
+        operation,
+        "git tag push",
+        OperationPhase::Pushing,
+        ["push", remote, &format!("refs/tags/{name}")],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已推送标签 {name}")))
+}
+
+fn git_tag_delete_remote_operation(
+    operation: &VcsOperation,
+    request: &GitTagRemoteRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let remote = required_nonempty(&request.remote, "remote")?;
+    let name = required_nonempty(&request.name, "name")?;
+    run_git_success(
+        operation,
+        "git remote tag delete",
+        OperationPhase::Pushing,
+        ["push", remote, &format!(":refs/tags/{name}")],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已删除远程标签 {name}")))
+}
+
+fn git_worktree_create_operation(
+    operation: &VcsOperation,
+    request: &GitWorktreeCreateRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    let destination = required_nonempty(&request.destination, "destination")?;
+    let branch = required_nonempty(&request.branch, "branch")?;
+    run_git_success(
+        operation,
+        "git worktree create",
+        OperationPhase::Finalizing,
+        ["worktree", "add", destination, branch],
+        prepared,
+        cancel,
+        deadline,
+    )?;
+    Ok(finish_message(format!("已创建 worktree {destination}")))
+}
+
+fn git_operation_control_operation(
+    operation: &VcsOperation,
+    request: &GitOperationControlRequest,
+    prepared: &PreparedRepository,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    operation.phase(
+        OperationPhase::Finalizing,
+        "controlling Git operation",
+        None,
+    )?;
+    let action = match request.action.trim() {
+        "continue" => GitOperationAction::Continue,
+        "skip" => GitOperationAction::Skip,
+        "abort" => GitOperationAction::Abort,
+        _ => {
+            return Err(CoreError::invalid_args(
+                "action must be continue, skip, or abort",
+            ));
+        }
+    };
+    let message = crate::git::run_git_operation_control(&prepared.root, action)
+        .map_err(|error| domain_error("Git operation control", error))?;
+    Ok(finish_message(message))
+}
+
+fn git_rebase_start_operation(
+    operation: &VcsOperation,
+    request: &GitRebaseStartRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Rebasing, "rewriting selected history", None)?;
+    let state = git_rebase::git_rebase(&prepared.root, &request.spec)
+        .map_err(|error| domain_error("Git rebase", error))?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: domain_json("Git rebase state", state)?,
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_rebase_control_operation(
+    operation: &VcsOperation,
+    request: &GitRebaseControlRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Rebasing, "controlling rebase", None)?;
+    let state: GitRebaseState = match request.action.trim() {
+        "continue" => git_rebase::git_rebase_continue(&prepared.root),
+        "skip" => git_rebase::git_rebase_skip(&prepared.root),
+        "abort" => git_rebase::git_rebase_abort(&prepared.root),
+        _ => {
+            return Err(CoreError::invalid_args(
+                "action must be continue, skip, or abort",
+            ));
+        }
+    }
+    .map_err(|error| domain_error("Git rebase control", error))?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: domain_json("Git rebase state", state)?,
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_rebase_fixup_operation(
+    operation: &VcsOperation,
+    request: &GitRebaseFixupRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(
+        OperationPhase::Rebasing,
+        "folding worktree into history",
+        None,
+    )?;
+    let commit = required_nonempty(&request.commit, "commit")?;
+    let state = git_rebase::git_rebase_fixup_worktree(
+        &prepared.root,
+        commit,
+        request.allow_rewrite_pushed.unwrap_or(false),
+    )
+    .map_err(|error| domain_error("Git rebase fixup", error))?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: domain_json("Git rebase state", state)?,
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_stash_save_operation(
+    operation: &VcsOperation,
+    request: &GitStashSaveRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Staging, "saving stash", None)?;
+    let paths = request
+        .paths
+        .iter()
+        .map(|path| safe_relative_path(&prepared.root, path).map(PathBuf::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    let message = git_stash_save(
+        &prepared.root,
+        GitStashSaveOptions {
+            message: request.message.clone(),
+            include_untracked: request.include_untracked.unwrap_or(false),
+            keep_index: request.keep_index.unwrap_or(false),
+            paths,
+        },
+    )
+    .map_err(|error| domain_error("Git stash save", error))?;
+    Ok(finish_message(message))
+}
+
+enum StashAction {
+    Apply,
+    Pop,
+    Drop,
+}
+
+fn git_stash_index_operation(
+    operation: &VcsOperation,
+    request: &GitStashIndexRequest,
+    prepared: &PreparedRepository,
+    action: StashAction,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    let phase = match action {
+        StashAction::Apply => "applying stash",
+        StashAction::Pop => "popping stash",
+        StashAction::Drop => "dropping stash",
+    };
+    operation.phase(OperationPhase::Staging, phase, None)?;
+    let result = match action {
+        StashAction::Apply => git_stash_apply(&prepared.root, request.index)
+            .map_err(|error| domain_error("Git stash apply", error))?,
+        StashAction::Pop => git_stash_pop(&prepared.root, request.index)
+            .map_err(|error| domain_error("Git stash pop", error))?,
+        StashAction::Drop => {
+            let message = git_stash_drop(&prepared.root, request.index, true)
+                .map_err(|error| domain_error("Git stash drop", error))?;
+            return Ok(finish_message(message));
+        }
+    };
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: json!({
+            "message": result.message,
+            "operation": result.operation,
+            "has_conflicts": result.has_conflicts,
+        }),
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_stash_clear_operation(
+    operation: &VcsOperation,
+    request: &GitStashClearRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Cleanup, "clearing stashes", None)?;
+    let message = git_stash_clear(&prepared.root, true)
+        .map_err(|error| domain_error("Git stash clear", error))?;
+    Ok(finish_message(message))
+}
+
+fn git_stash_branch_operation(
+    operation: &VcsOperation,
+    request: &GitStashBranchRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Staging, "creating branch from stash", None)?;
+    let branch = required_nonempty(&request.branch, "branch")?;
+    let result = git_stash_branch(&prepared.root, request.index, branch)
+        .map_err(|error| domain_error("Git stash branch", error))?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: json!({
+            "message": result.message,
+            "operation": result.operation,
+            "has_conflicts": result.has_conflicts,
+        }),
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+fn git_reset_operation(
+    operation: &VcsOperation,
+    request: &GitResetRequest,
+    prepared: &PreparedRepository,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(OperationPhase::Rebasing, "resetting branch", None)?;
+    let message = git_reset(&prepared.root, request.mode, &request.target, true)
+        .map_err(|error| domain_error("Git reset", error))?;
+    Ok(finish_message(message))
+}
+
+fn git_revert_operation(
+    operation: &VcsOperation,
+    request: &GitCommitsRequest,
+    prepared: &PreparedRepository,
+    cherry_pick: bool,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    if request.commits.is_empty() {
+        return Err(CoreError::invalid_args(
+            "commits must contain at least one commit",
+        ));
+    }
+    let phase = if cherry_pick {
+        "cherry-picking commits"
+    } else {
+        "reverting commits"
+    };
+    operation.phase(OperationPhase::Rebasing, phase, None)?;
+    let result = if cherry_pick {
+        git_cherry_pick(&prepared.root, &request.commits)
+    } else {
+        git_revert(&prepared.root, &request.commits)
+    }
+    .map_err(|error| domain_error("Git history operation", error))?;
+    Ok(FinishOutcome::Success(OperationRunResult {
+        result: json!({
+            "message": result.message,
+            "operation": result.operation,
+            "has_conflicts": result.has_conflicts,
+        }),
+        changed: true,
+        warnings: Vec::new(),
+    }))
+}
+
+enum SequenceControl {
+    RevertContinue,
+    RevertAbort,
+    CherryPickContinue,
+    CherryPickSkip,
+    CherryPickAbort,
+}
+
+fn git_sequence_control_operation(
+    operation: &VcsOperation,
+    request: &GitSimpleOperationRequest,
+    prepared: &PreparedRepository,
+    control: SequenceControl,
+    cancel: &AtomicBool,
+) -> Result<FinishOutcome, CoreError> {
+    validate_schema_version(request.schema_version)?;
+    ensure_not_cancelled(cancel)?;
+    operation.phase(
+        OperationPhase::Rebasing,
+        "controlling history operation",
+        None,
+    )?;
+    let message = match control {
+        SequenceControl::RevertContinue => {
+            git_revert_continue(&prepared.root).map(|outcome| outcome.message)
+        }
+        SequenceControl::RevertAbort => git_revert_abort(&prepared.root),
+        SequenceControl::CherryPickContinue => {
+            git_cherry_pick_continue(&prepared.root).map(|outcome| outcome.message)
+        }
+        SequenceControl::CherryPickSkip => {
+            git_cherry_pick_skip(&prepared.root).map(|outcome| outcome.message)
+        }
+        SequenceControl::CherryPickAbort => git_cherry_pick_abort(&prepared.root),
+    }
+    .map_err(|error| domain_error("Git operation control", error))?;
+    Ok(finish_message(message))
 }

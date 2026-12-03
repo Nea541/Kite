@@ -10,13 +10,15 @@ use crate::actions::{
 
 use crate::diff_viewer_window;
 use crate::git_tools_window::open_git_tools_window;
+use crate::windows_capability_ui::DiffEndpoint;
 use crate::windows_capability_ui::{
     GitChangeGroup, GitClientWindowState as GitClientWindowSessionDto, GitDiffHunk, GitDiffScope,
-    GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection,
+    GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection, GitOperationAction,
     GitOperationState as GitUiOperationState, GitRepositoryChanges, VcsStatus,
     cancel_vcs_operation, git_diff, git_status, load_git_client_window_state,
-    save_git_client_window_state, start_git_commit, start_git_fetch, start_git_pull,
-    start_git_push, start_git_stage, start_git_unstage, wait_vcs_operation,
+    save_git_client_window_state, start_git_commit, start_git_fetch, start_git_operation_control,
+    start_git_pull, start_git_push, start_git_stage, start_git_stash_save, start_git_unstage,
+    wait_vcs_operation,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -29,8 +31,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::diff::DiffEndpoint;
-use kite_core::git::{GitOperationAction, run_git_operation_control};
 use serde_json::{Value, json};
 
 const DEFAULT_WINDOW_WIDTH: u32 = 1_180;
@@ -165,6 +165,7 @@ enum GitClientOperation {
     Pull,
     Push,
     Commit(String),
+    Stash,
     Stage(Vec<Value>),
     Unstage(Vec<Value>),
 }
@@ -433,6 +434,7 @@ impl GitClientWindow {
             GitClientOperation::Pull => start_git_pull(&repository_root),
             GitClientOperation::Push => start_git_push(&repository_root),
             GitClientOperation::Commit(message) => start_git_commit(&repository_root, message),
+            GitClientOperation::Stash => start_git_stash_save(&repository_root),
             GitClientOperation::Stage(targets) => start_git_stage(&repository_root, targets),
             GitClientOperation::Unstage(targets) => start_git_unstage(&repository_root, targets),
         };
@@ -503,17 +505,25 @@ impl GitClientWindow {
         }
         self.task_generation = self.task_generation.wrapping_add(1);
         let generation = self.task_generation;
+        let repository_root = self.repository_root.clone();
+        let ticket = match start_git_operation_control(&repository_root, action) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.push_console(format!("{verb}失败：{error}"));
+                self.notification = Some(notice_for_error(verb, error));
+                cx.notify();
+                return;
+            }
+        };
+        let operation_id = ticket.operation_id;
         self.task = Some(GitClientTask {
             label: format!("{verb} Git 操作").into(),
-            operation_id: None,
+            operation_id: Some(operation_id.clone()),
         });
         self.push_console(format!("{verb}进行中的 Git 操作…"));
-        let repository_root = self.repository_root.clone();
         self._operation_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { run_git_operation_control(&repository_root, action) },
-                )
+                .background_spawn(async move { wait_vcs_operation(&operation_id) })
                 .await;
             let _ = this.update_in(cx, |this, _window, cx| {
                 if this.task_generation != generation {
@@ -662,15 +672,8 @@ impl GitClientWindow {
         self.commit(window, cx);
     }
 
-    fn on_stash(&mut self, _: &GitClientStash, _window: &mut Window, cx: &mut Context<Self>) {
-        self.notification = Some(GitNotice {
-            kind: GitNoticeKind::Warning,
-            title: "Git 贮藏尚未迁移".into(),
-            message: "当前 Core API 尚未定义 git_stash；请使用 Git 工具窗口或终端。".into(),
-            action: None,
-            action_label: None,
-        });
-        cx.notify();
+    fn on_stash(&mut self, _: &GitClientStash, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_vcs_operation(GitClientOperation::Stash, "Git 贮藏", false, window, cx);
     }
 
     fn on_toggle_console(

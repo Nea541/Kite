@@ -2,11 +2,20 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::app::KiteApp;
-use crate::git_branches::{
-    self, DIRTY_WORKTREE_ERROR, GitBranch, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy,
-    GitRefKind, GitTag, GitWorktree,
-};
 use crate::windows_capability_ui as ui_preferences;
+use crate::windows_capability_ui::{
+    GitBranch, GitBranchRefKind as GitRefKind, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy,
+    GitTag, GitWorktree, git_branch_create_capability as create_branch,
+    git_branch_delete_capability as delete_local_branches,
+    git_branch_rename_capability as rename_branch, git_branch_snapshot,
+    git_branch_upstream_capability as set_branch_upstream, git_checkout_capability as git_checkout,
+    git_compare_branches, git_remote_branch_delete_capability as delete_remote_branch,
+    git_tag_create_capability as create_tag, git_tag_delete_capability as delete_tag,
+    git_tag_delete_remote_capability as delete_remote_tag, git_tag_push_capability as push_tag,
+    git_worktree_create_capability as create_worktree,
+};
+
+const DIRTY_WORKTREE_ERROR: &str = "工作区有未提交的更改。请先提交、暂存，或选择 stash 后切换。";
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -181,37 +190,27 @@ impl GitAction {
                 target,
                 kind,
                 dirty_policy,
-            } => git_branches::git_checkout(root, target, *kind, *dirty_policy),
-            Self::CreateBranch { name, start_point } => {
-                git_branches::create_branch(root, name, start_point)
-            }
-            Self::RenameBranch { old_name, new_name } => {
-                git_branches::rename_branch(root, old_name, new_name)
-            }
-            Self::DeleteLocal { names, force } => {
-                git_branches::delete_local_branches(root, names, *force)
-            }
-            Self::DeleteRemote { remote, branch } => {
-                git_branches::delete_remote_branch(root, remote, branch)
-            }
+            } => git_checkout(root, target, *kind, *dirty_policy),
+            Self::CreateBranch { name, start_point } => create_branch(root, name, start_point),
+            Self::RenameBranch { old_name, new_name } => rename_branch(root, old_name, new_name),
+            Self::DeleteLocal { names, force } => delete_local_branches(root, names, *force),
+            Self::DeleteRemote { remote, branch } => delete_remote_branch(root, remote, branch),
             Self::SetUpstream { branch, upstream } => {
-                git_branches::set_branch_upstream(root, branch, upstream.as_deref())
+                set_branch_upstream(root, branch, upstream.as_deref())
             }
             Self::CreateTag {
                 name,
                 target,
                 annotated,
                 message,
-            } => git_branches::create_tag(root, name, target, *annotated, message.as_deref()),
-            Self::DeleteTag { name } => git_branches::delete_tag(root, name),
-            Self::PushTag { remote, name } => git_branches::push_tag(root, remote, name),
-            Self::DeleteRemoteTag { remote, name } => {
-                git_branches::delete_remote_tag(root, remote, name)
-            }
+            } => create_tag(root, name, target, *annotated, message.as_deref()),
+            Self::DeleteTag { name } => delete_tag(root, name),
+            Self::PushTag { remote, name } => push_tag(root, remote, name),
+            Self::DeleteRemoteTag { remote, name } => delete_remote_tag(root, remote, name),
             Self::CreateWorktree {
                 destination,
                 branch,
-            } => git_branches::create_worktree(root, destination, branch),
+            } => create_worktree(root, destination, branch),
         }
     }
 }
@@ -305,7 +304,7 @@ impl GitBranchesWindow {
         cx.notify();
         self._task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { git_branches::git_branch_snapshot(&root) })
+                .background_spawn(async move { git_branch_snapshot(&root) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.generation != generation {
@@ -390,7 +389,7 @@ impl GitBranchesWindow {
         self._task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    git_branches::compare_branches(&root, &base_for_task, &head_for_task)
+                    git_compare_branches(&root, &base_for_task, &head_for_task)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

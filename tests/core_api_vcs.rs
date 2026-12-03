@@ -553,6 +553,245 @@ fn svn_status_diff_history_add_commit_update_cleanup_lock_and_unlock() {
 }
 
 #[test]
+fn git_advanced_windows_capabilities_cover_branches_history_stash_and_rebase() {
+    let repo = init_git_repo("git-advanced");
+    fs::write(repo.join("hello.txt"), b"hello\nsecond\n").expect("second change");
+    git(&repo, &["add", "hello.txt"]);
+    git(&repo, &["commit", "-m", "second"]);
+    let mut api = CoreApi::new();
+
+    let snapshot = api
+        .invoke(
+            "git_branch_snapshot",
+            json!({"repository": repo}),
+            read_context(),
+        )
+        .expect("branch snapshot")
+        .data;
+    assert_eq!(snapshot["head_branch"], "main");
+    assert!(
+        snapshot["local_branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["name"] == "main")
+    );
+
+    let state = api
+        .invoke(
+            "git_commit_state",
+            json!({"repository": repo}),
+            read_context(),
+        )
+        .expect("commit state")
+        .data;
+    assert_eq!(state["branch"], "main");
+    assert!(state["identity_configured"].as_bool().unwrap());
+
+    let history = api
+        .invoke(
+            "git_log",
+            json!({"repository": repo, "scope": {"kind": "repository"}, "limit": 10}),
+            read_context(),
+        )
+        .expect("git log")
+        .data;
+    let first_hash = history["commits"][0]["hash"]
+        .as_str()
+        .expect("history hash")
+        .to_string();
+    assert_eq!(history["commits"][0]["subject"], "second");
+
+    let details = api
+        .invoke(
+            "git_commit_details",
+            json!({"repository": repo, "scope": {"kind": "repository"}, "commit": first_hash}),
+            read_context(),
+        )
+        .expect("commit details")
+        .data;
+    assert_eq!(details["commit"]["subject"], "second");
+    let tree = api
+        .invoke(
+            "git_commit_tree",
+            json!({"repository": repo, "scope": {"kind": "repository"}, "commit": details["commit"]["hash"]}),
+            read_context(),
+        )
+        .expect("commit tree")
+        .data;
+    assert!(
+        tree.as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "hello.txt")
+    );
+
+    fs::write(repo.join("hello.txt"), b"hello\nsecond\nworktree\n").expect("worktree change");
+    let diff = api
+        .invoke(
+            "git_diff_document",
+            json!({
+                "repository": repo,
+                "path": "hello.txt",
+                "old": {"revision": "HEAD"},
+                "new": "working_tree"
+            }),
+            read_context(),
+        )
+        .expect("diff document")
+        .data;
+    assert_eq!(diff["relative_path"], "hello.txt");
+    assert!(!diff["rows"].as_array().unwrap().is_empty());
+
+    let stash = api
+        .invoke(
+            "git_stash_save",
+            json!({"repository": repo, "message": "advanced fixture", "include_untracked": true}),
+            write_context("git-advanced-stash", true),
+        )
+        .expect("stash save");
+    let stash_snapshot = wait_terminal(&mut api, &operation_id(&stash));
+    assert_eq!(
+        stash_snapshot["operation"]["state"], "succeeded",
+        "{stash_snapshot}"
+    );
+
+    let stashes = api
+        .invoke(
+            "git_stash_list",
+            json!({"repository": repo}),
+            read_context(),
+        )
+        .expect("stash list")
+        .data;
+    assert_eq!(stashes[0]["message"], "On main: advanced fixture");
+    let stash_diff = api
+        .invoke(
+            "git_stash_diff",
+            json!({"repository": repo, "index": 0}),
+            read_context(),
+        )
+        .expect("stash diff")
+        .data;
+    assert!(stash_diff.as_array().is_some_and(|lines| !lines.is_empty()));
+
+    let unconfirmed_drop = api
+        .invoke(
+            "git_stash_drop",
+            json!({"repository": repo, "index": 0}),
+            write_context("git-advanced-drop-unconfirmed", false),
+        )
+        .expect_err("stash drop requires confirmation");
+    assert_eq!(unconfirmed_drop.code, "confirmation_required");
+
+    let pop = api
+        .invoke(
+            "git_stash_pop",
+            json!({"repository": repo, "index": 0}),
+            write_context("git-advanced-pop", true),
+        )
+        .expect("stash pop");
+    let pop_snapshot = wait_terminal(&mut api, &operation_id(&pop));
+    assert_eq!(
+        pop_snapshot["operation"]["state"], "succeeded",
+        "{pop_snapshot}"
+    );
+
+    git(&repo, &["checkout", "--", "hello.txt"]);
+    let created = api
+        .invoke(
+            "git_branch_create",
+            json!({"repository": repo, "name": "feature", "start_point": "HEAD"}),
+            write_context("git-advanced-branch-create", true),
+        )
+        .expect("branch create");
+    assert_eq!(
+        wait_terminal(&mut api, &operation_id(&created))["operation"]["state"],
+        "succeeded"
+    );
+    let checkout = api
+        .invoke(
+            "git_checkout",
+            json!({"repository": repo, "target": "feature", "kind": "local_branch"}),
+            write_context("git-advanced-checkout", true),
+        )
+        .expect("checkout feature");
+    assert_eq!(
+        wait_terminal(&mut api, &operation_id(&checkout))["operation"]["state"],
+        "succeeded"
+    );
+
+    let plan = api
+        .invoke(
+            "git_rebase_plan",
+            json!({"repository": repo}),
+            read_context(),
+        )
+        .expect("rebase plan")
+        .data;
+    let todo = plan["commits"]
+        .as_array()
+        .expect("plan commits")
+        .iter()
+        .map(|commit| json!({"commit": commit["hash"], "action": "Pick", "message": null}))
+        .collect::<Vec<_>>();
+    let spec = json!({
+        "upstream": plan["upstream"],
+        "onto": plan["onto"],
+        "options": {
+            "update_refs": false,
+            "autosquash": false,
+            "preserve_merges": false,
+            "allow_rewrite_pushed": false
+        },
+        "todo": todo
+    });
+    let unconfirmed_rebase = api
+        .invoke(
+            "git_rebase_start",
+            json!({"repository": repo, "spec": spec}),
+            write_context("git-advanced-rebase-unconfirmed", false),
+        )
+        .expect_err("rebase start requires confirmation");
+    assert_eq!(unconfirmed_rebase.code, "confirmation_required");
+
+    let rebase = api
+        .invoke(
+            "git_rebase_start",
+            json!({"repository": repo, "spec": spec}),
+            write_context("git-advanced-rebase", true),
+        )
+        .expect("rebase start");
+    let rebase_snapshot = wait_terminal(&mut api, &operation_id(&rebase));
+    assert_eq!(
+        rebase_snapshot["operation"]["state"], "succeeded",
+        "{rebase_snapshot}"
+    );
+    assert!(rebase_snapshot["events"].as_array().is_some_and(|events| {
+        events
+            .iter()
+            .any(|event| event["type"] == "progress" || event["type"] == "phase_changed")
+    }));
+
+    let cancel_after_finish = api
+        .invoke(
+            "vcs_operation_cancel",
+            json!({
+                "operation_id": operation_id(&rebase),
+                "reason": "fixture terminal cancellation",
+                "wait_ms": 1000
+            }),
+            write_context("git-advanced-cancel-terminal", false),
+        )
+        .expect("cancel terminal operation")
+        .data;
+    assert_eq!(cancel_after_finish["already_terminal"], true);
+    assert_eq!(cancel_after_finish["cancel_result"], "already_terminal");
+
+    fs::remove_dir_all(repo).expect("cleanup");
+}
+
+#[test]
 fn typed_core_request_serializes_vcs_capability_ids() {
     let request = CoreRequest::GitStatus {
         schema_version: Some(1),

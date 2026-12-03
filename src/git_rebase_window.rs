@@ -1,6 +1,11 @@
 use std::path::PathBuf;
 
 use crate::actions::GitRebaseSetAction;
+use crate::windows_capability_ui::{
+    GitOperationAction, GitRebaseAction, GitRebaseCommit, GitRebaseOptions, GitRebasePlan,
+    GitRebaseSpec, GitRebaseState, GitRebaseStatus, GitRebaseTodo, git_rebase_control,
+    git_rebase_fixup_worktree, git_rebase_plan, git_rebase_start, git_rebase_status,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -12,10 +17,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::git_rebase::{
-    self, GitRebaseAction, GitRebaseCommit, GitRebaseOptions, GitRebasePlan, GitRebaseSpec,
-    GitRebaseState, GitRebaseStatus, GitRebaseTodo,
-};
 
 struct RebaseRow {
     commit: GitRebaseCommit,
@@ -87,8 +88,8 @@ impl GitRebaseWindow {
         self._load_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let plan = git_rebase::git_rebase_plan(&path);
-                    let status = git_rebase::git_rebase_status(&path);
+                    let plan = git_rebase_plan(&path);
+                    let status = git_rebase_status(&path);
                     (plan, status)
                 })
                 .await;
@@ -162,6 +163,33 @@ impl GitRebaseWindow {
             },
             todo,
         };
+        let answers = [PromptButton::ok("开始改写"), PromptButton::cancel("取消")];
+        let detail = if self.allow_rewrite_pushed {
+            "该 Rebase 会改写历史，包括已推送提交。请确认没有其他协作者依赖这些提交。"
+        } else {
+            "该 Rebase 会改写所选提交历史。执行前请确认工作区和范围。"
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "开始 Git Rebase？",
+            Some(detail),
+            &answers,
+            cx,
+        );
+        self._operation_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else {
+                return;
+            };
+            if choice != 0 {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.start_rebase(spec, window, cx);
+            });
+        });
+    }
+
+    fn start_rebase(&mut self, spec: GitRebaseSpec, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.repository_path.clone();
         self.busy = true;
         self.error = None;
@@ -169,7 +197,7 @@ impl GitRebaseWindow {
         cx.notify();
         self._operation_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { git_rebase::git_rebase(&path, &spec) })
+                .background_spawn(async move { git_rebase_start(&path, spec) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
@@ -199,7 +227,7 @@ impl GitRebaseWindow {
         self._operation_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    git_rebase::git_rebase_fixup_worktree(&path, &commit, allow_rewrite_pushed)
+                    git_rebase_fixup_worktree(&path, &commit, allow_rewrite_pushed)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -250,9 +278,11 @@ impl GitRebaseWindow {
             let result = cx
                 .background_spawn(async move {
                     match control {
-                        Control::Continue => git_rebase::git_rebase_continue(&path),
-                        Control::Skip => git_rebase::git_rebase_skip(&path),
-                        Control::Abort => git_rebase::git_rebase_abort(&path),
+                        Control::Continue => {
+                            git_rebase_control(&path, GitOperationAction::Continue)
+                        }
+                        Control::Skip => git_rebase_control(&path, GitOperationAction::Skip),
+                        Control::Abort => git_rebase_control(&path, GitOperationAction::Abort),
                     }
                 })
                 .await;
