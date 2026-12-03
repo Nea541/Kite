@@ -72,7 +72,7 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use atomicwrites::{AllowOverwrite, AtomicFile};
+use atomicwrites::{AllowOverwrite, AtomicFile, DisallowOverwrite};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -469,6 +469,28 @@ impl XmindPackage {
             }
         }
 
+        self.write_package(path, None)
+    }
+
+    /// A checked write uses the destination snapshot authorized by document_save,
+    /// not the provenance path of the in-memory package used to build the output.
+    pub(crate) fn save_checked(
+        &mut self,
+        path: &Path,
+        expected_target_hash: Option<&str>,
+    ) -> Result<XmindSaveReport, XmindError> {
+        self.write_package(path, Some(expected_target_hash))
+    }
+
+    pub(crate) fn source_byte_len(&self) -> u64 {
+        self.source_bytes.len() as u64
+    }
+
+    fn write_package(
+        &mut self,
+        path: &Path,
+        checked_target: Option<Option<&str>>,
+    ) -> Result<XmindSaveReport, XmindError> {
         let dirty_content = self.content != self.source_content;
         let rewritten_entries = if dirty_content {
             vec![CONTENT_JSON_ENTRY.to_string()]
@@ -489,18 +511,50 @@ impl XmindPackage {
         };
         let byte_identical = bytes == self.source_bytes;
 
-        AtomicFile::new(path, AllowOverwrite)
-            .write(|file| file.write_all(&bytes))
-            .map_err(|error| XmindError::Save(error.to_string()))?;
+        let overwrite = if checked_target == Some(None) {
+            DisallowOverwrite
+        } else {
+            AllowOverwrite
+        };
+        if !(byte_identical && checked_target.flatten() == Some(self.source_sha256.as_str())) {
+            AtomicFile::new(path, overwrite)
+                .write(|file| {
+                    file.write_all(&bytes)?;
+                    file.sync_all()?;
+                    if let Some(Some(expected)) = checked_target {
+                        let mut current = Vec::new();
+                        File::open(path)
+                            .map_err(|_| XmindError::ExternalModification)?
+                            .take(MAX_XMIND_PACKAGE_BYTES + 1)
+                            .read_to_end(&mut current)?;
+                        if hash_bytes(&current) != expected {
+                            return Err(XmindError::ExternalModification);
+                        }
+                    }
+                    Ok::<_, XmindError>(())
+                })
+                .map_err(|error| match error {
+                    atomicwrites::Error::User(error) => error,
+                    atomicwrites::Error::Internal(error)
+                        if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        XmindError::ExternalModification
+                    }
+                    atomicwrites::Error::Internal(error) => XmindError::Save(error.to_string()),
+                })?;
+        } else if Self::open(path)?.source_sha256() != self.source_sha256 {
+            return Err(XmindError::ExternalModification);
+        }
 
-        self.source_path = Some(dunce::canonicalize(path)?);
-        self.source_bytes = bytes.clone();
+        self.source_path = Some(path.to_path_buf());
+        let bytes_written = bytes.len();
         self.source_sha256 = hash_bytes(&bytes);
+        self.source_bytes = bytes;
         self.source_content = self.content.clone();
         self.dirty_entries.clear();
 
         Ok(XmindSaveReport {
-            bytes_written: bytes.len(),
+            bytes_written,
             byte_identical,
             rewritten_entries,
             warnings: Vec::new(),

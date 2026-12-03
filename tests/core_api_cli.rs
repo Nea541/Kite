@@ -422,3 +422,48 @@ fn cli_preview_and_document_save_use_shared_core_capabilities() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn cli_exercises_agent_and_tool_capability_queries() {
+    let agent = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "call",
+            "agent_profile_new",
+            "--args",
+            r#"{"transport":"acp_stdio"}"#,
+        ])
+        .output()
+        .expect("run Agent draft query");
+    assert!(
+        agent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&agent.stderr)
+    );
+    let agent: Value = serde_json::from_slice(&agent.stdout).expect("Agent JSON");
+    assert_eq!(agent["data"]["transport"], "acp_stdio");
+
+    let tools = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "call",
+            "tool_definitions",
+            "--args",
+            r#"{"platform":"windows"}"#,
+        ])
+        .output()
+        .expect("run tool definitions query");
+    assert!(
+        tools.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tools.stderr)
+    );
+    let tools: Value = serde_json::from_slice(&tools.stdout).expect("tool JSON");
+    assert!(
+        tools["data"]["tools"]
+            .as_array()
+            .expect("tool list")
+            .iter()
+            .any(|tool| tool["tool_id"] == "editor.vscode")
+    );
+}

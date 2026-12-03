@@ -12,6 +12,7 @@ mod model;
 mod opml;
 mod segment;
 mod service;
+pub(crate) use service::valid_source_sha256;
 mod text;
 mod tree_builder;
 mod writer;

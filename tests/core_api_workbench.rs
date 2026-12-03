@@ -559,3 +559,80 @@ fn cli_and_mcp_workbench_fixtures_use_the_same_capability_registry() {
     assert_eq!(closed["result"]["isError"], false);
     mcp.finish();
 }
+
+#[test]
+fn cli_and_mcp_call_mindmap_content_and_import_tools() {
+    let fixture = Fixture::new("mindmap-adapters");
+    let source = fixture.document();
+    let session = fixture.root.join("mindmap-session.json");
+    let cli_output = fixture.root.join("cli.xmind");
+    let mcp_output = fixture.root.join("mcp.xmind");
+    let read = json!({"operation": "preview", "source_path": source}).to_string();
+    let preview = run_cli(
+        &session,
+        &[
+            "--read-only",
+            "call",
+            "mindmap_import_inspect",
+            "--args",
+            &read,
+        ],
+    );
+    let generate_args = |output: &Path| {
+        json!({"source_path": source, "output_path": output,
+        "expected_source_sha256": preview["data"]["source_sha256"]})
+    };
+    let generated = run_cli(
+        &session,
+        &[
+            "--confirm",
+            "--idempotency-key",
+            "import-cli",
+            "call",
+            "mindmap_import_convert",
+            "--args",
+            &generate_args(&cli_output).to_string(),
+        ],
+    );
+    assert_eq!(generated["data"]["source_unchanged"], true);
+
+    let mut mcp = McpFixture::new(&session);
+    mcp.request("initialize", json!({"protocolVersion":"2024-11-05"}));
+    let detected = mcp.tool(
+        "mindmap_import_inspect",
+        json!({"operation":"detect", "source_path":source}),
+        None,
+    );
+    assert_eq!(tool_data(&detected)["source"]["format"]["id"], "markdown");
+    let imported = mcp.tool(
+        "mindmap_import_convert",
+        generate_args(&mcp_output),
+        Some(json!({"idempotencyKey":"import-mcp", "confirmed":true})),
+    );
+    assert_eq!(
+        tool_data(&imported)["output_sha256"],
+        generated["data"]["output_sha256"]
+    );
+    assert_eq!(
+        fs::read(&mcp_output).unwrap(),
+        fs::read(&cli_output).unwrap()
+    );
+    let opened = mcp.tool(
+        "document_open",
+        json!({"path":mcp_output, "mode":"edit"}),
+        None,
+    );
+    let content_json = &tool_data(&opened)["content"]["content_json"];
+    let content: Value = serde_json::from_str(content_json.as_str().unwrap()).unwrap();
+    let edit = mcp.tool("mindmap_content", json!({"content_json":content_json,"sheet_index":0,
+        "request":{"operation":"sheet_edit","edit":{"rename":{"topic_id":content[0]["rootTopic"]["id"],"title":"MCP working copy"}}}}), None);
+    let edited: Value =
+        serde_json::from_str(tool_data(&edit)["content_json"].as_str().unwrap()).unwrap();
+    assert_eq!(edited[0]["rootTopic"]["title"], "MCP working copy");
+    assert_eq!(
+        fs::read(&mcp_output).unwrap(),
+        fs::read(cli_output).unwrap(),
+        "content edit must not write"
+    );
+    mcp.finish();
+}

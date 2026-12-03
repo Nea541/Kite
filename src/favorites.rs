@@ -39,7 +39,7 @@ pub fn remove_favorite(target: &Path) -> Result<bool, String> {
     remove_favorite_at(&config_path, target)
 }
 
-fn favorites_path() -> Option<PathBuf> {
+pub fn favorites_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KITE_FAVORITES_PATH") {
         return Some(PathBuf::from(path));
     }
@@ -92,7 +92,7 @@ fn normalize_entries(entries: Vec<FavoriteEntryDto>) -> Vec<FavoriteEntryDto> {
     normalized
 }
 
-fn load_favorites_at(path: &Path) -> Option<Vec<FavoriteEntryDto>> {
+pub fn load_favorites_at(path: &Path) -> Option<Vec<FavoriteEntryDto>> {
     for candidate in [path.to_path_buf(), backup_path(path)] {
         let Ok(metadata) = fs::metadata(&candidate) else {
             continue;
@@ -165,7 +165,7 @@ fn save_favorites_at(
     Ok(entries)
 }
 
-fn add_favorite_at(
+pub fn add_favorite_at(
     config_path: &Path,
     target: &Path,
     name: &str,
@@ -186,7 +186,7 @@ fn add_favorite_at(
     Ok(true)
 }
 
-fn remove_favorite_at(config_path: &Path, target: &Path) -> Result<bool, String> {
+pub fn remove_favorite_at(config_path: &Path, target: &Path) -> Result<bool, String> {
     let mut entries = load_favorites_at(config_path).unwrap_or_default();
     let original_len = entries.len();
     entries.retain(|entry| !paths_equal(Path::new(&entry.path), target));

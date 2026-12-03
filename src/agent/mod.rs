@@ -307,7 +307,7 @@ impl AgentProfile {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct AgentProfileSnapshot {
     pub schema_version: u32,
     pub profiles: Vec<AgentProfile>,
@@ -334,7 +334,7 @@ impl AgentProfileSnapshot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentConfigWarning {
     CorruptConfig { message: String },
