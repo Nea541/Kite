@@ -24,6 +24,22 @@
       "issue": null
     },
     {
+      "id": "macos-mindmap-window-local-recovery-journal",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteMindmapWindow.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:writeMindmapRecoveryJournal$"
+      ],
+      "category": "system-native",
+      "owner": "mindmap",
+      "reason": "The Mindmap window persists only its unsaved local working copy through the existing Core journal codec; it does not bypass document or Mindmap provider saves.",
+      "acceptance": "MindmapHistorySmoke verifies validation-before-commit, journal recovery, and journal removal after persisted save.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
       "id": "macos-model-git-advanced",
       "platform": "macos",
       "files": [
