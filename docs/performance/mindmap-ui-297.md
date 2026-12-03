@@ -21,8 +21,8 @@ runs remain required before #297 may close.
    status, and validation errors.
 3. The macOS Canvas emits the same JSON event names when
    `KITE_MINDMAP_PERF_TRACE=1`; `scripts/performance/mindmap_ui_macos.sh`
-   applies the same hard gates and a physical-Mac run must be attached before
-   acceptance.
+   drives real CoreGraphics pan/zoom input, applies the same hard gates, and
+   must be run on a physical Mac before acceptance.
 
 ## Hard acceptance gates
 
@@ -64,6 +64,35 @@ canvas and completed in under ten seconds.
 ### Native UI
 
 - Windows GPUI cross-check passed, but the Windows UI driver was not executed on
-a physical Windows host in this work session.
-- macOS application compilation was started and then interrupted while blocked
-on shared Cargo package-cache contention. No macOS UI trace is claimed.
+  a physical Windows host in this work session.
+- The macOS driver now performs automated native input through a small Swift
+  CGEvent helper. The helper validates its deterministic input plan without
+  launching a GUI app; a physical-Mac trace is still required for acceptance.
+- No macOS native UI trace is claimed until both visibility tiers complete with
+  the strict sample and p95 budgets.
+
+## macOS automated input
+
+Run the driver after building the debug app:
+
+```bash
+KITE_BUILD_PROFILE=debug bash apps/macos/build.sh
+KITE_MINDMAP_PERF_DRIVER=native \
+  bash scripts/performance/mindmap_ui_macos.sh
+```
+
+`KITE_MINDMAP_PERF_INPUT_FRAMES` controls the pan-event target (minimum 30,
+default 120). `KITE_MINDMAP_PERF_DRIVER=auto` is the default: it uses CGEvent, and
+falls back to the manual prompt only when an interactive terminal is available
+and Accessibility permission is missing. Use `native` to make missing permission
+a hard failure, or `manual` to bypass CGEvent entirely.
+
+Grant **System Settings → Privacy & Security → Accessibility** to the terminal,
+IDE, or agent host that invokes the script. `CGEvent` posting also requires the
+process to post events; `CGPreflightPostEventAccess()` must return true. No
+Screen Recording permission is required for window-number lookup used by this
+driver. The compile-only self-test never posts input:
+
+```bash
+bash scripts/performance/test_mindmap_macos_input_driver.sh
+```

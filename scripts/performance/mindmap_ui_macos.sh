@@ -9,8 +9,11 @@ SYNTHETIC_NODES="${KITE_MINDMAP_PERF_SYNTHETIC_NODES:-5000}"
 SKIP_FIXTURE="${KITE_MINDMAP_PERF_SKIP_FIXTURE:-0}"
 SKIP_SYNTHETIC="${KITE_MINDMAP_PERF_SKIP_SYNTHETIC:-0}"
 ALLOW_PARTIAL="${KITE_MINDMAP_PERF_ALLOW_PARTIAL:-0}"
+INPUT_DRIVER_MODE="${KITE_MINDMAP_PERF_DRIVER:-auto}"
+INPUT_FRAMES="${KITE_MINDMAP_PERF_INPUT_FRAMES:-120}"
 OUT="${KITE_MINDMAP_PERF_OUT:-$ROOT/target/mindmap-performance/macos}"
 SYNTHETIC="$OUT/synthetic-$SYNTHETIC_NODES.xmind"
+INPUT_DRIVER="$OUT/mindmap-macos-input-driver"
 PID=""
 CASE_SPECS=()
 
@@ -23,7 +26,24 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 test -x "$APP_EXE" || { echo "missing app executable: $APP_EXE" >&2; exit 1; }
+[[ "$INPUT_DRIVER_MODE" =~ ^(auto|native|manual)$ ]] || {
+    echo "KITE_MINDMAP_PERF_DRIVER must be auto, native, or manual" >&2
+    exit 2
+}
+if [[ ! "$INPUT_FRAMES" =~ ^[0-9]+$ ]] || (( INPUT_FRAMES < 30 )); then
+    echo "KITE_MINDMAP_PERF_INPUT_FRAMES must be an integer >= 30" >&2
+    exit 2
+fi
 mkdir -p "$OUT"
+
+if [[ "$INPUT_DRIVER_MODE" != "manual" ]]; then
+    xcrun swiftc \
+        -O \
+        -framework AppKit \
+        -framework ApplicationServices \
+        "$PERF_DIR/macos_mindmap_input_driver.swift" \
+        -o "$INPUT_DRIVER"
+fi
 
 if [[ "$SKIP_FIXTURE" != "1" ]]; then
     test -f "$FIXTURE" || { echo "missing fixture: $FIXTURE" >&2; exit 1; }
@@ -55,14 +75,57 @@ if (( ${#CASE_SPECS[@]} == 0 )); then
     exit 1
 fi
 
+write_manual_driver_report() {
+    local report_path="$1"
+    local reason="$2"
+    python3 - "$report_path" "$reason" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.write_text(
+    json.dumps(
+        {
+            "schema_version": 1,
+            "status": "completed",
+            "mode": "manual",
+            "reason": sys.argv[2],
+            "trace_validation": "deferred-to-mindmap_ui_macos.sh",
+        },
+        indent=2,
+        sort_keys=True,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+PY
+}
+
+manual_drive() {
+    local report_path="$1"
+    local reason="$2"
+    echo "Accessibility input is unavailable or manual mode was requested."
+    echo "In the Kite Mindmap window, pan and zoom until the status/trace shows"
+    echo "at least 20 pan and 20 zoom samples, then press Return."
+    if ! IFS= read -r _; then
+        echo "manual fallback requires an interactive terminal" >&2
+        return 1
+    fi
+    write_manual_driver_report "$report_path" "$reason"
+}
+
 run_case() {
     local label="$1"
     local fixture="$2"
     local required_visible="$3"
     local log="$OUT/$label.log"
     local ready_file="$OUT/$label.ready.json"
+    local driver_report="$OUT/$label.driver.json"
+    local window_id=""
+    local driver_status=0
 
-    rm -f "$log" "$ready_file"
+    rm -f "$log" "$ready_file" "$driver_report"
     KITE_MINDMAP_ACCEPTANCE=editor \
     KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
@@ -85,9 +148,50 @@ run_case() {
         return 1
     }
 
-    echo "Kite Mindmap [$label] is open: required_visible_nodes=$required_visible."
-    echo "Pan and zoom for at least 5 seconds, then press Return."
-    read -r _
+    window_id="$(python3 - "$ready_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+print(payload.get("windowNumber", 0))
+PY
+)"
+
+    echo "Kite Mindmap [$label] is ready: required_visible_nodes=$required_visible."
+    case "$INPUT_DRIVER_MODE" in
+        manual)
+            manual_drive "$driver_report" "explicit-manual-mode" || return 1
+            ;;
+        auto|native)
+            local driver_args=(
+                --pid "$PID"
+                --title "Mindmap"
+                --frames "$INPUT_FRAMES"
+                --output "$driver_report"
+            )
+            if [[ "$window_id" =~ ^[0-9]+$ ]] && (( window_id > 0 )); then
+                driver_args+=(--window-id "$window_id")
+            fi
+            set +e
+            "$INPUT_DRIVER" "${driver_args[@]}"
+            driver_status=$?
+            set -e
+            if (( driver_status == 3 )); then
+                if [[ "$INPUT_DRIVER_MODE" == "auto" && -t 0 ]]; then
+                    manual_drive "$driver_report" "accessibility-permission-denied" || return 1
+                else
+                    echo "grant Accessibility permission to the terminal/agent host," >&2
+                    echo "or rerun with KITE_MINDMAP_PERF_DRIVER=manual in a GUI session" >&2
+                    return 1
+                fi
+            elif (( driver_status != 0 )); then
+                echo "native macOS input driver failed with status $driver_status" >&2
+                return 1
+            fi
+            ;;
+    esac
+
     sleep 1
     cleanup
     PID=""
@@ -133,11 +237,19 @@ for spec in specs:
     label, fixture, required_visible = spec.split("|", 2)
     fixture_path = Path(fixture)
     trace = out / f"{label}.log"
+    driver_path = out / f"{label}.driver.json"
+    driver = None
+    if driver_path.is_file():
+        try:
+            driver = json.loads(driver_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            driver = {"status": "invalid", "error": str(error)}
     result = {
         "label": label,
         "xmind": str(fixture_path),
         "sha256": hashlib.sha256(fixture_path.read_bytes()).hexdigest(),
         "trace": str(trace),
+        "input_driver": driver,
         **summarize_trace(trace),
         "rss_start_bytes": None,
         "rss_end_bytes": None,
@@ -194,6 +306,7 @@ report = {
     "cases": cases,
     "notes": [
         "Frame timing comes from the macOS Canvas draw callback, not Rust Core layout timing.",
+        "Native input is posted as CoreGraphics mouse drags and Command-minus/equal key events; manual input is used only when Accessibility permission is unavailable or explicitly requested.",
         "A report passes only when both visible-node tiers have enough native pan/zoom samples and meet their p95 budgets.",
         "The synthetic fixture uses long sibling chains so minimum-zoom panning can expose 2,000 rendered nodes.",
     ],

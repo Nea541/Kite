@@ -111,6 +111,9 @@ jobs:
       - name: Test Mindmap performance acceptance contract
         run: python3 tests/mindmap_ui_perf_contract_test.py
 
+      - name: Test macOS Mindmap input driver
+        run: bash scripts/performance/test_mindmap_macos_input_driver.sh
+
       - name: Run Mindmap import and format tests
         shell: bash
         run: |

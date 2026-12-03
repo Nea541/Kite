@@ -79,8 +79,23 @@ preorder and is capped at 40 rows.
 With `KITE_MINDMAP_PERF_TRACE=1`, the macOS renderer writes the same
 `mindmap_ready` and `mindmap_frame` JSON event names to stderr from the Canvas
 draw callback. `scripts/performance/mindmap_ui_macos.sh` runs the same
-500-visible and 2,000-visible scenarios interactively and applies the same hard
-sample, visibility, and p95 gates.
+500-visible and 2,000-visible scenarios and applies the same hard sample,
+visibility, and p95 gates.
+
+The script locates the acceptance window by pid/window number, posts native
+CoreGraphics mouse drags for pan, and posts Command-minus/equal key events for
+zoom. `scripts/performance/macos_mindmap_input_driver.swift` first resets scale,
+zooms to the minimum, performs at least 12 pan gestures, then alternates in/out
+at the minimum so every zoom sample represents a real Canvas invalidation. The
+driver report records the window, input counts, and permission state next to the
+traced frame evidence.
+
+The terminal or agent host that launches the script needs macOS Accessibility
+permission to post events. If `CGPreflightPostEventAccess()` fails, `auto` mode
+falls back to the documented manual pan/zoom prompt only in an interactive
+terminal; noninteractive automation fails rather than passing with empty input.
+Set `KITE_MINDMAP_PERF_DRIVER=manual` to request the manual path explicitly, or
+`KITE_MINDMAP_PERF_DRIVER=native` to require the automated path.
 
 Once the executable and fixtures have been validated, both drivers write their
 report even when app launch or a hard gate fails, then return a non-zero exit
