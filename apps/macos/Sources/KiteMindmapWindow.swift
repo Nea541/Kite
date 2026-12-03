@@ -156,7 +156,10 @@ final class MindmapEditorModel: ObservableObject {
         self.sheetTitles = MindmapTreeCanonicalizer.sheetTitles(
             contentJSON: document.contentJson
         )
-        if let coreDocument = try? openMindmapCoreDocument(path: self.path) {
+        let performanceTraceEnabled =
+            ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
+        if !performanceTraceEnabled,
+           let coreDocument = try? openMindmapCoreDocument(path: self.path) {
             let coreTitles = coreDocument.sheets
                 .sorted { $0.index < $1.index }
                 .map(\.title)
@@ -171,7 +174,9 @@ final class MindmapEditorModel: ObservableObject {
             graphDraft = Self.graphDraft(from: style)
         }
         rebuildFromDocument(initial: true)
-        refreshRecoverySnapshot()
+        if !performanceTraceEnabled {
+            refreshRecoverySnapshot()
+        }
         status = "Rust Core 已读取 \(topics.count) 个主题"
     }
 
@@ -1487,7 +1492,9 @@ final class MindmapEditorModel: ObservableObject {
         selectionRule: SelectionRule = .specific("")
     ) {
         do {
-            sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+            if !initial {
+                sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+            }
             if !sheetTitles.indices.contains(sheetIndex) {
                 sheetIndex = 0
             }
