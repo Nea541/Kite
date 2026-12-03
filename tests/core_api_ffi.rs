@@ -75,3 +75,41 @@ fn capability_facade_preserves_structured_core_errors() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[test]
+fn capability_facade_exposes_agent_and_file_write_capabilities() {
+    let root = fixture_dir("agent-files");
+    let core = KiteCore::new();
+    let draft = core
+        .invoke_capability(
+            "agent_profile_new".to_string(),
+            serde_json::json!({ "transport": "acp_stdio" }).to_string(),
+            None,
+            false,
+            Some(5_000),
+        )
+        .expect("agent_profile_new capability");
+    let draft: serde_json::Value =
+        serde_json::from_str(&draft.data_json).expect("decode Agent draft");
+    assert_eq!(draft["transport"], "acp_stdio");
+    assert!(draft["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    let created = core
+        .invoke_capability(
+            "files_create".to_string(),
+            serde_json::json!({
+                "parent": root,
+                "name": "created.txt",
+                "kind": "file"
+            })
+            .to_string(),
+            Some("ffi-files-create-1".to_string()),
+            true,
+            Some(5_000),
+        )
+        .expect("files_create capability");
+    assert!(created.changed);
+    assert!(root.join("created.txt").is_file());
+
+    fs::remove_dir_all(root).expect("remove fixture");
+}

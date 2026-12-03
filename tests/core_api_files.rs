@@ -707,3 +707,60 @@ fn symlink_source_is_rejected_without_traversal_or_partial_target() {
 
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+#[test]
+fn files_create_uses_core_validation_and_is_read_only_safe() {
+    let root = temporary_root("create");
+    let mut api = CoreApi::new();
+
+    let denied = api
+        .invoke(
+            "files_create",
+            json!({ "parent": root.to_string_lossy(), "name": "blocked.txt", "kind": "file" }),
+            read_only_context(),
+        )
+        .expect_err("read-only create must fail");
+    assert_eq!(denied.code, "read_only_mode");
+    assert!(!root.join("blocked.txt").exists());
+
+    let file = api
+        .invoke(
+            "files_create",
+            json!({ "parent": root.to_string_lossy(), "name": "new.txt", "kind": "file" }),
+            context("create-file"),
+        )
+        .expect("create file");
+    assert!(file.changed);
+    assert_eq!(file.data["kind"], "file");
+    assert!(root.join("new.txt").is_file());
+
+    let directory = api
+        .invoke(
+            "files_create",
+            json!({ "parent": root.to_string_lossy(), "name": "new-folder", "kind": "directory" }),
+            context("create-directory"),
+        )
+        .expect("create directory");
+    assert!(directory.changed);
+    assert!(root.join("new-folder").is_dir());
+
+    let invalid = api
+        .invoke(
+            "files_create",
+            json!({ "parent": root.to_string_lossy(), "name": "bad/name", "kind": "file" }),
+            context("create-invalid"),
+        )
+        .expect_err("invalid name must fail");
+    assert_eq!(invalid.kind, CoreErrorKind::InvalidInput);
+
+    let missing_open = api
+        .invoke(
+            "files_open",
+            json!({ "path": root.join("missing.txt").to_string_lossy() }),
+            context("open-missing"),
+        )
+        .expect_err("missing path must fail");
+    assert_eq!(missing_open.code, "files_open");
+
+    fs::remove_dir_all(root).expect("cleanup");
+}
