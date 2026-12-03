@@ -1504,14 +1504,10 @@ final class MindmapEditorModel: ObservableObject {
             boundaries = parsed.boundaries
             summaries = parsed.summaries
             if initial {
-                if ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_EXPAND_ALL"] == "1" {
-                    collapsedIDs = []
-                } else {
-                    let collapsed = parsed.topics.values
-                        .filter { $0.depth >= 1 }
-                        .map(\.id)
-                    collapsedIDs = Set(collapsed)
-                }
+                let collapsed = parsed.topics.values
+                    .filter { $0.depth >= 1 }
+                    .map(\.id)
+                collapsedIDs = Set(collapsed)
                 select(parsed.rootID)
             } else {
                 switch selectionRule {
@@ -3590,10 +3586,6 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         if beginEditing {
             controller.model.beginEditingSelected()
         }
-    }
-
-    static func configurePerformanceAcceptance() {
-        frontmostController()?.model.expandAllDescendants()
     }
 
     static func runReleaseAcceptanceScenario(mode: String) {
