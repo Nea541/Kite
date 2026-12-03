@@ -191,7 +191,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 
 | 领域 | 当前状态 | 目标 |
 | --- | --- | --- |
-| Agent profile/session/settings | CLI/MCP 已覆盖；Windows 部分经 adapter，macOS 仍有 AgentRuntime/profile/settings 直连 | #275 完成能力映射并删除 release-blocking fingerprint |
+| Agent profile/session/settings | CLI/MCP 已覆盖；Windows profile CRUD、conversation、diagnostics、settings 已通过 capability/adapter；macOS 仍有 AgentRuntime/profile/settings 直连 | #336 完成 Windows 收口；macOS 由 #321/#322 继续 |
 | 文件 list/stat/read | CLI/MCP 已覆盖；设备/Shell 之外的残余 `fs` 仍为 release-blocking | #275 清除残余直接 `fs` 路径 |
 | 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
 | 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
@@ -204,10 +204,10 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
 | Agent review 写入 | save-as 走 document capability；原子多文件 apply/parse/reconfirm/permission/audit 仍直连 | #276 建立缺失能力或保持 release blocker |
 | Mindmap provider | provider lifecycle/save/external-change/recovery/import 仍直连 FFI/domain | #251 收口并删除 release-blocking fingerprint |
-| 右键菜单/tool catalog | 菜单展示可 UI-only；VCS snapshot、revalidation、tool catalog/invocation 仍为业务债 | #275 将查询/执行移入 canonical capability |
+| 右键菜单/tool catalog | 菜单渲染保持 UI-only；tool definitions/catalog/invoke 已进入 canonical capability，Windows Shell handler 枚举为 system-native；VCS snapshot/revalidation/control 仍为业务债 | #336 完成工具查询/执行；VCS 菜单由 #319 后续收口 |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
-| UI 边界门禁 | 424 keys / 583 calls；77 条机器可读规则；346 keys / 472 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
+| UI 边界门禁 | 300 keys / 401 calls；64 条机器可读规则；227 keys / 299 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。

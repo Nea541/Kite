@@ -16,14 +16,8 @@ use crate::context_menu::{
 };
 use crate::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff_viewer_window;
-use crate::favorites::{self as favorites_store, FavoriteEntryDto};
 use crate::file_clipboard::{self, ClipboardMode, FileClipboard};
 use crate::file_operation_window::{self, FileOperationKind};
-use crate::fs::{
-    DirectorySnapshot, FileEntry, SortKey, SortSpec, VcsStatus, create_file, create_folder,
-    format_size, load_directory, open_file, search_directory, sort_entries, validate_name,
-    worse_status,
-};
 use crate::git_branches::GitHeadSummary;
 use crate::git_branches_window;
 use crate::git_log_window;
@@ -42,8 +36,12 @@ use crate::text_editor;
 use crate::vcs::{apply_statuses, load_vcs_snapshot};
 use crate::windows_capability_ui;
 use crate::windows_capability_ui::{
-    self as ui_preferences, AppearancePreference, ColumnGroupPreference as ColumnGroup,
-    ColumnViewRule, PreviewUiBody, UiPreferences,
+    self as ui_preferences, AgentMenuCommand, AgentProfileSnapshot, AppearancePreference,
+    ColumnGroupPreference as ColumnGroup, ColumnViewRule, DirectorySnapshot, FavoriteEntryDto,
+    FileEntry, FileVcsStatus as VcsStatus, PreviewUiBody, SortKey, SortSpec, ToolRole,
+    UiPreferences, agent_launch_request, agent_path, agent_profile_default, create_file,
+    create_folder, format_size_label, list_directory, load_agent_profiles, open_file,
+    search_directory_view, sort_entries, validate_file_name, worse_status,
 };
 use crate::workspace_window::WorkspaceWindow;
 use gpui_kit::assets::IconName;
@@ -63,9 +61,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
-use kite_core::agent::{
-    AgentLaunchRequest, AgentMenuCommand, AgentPath, AgentProfileSnapshot, AgentProfileStore,
-};
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
 use kite_core::git::{GitChangeCounts, GitPathSummary, git_path_summary};
@@ -1256,7 +1251,6 @@ pub struct KiteApp {
     git_recovery_prompt: Option<GitRecoveryPrompt>,
     agent_panel: Entity<AgentPanel>,
     agent_window: Option<AnyWindowHandle>,
-    agent_profile_store: Arc<AgentProfileStore>,
     agent_profiles: AgentProfileSnapshot,
     _subscriptions: Vec<Subscription>,
 }
@@ -1355,7 +1349,7 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let quick_links = build_quick_links();
-        let favorites = favorites_store::load_favorites();
+        let favorites = ui_preferences::load_favorites();
         let snapshot = crate::devices::snapshot();
         let (connected_devices, drives) = volume_quick_links(&snapshot.volumes);
         let portable_devices = snapshot.portable_devices;
@@ -1390,8 +1384,12 @@ impl KiteApp {
             .row_selectable(true)
             .sortable(true)
         });
-        let agent_profile_store = AgentProfileStore::new();
-        let agent_profiles = agent_profile_store.snapshot();
+        let agent_profiles = load_agent_profiles().unwrap_or_else(|_| AgentProfileSnapshot {
+            schema_version: 1,
+            profiles: Vec::new(),
+            default_profile_id: None,
+            warning: None,
+        });
         let agent_panel = cx.new(|cx| AgentPanel::new(window, cx, agent_profiles.clone()));
 
         let address_subscription = cx.subscribe_in(
@@ -1540,7 +1538,6 @@ impl KiteApp {
             git_recovery_prompt: None,
             agent_panel,
             agent_window: None,
-            agent_profile_store,
             agent_profiles,
             _subscriptions: vec![
                 address_subscription,
@@ -1552,7 +1549,7 @@ impl KiteApp {
         let main_app = cx.weak_entity();
         app.agent_panel
             .update(cx, |panel, _cx| panel.set_main_app(main_app));
-        let agent_available = app.agent_profiles.default_profile().is_some();
+        let agent_available = agent_profile_default(&app.agent_profiles).is_some();
         app.table.update(cx, |table, _| {
             table.delegate_mut().set_agent_available(agent_available)
         });
@@ -1597,7 +1594,7 @@ impl KiteApp {
     }
 
     fn agent_available(&self) -> bool {
-        self.agent_profiles.default_profile().is_some()
+        agent_profile_default(&self.agent_profiles).is_some()
     }
 
     pub(crate) fn apply_agent_profiles(
@@ -1605,7 +1602,7 @@ impl KiteApp {
         agent_profiles: AgentProfileSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let agent_available = agent_profiles.default_profile().is_some();
+        let agent_available = agent_profile_default(&agent_profiles).is_some();
         self.agent_profiles = agent_profiles.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.apply_agent_profiles(agent_profiles, cx);
@@ -1647,20 +1644,15 @@ impl KiteApp {
             .into_iter()
             .map(|path| {
                 let is_dir = std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-                AgentPath::new(path, is_dir)
+                agent_path(path, is_dir)
             })
             .collect::<Vec<_>>();
-        let Some(profile) = self.agent_profiles.default_profile() else {
+        let Some(profile) = agent_profile_default(&self.agent_profiles) else {
             self.notice = Some("请先在 Agent 设置中添加并保存默认 Agent".into());
             self.open_agent_settings(window, cx);
             return;
         };
-        match AgentLaunchRequest::new_for_profile(
-            command,
-            action.target.clone(),
-            agent_paths,
-            profile,
-        ) {
+        match agent_launch_request(command, action.target.clone(), agent_paths, &profile.id) {
             Ok(request) => {
                 self.show_preview = true;
                 self.right_pane_mode = RightPaneMode::Agent;
@@ -1688,7 +1680,7 @@ impl KiteApp {
             .into_iter()
             .map(|entry| {
                 let is_dir = entry.is_dir();
-                AgentPath::new(entry.path, is_dir)
+                agent_path(entry.path, is_dir)
             })
             .collect::<Vec<_>>();
         if paths.is_empty() {
@@ -1721,12 +1713,7 @@ impl KiteApp {
 
     pub(crate) fn open_agent_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let initial_update_state = self.settings_update_state();
-        match settings_window::open_agent_settings_window(
-            cx.entity(),
-            initial_update_state,
-            self.agent_profile_store.clone(),
-            cx,
-        ) {
+        match settings_window::open_agent_settings_window(cx.entity(), initial_update_state, cx) {
             Ok(()) => {
                 self.error = None;
             }
@@ -2787,9 +2774,9 @@ impl KiteApp {
                 return;
             }
             let result = cx
-                .background_spawn(
-                    async move { search_directory(&root, &query, sort, cancel.as_ref()) },
-                )
+                .background_spawn(async move {
+                    search_directory_view(&root, &query, sort, cancel.as_ref())
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2936,37 +2923,37 @@ impl KiteApp {
             match action.command {
                 ColumnPaneCommand::SortNameAscending => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Name,
+                        key: SortKey::Name,
                         ascending: true,
                     }
                 }
                 ColumnPaneCommand::SortNameDescending => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Name,
+                        key: SortKey::Name,
                         ascending: false,
                     }
                 }
                 ColumnPaneCommand::SortModifiedNewest => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Modified,
+                        key: SortKey::Modified,
                         ascending: false,
                     }
                 }
                 ColumnPaneCommand::SortModifiedOldest => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Modified,
+                        key: SortKey::Modified,
                         ascending: true,
                     }
                 }
                 ColumnPaneCommand::SortKind => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Kind,
+                        key: SortKey::Kind,
                         ascending: true,
                     }
                 }
                 ColumnPaneCommand::SortSizeDescending => {
                     pane.sort = SortSpec {
-                        key: crate::fs::SortKey::Size,
+                        key: SortKey::Size,
                         ascending: false,
                     }
                 }
@@ -3376,9 +3363,9 @@ impl KiteApp {
 
         self._search_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { search_directory(&root, &query, sort, cancel.as_ref()) },
-                )
+                .background_spawn(async move {
+                    search_directory_view(&root, &query, sort, cancel.as_ref())
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, _, cx| {
@@ -3893,18 +3880,12 @@ impl KiteApp {
             ContextMenuCommand::OpenWithChooseOther => {
                 self.open_with_dialog(action.target.clone(), window, cx)
             }
-            ContextMenuCommand::OpenIn => self.dispatch_tool_action(
-                action,
-                kite_core::tool_registry::ToolRole::Open,
-                window,
-                cx,
-            ),
-            ContextMenuCommand::CompareWith => self.dispatch_tool_action(
-                action,
-                kite_core::tool_registry::ToolRole::Compare,
-                window,
-                cx,
-            ),
+            ContextMenuCommand::OpenIn => {
+                self.dispatch_tool_action(action, ToolRole::Open, window, cx)
+            }
+            ContextMenuCommand::CompareWith => {
+                self.dispatch_tool_action(action, ToolRole::Compare, window, cx)
+            }
             ContextMenuCommand::Agent(command) => {
                 self.open_agent_context(command, action, window, cx)
             }
@@ -3991,7 +3972,7 @@ impl KiteApp {
     fn dispatch_tool_action(
         &mut self,
         action: &ContextMenuAction,
-        role: kite_core::tool_registry::ToolRole,
+        role: ToolRole,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6005,9 +5986,9 @@ impl KiteApp {
         }
         let name = favorite_name(&path);
         let is_directory = path.is_dir();
-        match favorites_store::add_favorite(&path, &name, is_directory) {
+        match ui_preferences::add_favorite(&path, &name, is_directory) {
             Ok(true) => {
-                self.favorites = favorites_store::load_favorites();
+                self.favorites = ui_preferences::load_favorites();
                 self.error = None;
                 self.notice = Some("已添加到收藏".into());
             }
@@ -6038,9 +6019,9 @@ impl KiteApp {
     }
 
     fn remove_favorite(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match favorites_store::remove_favorite(&path) {
+        match ui_preferences::remove_favorite(&path) {
             Ok(true) => {
-                self.favorites = favorites_store::load_favorites();
+                self.favorites = ui_preferences::load_favorites();
                 self.error = None;
                 self.notice = Some("已从收藏移除".into());
             }
@@ -6195,7 +6176,7 @@ impl KiteApp {
         let kind = modal.kind.clone();
         let validation = match &kind {
             ModalKind::NewFolder(_) | ModalKind::NewFile(_) | ModalKind::Rename(_) => {
-                validate_name(&value)
+                validate_file_name(&value)
             }
             ModalKind::GitCommit(_) | ModalKind::SvnCommit(_) if value.is_empty() => {
                 Err("请输入提交说明".to_string())
@@ -6911,12 +6892,7 @@ impl KiteApp {
 
     fn open_settings_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let initial_update_state = self.settings_update_state();
-        match settings_window::open_settings_window(
-            cx.entity(),
-            initial_update_state,
-            self.agent_profile_store.clone(),
-            cx,
-        ) {
+        match settings_window::open_settings_window(cx.entity(), initial_update_state, cx) {
             Ok(()) => {
                 self.error = None;
             }
@@ -10958,11 +10934,16 @@ fn storage_capacity_label(
     total_bytes: Option<u64>,
 ) -> Option<SharedString> {
     match (free_bytes, total_bytes) {
-        (Some(free), Some(total)) => {
-            Some(format!("{} 可用 / {}", format_size(free), format_size(total)).into())
-        }
-        (Some(free), None) => Some(format!("{} 可用", format_size(free)).into()),
-        (None, Some(total)) => Some(format_size(total).into()),
+        (Some(free), Some(total)) => Some(
+            format!(
+                "{} 可用 / {}",
+                format_size_label(free),
+                format_size_label(total)
+            )
+            .into(),
+        ),
+        (Some(free), None) => Some(format!("{} 可用", format_size_label(free)).into()),
+        (None, Some(total)) => Some(format_size_label(total).into()),
         (None, None) => None,
     }
 }
@@ -11182,7 +11163,7 @@ fn load_directory_snapshot(path: &Path, sort: SortSpec) -> Result<DirectorySnaps
     if shell_fs::is_shell_namespace_path(path) {
         shell_fs::load_directory(path, sort)
     } else {
-        load_directory(path, sort)
+        list_directory(path, sort)
     }
 }
 
@@ -12183,7 +12164,7 @@ impl Render for KiteApp {
                 .map(FileEntry::size_label)
                 .unwrap_or_default()
         } else if selected_entries.iter().any(|entry| !entry.is_dir()) {
-            format_size(
+            format_size_label(
                 selected_entries
                     .iter()
                     .filter(|entry| !entry.is_dir())
@@ -12833,8 +12814,8 @@ mod path_bar_tests {
         column_count_after_file_selection, common_column_prefix, loaded_column_index,
         path_after_recycle, path_after_recycle_paths, path_after_rename,
     };
-    use crate::fs::{EntryKind, FileEntry, SortKey, SortSpec};
     use crate::windows_capability_ui::{ColumnGroupPreference as ColumnGroup, ColumnViewRule};
+    use crate::windows_capability_ui::{EntryKind, FileEntry, SortKey, SortSpec};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -13179,8 +13160,8 @@ mod preview_tests {
     use super::{
         is_markdown_preview_entry, is_text_preview_entry, preview_info_text, preview_text_lines,
     };
-    use crate::fs::{EntryKind, FileEntry, VcsStatus};
     use crate::windows_capability_ui::{self, PreviewUiBody};
+    use crate::windows_capability_ui::{EntryKind, FileEntry, VcsStatus};
     use gpui_kit::SharedString;
     use std::fs;
     use std::path::PathBuf;
@@ -13317,7 +13298,7 @@ mod column_details_tests {
         DETAILED_COLUMN_MAX_WIDTH, DETAILED_COLUMN_MIN_WIDTH, column_modified_label,
         column_size_label, detailed_column_width_for_name_width,
     };
-    use crate::fs::{EntryKind, FileEntry};
+    use crate::windows_capability_ui::{EntryKind, FileEntry};
     use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -13436,8 +13417,8 @@ mod column_search_tests {
         ColumnDisplayRow, ColumnPane, entry_row_step, narrow_search_entries, search_query_narrows,
         search_selection_step,
     };
-    use crate::fs::{EntryKind, FileEntry};
     use crate::windows_capability_ui::ColumnViewRule;
+    use crate::windows_capability_ui::{EntryKind, FileEntry};
     use std::path::PathBuf;
 
     fn entry(path: &str) -> FileEntry {

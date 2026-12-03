@@ -100,7 +100,7 @@ impl Default for AgentSessionStore {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct AgentSessionRestore {
     pub store: AgentSessionStore,
     pub session_path: String,
