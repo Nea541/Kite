@@ -18,6 +18,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+// gpui_kit::* re-exports GPUI's `test` attribute. Keep Rust's built-in
+// test attribute in scope so #[test] and #[gpui_kit::test] expand once.
+#[cfg(test)]
+use std::prelude::v1::test;
 const DOCUMENT_TAB_BAR_HEIGHT: f32 = 34.;
 const DOCUMENT_TAB_HEIGHT: f32 = 26.;
 const DOCUMENT_TAB_WIDTH: f32 = 188.;
@@ -1361,10 +1365,19 @@ mod controller_tests {
         }
 
         fn xmind(&self, name: &str) -> PathBuf {
+            self.copy_xmind(name, "kite-rust-gpui-capability.xmind")
+        }
+
+        fn multisheet_xmind(&self, name: &str) -> PathBuf {
+            self.copy_xmind(name, "xmind-zen-multisheet.xmind")
+        }
+
+        fn copy_xmind(&self, name: &str, fixture_name: &str) -> PathBuf {
             let path = self.directory.join(name);
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind"),
+                    .join("tests/fixtures/mindmap")
+                    .join(fixture_name),
                 &path,
             )
             .expect("copy xmind fixture");
@@ -1407,6 +1420,19 @@ mod controller_tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+    }
+
+    fn note_input_value(
+        workspace: &Entity<DocumentsWorkspace>,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        workspace.read_with(cx, |workspace, cx| {
+            let entry = workspace.active_entry().expect("active document");
+            match &entry.view {
+                DocumentView::Mindmap(view) => view.read(cx).test_note_plain_value(cx),
+                DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+            }
+        })
     }
 
     fn focus_active(workspace: &Entity<DocumentsWorkspace>, cx: &mut VisualTestContext) {
@@ -1553,9 +1579,9 @@ mod controller_tests {
         init(cx);
         let fixture = WorkspaceFixture::new("three-xmind-isolation");
         let paths = [
-            fixture.xmind("first.xmind"),
-            fixture.xmind("second.xmind"),
-            fixture.xmind("third.xmind"),
+            fixture.multisheet_xmind("first.xmind"),
+            fixture.multisheet_xmind("second.xmind"),
+            fixture.multisheet_xmind("third.xmind"),
         ];
         let mut tab = documents_tab(&paths);
         let ids = tab
@@ -1593,6 +1619,7 @@ mod controller_tests {
                 .map(|entry| entry.view.dirty(cx))
                 .collect::<Vec<_>>()
         };
+        let note_on_first_sheet = "note infonew line of note";
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1600,6 +1627,38 @@ mod controller_tests {
             });
         });
         draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the first tab must start at its root without an Inspector note"
+        );
+        cx.simulate_keystrokes("right right");
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "the first tab Inspector must follow the selected note topic on sheet 1"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let entry = workspace.active_entry().expect("active first");
+                let view = match &entry.view {
+                    DocumentView::Mindmap(view) => view.clone(),
+                    DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+                };
+                view.update(cx, |view, cx| view.test_switch_sheet(1, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "switching the first tab to sheet 2 must refresh its Inspector content"
+        );
+        focus_active(&workspace, cx);
+
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
@@ -1616,26 +1675,64 @@ mod controller_tests {
                 entity_for(&first_id)
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "editing sheet 2 must not restore the first tab's sheet 1 Inspector note"
+        );
 
-        for clean_id in [&second_id, &third_id] {
-            cx.update(|window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.activate_document(clean_id, window, cx);
-                });
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&second_id, window, cx);
             });
-            draw(cx);
-            workspace.read_with(cx, |workspace, cx| {
-                assert_eq!(
-                    workspace.tab.active_document_tab.as_deref(),
-                    Some(clean_id.as_str())
-                );
-                assert_eq!(
-                    dirty_states(workspace, cx),
-                    vec![true, false, false],
-                    "switching to another tab must not leak or clear the first tab's dirty state"
-                );
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(second_id.as_str())
+            );
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false, false],
+                "switching to another tab must not leak or clear the first tab's dirty state"
+            );
+        });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the second tab must not inherit the first tab's sheet or Inspector state"
+        );
+        cx.simulate_keystrokes("right right");
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "the second tab Inspector must independently follow its own sheet 1 note topic"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&third_id, window, cx);
             });
-        }
+        });
+        draw(cx);
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(third_id.as_str())
+            );
+            assert_eq!(
+                dirty_states(workspace, cx),
+                vec![true, false, false],
+                "inspecting another tab's sheet must not dirty any document"
+            );
+        });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the third tab must retain its own sheet 1 root Inspector state"
+        );
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1654,6 +1751,11 @@ mod controller_tests {
                 entity_for(&first_id)
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the first tab must retain its own sheet 2 Inspector state after switching tabs"
+        );
 
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -1665,6 +1767,33 @@ mod controller_tests {
                 "undo must stay scoped to the first tab"
             );
         });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&second_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            note_on_first_sheet,
+            "undo in the first tab must not reset the second tab's Inspector selection"
+        );
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(dirty_states(workspace, cx), vec![true, false, false]);
+        });
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&first_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "returning to the first tab must preserve its sheet 2 Inspector state"
+        );
 
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| {
@@ -1696,6 +1825,23 @@ mod controller_tests {
                 "closing another tab must preserve the remaining editor entity"
             );
         });
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "closing the second tab must not change the first tab's sheet 2 Inspector state"
+        );
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&third_id, window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            note_input_value(&workspace, cx),
+            "",
+            "the remaining third tab must retain its independent Inspector state"
+        );
     }
 
     #[gpui_kit::test]
