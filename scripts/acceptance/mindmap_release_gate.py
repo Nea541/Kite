@@ -1044,7 +1044,7 @@ def wait_for_macos_window(
         ]
         if titled:
             return max(titled, key=lambda row: macos_window_bounds(row)[0] * macos_window_bounds(row)[1])
-        if len(candidates) == 1:
+        if not expected_title_fragment and len(candidates) == 1:
             return candidates[0]
         time.sleep(0.5)
     raise RuntimeError(
