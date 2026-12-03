@@ -189,11 +189,28 @@ struct KiteMacApp: App {
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
                        let path = environment["KITE_MINDMAP_ACCEPTANCE_PATH"] {
                         switch mode {
-                        case "editor", "editor-tabs", "editor-sheet", "editor-edit", "editor-full", "editor-advanced":
+                        case "editor-restore":
+                            guard let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"],
+                                  let tertiary = environment["KITE_MINDMAP_ACCEPTANCE_TERTIARY_PATH"],
+                                  let missing = environment["KITE_MINDMAP_ACCEPTANCE_MISSING_PATH"] else {
+                                KiteAcceptanceCapture.fail("editor-restore requires secondary, tertiary, and missing paths")
+                            }
+                            KiteMindmapWindowController.runRestoreScenario(
+                                primaryPath: path,
+                                secondaryPath: secondary,
+                                tertiaryPath: tertiary,
+                                missingPath: missing
+                            )
+                            KiteMindmapWindowController.scheduleAcceptanceCaptureForFrontmost()
+                        case "editor", "editor-tabs", "editor-tabs-3", "editor-sheet", "editor-edit", "editor-full", "editor-advanced":
                             KiteMindmapWindowController.open(path: path)
-                            if mode == "editor-tabs",
+                            if (mode == "editor-tabs" || mode == "editor-tabs-3"),
                                let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"] {
                                 KiteMindmapWindowController.open(path: secondary)
+                            }
+                            let tertiary = environment["KITE_MINDMAP_ACCEPTANCE_TERTIARY_PATH"]
+                            if mode == "editor-tabs-3", let tertiary {
+                                KiteMindmapWindowController.open(path: tertiary)
                             }
                             let sheet = environment["KITE_MINDMAP_ACCEPTANCE_SHEET"].flatMap(Int.init)
                             let shouldEdit = mode == "editor-edit"
@@ -204,6 +221,15 @@ struct KiteMacApp: App {
                             )
                             if mode == "editor-full" || mode == "editor-advanced" {
                                 KiteMindmapWindowController.runReleaseAcceptanceScenario(mode: mode)
+                            }
+                            if mode == "editor-tabs-3",
+                               let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"],
+                               let tertiary {
+                                KiteMindmapWindowController.runTabsIsolationScenario(
+                                    primaryPath: path,
+                                    secondaryPath: secondary,
+                                    tertiaryPath: tertiary
+                                )
                             }
                             KiteMindmapWindowController.scheduleAcceptanceCaptureForFrontmost()
                         case "import":
