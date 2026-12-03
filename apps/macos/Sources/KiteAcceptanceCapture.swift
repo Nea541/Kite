@@ -153,7 +153,7 @@ enum KiteAcceptanceCapture {
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
             try data.write(to: URL(fileURLWithPath: readyFile), options: .atomic)
             if ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_EXPAND_AFTER_READY"] == "1" {
-                DispatchQueue.main.async {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     NotificationCenter.default.post(
                         name: .kiteMindmapPerformanceExpandAll,
                         object: nil

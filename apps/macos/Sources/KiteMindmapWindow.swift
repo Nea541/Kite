@@ -880,7 +880,7 @@ final class MindmapEditorModel: ObservableObject {
 
     func zoomOut() {
         noteInteraction("zoom")
-        zoom = max(0.05, zoom / 1.18)
+        zoom = max(0.04, zoom / 1.18)
     }
 
     func updateViewport(_ size: CGSize) {
@@ -899,7 +899,7 @@ final class MindmapEditorModel: ObservableObject {
             width: max(200, viewportSize.width - 120),
             height: max(200, viewportSize.height - 120)
         )
-        zoom = max(0.05, min(1.15, min(available.width / bounds.width, available.height / bounds.height)))
+        zoom = max(0.04, min(1.15, min(available.width / bounds.width, available.height / bounds.height)))
         pan = CGSize(
             width: -bounds.midX * zoom,
             height: -bounds.midY * zoom
@@ -2583,7 +2583,7 @@ struct KiteMindmapEditorView: View {
                 .onChanged { value in
                     if magnificationOrigin == nil { magnificationOrigin = model.zoom }
                     model.noteInteraction("zoom")
-                    model.zoom = max(0.05, min(2.2, (magnificationOrigin ?? 1) * value))
+                    model.zoom = max(0.04, min(2.2, (magnificationOrigin ?? 1) * value))
                 }
                 .onEnded { _ in magnificationOrigin = nil }
         )
@@ -3270,7 +3270,9 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.model.expandAllDescendants()
+            Task { @MainActor in
+                self?.model.expandAllDescendants()
+            }
         }
     }
 
