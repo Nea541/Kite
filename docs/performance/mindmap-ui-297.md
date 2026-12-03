@@ -65,15 +65,15 @@ canvas and completed in under ten seconds.
 
 Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB, macOS 27.0.1
 (`26A434`), `kern.hv_vmm_present=0`. App: optimized release build,
-SHA-256 `d12af84209f381d55dd57274f0b135bb3e1b14f55000701002438d947a0e0f14`.
+SHA-256 `e3a5e4dd8592acf62cba33ee0ff4525b20f85f83b097f645896ea32c44afce5e`.
 The final report is `target/mindmap-performance/macos/mindmap-ui-macos.json`
-(SHA-256 `5c7e607eb3c427d828e6d2a6005f88264dda38ee0f4e8026fc4a57bb41030aee`).
+(SHA-256 `9531a66fd595cb3ee16ad474f33565e08631d531ac409c72d3bf926def0d96e8`).
 
 | Scenario | Open to interactive | Visible-node peak | Pan p95 | Zoom p95 | Samples (pan/zoom) | Result |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| capability 3,019 | 108.5 ms | 563 | 7.9 ms | 12.5 ms | 400 / 226 | PASS |
-| synthetic 5,000 | 155.2 ms | 5,000 | 24.8 ms | 21.0 ms | 346 / 226 | PASS |
-| synthetic 5,000 @ 2,000 target | — | 5,000 | 24.8 ms | 21.0 ms | 346 / 226 | PASS (≤33 ms) |
+| capability 3,019 | 111.5 ms | 563 | 7.4 ms | 12.3 ms | 400 / 226 | PASS |
+| synthetic 5,000 | 162.2 ms | 5,000 | 30.2 ms | 20.2 ms | 336 / 226 | PASS |
+| synthetic 5,000 @ 2,000 target | — | 5,000 | 30.2 ms | 20.2 ms | 336 / 226 | PASS (≤33 ms) |
 
 At 5% or lower zoom, the native Canvas switches to a semantic overview LOD:
 batched nodes/edges, no per-topic text resolution, and simplified extreme-scale
