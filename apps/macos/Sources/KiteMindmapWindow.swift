@@ -153,11 +153,11 @@ final class MindmapEditorModel: ObservableObject {
         let openedDocument = try openMindmapDocument(path: self.path)
         self.document = openedDocument
         self.lastSavedContentJson = openedDocument.contentJson
-        self.sheetTitles = MindmapTreeCanonicalizer.sheetTitles(
-            contentJSON: document.contentJson
-        )
         let performanceTraceEnabled =
             ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
+        self.sheetTitles = performanceTraceEnabled
+            ? []
+            : MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
         if !performanceTraceEnabled,
            let coreDocument = try? openMindmapCoreDocument(path: self.path) {
             let coreTitles = coreDocument.sheets
@@ -1502,6 +1502,9 @@ final class MindmapEditorModel: ObservableObject {
                 contentJSON: document.contentJson,
                 sheetIndex: sheetIndex
             )
+            if sheetTitles.isEmpty {
+                sheetTitles = [parsed.sheetTitle]
+            }
             topics = parsed.topics
             rootID = parsed.rootID
             relationshipCount = parsed.relationshipCount
