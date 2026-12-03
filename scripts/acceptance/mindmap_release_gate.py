@@ -85,7 +85,7 @@ OUTPUT_ROLES = (
     "kite-advanced-objects-output",
 )
 MACOS_XMIND_REQUIRED_TERMS = {
-    OUTPUT_ROLES[0]: ("Rust", "GPUI", "3019"),
+    OUTPUT_ROLES[0]: ("Kite", "Rust", "GPUI"),
     OUTPUT_ROLES[1]: ("attachment", "test", "0.jpeg"),
 }
 MACOS_XMIND_FORBIDDEN_TERMS = (
