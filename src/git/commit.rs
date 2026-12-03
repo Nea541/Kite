@@ -7,12 +7,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use serde::{Deserialize, Serialize};
+
 use crate::vcs::configured_command;
 
 pub const COMMIT_SUBJECT_WARNING_CHARS: usize = 72;
 const COMMIT_RECENT_MESSAGE_LIMIT: usize = 20;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitSigningMode {
     /// Follow `commit.gpgsign` and the rest of the user's Git configuration.
     #[default]
@@ -23,7 +26,7 @@ pub enum GitSigningMode {
     Disabled,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitOptions {
     /// A path inside the repository. It may point at the root, a directory, or
     /// a file.
@@ -38,7 +41,7 @@ pub struct GitCommitOptions {
 }
 
 /// Everything the commit panel needs before the user edits a message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitState {
     pub repository_root: PathBuf,
     pub branch: Option<String>,
@@ -66,7 +69,7 @@ pub struct GitCommitState {
     pub signing_format: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitResult {
     pub hash: String,
     pub short_hash: String,

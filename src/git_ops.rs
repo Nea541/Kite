@@ -12,6 +12,8 @@ use std::process::{Command, Output};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::{GitDiffLine, GitDiffLineKind, GitOperationState};
 
 #[cfg(target_os = "windows")]
@@ -20,9 +22,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DIFF_MAX_BYTES: usize = 256 * 1024;
 const DIFF_MAX_LINES: usize = 400;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitResetMode {
     Soft,
+    #[default]
     Mixed,
     Hard,
     Keep,
@@ -43,7 +47,7 @@ impl GitResetMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStashEntry {
     pub selector: String,
     pub commit_hash: String,
@@ -52,7 +56,7 @@ pub struct GitStashEntry {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitStashSaveOptions {
     pub message: Option<String>,
     pub include_untracked: bool,
@@ -60,7 +64,7 @@ pub struct GitStashSaveOptions {
     pub paths: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRepositoryStatus {
     pub repository_root: PathBuf,
     pub branch: Option<String>,
@@ -69,7 +73,7 @@ pub struct GitRepositoryStatus {
     pub stash_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommandOutcome {
     pub message: String,
     pub operation: Option<GitOperationState>,

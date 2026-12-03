@@ -6,12 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::git::{output_error, run_git};
 
 pub const DIRTY_WORKTREE_ERROR: &str =
     "工作区有未提交的更改。请先提交、暂存，或选择 stash 后切换。";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHeadSummary {
     pub repository_root: PathBuf,
     pub branch: Option<String>,
@@ -23,7 +25,8 @@ pub struct GitHeadSummary {
     pub dirty: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitRefKind {
     LocalBranch,
     RemoteBranch,
@@ -42,14 +45,15 @@ impl GitRefKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitDirtyPolicy {
     #[default]
     Cancel,
     Stash,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranch {
     /// Short display name. Remote branches include the remote prefix.
     pub name: String,
@@ -68,7 +72,7 @@ pub struct GitBranch {
     pub subject: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitTag {
     pub name: String,
     pub target_hash: String,
@@ -78,7 +82,7 @@ pub struct GitTag {
     pub created_unix_seconds: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorktree {
     pub path: PathBuf,
     pub head_hash: Option<String>,
@@ -88,7 +92,7 @@ pub struct GitWorktree {
     pub is_detached: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranchSnapshot {
     pub repository_root: PathBuf,
     pub head_branch: Option<String>,
@@ -104,7 +108,7 @@ pub struct GitBranchSnapshot {
     pub worktrees: Vec<GitWorktree>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCompareCommit {
     pub hash: String,
     pub short_hash: String,
@@ -113,7 +117,7 @@ pub struct GitCompareCommit {
     pub subject: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCompareFile {
     pub status: String,
     pub path: String,
@@ -121,7 +125,7 @@ pub struct GitCompareFile {
     pub deletions: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCompareResult {
     pub base: String,
     pub head: String,

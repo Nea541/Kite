@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use crate::windows_capability_ui::{
+    GitCommitState, GitSigningMode, git_commit_capability, git_commit_state,
+    git_commit_subject_warning,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,10 +15,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::git::{
-    self, GitCommitOptions, GitCommitState, GitSigningMode, commit_subject_warning,
-};
-use kite_core::vcs::{VcsTool, open_vcs_log_window};
 
 pub(crate) struct GitCommitWindow {
     path: PathBuf,
@@ -32,6 +32,7 @@ pub(crate) struct GitCommitWindow {
     error: Option<SharedString>,
     output: Option<SharedString>,
     message_override: Option<String>,
+    subject_warning: Option<String>,
     _message_subscription: Subscription,
     _load_task: Task<()>,
     _commit_task: Task<()>,
@@ -62,6 +63,7 @@ impl GitCommitWindow {
                 ) {
                     this.submit(window, cx);
                 }
+                this.refresh_subject_warning(window, cx);
                 cx.notify();
             },
         );
@@ -81,6 +83,7 @@ impl GitCommitWindow {
             error: None,
             output: None,
             message_override: None,
+            subject_warning: None,
             _message_subscription: message_subscription,
             _load_task: Task::ready(()),
             _commit_task: Task::ready(()),
@@ -89,13 +92,28 @@ impl GitCommitWindow {
         this
     }
 
+    fn refresh_subject_warning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let message = self.message_editor.read(cx).text().to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let warning = cx
+                .background_spawn(async move { git_commit_subject_warning(&path, &message) })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.subject_warning = warning;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = true;
         let path = self.path.clone();
         let message_override = self.message_override.take();
         self._load_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { git::git_commit_state(&path) })
+                .background_spawn(async move { git_commit_state(&path) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading = false;
@@ -139,16 +157,13 @@ impl GitCommitWindow {
             return;
         }
         let author = self.author_input.read(cx).value().trim().to_string();
-        let options = GitCommitOptions {
-            repository_path: state.repository_root,
-            message,
-            amend: self.amend,
-            signoff: self.signoff,
-            signing: self.signing,
-            skip_hooks: self.skip_hooks,
-            author: (!author.is_empty()).then_some(author),
-            push: self.push,
-        };
+        let repository = state.repository_root;
+        let amend = self.amend;
+        let signoff = self.signoff;
+        let signing = self.signing;
+        let skip_hooks = self.skip_hooks;
+        let author = (!author.is_empty()).then_some(author);
+        let push = self.push;
         self.busy = true;
         self.error = None;
         self.notice = None;
@@ -157,7 +172,18 @@ impl GitCommitWindow {
 
         self._commit_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { git::commit(options) })
+                .background_spawn(async move {
+                    git_commit_capability(
+                        &repository,
+                        message,
+                        amend,
+                        signoff,
+                        signing,
+                        skip_hooks,
+                        author,
+                        push,
+                    )
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
@@ -171,10 +197,7 @@ impl GitCommitWindow {
                             }
                             .into(),
                         );
-                        this.output = combine_output(
-                            result.command_output.as_deref(),
-                            result.push_output.as_deref(),
-                        );
+                        this.output = combine_output(result.command_output.as_deref(), None);
                         if let Some(push_error) = result.push_error {
                             this.error = Some(push_error.into());
                         }
@@ -200,6 +223,7 @@ impl GitCommitWindow {
             editor.set_value(message, window, cx);
             editor.focus(window, cx);
         });
+        self.refresh_subject_warning(window, cx);
         cx.notify();
     }
 
@@ -232,20 +256,11 @@ impl GitCommitWindow {
     }
 
     fn open_log(&mut self, cx: &mut Context<Self>) {
-        let path = self.path.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { open_vcs_log_window(VcsTool::Git, &path) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(_) => {}
-                    Err(error) => this.error = Some(error.into()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        match crate::git_log_window::open_git_log_window(self.path.clone(), cx) {
+            Ok(()) => self.error = None,
+            Err(error) => self.error = Some(error.into()),
+        }
+        cx.notify();
     }
 
     fn render_signing_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -377,7 +392,7 @@ impl GitCommitWindow {
             return div().into_any_element();
         };
         let message = self.message_editor.read(cx).text().to_string();
-        let warning = commit_subject_warning(&message);
+        let warning = self.subject_warning.clone();
         let disabled = self.busy
             || !state.identity_configured
             || !state.unresolved_conflicts.is_empty()
