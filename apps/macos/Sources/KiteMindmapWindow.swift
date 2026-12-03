@@ -828,7 +828,7 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func expandAllDescendants() {
-        guard let selectedID else { return }
+        guard !collapsedIDs.isEmpty, let selectedID else { return }
         var ids = Set<String>()
         func collect(_ id: String) {
             guard let topic = topics[id] else { return }
@@ -880,7 +880,7 @@ final class MindmapEditorModel: ObservableObject {
 
     func zoomOut() {
         noteInteraction("zoom")
-        zoom = max(0.08, zoom / 1.18)
+        zoom = max(0.05, zoom / 1.18)
     }
 
     func updateViewport(_ size: CGSize) {
@@ -899,7 +899,7 @@ final class MindmapEditorModel: ObservableObject {
             width: max(200, viewportSize.width - 120),
             height: max(200, viewportSize.height - 120)
         )
-        zoom = max(0.08, min(1.15, min(available.width / bounds.width, available.height / bounds.height)))
+        zoom = max(0.05, min(1.15, min(available.width / bounds.width, available.height / bounds.height)))
         pan = CGSize(
             width: -bounds.midX * zoom,
             height: -bounds.midY * zoom
@@ -1504,10 +1504,14 @@ final class MindmapEditorModel: ObservableObject {
             boundaries = parsed.boundaries
             summaries = parsed.summaries
             if initial {
-                let collapsed = parsed.topics.values
-                    .filter { $0.depth >= 1 }
-                    .map(\.id)
-                collapsedIDs = Set(collapsed)
+                if ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_EXPAND_ALL"] == "1" {
+                    collapsedIDs = []
+                } else {
+                    let collapsed = parsed.topics.values
+                        .filter { $0.depth >= 1 }
+                        .map(\.id)
+                    collapsedIDs = Set(collapsed)
+                }
                 select(parsed.rootID)
             } else {
                 switch selectionRule {
@@ -2501,7 +2505,7 @@ struct KiteMindmapEditorView: View {
             scene.scaleBy(x: model.zoom, y: model.zoom)
             let visibleIDs = model.visibleNodeIDs(canvasSize: canvasSize)
             var renderedEdges = 0
-            let denseOverview = model.zoom <= 0.12
+            let denseOverview = model.zoom <= 0.12 || visibleIDs.count >= 400
             if denseOverview {
                 renderedEdges = drawDenseOverviewEdges(
                     context: &scene,
@@ -2583,7 +2587,7 @@ struct KiteMindmapEditorView: View {
                 .onChanged { value in
                     if magnificationOrigin == nil { magnificationOrigin = model.zoom }
                     model.noteInteraction("zoom")
-                    model.zoom = max(0.08, min(2.2, (magnificationOrigin ?? 1) * value))
+                    model.zoom = max(0.05, min(2.2, (magnificationOrigin ?? 1) * value))
                 }
                 .onEnded { _ in magnificationOrigin = nil }
         )

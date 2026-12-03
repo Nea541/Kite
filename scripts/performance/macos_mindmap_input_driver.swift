@@ -6,7 +6,7 @@ import Foundation
 private let minimumFrames = 30
 private let minimumPanGestures = 12
 private let initialZoomOutPresses = 14
-private let zoomCycles = 32
+private let zoomCycles = 100
 private let requiredPanSamples = 20
 private let requiredZoomSamples = 20
 
