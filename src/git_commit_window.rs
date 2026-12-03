@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::windows_capability_ui::{
-    GitCommitState, GitSigningMode, git_commit_capability, git_commit_state,
+    GitCommitState, GitCommitUiOptions, GitSigningMode, git_commit_capability, git_commit_state,
     git_commit_subject_warning,
 };
 use gpui_kit::assets::IconName;
@@ -158,12 +158,15 @@ impl GitCommitWindow {
         }
         let author = self.author_input.read(cx).value().trim().to_string();
         let repository = state.repository_root;
-        let amend = self.amend;
-        let signoff = self.signoff;
-        let signing = self.signing;
-        let skip_hooks = self.skip_hooks;
-        let author = (!author.is_empty()).then_some(author);
-        let push = self.push;
+        let options = GitCommitUiOptions {
+            message,
+            amend: self.amend,
+            signoff: self.signoff,
+            signing: self.signing,
+            skip_hooks: self.skip_hooks,
+            author: (!author.is_empty()).then_some(author),
+            push: self.push,
+        };
         self.busy = true;
         self.error = None;
         self.notice = None;
@@ -172,18 +175,7 @@ impl GitCommitWindow {
 
         self._commit_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    git_commit_capability(
-                        &repository,
-                        message,
-                        amend,
-                        signoff,
-                        signing,
-                        skip_hooks,
-                        author,
-                        push,
-                    )
-                })
+                .background_spawn(async move { git_commit_capability(&repository, options) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;

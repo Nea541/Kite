@@ -3334,6 +3334,17 @@ pub fn git_commit_subject_warning(repository: &Path, message: &str) -> Option<St
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct GitCommitUiOptions {
+    pub message: String,
+    pub amend: bool,
+    pub signoff: bool,
+    pub signing: GitSigningMode,
+    pub skip_hooks: bool,
+    pub author: Option<String>,
+    pub push: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct GitCommitUiResult {
     pub short_hash: String,
     pub subject: String,
@@ -3345,26 +3356,20 @@ pub struct GitCommitUiResult {
 
 pub fn git_commit_capability(
     repository: &Path,
-    message: String,
-    amend: bool,
-    signoff: bool,
-    signing: GitSigningMode,
-    skip_hooks: bool,
-    author: Option<String>,
-    push: bool,
+    options: GitCommitUiOptions,
 ) -> Result<GitCommitUiResult, String> {
     let result = run_vcs_capability(
         "git_commit",
         json!({
             "schema_version": 1,
             "repository": repository.to_string_lossy(),
-            "message": message,
-            "amend": amend,
-            "signoff": signoff,
-            "signing": signing,
-            "skip_hooks": skip_hooks,
-            "author": author,
-            "push_after": push.then(|| json!({})),
+            "message": options.message,
+            "amend": options.amend,
+            "signoff": options.signoff,
+            "signing": options.signing,
+            "skip_hooks": options.skip_hooks,
+            "author": options.author,
+            "push_after": options.push.then(|| json!({})),
             "wait_ms": 0
         }),
     )?;
