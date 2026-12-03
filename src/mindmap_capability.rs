@@ -3,8 +3,9 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::core_api::CoreError;
+use crate::core_api::{CoreError, CoreErrorKind};
 use crate::mindmap_ffi::*;
+use crate::mindmap_import::ImportError;
 pub(crate) mod schema;
 
 #[derive(Deserialize)]
@@ -180,7 +181,8 @@ pub(crate) fn import_inspect(arguments: &Map<String, Value>) -> Result<Value, Co
             source_path,
             options,
         } => Ok(json!(
-            preview_mindmap_conversion(import_path(source_path)?, options).map_err(import_error)?
+            preview_mindmap_conversion_typed(import_path(source_path)?, options)
+                .map_err(import_error)?
         )),
     }
 }
@@ -194,7 +196,7 @@ pub(crate) fn import_convert(arguments: &Map<String, Value>) -> Result<Value, Co
             "expected_source_sha256 must be 64 hexadecimal characters",
         ));
     }
-    let result = convert_mindmap_file(
+    let result = convert_mindmap_file_typed(
         import_path(request.source_path)?,
         request.expected_source_sha256,
         import_path(request.output_path)?,
@@ -205,8 +207,62 @@ pub(crate) fn import_convert(arguments: &Map<String, Value>) -> Result<Value, Co
     Ok(json!(result))
 }
 
-fn import_error(error: impl ToString) -> CoreError {
-    CoreError::new("mindmap_import_failed", error.to_string())
+fn import_error(error: ImportError) -> CoreError {
+    use CoreErrorKind::{Conflict, External, InvalidInput, PreconditionFailed};
+    let (code, kind, recovery) = match &error {
+        ImportError::SourceChanged => (
+            "source_changed",
+            PreconditionFailed,
+            "Preview the source again before converting.",
+        ),
+        ImportError::UnsupportedFormat(_) => (
+            "unsupported_format",
+            InvalidInput,
+            "Choose a format listed by mindmap_import_inspect.",
+        ),
+        ImportError::InvalidDocument(_)
+        | ImportError::Io(_)
+        | ImportError::Json(_)
+        | ImportError::Zip(_) => (
+            "invalid_source",
+            InvalidInput,
+            "Check that the source is readable and valid for its format.",
+        ),
+        ImportError::TargetExists => (
+            "target_exists",
+            Conflict,
+            "Choose an unused path or explicitly confirm overwrite.",
+        ),
+        ImportError::Write(_) | ImportError::Xmind(_) => (
+            "write_failed",
+            External,
+            "Check the output directory, available space and permissions.",
+        ),
+        ImportError::InvalidOptions(_) => (
+            "invalid_options",
+            InvalidInput,
+            "Correct the conversion options or output path.",
+        ),
+        ImportError::LimitExceeded { .. } => (
+            "limit_exceeded",
+            InvalidInput,
+            "Look at the reported limit and reduce the input or adjust the conversion settings.",
+        ),
+    };
+    let mut result = CoreError::new(code, error.to_string())
+        .with_kind(kind)
+        .retryable(matches!(kind, Conflict | External))
+        .with_recovery(recovery);
+    match error {
+        ImportError::LimitExceeded { limit, maximum } => {
+            result = result.with_details(json!({"limit": limit, "maximum": maximum}));
+        }
+        ImportError::UnsupportedFormat(format) => {
+            result = result.with_details(json!({"format": format.to_string()}));
+        }
+        _ => {}
+    }
+    result
 }
 
 fn string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, CoreError> {

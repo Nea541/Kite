@@ -78,6 +78,7 @@ Core API 是业务能力的唯一分发层。
 
 - `mindmap_content` 对指定 sheet 的工作副本计算场景/样式或生成编辑结果，不写盘。macOS 自动保存、显式保存及撤销/重做只通过 `document_save`，由 Core 先检查 revision、内容哈希及磁盘状态。
 - `mindmap_import_inspect` 列出格式、检测来源或生成只读预览；`mindmap_import_convert` 要求非空执行幂等键、确认及与预览匹配的 SHA-256。不允许覆盖时由原子提交保证目标不被替换。提交后来源不可读或已变化时返回已生成路径及 `source_unchanged=false`，不把成功写入报为失败。导入能力不改变 DOCX、XLSX 或未知格式的普通打开路由。
+- 转换窗口在同一来源哈希、选项、输出和覆盖决策下重用幂等键；任一项变化即换键。导入错误保留结构化 `source_changed`、`unsupported_format`、`invalid_source`、`target_exists`、`write_failed`、`invalid_options`、`limit_exceeded`，调用方不必解析提示文案。
 - 契约快照在本地显式更新并审阅；CI 只比对。真实 CLI/MCP 测试覆盖工具发现、预览、生成及不写盘的内容编辑。
 - macOS 静态边界 #251 三条例外已删除，Windows 五条保留。静态审计、候选提交的行为验收、全局 release readiness 是不同门禁，不能互相替代。
 

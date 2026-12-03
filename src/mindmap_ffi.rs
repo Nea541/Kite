@@ -19,7 +19,8 @@ use crate::mindmap::{
 };
 use crate::mindmap_import::{
     CodeStrategy, ContentStrategies, ConversionOptions, ConversionPreset, ImageStrategy,
-    TableStrategy, detect_source, generate_mindmap, preview_mindmap, supported_import_formats,
+    ImportError, TableStrategy, detect_source, generate_mindmap, preview_mindmap,
+    supported_import_formats,
 };
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1060,13 +1061,19 @@ pub fn preview_mindmap_conversion(
     source_path: String,
     options: MindmapConversionOptionsDto,
 ) -> Result<MindmapConversionPreviewDto, KiteError> {
+    preview_mindmap_conversion_typed(source_path, options).map_err(import_error)
+}
+
+pub(crate) fn preview_mindmap_conversion_typed(
+    source_path: String,
+    options: MindmapConversionOptionsDto,
+) -> Result<MindmapConversionPreviewDto, ImportError> {
     let (conversion_options, strategies) = import_options(&options)?;
     let preview = preview_mindmap(
         std::path::Path::new(&source_path),
         &conversion_options,
         strategies,
-    )
-    .map_err(import_error)?;
+    )?;
     Ok(MindmapConversionPreviewDto {
         source: import_source_dto(preview.source),
         output_path: preview.output_path.to_string_lossy().into_owned(),
@@ -1107,6 +1114,23 @@ pub fn convert_mindmap_file(
     overwrite_existing_output: bool,
     options: MindmapConversionOptionsDto,
 ) -> Result<MindmapConversionResultDto, KiteError> {
+    convert_mindmap_file_typed(
+        source_path,
+        expected_source_sha256,
+        output_path,
+        overwrite_existing_output,
+        options,
+    )
+    .map_err(import_error)
+}
+
+pub(crate) fn convert_mindmap_file_typed(
+    source_path: String,
+    expected_source_sha256: String,
+    output_path: String,
+    overwrite_existing_output: bool,
+    options: MindmapConversionOptionsDto,
+) -> Result<MindmapConversionResultDto, ImportError> {
     let (conversion_options, strategies) = import_options(&options)?;
     let outcome = generate_mindmap(
         std::path::Path::new(&source_path),
@@ -1115,8 +1139,7 @@ pub fn convert_mindmap_file(
         overwrite_existing_output,
         &conversion_options,
         strategies,
-    )
-    .map_err(import_error)?;
+    )?;
     Ok(MindmapConversionResultDto {
         output_path: outcome.output_path.to_string_lossy().into_owned(),
         source_sha256: outcome.source_sha256,
@@ -2074,7 +2097,7 @@ fn import_source_dto(source: crate::mindmap_import::ImportSourceInfo) -> Mindmap
 
 fn import_options(
     options: &MindmapConversionOptionsDto,
-) -> Result<(ConversionOptions, ContentStrategies), KiteError> {
+) -> Result<(ConversionOptions, ContentStrategies), ImportError> {
     let conversion = ConversionOptions {
         preset: import_preset(&options.preset),
         split_content: options.split_content,
@@ -2086,7 +2109,7 @@ fn import_options(
         max_depth: u8::try_from(options.max_depth).unwrap_or(u8::MAX),
         include_source_path: options.include_source_path,
     };
-    conversion.validate().map_err(import_error)?;
+    conversion.validate()?;
     let strategies = ContentStrategies {
         table: match options.table_strategy {
             MindmapImportTableStrategyDto::Note => TableStrategy::Note,

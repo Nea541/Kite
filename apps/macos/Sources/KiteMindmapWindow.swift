@@ -3297,7 +3297,8 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 expectedSourceSha256: sourceSHA,
                 outputPath: destination.path,
                 overwriteExistingOutput: true,
-                options: options
+                options: options,
+                idempotencyKey: UUID().uuidString
             )
             open(path: result.outputPath)
         } catch {

@@ -143,6 +143,21 @@ final class KiteMindmapImportModel: ObservableObject {
     @Published var status = "正在分析源文档…"
     @Published var errorMessage: String?
 
+    private struct ConversionInput: Equatable, Sendable {
+        let sourcePath: String
+        let sourceSHA256: String
+        let outputPath: String
+        let options: MindmapConversionOptionsDto
+    }
+
+    private struct ConversionAttempt: Sendable {
+        let input: ConversionInput
+        let overwrite: Bool
+        let key = UUID().uuidString
+        var targetExists = false
+    }
+
+    private var lastConversionAttempt: ConversionAttempt?
     private var previewTask: Task<Void, Never>?
     private var conversionTask: Task<Void, Never>?
 
@@ -261,24 +276,38 @@ final class KiteMindmapImportModel: ObservableObject {
 
     @discardableResult
     func convert() -> Task<Void, Never>? {
-        guard let preview, canConvert else { return nil }
-        let outputURL = URL(fileURLWithPath: outputPath)
-        var overwrite = false
-        if FileManager.default.fileExists(atPath: outputPath) {
+        convert { outputURL in
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "替换已有 Mindmap？"
             alert.informativeText = "\(outputURL.lastPathComponent) 已存在。源文档不会被修改。"
             alert.addButton(withTitle: "替换")
             alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-            overwrite = true
+            return alert.runModal() == .alertFirstButtonReturn
         }
+    }
 
-        let options = makeOptions()
-        let sourcePath = source.path
+    @discardableResult
+    func convert(confirmOverwrite: (URL) -> Bool) -> Task<Void, Never>? {
+        guard let preview, canConvert else { return nil }
+        let outputURL = URL(fileURLWithPath: outputPath)
+        let input = ConversionInput(sourcePath: source.path, sourceSHA256: preview.sourceSha256,
+            outputPath: outputURL.path, options: makeOptions())
+        let previous = lastConversionAttempt.flatMap { $0.input == input ? $0 : nil }
+        var overwrite = false
+        if FileManager.default.fileExists(atPath: input.outputPath) {
+            // That file might be the result of our own non-overwriting call.
+            // Retry the exact request first; only a definitive collision should
+            // turn that retry into a new, separately confirmed overwrite.
+            if previous?.overwrite != false || previous?.targetExists == true {
+                guard confirmOverwrite(outputURL) else { return nil }
+                overwrite = true
+            }
+        }
+        let attempt = previous.flatMap { $0.overwrite == overwrite ? $0 : nil }
+            ?? ConversionAttempt(input: input, overwrite: overwrite)
+        lastConversionAttempt = attempt
         let capability = self.capability
-        let expectedSha = preview.sourceSha256
         isConverting = true
         errorMessage = nil
         status = "正在生成 XMind…"
@@ -287,11 +316,12 @@ final class KiteMindmapImportModel: ObservableObject {
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     try capability.mindmapImportConvert(
-                        sourcePath: sourcePath,
-                        expectedSourceSha256: expectedSha,
-                        outputPath: outputURL.path,
-                        overwriteExistingOutput: overwrite,
-                        options: options
+                        sourcePath: input.sourcePath,
+                        expectedSourceSha256: input.sourceSHA256,
+                        outputPath: input.outputPath,
+                        overwriteExistingOutput: attempt.overwrite,
+                        options: input.options,
+                        idempotencyKey: attempt.key
                     )
                 }.value
                 guard !Task.isCancelled, let self else { return }
@@ -312,6 +342,10 @@ final class KiteMindmapImportModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.isConverting = false
+                if (error as? KiteCapabilityFailure)?.code == "target_exists",
+                   self.lastConversionAttempt?.key == attempt.key {
+                    self.lastConversionAttempt?.targetExists = true
+                }
                 self.errorMessage = error.localizedDescription
                 self.status = "转换失败"
             }

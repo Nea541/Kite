@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{Rgba, RgbaImage};
-use kite_core::core_api::{CoreApi, CoreError, ExecutionContext};
+use kite_core::core_api::{CoreApi, CoreError, CoreErrorKind, ExecutionContext};
 use kite_core::document_capability::logical_content_sha256;
 use serde_json::{Value, json};
 
@@ -1052,7 +1052,8 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         args.clone(),
         with_key(confirmed(context()), "collision"),
     );
-    assert_eq!(collision.code, "mindmap_import_failed");
+    assert_eq!(collision.code, "target_exists");
+    assert_eq!(collision.kind, CoreErrorKind::Conflict);
     assert_eq!(fs::read(&output).unwrap(), sentinel);
 
     args["overwrite"] = json!(true);
@@ -1084,11 +1085,78 @@ fn mindmap_import_is_an_explicit_capability_not_a_document_provider() {
         assert_eq!(fs::read(&output).unwrap(), sentinel);
     }
     fs::write(&markdown, b"# Changed after preview").unwrap();
-    invoke_error(
+    let stale = invoke_error(
         &mut api,
         "mindmap_import_convert",
         args,
         with_key(confirmed(context()), "stale-source"),
     );
+    assert_eq!(stale.code, "source_changed");
+    assert_eq!(stale.kind, CoreErrorKind::PreconditionFailed);
     assert_eq!(fs::read(output).unwrap(), sentinel);
+}
+
+#[test]
+fn mindmap_import_preserves_typed_errors_at_the_core_boundary() {
+    use kite_core::mindmap_ffi::MindmapConversionOptionsDto;
+
+    let fixture = Fixture::new("mindmap-import-errors");
+    let markdown = fixture.path("valid.md");
+    let pdf = fixture.path("unsupported.pdf");
+    let docx = fixture.path("invalid.docx");
+    let oversized = fixture.path("oversized.md");
+    let existing = fixture.path("existing.xmind");
+    fs::write(&markdown, b"# Source").unwrap();
+    fs::write(&pdf, b"PDF").unwrap();
+    fs::write(&docx, b"not an OOXML package").unwrap();
+    fs::File::create(&oversized)
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+    let sentinel = b"existing output is not changed by invalid options";
+    fs::write(&existing, sentinel).unwrap();
+    let mut api = CoreApi::new();
+    for (source, code) in [
+        (&pdf, "unsupported_format"),
+        (&docx, "invalid_source"),
+        (&oversized, "limit_exceeded"),
+    ] {
+        let error = invoke_error(
+            &mut api,
+            "mindmap_import_inspect",
+            json!({"operation": "preview", "source_path": source}),
+            read_only_context(),
+        );
+        assert_eq!(error.code, code);
+        assert_eq!(error.kind, CoreErrorKind::InvalidInput);
+        assert!(error.recovery.is_some());
+        if code == "limit_exceeded" {
+            assert_eq!(error.details.unwrap()["maximum"], 256 * 1024 * 1024);
+        }
+    }
+
+    let hash = logical_content_sha256("# Source");
+    let missing_parent = fixture.path("missing/output.xmind");
+    let write = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        json!({"source_path": markdown, "output_path": missing_parent, "expected_source_sha256": hash}),
+        with_key(confirmed(context()), "write-failed"),
+    );
+    assert_eq!(write.code, "write_failed");
+    assert_eq!(write.kind, CoreErrorKind::External);
+    assert!(!missing_parent.exists());
+
+    let invalid = invoke_error(
+        &mut api,
+        "mindmap_import_convert",
+        json!({"source_path": markdown, "output_path": existing, "expected_source_sha256": hash,
+        "overwrite": true, "options": MindmapConversionOptionsDto {
+            max_nodes: 0, ..MindmapConversionOptionsDto::default()
+        }}),
+        with_key(confirmed(context()), "invalid-options"),
+    );
+    assert_eq!(invalid.code, "invalid_options");
+    assert_eq!(invalid.kind, CoreErrorKind::InvalidInput);
+    assert_eq!(fs::read(existing).unwrap(), sentinel);
 }

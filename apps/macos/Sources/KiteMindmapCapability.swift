@@ -451,10 +451,14 @@ extension KiteCapabilityClient {
     }
 
     func mindmapImportPreview(sourcePath: String, options: MindmapConversionOptionsDto) throws -> MindmapConversionPreviewDto {
-        let response = try invoke("mindmap_import_inspect", arguments: [
-            "operation": "preview", "source_path": sourcePath, "options": options.mindmapWire,
-        ], timeoutMs: 60_000)
-        return try MindmapConversionPreviewDto(mindmapWire: MindmapWire(value: response.object))
+        do {
+            let response = try invoke("mindmap_import_inspect", arguments: [
+                "operation": "preview", "source_path": sourcePath, "options": options.mindmapWire,
+            ], timeoutMs: 60_000)
+            return try MindmapConversionPreviewDto(mindmapWire: MindmapWire(value: response.object))
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
     }
 
     func mindmapImportConvert(
@@ -462,13 +466,18 @@ extension KiteCapabilityClient {
         expectedSourceSha256: String,
         outputPath: String,
         overwriteExistingOutput: Bool,
-        options: MindmapConversionOptionsDto
+        options: MindmapConversionOptionsDto,
+        idempotencyKey: String
     ) throws -> MindmapConversionResultDto {
-        let response = try invoke("mindmap_import_convert", arguments: [
-            "source_path": sourcePath, "expected_source_sha256": expectedSourceSha256,
-            "output_path": outputPath, "overwrite": overwriteExistingOutput, "options": options.mindmapWire,
-        ], mutating: true, confirmed: true, timeoutMs: 60_000)
-        return try MindmapConversionResultDto(mindmapWire: MindmapWire(value: response.object))
+        do {
+            let response = try invoke("mindmap_import_convert", arguments: [
+                "source_path": sourcePath, "expected_source_sha256": expectedSourceSha256,
+                "output_path": outputPath, "overwrite": overwriteExistingOutput, "options": options.mindmapWire,
+            ], mutating: true, confirmed: true, idempotencyKey: idempotencyKey, timeoutMs: 60_000)
+            return try MindmapConversionResultDto(mindmapWire: MindmapWire(value: response.object))
+        } catch {
+            throw KiteCapabilityFailure.project(error)
+        }
     }
 
     private func mindmapContent(_ content: String, sheet: Int, request: [String: Any]) throws -> MindmapWire {

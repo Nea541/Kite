@@ -31,6 +31,42 @@ struct MindmapDocumentHostSmoke {
         precondition(importer.status == "已生成、未打开")
         precondition(importer.errorMessage?.contains(importer.outputPath) == true && files.fileExists(atPath: orphan.path))
 
+        // Replay from the same import model after another writer replaces the
+        // target. A fresh key would fail with target_exists or prompt to replace.
+        let sentinel = Data("later writer's bytes".utf8)
+        try sentinel.write(to: orphan, options: .atomic)
+        await importer.convert { _ in preconditionFailure("a no-overwrite replay must not confirm") }!.value
+        let replayed = try Data(contentsOf: orphan)
+        precondition(importer.status == "已生成、未打开" && replayed == sentinel)
+
+        // Change one request field at a time. If the old key were reused,
+        // Core would report an idempotency conflict rather than regenerate.
+        try files.removeItem(at: orphan)
+        importer.minFragmentChars += 1
+        await importer.requestPreview(debounce: false).value
+        await importer.convert()!.value
+        precondition(importer.status == "已生成、未打开" && files.fileExists(atPath: orphan.path))
+
+        try files.removeItem(at: orphan)
+        try Data("# Updated source\n\n## Child\n".utf8).write(to: markdown, options: .atomic)
+        await importer.requestPreview(debounce: false).value
+        await importer.convert()!.value
+        precondition(importer.status == "已生成、未打开" && files.fileExists(atPath: orphan.path))
+
+        let overwriteTarget = root.appendingPathComponent("overwrite.xmind")
+        try sentinel.write(to: overwriteTarget)
+        importer.outputPath = overwriteTarget.path
+        await importer.convert { _ in true }!.value
+        let overwritten = try Data(contentsOf: overwriteTarget)
+        precondition(importer.status == "已生成、未打开" && overwritten != sentinel)
+        try sentinel.write(to: overwriteTarget, options: .atomic)
+        await importer.convert { _ in true }!.value
+        let overwriteReplay = try Data(contentsOf: overwriteTarget)
+        precondition(importer.status == "已生成、未打开" && overwriteReplay == sentinel)
+        try files.removeItem(at: overwriteTarget)
+        await importer.convert { _ in preconditionFailure("missing target must not confirm") }!.value
+        precondition(importer.status == "已生成、未打开" && files.fileExists(atPath: overwriteTarget.path))
+
         let appModel = KiteModel(core: core)
         let shell = KiteWorkbenchShellModel(model: appModel)
         let workspace = KiteDocumentsWorkspaceModel(model: appModel)
@@ -157,6 +193,6 @@ struct MindmapDocumentHostSmoke {
         precondition(router.openDocuments([copy.path], queueIfUnavailable: false))
         precondition(workspace.activeTab?.mindmapModel?.topics[topic]?.title == "Recovered draft")
         workspace.closeActive()
-        print("Mindmap document host smoke passed (import route, two sheets, conflicts, reload and close)")
+        print("Mindmap document host smoke passed (import replay and routing, two sheets, conflicts, reload and close)")
     }
 }
