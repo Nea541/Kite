@@ -1,7 +1,7 @@
 # Mindmap native UI performance report (#297)
 
-Status: implementation complete; physical Windows and physical macOS acceptance
-runs remain required before #297 may close.
+Status: physical macOS performance acceptance passed on 2026-12-03; physical
+Windows acceptance remains required before #297 may close.
 
 ## Fixed data
 
@@ -61,23 +61,43 @@ These are model-path numbers and do not satisfy the physical native UI budget by
 themselves. The 5,000-node synthetic test also asserted a non-empty initial
 canvas and completed in under ten seconds.
 
+### 2026-12-03 physical macOS release acceptance
+
+Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB, macOS 27.0.1
+(`26A434`), `kern.hv_vmm_present=0`. App: optimized release build,
+SHA-256 `d12af84209f381d55dd57274f0b135bb3e1b14f55000701002438d947a0e0f14`.
+The final report is `target/mindmap-performance/macos/mindmap-ui-macos.json`
+(SHA-256 `5c7e607eb3c427d828e6d2a6005f88264dda38ee0f4e8026fc4a57bb41030aee`).
+
+| Scenario | Open to interactive | Visible-node peak | Pan p95 | Zoom p95 | Samples (pan/zoom) | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| capability 3,019 | 108.5 ms | 563 | 7.9 ms | 12.5 ms | 400 / 226 | PASS |
+| synthetic 5,000 | 155.2 ms | 5,000 | 24.8 ms | 21.0 ms | 346 / 226 | PASS |
+| synthetic 5,000 @ 2,000 target | — | 5,000 | 24.8 ms | 21.0 ms | 346 / 226 | PASS (≤33 ms) |
+
+At 5% or lower zoom, the native Canvas switches to a semantic overview LOD:
+batched nodes/edges, no per-topic text resolution, and simplified extreme-scale
+rectangles. The normal editor restores full text, markers, TODO and connector
+rendering above that threshold.
+
 ### Native UI
 
 - Windows GPUI cross-check passed, but the Windows UI driver was not executed on
   a physical Windows host in this work session.
-- The macOS driver now performs automated native input through a small Swift
-  CGEvent helper. The helper validates its deterministic input plan without
-  launching a GUI app; a physical-Mac trace is still required for acceptance.
-- No macOS native UI trace is claimed until both visibility tiers complete with
+- The macOS driver performs automated native input through a small Swift
+  CGEvent helper. A physical-Mac trace now passes both visibility tiers with
   the strict sample and p95 budgets.
+- The measured run uses the same release binary hash recorded above. It does
+  not claim physical Windows coverage.
 
 ## macOS automated input
 
-Run the driver after building the debug app:
+Run the driver after building the release app:
 
 ```bash
-KITE_BUILD_PROFILE=debug bash apps/macos/build.sh
+KITE_BUILD_PROFILE=release bash apps/macos/build.sh
 KITE_MINDMAP_PERF_DRIVER=native \
+KITE_MINDMAP_ACCEPTANCE_APP="$PWD/apps/macos/build/Kite.app/Contents/MacOS/Kite" \
   bash scripts/performance/mindmap_ui_macos.sh
 ```
 
