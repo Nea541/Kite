@@ -17,7 +17,7 @@ struct MindmapCoreSceneEdge: Equatable {
     let end: CGPoint
 }
 
-struct MindmapCoreSceneLayout {
+struct MindmapCoreSceneLayout: Equatable {
     let sheetIndex: Int
     let nodes: [MindmapCoreSceneNode]
     let nodeMap: [String: MindmapCoreSceneNode]

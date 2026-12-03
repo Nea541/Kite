@@ -97,11 +97,107 @@ struct MindmapDocumentHostSmoke {
         let content = Data(seed.content!.contentJSON!.utf8)
         var sheets = try JSONSerialization.jsonObject(with: content) as! [[String: Any]]
         let secondTopic = "host-smoke-second-root"
+        let detachedTopic = "host-smoke-detached-root"
+        let detachedChild = "host-smoke-detached-child"
+        var firstRoot = sheets[0]["rootTopic"] as! [String: Any]
+        var firstChildren = firstRoot["children"] as? [String: Any] ?? [:]
+        firstChildren["detached"] = [[
+            "id": detachedTopic,
+            "title": "Detached smoke",
+            "position": ["x": 320.0, "y": 260.0],
+            "children": ["attached": [[
+                "id": detachedChild,
+                "title": "Detached child",
+            ]]],
+        ]]
+        firstRoot["children"] = firstChildren
+        sheets[0]["rootTopic"] = firstRoot
         sheets.append(["id": "second-sheet", "title": "Second sheet",
             "rootTopic": ["id": secondTopic, "class": "topic", "title": "Second original"]])
         let seededContent = try JSONSerialization.data(withJSONObject: sheets, options: [.sortedKeys])
         let seeded = try client.saveDocument(seed, text: String(decoding: seededContent, as: UTF8.self))
         try client.closeDocument(seeded, discardDirty: false)
+
+        let sceneSource = root.appendingPathComponent("dirty-detached-scene.xmind")
+        try files.copyItem(at: source, to: sceneSource)
+        func currentScene(_ model: MindmapEditorModel) throws -> MindmapCoreSceneLayout {
+            let json = try client.mindmapScene(
+                model.document.contentJson,
+                sheet: model.sheetIndex,
+                collapsed: Array(model.collapsedIDs),
+                structure: model.graphDraft.structure,
+                connector: model.graphDraft.connectorKind
+            )
+            return try MindmapCoreSceneLayout.parse(sceneJSON: json)
+        }
+
+        let sceneModel = try MindmapEditorModel(path: sceneSource.path, capability: client)
+        precondition(sceneModel.topics[detachedTopic] != nil)
+        precondition(sceneModel.topics[detachedChild]?.parentID == detachedTopic)
+        sceneModel.select(detachedTopic)
+        sceneModel.expandSelected()
+        sceneModel.select(detachedChild)
+        precondition(sceneModel.selectedID == detachedChild)
+
+        let sheetZeroBaseline = try currentScene(sceneModel)
+        let detachedBaseline = sheetZeroBaseline.nodeMap[detachedTopic]!
+        let detachedChildBaseline = sheetZeroBaseline.nodeMap[detachedChild]!
+        precondition(detachedBaseline.detached && detachedBaseline.rect.origin == CGPoint(x: 320, y: 260))
+        sceneModel.selectSheet(1)
+        precondition(sceneModel.sheetIndex == 1)
+        sceneModel.selectSheet(0)
+        precondition(sceneModel.sheetIndex == 0)
+        sceneModel.select(detachedTopic)
+        sceneModel.expandSelected()
+        let afterSheetRoundTrip = try currentScene(sceneModel)
+        precondition(afterSheetRoundTrip == sheetZeroBaseline)
+
+        let mainRoot = sceneModel.rootID!
+        precondition(sceneModel.rename(topicID: mainRoot, title: "Host smoke renamed"))
+        let afterMainEdit = try currentScene(sceneModel)
+        precondition(afterMainEdit.order == sheetZeroBaseline.order)
+        precondition(afterMainEdit.nodeMap[detachedTopic]?.rect == detachedBaseline.rect)
+        precondition(afterMainEdit.nodeMap[detachedChild]?.rect == detachedChildBaseline.rect)
+
+        sceneModel.select(detachedChild)
+        precondition(sceneModel.rename(topicID: detachedChild, title: "Detached child edited"))
+        let afterDetachedEdit = try currentScene(sceneModel)
+        sceneModel.select(detachedTopic)
+        let beforeAddIDs = Set(sceneModel.topics.keys)
+        sceneModel.addChild()
+        let addedID = Set(sceneModel.topics.keys).subtracting(beforeAddIDs).first!
+        let afterAdd = try currentScene(sceneModel)
+        precondition(afterAdd.nodeMap[addedID]?.parentID == detachedTopic)
+        precondition(afterAdd.order.count == afterDetachedEdit.order.count + 1)
+        precondition(afterAdd.nodeMap[detachedTopic]?.rect == detachedBaseline.rect)
+
+        sceneModel.undo()
+        let afterUndo = try currentScene(sceneModel)
+        precondition(afterUndo == afterDetachedEdit)
+        precondition(afterUndo.nodeMap[addedID] == nil)
+        sceneModel.redo()
+        let afterRedo = try currentScene(sceneModel)
+        precondition(afterRedo == afterAdd)
+
+        precondition(sceneModel.saveCurrentContent())
+        let savedScene = try currentScene(sceneModel)
+        let savedDocumentID = sceneModel.documentID
+        precondition(sceneModel.closeDocumentSession(discardDirty: false))
+        let reopenedSceneModel = try MindmapEditorModel(path: sceneSource.path, capability: client)
+        precondition(reopenedSceneModel.documentID != savedDocumentID)
+        precondition(reopenedSceneModel.topics[detachedTopic] != nil)
+        reopenedSceneModel.select(detachedTopic)
+        reopenedSceneModel.expandSelected()
+        let reopenedScene = try currentScene(reopenedSceneModel)
+        precondition(reopenedScene.order == savedScene.order)
+        precondition(reopenedScene.edgesByChildID == savedScene.edgesByChildID)
+        precondition(reopenedScene.bounds == savedScene.bounds)
+        for id in savedScene.order {
+            precondition(reopenedScene.nodeMap[id]?.rect == savedScene.nodeMap[id]?.rect)
+            precondition(reopenedScene.nodeMap[id]?.parentID == savedScene.nodeMap[id]?.parentID)
+        }
+        precondition(reopenedSceneModel.closeDocumentSession(discardDirty: false))
+
         precondition(router.openDocuments([source.path], queueIfUnavailable: false))
         let tab = workspace.activeTab!
         let model = tab.mindmapModel!
