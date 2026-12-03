@@ -35,6 +35,7 @@ private struct InputPlan {
 private struct DriverOptions {
     var pid: pid_t?
     var windowID: Int?
+    var trace: URL?
     var title = "Mindmap"
     var frames = 120
     var output: URL?
@@ -51,6 +52,7 @@ private enum DriverFailure: Error, CustomStringConvertible {
     case permissionDenied
     case windowNotFound
     case eventCreationFailed
+    case traceValidationFailed(String)
 
     var description: String {
         switch self {
@@ -62,6 +64,8 @@ private enum DriverFailure: Error, CustomStringConvertible {
             return "could not locate a visible Kite Mindmap window"
         case .eventCreationFailed:
             return "CoreGraphics could not create an input event"
+        case let .traceValidationFailed(message):
+            return message
         }
     }
 }
@@ -146,6 +150,12 @@ private func parseArguments() throws -> DriverOptions {
                 throw DriverFailure.invalidArguments("--window-id requires a positive window number")
             }
             options.windowID = value
+        case "--trace":
+            index += 1
+            guard index < arguments.count else {
+                throw DriverFailure.invalidArguments("--trace requires a path")
+            }
+            options.trace = URL(fileURLWithPath: arguments[index])
         case "--title":
             index += 1
             guard index < arguments.count else {
@@ -172,6 +182,7 @@ private func parseArguments() throws -> DriverOptions {
 
               --pid PID          Kite process id
               --window-id NUMBER Exact CGWindow number from the acceptance ready file
+              --trace PATH       App trace file used to verify real pan/zoom frames
               --title TEXT       Fallback window-title filter (default: Mindmap)
               --frames N         Pan event target, at least 30 (default: 120)
               --output PATH      Write a JSON driver report
@@ -242,8 +253,18 @@ private func locateWindow(pid: pid_t, windowID: Int?, title: String) throws -> (
 }
 
 private func activateApplication(pid: pid_t) {
-    guard let application = NSRunningApplication(processIdentifier: pid) else { return }
-    application.activate(options: [.activateAllWindows])
+    NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+    let application = AXUIElementCreateApplication(pid)
+    AXUIElementSetAttributeValue(
+        application,
+        kAXFrontmostAttribute as CFString,
+        kCFBooleanTrue
+    )
+}
+
+private func screenIsLocked() -> Bool {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return (session?["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
 }
 
 private func raiseApplicationWindow(pid: pid_t, titleFragment: String) {
@@ -269,6 +290,16 @@ private func raiseApplicationWindow(pid: pid_t, titleFragment: String) {
         }
         if titleFragment.isEmpty || windowTitle.localizedCaseInsensitiveContains(titleFragment) {
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(
+                window,
+                kAXMainAttribute as CFString,
+                kCFBooleanTrue
+            )
+            AXUIElementSetAttributeValue(
+                window,
+                kAXFocusedAttribute as CFString,
+                kCFBooleanTrue
+            )
             return
         }
     }
@@ -335,6 +366,64 @@ private func writeReport(_ report: [String: Any], to output: URL?) throws {
     FileHandle.standardOutput.write(Data([0x0A]))
 }
 
+private struct TraceSummary {
+    var ready = false
+    var frameCount = 0
+    var panSamples = 0
+    var zoomSamples = 0
+    var renderedNodesPeak = 0
+}
+
+private func summarizeTrace(_ url: URL?) -> TraceSummary {
+    var summary = TraceSummary()
+    guard let url, let contents = try? String(contentsOf: url, encoding: .utf8) else {
+        return summary
+    }
+    for line in contents.split(separator: "\n") {
+        guard let data = line.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              let event = object as? [String: Any],
+              let name = event["event"] as? String else { continue }
+        switch name {
+        case "mindmap_ready":
+            summary.ready = true
+        case "mindmap_frame":
+            summary.frameCount += 1
+            switch event["interaction"] as? String {
+            case "pan": summary.panSamples += 1
+            case "zoom": summary.zoomSamples += 1
+            default: break
+            }
+            if let nodes = event["rendered_nodes"] as? NSNumber {
+                summary.renderedNodesPeak = max(summary.renderedNodesPeak, nodes.intValue)
+            }
+        default:
+            break
+        }
+    }
+    return summary
+}
+
+private func validateTrace(_ summary: TraceSummary, path: URL?, pid: pid_t) throws {
+    let applicationActive = NSRunningApplication(processIdentifier: pid)?.isActive ?? false
+    let lockState = "application_active=\(applicationActive), screen_locked=\(screenIsLocked())"
+    guard summary.ready else {
+        throw DriverFailure.traceValidationFailed(
+            "trace is missing mindmap_ready: \(path?.path ?? "none"); \(lockState)"
+        )
+    }
+    guard summary.panSamples >= requiredPanSamples else {
+        throw DriverFailure.traceValidationFailed(
+            "native pan produced \(summary.panSamples) samples; at least \(requiredPanSamples) are required; \(lockState)"
+        )
+    }
+    guard summary.zoomSamples >= requiredZoomSamples else {
+        throw DriverFailure.traceValidationFailed(
+            "native zoom produced \(summary.zoomSamples) samples; at least \(requiredZoomSamples) are required; \(lockState)"
+        )
+    }
+}
+
 private func runSelfTest(options: DriverOptions) throws -> Never {
     let plan = makeInputPlan(bounds: CGRect(x: 100, y: 80, width: 1_400, height: 900), frames: options.frames)
     precondition(plan.panGestures.count >= minimumPanGestures)
@@ -399,6 +488,8 @@ private func runNativeDriver(options: DriverOptions) throws {
         try postCommandKey(27, pid: pid, source: eventSource)
     }
     Thread.sleep(forTimeInterval: 0.8)
+    let trace = summarizeTrace(options.trace)
+    try validateTrace(trace, path: options.trace, pid: pid)
 
     try writeReport(
         [
@@ -418,7 +509,15 @@ private func runNativeDriver(options: DriverOptions) throws {
             "pan_move_events": plan.panMoveEventCount,
             "zoom_key_presses": plan.initialZoomOutPresses + plan.zoomCycles * 2,
             "expected_zoom_samples": plan.expectedZoomSamples,
+            "trace": options.trace?.path ?? "",
+            "trace_ready": trace.ready,
+            "trace_frame_count": trace.frameCount,
+            "trace_pan_samples": trace.panSamples,
+            "trace_zoom_samples": trace.zoomSamples,
+            "trace_rendered_nodes_peak": trace.renderedNodesPeak,
             "accessibility_permission": "granted",
+            "application_active": NSRunningApplication(processIdentifier: pid)?.isActive ?? false,
+            "screen_locked": screenIsLocked(),
             "trace_validation": "deferred-to-mindmap_ui_macos.sh",
         ],
         to: options.output
@@ -450,6 +549,8 @@ do {
         "status": "failed",
         "mode": "native-cgevent",
         "reason": failure.description,
+        "accessibility_permission": "granted",
+        "screen_locked": screenIsLocked(),
     ]
     try? writeReport(report, to: requestedOutput)
     fputs("macOS Mindmap input driver failed: \(failure.description)\n", stderr)
