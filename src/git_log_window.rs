@@ -42,6 +42,10 @@ const GRAPH_COLORS: [u32; 10] = [
 
 static OPEN_WINDOWS: OnceLock<Mutex<HashMap<String, WindowHandle<GitLogWindow>>>> = OnceLock::new();
 
+pub(crate) enum GitLogWindowEvent {
+    ShowChanges,
+}
+
 fn open_windows() -> &'static Mutex<HashMap<String, WindowHandle<GitLogWindow>>> {
     OPEN_WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -176,6 +180,8 @@ pub(crate) struct GitLogWindow {
     embedded: bool,
     _subscription: Subscription,
 }
+
+impl EventEmitter<GitLogWindowEvent> for GitLogWindow {}
 
 impl GitLogWindow {
     fn new(
@@ -1022,18 +1028,22 @@ impl GitLogWindow {
                             .icon(IconName::GitCommitHorizontal)
                             .label("Local Changes")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                match crate::git_client_window::open_git_client_window(
-                                    this.repository_root.clone(),
-                                    window,
-                                    cx,
-                                ) {
-                                    Ok(()) => {
-                                        this.error = None;
-                                        this.notice = Some("Git 客户端已打开".into());
-                                    }
-                                    Err(error) => {
-                                        this.notice = None;
-                                        this.error = Some(error.into());
+                                if this.embedded {
+                                    cx.emit(GitLogWindowEvent::ShowChanges);
+                                } else {
+                                    match crate::git_client_window::open_git_client_window(
+                                        this.repository_root.clone(),
+                                        window,
+                                        cx,
+                                    ) {
+                                        Ok(()) => {
+                                            this.error = None;
+                                            this.notice = Some("Git 客户端已打开".into());
+                                        }
+                                        Err(error) => {
+                                            this.notice = None;
+                                            this.error = Some(error.into());
+                                        }
                                     }
                                 }
                                 cx.notify();

@@ -373,15 +373,21 @@ mod tests {
     use super::*;
     use crate::document::{PROVIDER_EXTERNAL, PROVIDER_MARKDOWN};
     use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(1);
 
     fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("kite-workbench-{}-{unique}", std::process::id()));
+        let sequence = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "kite-workbench-{}-{unique}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&directory).expect("create temp dir");
         let path = directory.join(name);
         fs::write(&path, text).expect("write temp file");

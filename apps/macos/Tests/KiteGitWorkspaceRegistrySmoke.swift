@@ -50,6 +50,9 @@ final class KiteGitLogViewModel {
 }
 
 final class KiteModel {
+    var openDocuments = ["Notes.md"]
+    var dirtyDocuments = Set(["Notes.md"])
+
     func gitRepositoryRoot(path: String) async -> String? {
         path
     }
@@ -83,6 +86,8 @@ struct KiteGitWorkspaceRegistrySmoke {
         embedded.logModel.branch = "refs/heads/main"
         embedded.logModel.searchText = "fix"
         embedded.logModel.selectedHash = "0123456789abcdef"
+        let documentsBefore = model.openDocuments
+        let dirtyBefore = model.dirtyDocuments
 
         precondition(popup.section == .log)
         precondition(popup.filter == "Sources/")
@@ -96,19 +101,30 @@ struct KiteGitWorkspaceRegistrySmoke {
         precondition(popup.logModel.branch == "refs/heads/main")
         precondition(popup.logModel.searchText == "fix")
         precondition(popup.logModel.selectedHash == "0123456789abcdef")
+        precondition(model.openDocuments == documentsBefore, "Git popout closed or replaced a document")
+        precondition(model.dirtyDocuments == dirtyBefore, "Git popout mutated document dirty state")
 
         popup.section = .changes
         popup.logModel.selectedHash = "fedcba9876543210"
         precondition(embedded.section == .changes, "section did not update across hosts")
         precondition(embedded.logModel.selectedHash == "fedcba9876543210", "selected commit did not update across hosts")
 
-        // Closing a popup removes only its controller. The repository workspace remains registered.
-        let reopened = registry.workspace(model: model, repositoryRoot: root)
+        // Closing a popup removes only its host. The repository workspace and dirty document remain.
+        var popupHostOpen = true
+        popupHostOpen = false
+        let reopened = registry.workspace(
+            model: model,
+            repositoryRoot: root,
+            savedState: GitClientWindowSessionDto(lastView: "changes", consoleExpanded: false)
+        )
         precondition(reopened === embedded, "closing and reopening lost the repository workspace")
+        precondition(!popupHostOpen)
         precondition(reopened.filter == "Sources/")
         precondition(reopened.selectedPath == "Sources/main.swift")
         precondition(reopened.diff?.path == "Sources/main.swift")
         precondition(reopened.logModel.selectedHash == "fedcba9876543210")
+        precondition(model.openDocuments == documentsBefore)
+        precondition(model.dirtyDocuments == dirtyBefore)
         precondition(registry.count == 1)
 
         print("Git workspace shared model smoke passed")

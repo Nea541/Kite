@@ -89,6 +89,13 @@ fn open_text(api: &mut CoreApi, path: &Path) -> Value {
     )
 }
 
+fn canonical_path_string(path: &Path) -> String {
+    dunce::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn status(api: &mut CoreApi, document_id: &str, working_copy_sha256: &str) -> Value {
     invoke(
         api,
@@ -99,6 +106,24 @@ fn status(api: &mut CoreApi, document_id: &str, working_copy_sha256: &str) -> Va
         }),
         context(),
     )
+}
+
+fn replace_first_title(value: &mut Value, title: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            if object.contains_key("title") {
+                object.insert("title".to_string(), Value::String(title.to_string()));
+                return true;
+            }
+            object
+                .values_mut()
+                .any(|child| replace_first_title(child, title))
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .any(|child| replace_first_title(child, title)),
+        _ => false,
+    }
 }
 
 #[test]
@@ -310,10 +335,7 @@ fn save_as_preserves_identity_and_reopened_source_gets_a_unique_session() {
         .as_str()
         .expect("reopened id");
     assert_ne!(reopened_id, document_id);
-    assert_eq!(
-        reopened["document"]["path"],
-        source.to_string_lossy().to_string()
-    );
+    assert_eq!(reopened["document"]["path"], canonical_path_string(&source));
 }
 
 #[test]
@@ -618,7 +640,7 @@ fn untitled_document_requires_key_and_saves_as_new_file() {
     assert!(saved.changed);
     assert_eq!(
         saved.data["document"]["path"],
-        destination.to_string_lossy().as_ref()
+        canonical_path_string(&destination)
     );
     assert_eq!(fs::read_to_string(&destination).unwrap(), content);
 }
@@ -667,7 +689,7 @@ fn missing_document_can_rebind_and_reload_from_disk() {
     );
     assert_eq!(
         rebound["document"]["path"],
-        replacement.to_string_lossy().as_ref()
+        canonical_path_string(&replacement)
     );
     assert_eq!(rebound["state"]["external_changed"], true);
     let rebound_token = rebound["state"]["external_change"]["change_token"]
@@ -692,4 +714,246 @@ fn missing_document_can_rebind_and_reload_from_disk() {
     assert_eq!(reloaded["state"]["external_changed"], false);
     assert_eq!(reloaded["state"]["dirty"], false);
     assert_eq!(reloaded["content"]["text"], "replacement\n");
+}
+
+#[test]
+fn mindmap_provider_uses_document_lifecycle_and_opaque_content_json() {
+    let fixture = Fixture::new("mindmap-provider");
+    let path = fixture.path("workbench.xmind");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind");
+    fs::copy(&source, &path).expect("copy mindmap fixture");
+    let mut api = CoreApi::new();
+
+    let opened = invoke(
+        &mut api,
+        "document_open",
+        json!({"path": path, "mode": "edit", "include_content": true}),
+        with_key(context(), "mindmap-open"),
+    );
+    assert_eq!(opened["document"]["provider_id"], "xmind");
+    assert_eq!(opened["document"]["view_kind"], "mindmap");
+    assert_eq!(opened["content"]["kind"], "mindmap");
+    let document_id = opened["document"]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let revision = opened["state"]["revision"].as_str().unwrap().to_string();
+    let original_disk_hash = opened["state"]["baseline"]["disk_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original_content = opened["content"]["content_json"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(opened["state"]["dirty"], false);
+
+    let mut content: Value = serde_json::from_str(&original_content).unwrap();
+    assert!(replace_first_title(
+        &mut content,
+        "Document lifecycle edited"
+    ));
+    let edited_content = serde_json::to_string(&content).unwrap();
+    kite_core::mindmap_ffi::save_mindmap_content(
+        path.to_string_lossy().into_owned(),
+        original_disk_hash,
+        edited_content.clone(),
+    )
+    .expect("provider write-through save");
+
+    let saved = invoke(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save",
+            "content": edited_content,
+            "content_sha256": logical_content_sha256(&edited_content),
+        }),
+        with_key(context(), "mindmap-sync-save"),
+    );
+    assert_eq!(saved["state"]["dirty"], false);
+    let saved_disk_hash = saved["state"]["disk"]["disk_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let saved_content_hash = logical_content_sha256(&edited_content);
+
+    let mut external: Value = serde_json::from_str(&edited_content).unwrap();
+    assert!(replace_first_title(&mut external, "External edit"));
+    let external_content = serde_json::to_string(&external).unwrap();
+    kite_core::mindmap_ffi::save_mindmap_content(
+        path.to_string_lossy().into_owned(),
+        saved_disk_hash,
+        external_content.clone(),
+    )
+    .expect("external provider edit");
+
+    let changed = status(&mut api, &document_id, &saved_content_hash);
+    assert_eq!(changed["state"]["external_changed"], true);
+    let change_token = changed["state"]["external_change"]["change_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let changed_revision = changed["state"]["revision"].as_str().unwrap().to_string();
+
+    let conflict = invoke_error(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": changed_revision,
+            "mode": "save",
+            "content": edited_content,
+            "content_sha256": saved_content_hash,
+        }),
+        with_key(context(), "mindmap-external-conflict"),
+    );
+    assert_eq!(conflict.code, "document_external_change_detected");
+
+    let reloaded = invoke(
+        &mut api,
+        "document_recover",
+        json!({
+            "document_id": document_id,
+            "expected_revision": changed_revision,
+            "action": "reload_from_disk",
+            "change_token": change_token,
+            "working_copy_sha256": saved_content_hash,
+            "include_content": true,
+        }),
+        with_key(confirmed(context()), "mindmap-reload"),
+    );
+    assert_eq!(reloaded["state"]["external_changed"], false);
+    assert_eq!(reloaded["state"]["dirty"], false);
+    assert_eq!(reloaded["content"]["kind"], "mindmap");
+    assert_eq!(
+        reloaded["content"]["content_json"].as_str().unwrap(),
+        external_content
+    );
+    let close_revision = reloaded["state"]["revision"].as_str().unwrap().to_string();
+    let close_hash = reloaded["state"]["working_copy_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let closed = invoke(
+        &mut api,
+        "document_close",
+        json!({
+            "document_id": document_id,
+            "expected_revision": close_revision,
+            "working_copy_sha256": close_hash,
+            "dirty_policy": "error",
+        }),
+        with_key(confirmed(context()), "mindmap-close"),
+    );
+    assert_eq!(closed["closed"], true);
+}
+
+#[test]
+fn mindmap_provider_save_as_preserves_package_capabilities() {
+    let fixture = Fixture::new("mindmap-save-as");
+    let path = fixture.path("source.xmind");
+    let destination = fixture.path("copy.xmind");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mindmap/kite-rust-gpui-capability.xmind");
+    fs::copy(&source, &path).expect("copy mindmap fixture");
+    let mut api = CoreApi::new();
+
+    let opened = invoke(
+        &mut api,
+        "document_open",
+        json!({"path": path, "mode": "edit", "include_content": true}),
+        with_key(context(), "mindmap-save-as-open"),
+    );
+    let document_id = opened["document"]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let revision = opened["state"]["revision"].as_str().unwrap().to_string();
+    let content = opened["content"]["content_json"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let saved = invoke(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save_as",
+            "destination_path": destination,
+            "content": content,
+            "content_sha256": logical_content_sha256(&content),
+            "overwrite": false,
+        }),
+        with_key(context(), "mindmap-save-as"),
+    );
+    assert_eq!(saved["state"]["dirty"], false);
+    assert_eq!(
+        saved["document"]["path"],
+        canonical_path_string(&destination)
+    );
+    let copied =
+        kite_core::mindmap_ffi::open_mindmap_document(destination.to_string_lossy().into_owned())
+            .expect("open save-as copy");
+    assert_eq!(copied.content_json, content);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_source_rejects_in_place_save_but_allows_save_as() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("read-only-save-as");
+    let source = fixture.path("source.md");
+    let destination = fixture.path("copy.md");
+    fs::write(&source, "source\n").expect("write source");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).expect("make source read-only");
+    let mut api = CoreApi::new();
+    let opened = open_text(&mut api, &source);
+    let document_id = opened["document"]["document_id"]
+        .as_str()
+        .expect("document id")
+        .to_string();
+    let revision = opened["state"]["revision"]
+        .as_str()
+        .expect("revision")
+        .to_string();
+    assert_eq!(opened["state"]["read_only"], true);
+
+    let save_error = invoke_error(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save",
+            "content": "source\n",
+            "content_sha256": logical_content_sha256("source\n"),
+        }),
+        with_key(context(), "read-only-save"),
+    );
+    assert_eq!(save_error.code, "document_read_only");
+
+    let saved = invoke(
+        &mut api,
+        "document_save",
+        json!({
+            "document_id": document_id,
+            "expected_revision": revision,
+            "mode": "save_as",
+            "destination_path": destination,
+            "content": "edited copy\n",
+            "content_sha256": logical_content_sha256("edited copy\n"),
+            "overwrite": false,
+        }),
+        with_key(context(), "read-only-save-as"),
+    );
+    assert_eq!(saved["state"]["read_only"], false);
+    assert_eq!(saved["state"]["dirty"], false);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "source\n");
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "edited copy\n");
 }

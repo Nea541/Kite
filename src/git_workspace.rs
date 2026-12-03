@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use crate::git_client_window::open_git_client_window_for_entity;
-use crate::git_log_window::{GitLogWindow, scope_for_path};
+use crate::git_client_window::open_git_workspace_window;
+use crate::git_log_window::{GitLogWindow, GitLogWindowEvent, scope_for_path};
 use crate::windows_capability_ui::GitClientWindowState as GitClientWindowSessionDto;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -59,6 +59,7 @@ pub(crate) struct GitWorkspace {
     focus_handle: FocusHandle,
     _client_subscription: Subscription,
     _history_subscription: Subscription,
+    _history_event_subscription: Subscription,
 }
 
 impl GitWorkspace {
@@ -93,6 +94,15 @@ impl GitWorkspace {
             .unwrap_or(GitWorkspaceView::Changes);
         let client_subscription = cx.observe_in(&client, window, |_, _, _, cx| cx.notify());
         let history_subscription = cx.observe_in(&history, window, |_, _, _, cx| cx.notify());
+        let history_event_subscription = cx.subscribe_in(
+            &history,
+            window,
+            |this, _, event: &GitLogWindowEvent, _, cx| match event {
+                GitLogWindowEvent::ShowChanges => {
+                    this.set_view(GitWorkspaceView::Changes, cx);
+                }
+            },
+        );
         Self {
             repository_root,
             client,
@@ -102,6 +112,7 @@ impl GitWorkspace {
             focus_handle: cx.focus_handle(),
             _client_subscription: client_subscription,
             _history_subscription: history_subscription,
+            _history_event_subscription: history_event_subscription,
         }
     }
 
@@ -123,14 +134,31 @@ impl GitWorkspace {
     pub(crate) fn session_state(&self, cx: &App) -> GitClientWindowSessionDto {
         let width = self.saved.as_ref().map_or(1_180, |state| state.width);
         let height = self.saved.as_ref().map_or(760, |state| state.height);
+        self.session_state_with_size(width, height, cx)
+    }
+
+    fn session_state_with_size(
+        &self,
+        width: u32,
+        height: u32,
+        cx: &App,
+    ) -> GitClientWindowSessionDto {
         let mut state = self.client.read(cx).session_state(width, height, cx);
         state.repository_root = self.repository_root.to_string_lossy().into_owned();
         state.last_view = self.active_view.as_str().to_string();
         state
     }
 
-    pub(crate) fn popout(&self, cx: &mut App) -> Result<(), String> {
-        open_git_client_window_for_entity(self.client.clone(), self.saved.clone(), cx)
+    pub(crate) fn persist_session(&mut self, width: u32, height: u32, cx: &App) {
+        let state = self.session_state_with_size(width, height, cx);
+        self.saved = Some(state.clone());
+        if let Err(error) = crate::windows_capability_ui::save_git_client_window_state(&state) {
+            eprintln!("无法保存 Git 工作区窗口状态：{error}");
+        }
+    }
+
+    pub(crate) fn popout(&self, cx: &mut Context<Self>) -> Result<(), String> {
+        open_git_workspace_window(cx.entity(), self.saved.clone(), cx)
     }
 
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,7 +273,53 @@ impl Render for GitWorkspace {
 
 #[cfg(test)]
 mod tests {
-    use super::GitWorkspaceView;
+    use super::{GitWorkspace, GitWorkspaceView};
+    use crate::git_client_window::GitWorkspaceHost;
+    use crate::git_log_window::GitLogWindowEvent;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct GitRepositoryFixture {
+        directory: PathBuf,
+    }
+
+    impl GitRepositoryFixture {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let directory = std::env::temp_dir().join(format!(
+                "kite-git-workspace-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&directory).expect("create Git workspace fixture");
+            let status = Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(&directory)
+                .status()
+                .expect("run git init");
+            assert!(status.success(), "git init failed");
+            fs::write(directory.join("tracked.txt"), "shared state\n").expect("write fixture file");
+            Self { directory }
+        }
+    }
+
+    impl Drop for GitRepositoryFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
 
     #[test]
     fn git_workspace_session_views_roundtrip() {
@@ -257,5 +331,44 @@ mod tests {
         ] {
             assert_eq!(GitWorkspaceView::from_session(view.as_str()), view);
         }
+    }
+
+    #[gpui_kit::test]
+    fn popout_host_reuses_the_embedded_workspace(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+        });
+        let fixture = GitRepositoryFixture::new("popout-host");
+        let repository_root = fixture.directory.clone();
+        let path = fixture.directory.clone();
+        let (workspace, cx) = cx.add_window_view(move |window, cx| {
+            GitWorkspace::new(repository_root.clone(), path.clone(), None, window, cx)
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_view(GitWorkspaceView::Log, cx);
+        });
+        let workspace_for_popout = workspace.clone();
+        let popout = cx
+            .add_window(move |window, cx| GitWorkspaceHost::new(workspace_for_popout, window, cx));
+        popout
+            .read_with(cx, |popout, _| {
+                assert_eq!(popout.workspace_entity_id(), workspace.entity_id());
+            })
+            .expect("read popout host");
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.history.update(cx, |_, cx| {
+                cx.emit(GitLogWindowEvent::ShowChanges);
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.active_view, GitWorkspaceView::Changes);
+        });
     }
 }

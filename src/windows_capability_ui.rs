@@ -790,7 +790,12 @@ pub fn open_workbench_document(
     provider_hint: Option<&str>,
 ) -> Result<WorkbenchDocumentResolution, UiCapabilityError> {
     let mut resolution = resolve_workbench_document(path, provider_hint)?;
-    if resolution.external_required || resolution.descriptor.view_kind == "mindmap" {
+    if resolution.external_required
+        || matches!(
+            resolution.descriptor.view_kind.as_str(),
+            "mindmap" | "image"
+        )
+    {
         return Ok(resolution);
     }
     let mode = if resolution.descriptor.can_edit {
@@ -3819,8 +3824,14 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create provider fixture");
         let markdown = root.join("README.md");
         let mindmap = root.join("map.xmind");
+        let image = root.join("preview.png");
+        let docx = root.join("report.docx");
+        let xlsx = root.join("sheet.xlsx");
         std::fs::write(&markdown, "# Workbench\n").expect("write markdown");
         std::fs::write(&mindmap, "xmind fixture").expect("write mindmap");
+        std::fs::write(&image, "image fixture").expect("write image");
+        std::fs::write(&docx, "docx fixture").expect("write docx");
+        std::fs::write(&xlsx, "xlsx fixture").expect("write xlsx");
 
         let markdown =
             resolve_workbench_document(&markdown, Some("markdown")).expect("resolve markdown");
@@ -3833,6 +3844,26 @@ mod tests {
         assert_eq!(mindmap.descriptor.provider_id, "xmind");
         assert_eq!(mindmap.descriptor.view_kind, "mindmap");
         assert!(!mindmap.external_required);
+
+        let image = resolve_workbench_document(&image, Some("image")).expect("resolve image");
+        assert_eq!(image.descriptor.provider_id, "image");
+        assert_eq!(image.descriptor.view_kind, "image");
+        assert!(!image.external_required);
+        assert!(
+            open_workbench_document(Path::new(&image.descriptor.path.unwrap()), Some("image"))
+                .expect("open image")
+                .session
+                .is_none(),
+            "image preview must not leak a document session that the image view cannot close"
+        );
+
+        for (path, provider_id) in [(docx, "docx"), (xlsx, "xlsx")] {
+            let external =
+                resolve_workbench_document(&path, Some(provider_id)).expect("resolve external");
+            assert_eq!(external.descriptor.provider_id, provider_id);
+            assert_eq!(external.descriptor.view_kind, "external");
+            assert!(external.external_required);
+        }
 
         let _ = std::fs::remove_dir_all(root);
     }
