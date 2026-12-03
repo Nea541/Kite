@@ -71,6 +71,21 @@ struct MindmapTreeParitySmoke {
             fail("string percentage task progress normalization drifted")
         }
 
+        let whitespaceTitle = """
+        [{
+          "id": "sheet-whitespace",
+          "rootTopic": {
+            "id": "root-whitespace",
+            "title": "Root",
+            "children": {"attached": [{ "id": "padded-title", "title": " note" }]}
+          }
+        }]
+        """
+        let paddedTitle = try MindmapTreeCanonicalizer.parse(contentJSON: whitespaceTitle)
+        guard paddedTitle.topics["padded-title"]?.title == " note" else {
+            fail("canonical topic titles must preserve leading/trailing whitespace")
+        }
+
         let multiSheet = """
         [{
           "id": "sheet-a",

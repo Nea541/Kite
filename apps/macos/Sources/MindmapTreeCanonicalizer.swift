@@ -254,8 +254,10 @@ enum MindmapTreeCanonicalizer {
             }
             if depth == 0 { rootID = id }
 
-            let titleValue = (object["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = titleValue.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名主题"
+            let titleValue = object["title"] as? String
+            let title = titleValue.flatMap {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+            } ?? "未命名主题"
             let properties = (object["style"] as? [String: Any])?["properties"] as? [String: Any]
             let style = parseVisualStyle(properties)
             let shapeClass = (object["shape-class"] as? String) ?? (properties?["shape-class"] as? String)
