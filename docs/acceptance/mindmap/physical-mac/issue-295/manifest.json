@@ -40,6 +40,7 @@
       "width": 2000
     }
   ],
+  "evidence_class": "physical-macos",
   "host": {
     "chip": "Apple M1 Max",
     "hypervisor_present": 0,

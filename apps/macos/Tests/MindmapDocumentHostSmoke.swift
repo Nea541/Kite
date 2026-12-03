@@ -142,7 +142,9 @@ struct MindmapDocumentHostSmoke {
         let sheetZeroBaseline = try currentScene(sceneModel)
         let detachedBaseline = sheetZeroBaseline.nodeMap[detachedTopic]!
         let detachedChildBaseline = sheetZeroBaseline.nodeMap[detachedChild]!
-        precondition(detachedBaseline.detached && detachedBaseline.rect.origin == CGPoint(x: 320, y: 260))
+        // Core stores the XMind position at the center of the topic rectangle.
+        precondition(detachedBaseline.detached)
+        precondition(abs(detachedBaseline.rect.midX - 320) < 0.001 && abs(detachedBaseline.rect.midY - 260) < 0.001)
         sceneModel.selectSheet(1)
         precondition(sceneModel.sheetIndex == 1)
         sceneModel.selectSheet(0)
