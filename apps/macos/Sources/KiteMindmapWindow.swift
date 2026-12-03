@@ -3125,6 +3125,13 @@ struct KiteMindmapEditorView: View {
 }
 
 @MainActor
+extension Notification.Name {
+    static let kiteMindmapPerformanceExpandAll = Notification.Name(
+        "KiteMindmapPerformanceExpandAll"
+    )
+}
+
+@MainActor
 final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private static let capability = KiteCapabilityClient(core: KiteCore())
     private static var controllers: [String: KiteMindmapWindowController] = [:]
@@ -3137,6 +3144,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private let model: MindmapEditorModel
     private var keyMonitor: Any?
     private var externalChangeTimer: Timer?
+    private var performanceObserver: NSObjectProtocol?
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -3163,6 +3171,21 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         installKeyboardMonitor()
         installExternalChangeMonitor()
+        performanceObserver = NotificationCenter.default.addObserver(
+            forName: .kiteMindmapPerformanceExpandAll,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.expandAllDescendants()
+            }
+        }
+    }
+
+    deinit {
+        if let performanceObserver {
+            NotificationCenter.default.removeObserver(performanceObserver)
+        }
     }
 
     required init?(coder: NSCoder) {
