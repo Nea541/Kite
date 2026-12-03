@@ -37,6 +37,28 @@ struct WorkbenchShellSmoke {
             for: "/tmp/kite-workbench-other-\(UUID().uuidString)",
             among: [canonical]
         ) == nil)
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-workbench-path-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(
+                at: root,
+                withIntermediateDirectories: true
+            )
+            defer { try? FileManager.default.removeItem(at: root) }
+            let source = root.appendingPathComponent("source.xmind")
+            let hardlink = root.appendingPathComponent("hardlink.xmind")
+            try Data("xmind".utf8).write(to: source)
+            try FileManager.default.linkItem(at: source, to: hardlink)
+
+            precondition(KiteWorkbenchPathPolicy.sameFile(source.path, hardlink.path))
+            precondition(KiteWorkbenchPathPolicy.conflictingPath(
+                for: hardlink.path,
+                among: [source.path]
+            ) == source.path)
+        } catch {
+            preconditionFailure("Workbench path identity fixture failed: \(error)")
+        }
     }
 
     private static func testContextPolicy() {

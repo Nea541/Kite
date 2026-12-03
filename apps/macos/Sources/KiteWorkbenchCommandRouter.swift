@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 
 enum KiteWorkbenchDocumentRoute: Equatable {
@@ -20,23 +21,67 @@ enum KiteWorkbenchDocumentRoute: Equatable {
 }
 
 enum KiteWorkbenchPathPolicy {
+    private struct FileIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    static func canonicalURL(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        if FileManager.default.fileExists(atPath: standardized.path) {
+            return standardized.resolvingSymlinksInPath()
+        }
+        let parent = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
+        return parent.appendingPathComponent(standardized.lastPathComponent)
+    }
+
     static func canonicalPath(_ path: String) -> String {
         guard !path.isEmpty else { return "" }
-        return URL(fileURLWithPath: path)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
+        return canonicalURL(URL(fileURLWithPath: path)).path
+    }
+
+    static func sameFile(_ lhs: String, _ rhs: String) -> Bool {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        let left = canonicalURL(URL(fileURLWithPath: lhs))
+        let right = canonicalURL(URL(fileURLWithPath: rhs))
+        if let leftID = fileIdentity(left), let rightID = fileIdentity(right) {
+            return leftID == rightID
+        }
+        guard !FileManager.default.fileExists(atPath: left.path),
+              !FileManager.default.fileExists(atPath: right.path) else {
+            return false
+        }
+        if caseInsensitiveVolume(at: left.deletingLastPathComponent()) {
+            return left.path.compare(
+                right.path,
+                options: [.caseInsensitive, .diacriticInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            ) == .orderedSame
+        }
+        return left.path == right.path
     }
 
     static func conflictingPath(
         for destination: String,
         among paths: [String]
     ) -> String? {
-        let canonicalDestination = canonicalPath(destination)
-        guard !canonicalDestination.isEmpty else { return nil }
+        guard !canonicalPath(destination).isEmpty else { return nil }
         return paths.first {
-            canonicalPath($0) == canonicalDestination
+            sameFile($0, destination)
         }
+    }
+
+    private static func fileIdentity(_ url: URL) -> FileIdentity? {
+        var value = stat()
+        guard stat(url.path, &value) == 0 else { return nil }
+        return FileIdentity(device: value.st_dev, inode: value.st_ino)
+    }
+
+    private static func caseInsensitiveVolume(at directory: URL) -> Bool {
+        let values = try? directory.resourceValues(
+            forKeys: [.volumeSupportsCaseSensitiveNamesKey]
+        )
+        return values?.volumeSupportsCaseSensitiveNames == false
     }
 }
 

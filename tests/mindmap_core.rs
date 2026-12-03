@@ -13,9 +13,9 @@ use kite_core::mindmap::{
 };
 use kite_core::mindmap_ffi::{
     MindmapConnectorKindDto, MindmapGraphStructureDto, build_mindmap_scene,
-    build_mindmap_scene_from_content, open_mindmap_core_document, read_mindmap_recovery_journal,
-    search_mindmap_topics, write_mindmap_recovery_journal,
-    write_mindmap_recovery_journal_with_limit,
+    build_mindmap_scene_from_content, open_mindmap_core_document,
+    read_mindmap_document_style_from_content, read_mindmap_recovery_journal, search_mindmap_topics,
+    write_mindmap_recovery_journal, write_mindmap_recovery_journal_with_limit,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -668,6 +668,13 @@ fn in_memory_scene_builder_preserves_sheets_detached_roots_collapse_and_anchors(
             "rootTopic": {
                 "id": "root-a",
                 "title": "Root A",
+                "structureClass": "org.xmind.ui.logic.right",
+                "style": {
+                    "properties": {
+                        "line-class": "org.xmind.branchConnection.elbow",
+                        "line-width": "2pt"
+                    }
+                },
                 "children": {
                     "attached": [{"id": "attached-a", "title": "Attached A"}],
                     "detached": [{
@@ -707,6 +714,11 @@ fn in_memory_scene_builder_preserves_sheets_detached_roots_collapse_and_anchors(
     assert_eq!(scene.sheet_id, "sheet-a");
     assert_eq!(scene.node_count, 4);
     assert_eq!(scene.edge_count, 2);
+    let style = read_mindmap_document_style_from_content(content.clone(), 0)
+        .expect("read graph style from the same in-memory content");
+    assert_eq!(style.structure, MindmapGraphStructureDto::LogicRight);
+    assert_eq!(style.connector_kind, MindmapConnectorKindDto::Elbow);
+    assert_eq!(style.connector_width.as_deref(), Some("2pt"));
 
     let decoded: Value = serde_json::from_str(&scene.scene_json).unwrap();
     let nodes = decoded["nodes"].as_array().unwrap();

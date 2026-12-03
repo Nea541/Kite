@@ -15,7 +15,7 @@ use crate::mindmap::{
     RelationshipEdit, SlotUpdate, StaticDateValue, StyleColor, StyleMeasurement, StyleUnit,
     SummaryEdit, SystemDatePattern, TaskProgress, TextAlignment, TextStylePatch, TodoStatus,
     TodoUpdate, TopicMarkerPatch, TopicStylePatch, XmindPackage, insert_date_into_topic,
-    insert_text_into_topic,
+    insert_text_into_topic, read_graph_style_from_content,
 };
 use crate::mindmap_import::{
     CodeStrategy, ContentStrategies, ConversionOptions, ConversionPreset, ImageStrategy,
@@ -1117,6 +1117,31 @@ pub fn read_mindmap_document_style(
         .map_err(|error| KiteError::OperationFailed {
             message: error.to_string(),
         })?;
+    Ok(document_style_dto(style))
+}
+
+#[uniffi::export]
+pub fn read_mindmap_document_style_from_content(
+    content_json: String,
+    sheet_index: u32,
+) -> Result<MindmapDocumentStyleDto, KiteError> {
+    let sheet_index = usize::try_from(sheet_index).map_err(|_| KiteError::OperationFailed {
+        message: "sheet_index 超出平台范围".to_string(),
+    })?;
+    let content: Value =
+        serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容不是有效 JSON：{error}"),
+        })?;
+    crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
+        KiteError::OperationFailed {
+            message: error.to_string(),
+        }
+    })?;
+    let style = read_graph_style_from_content(&content, sheet_index).map_err(|error| {
+        KiteError::OperationFailed {
+            message: error.to_string(),
+        }
+    })?;
     Ok(document_style_dto(style))
 }
 
