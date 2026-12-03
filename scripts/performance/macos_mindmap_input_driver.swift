@@ -246,6 +246,34 @@ private func activateApplication(pid: pid_t) {
     application.activate(options: [.activateAllWindows])
 }
 
+private func raiseApplicationWindow(pid: pid_t, titleFragment: String) {
+    let application = AXUIElementCreateApplication(pid)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(
+        application,
+        kAXWindowsAttribute as CFString,
+        &rawWindows
+    ) == .success,
+        let windows = rawWindows as? [AXUIElement] else {
+        return
+    }
+    for window in windows {
+        var rawTitle: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            window,
+            kAXTitleAttribute as CFString,
+            &rawTitle
+        ) == .success,
+            let windowTitle = rawTitle as? String else {
+            continue
+        }
+        if titleFragment.isEmpty || windowTitle.localizedCaseInsensitiveContains(titleFragment) {
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            return
+        }
+    }
+}
+
 private func postMouse(_ type: CGEventType, at point: CGPoint, source: CGEventSource) throws {
     guard let event = CGEvent(
         mouseEventSource: source,
@@ -346,6 +374,8 @@ private func runNativeDriver(options: DriverOptions) throws {
     }
 
     activateApplication(pid: pid)
+    Thread.sleep(forTimeInterval: 0.2)
+    raiseApplicationWindow(pid: pid, titleFragment: options.title)
     Thread.sleep(forTimeInterval: 0.6)
     try postClick(plan.focusPoint, source: eventSource)
     Thread.sleep(forTimeInterval: 0.3)
