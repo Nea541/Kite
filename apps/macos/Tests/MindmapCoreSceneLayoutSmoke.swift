@@ -3,7 +3,7 @@ import Foundation
 
 @main
 struct MindmapCoreSceneLayoutSmoke {
-    static func main() {
+    static func main() throws {
         let json = """
         {
           "schemaVersion": 1,
@@ -16,17 +16,63 @@ struct MindmapCoreSceneLayoutSmoke {
           "bounds": {"x": -260, "y": -40, "width": 520, "height": 120},
           "nodes": [
             {"id":"root","parentId":null,"depth":0,"title":"Root","rect":{"x":-80,"y":-20,"width":160,"height":40},"detached":false,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null},
-            {"id":"left","parentId":"root","depth":1,"title":"Left","rect":{"x":-260,"y":-20,"width":140,"height":40},"detached":false,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null}
+            {"id":"left","parentId":"root","depth":1,"title":"Left","rect":{"x":-260,"y":-20,"width":140,"height":40},"detached":false,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null},
+            {"id":"detached","parentId":null,"depth":0,"title":"Detached","rect":{"x":0,"y":80,"width":140,"height":40},"detached":true,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null}
           ],
-          "edges": []
+          "edges": [
+            {"parentId":"root","childId":"left","start":{"x":-80,"y":0},"end":{"x":-120,"y":0}}
+          ]
         }
         """
-        guard let layout = MindmapCoreSceneLayout.parse(sceneJSON: json),
-              layout.order == ["root", "left"],
-              layout.nodeMap["left"]?.parentID == "root",
-              layout.nodeMap["left"]?.rect.minX == -260,
-              layout.bounds.minX == -260 else {
+        let scene = try MindmapCoreSceneLayout.parse(sceneJSON: json)
+        guard scene.order == ["root", "left", "detached"],
+              scene.nodeMap["left"]?.parentID == "root",
+              scene.nodeMap["left"]?.rect.minX == -260,
+              scene.nodeMap["detached"]?.detached == true,
+              scene.edges == [
+                MindmapCoreSceneEdge(
+                    parentID: "root",
+                    childID: "left",
+                    start: MindmapCoreScenePoint(x: -80, y: 0),
+                    end: MindmapCoreScenePoint(x: -120, y: 0)
+                )
+              ],
+              scene.bounds.minX == -260 else {
             fail("Core scene JSON did not produce the expected left-layout viewport geometry")
+        }
+        let projected = try MindmapCoreSceneProjection.layout(
+            sceneJSON: json,
+            knownTopicIDs: ["root", "left", "detached"],
+            rootID: "root"
+        )
+        guard projected.order == scene.order,
+              projected.nodes["detached"]?.rect.midY == 100 else {
+            fail("Core scene projection did not preserve node order and detached geometry")
+        }
+        do {
+            _ = try MindmapCoreSceneProjection.layout(
+                sceneJSON: json,
+                knownTopicIDs: ["root", "detached"],
+                rootID: "root"
+            )
+            fail("Core scene projection accepted a node absent from the canonical topic map")
+        } catch let error as MindmapCoreSceneProjectionError {
+            guard case .unknownTopic("left") = error else {
+                fail("unexpected Core scene projection error: \(error)")
+            }
+        }
+
+        let duplicate = json.replacingOccurrences(
+            of: "\"id\":\"detached\"",
+            with: "\"id\":\"left\""
+        )
+        do {
+            _ = try MindmapCoreSceneLayout.parse(sceneJSON: duplicate)
+            fail("Core scene parser accepted duplicate node IDs")
+        } catch let error as MindmapCoreSceneProjectionError {
+            guard case .duplicateNodeID("left") = error else {
+                fail("unexpected duplicate-node error: \(error)")
+            }
         }
 
         let canvasSize = CGSize(width: 1_000, height: 700)

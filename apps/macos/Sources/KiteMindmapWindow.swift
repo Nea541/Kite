@@ -44,20 +44,6 @@ struct MindmapDateDraft: Equatable {
 }
 
 @MainActor
-struct MindmapNodeLayout {
-    let id: String
-    let rect: CGRect
-    let parentID: String?
-}
-
-@MainActor
-struct MindmapLayout {
-    let nodes: [String: MindmapNodeLayout]
-    let order: [String]
-    let bounds: CGRect
-}
-
-@MainActor
 struct MindmapOutlineRow: Identifiable {
     let id: String
     let title: String
@@ -148,6 +134,7 @@ final class MindmapEditorModel: ObservableObject {
     private var copiedTopicJSON: String?
     private var undoStack: [MindmapSnapshot] = []
     private var redoStack: [MindmapSnapshot] = []
+    private let performanceMode: Bool
     private let capability: KiteCapabilityClient
     private var documentSession: KiteDocumentSession?
 
@@ -155,6 +142,9 @@ final class MindmapEditorModel: ObservableObject {
 
     init(path: String, capability: KiteCapabilityClient) throws {
         let normalizedPath = MindmapPathIdentity.canonicalPath(path)
+        let performanceMode =
+            ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
+        self.performanceMode = performanceMode
         guard case .opened(let session) = try capability.openDocument(
             path: normalizedPath, mode: "edit", includeContent: true
         ) else {
@@ -162,7 +152,7 @@ final class MindmapEditorModel: ObservableObject {
         }
         let openedDocument: MindmapDocumentDto
         do {
-            openedDocument = try Self.projectDocument(session)
+            openedDocument = try Self.projectDocument(session, performanceMode: performanceMode)
         } catch {
             try? capability.closeDocument(session, discardDirty: false)
             throw error
@@ -171,22 +161,30 @@ final class MindmapEditorModel: ObservableObject {
         self.document = openedDocument
         self.capability = capability
         self.documentSession = session
-        sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+        sheetTitles = performanceMode
+            ? []
+            : MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
         applyDocumentState(session)
         refreshGraphDraft()
         rebuildFromDocument(initial: true)
         status = "Rust Core 已读取 \(topics.count) 个主题"
     }
 
-    private static func projectDocument(_ session: KiteDocumentSession) throws -> MindmapDocumentDto {
+    private static func projectDocument(
+        _ session: KiteDocumentSession,
+        performanceMode: Bool
+    ) throws -> MindmapDocumentDto {
         guard let path = session.descriptor.path,
               let content = session.content, content.kind == "mindmap", !content.truncated,
               let json = content.contentJSON, let entryCount = content.entryCount else {
             throw KiteCapabilityClientError.invalidResponse("Mindmap 会话缺少工作副本内容。")
         }
+        let sheetCount = performanceMode
+            ? 0
+            : MindmapTreeCanonicalizer.sheetTitles(contentJSON: json).count
         return MindmapDocumentDto(
             path: path, contentJson: json, sourceSha256: session.state.baselineDiskSHA256,
-            sheetCount: UInt32(clamping: MindmapTreeCanonicalizer.sheetTitles(contentJSON: json).count),
+            sheetCount: UInt32(clamping: sheetCount),
             entryCount: entryCount
         )
     }
@@ -999,7 +997,7 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     private func installDocument(_ session: KiteDocumentSession) throws {
-        let accepted = try Self.projectDocument(session)
+        let accepted = try Self.projectDocument(session, performanceMode: performanceMode)
         documentSession = session
         document = accepted
         path = accepted.path
@@ -1411,14 +1409,25 @@ final class MindmapEditorModel: ObservableObject {
         selectionRule: SelectionRule = .specific("")
     ) {
         do {
-            sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
-            if !sheetTitles.indices.contains(sheetIndex) {
-                sheetIndex = 0
-            }
+            let nextSheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+            let nextSheetIndex = nextSheetTitles.indices.contains(sheetIndex) ? sheetIndex : 0
             let parsed = try MindmapTreeCanonicalizer.parse(
                 contentJSON: document.contentJson,
-                sheetIndex: sheetIndex
+                sheetIndex: nextSheetIndex
             )
+            let nextCollapsedIDs = initial
+                ? Set(parsed.topics.values.filter { $0.depth >= 1 }.map(\.id))
+                : collapsedIDs
+            let nextLayout = try projectCoreSceneLayout(
+                contentJson: document.contentJson,
+                sheetIndex: nextSheetIndex,
+                collapsedIDs: nextCollapsedIDs,
+                knownTopicIDs: Set(parsed.topics.keys),
+                rootID: parsed.rootID
+            )
+
+            sheetTitles = nextSheetTitles
+            sheetIndex = nextSheetIndex
             topics = parsed.topics
             rootID = parsed.rootID
             relationshipCount = parsed.relationshipCount
@@ -1427,11 +1436,9 @@ final class MindmapEditorModel: ObservableObject {
             relationships = parsed.relationships
             boundaries = parsed.boundaries
             summaries = parsed.summaries
+            collapsedIDs = nextCollapsedIDs
+            layout = nextLayout
             if initial {
-                let collapsed = parsed.topics.values
-                    .filter { $0.depth >= 1 }
-                    .map(\.id)
-                collapsedIDs = Set(collapsed)
                 select(parsed.rootID)
             } else {
                 switch selectionRule {
@@ -1444,12 +1451,32 @@ final class MindmapEditorModel: ObservableObject {
                     select(added.first ?? parsed.rootID)
                 }
             }
-            rebuildLayout()
             status = "已自动保存 · \(topics.count) 个主题"
         } catch {
-            errorMessage = error.localizedDescription
-            status = "无法解析 Mindmap 内容"
+            errorMessage = "Mindmap Core scene 投影失败：\(error.localizedDescription)。已保留上一稳定布局。"
+            status = "Core scene 投影失败，保留上一稳定布局"
         }
+    }
+
+    private func projectCoreSceneLayout(
+        contentJson: String,
+        sheetIndex: Int,
+        collapsedIDs: Set<String>,
+        knownTopicIDs: Set<String>,
+        rootID: String?
+    ) throws -> MindmapLayout {
+        let sceneJSON = try capability.mindmapScene(
+            contentJson,
+            sheet: sheetIndex,
+            collapsed: Array(collapsedIDs),
+            structure: graphDraft.structure,
+            connector: graphDraft.connectorKind
+        )
+        return try MindmapCoreSceneProjection.layout(
+            sceneJSON: sceneJSON,
+            knownTopicIDs: knownTopicIDs,
+            rootID: rootID
+        )
     }
 
     private func rebuildLayout() {
@@ -1458,209 +1485,28 @@ final class MindmapEditorModel: ObservableObject {
             return
         }
 
-        if let coreLayout = coreSceneLayout() {
-            layout = coreLayout
-            return
-        }
-
-        func visibleChildren(_ id: String) -> [String] {
-            guard !collapsedIDs.contains(id), let topic = topics[id] else { return [] }
-            return topic.childIDs.filter { topics[$0] != nil }
-        }
-
-        func nodeSize(_ topic: MindmapTopic) -> CGSize {
-            let newlineCount = topic.title.split(separator: "\n", omittingEmptySubsequences: false).count
-            let characters = max(6, topic.title.count)
-            let markerAllowance = topic.markers.isEmpty ? 0 : 28
-            let width = min(390, max(112, 58 + CGFloat(characters) * 7.3 + CGFloat(markerAllowance)))
-            var height: CGFloat = newlineCount > 2 ? 68 : newlineCount > 1 ? 52 : 38
-            if !topic.markers.isEmpty { height += 16 }
-            if topic.hasContentBadges { height += 15 }
-            return CGSize(width: width, height: height)
-        }
-
-        var nodes: [String: MindmapNodeLayout] = [:]
-        var order: [String] = []
-        let gap: CGFloat = 12
-        let column: CGFloat = 320
-
-        var heights: [String: CGFloat] = [:]
-        func measureHeight(_ id: String) -> CGFloat {
-            if let cached = heights[id] { return cached }
-            guard let topic = topics[id] else { return 0 }
-            let own = nodeSize(topic).height
-            let children = visibleChildren(id)
-            let childTotal = children.isEmpty
-                ? 0
-                : children.map(measureHeight).reduce(0, +) + gap * CGFloat(children.count - 1)
-            let value = max(own, childTotal)
-            heights[id] = value
-            return value
-        }
-
-        func placeHorizontal(_ id: String, depth: Int, top: CGFloat, direction: CGFloat) {
-            guard let topic = topics[id] else { return }
-            let subtreeHeight = heights[id] ?? measureHeight(id)
-            let size = nodeSize(topic)
-            let x: CGFloat
-            if depth == 0 {
-                x = 0
-            } else if direction > 0 {
-                x = CGFloat(depth) * column
-            } else {
-                x = -CGFloat(depth) * column - size.width
-            }
-            let rect = CGRect(
-                x: x,
-                y: top + (subtreeHeight - size.height) / 2,
-                width: size.width,
-                height: size.height
-            )
-            nodes[id] = MindmapNodeLayout(id: id, rect: rect, parentID: topic.parentID)
-            order.append(id)
-
-            let children = visibleChildren(id)
-            guard !children.isEmpty else { return }
-            let childHeights = children.map { heights[$0] ?? measureHeight($0) }
-            let total = childHeights.reduce(0, +) + gap * CGFloat(children.count - 1)
-            var cursor = top + (subtreeHeight - total) / 2
-            for (index, child) in children.enumerated() {
-                placeHorizontal(child, depth: depth + 1, top: cursor, direction: direction)
-                cursor += childHeights[index] + gap
-            }
-        }
-
-        switch graphDraft.structure {
-        case .logicLeft:
-            _ = measureHeight(rootID)
-            placeHorizontal(rootID, depth: 0, top: 0, direction: -1)
-        case .mindMap:
-            _ = measureHeight(rootID)
-            guard let rootTopic = topics[rootID] else { break }
-            let rootSize = nodeSize(rootTopic)
-            nodes[rootID] = MindmapNodeLayout(
-                id: rootID,
-                rect: CGRect(x: 0, y: -rootSize.height / 2, width: rootSize.width, height: rootSize.height),
-                parentID: nil
-            )
-            order.append(rootID)
-            let children = visibleChildren(rootID)
-            let rightChildren = children.enumerated().filter { $0.offset.isMultiple(of: 2) }.map(\.element)
-            let leftChildren = children.enumerated().filter { !$0.offset.isMultiple(of: 2) }.map(\.element)
-            placeForest(rightChildren, direction: 1, depth: 1)
-            placeForest(leftChildren, direction: -1, depth: 1)
-
-            func placeForest(_ ids: [String], direction: CGFloat, depth: Int) {
-                guard !ids.isEmpty else { return }
-                let childHeights = ids.map { heights[$0] ?? measureHeight($0) }
-                let total = childHeights.reduce(0, +) + gap * CGFloat(ids.count - 1)
-                var cursor = -total / 2
-                for (index, child) in ids.enumerated() {
-                    placeHorizontal(child, depth: depth, top: cursor, direction: direction)
-                    cursor += childHeights[index] + gap
-                }
-            }
-        case .orgChart:
-            layoutOrgChart(rootID: rootID, nodeSize: nodeSize, visibleChildren: visibleChildren)
-            return
-        case .logicRight, .tree, .unknown:
-            _ = measureHeight(rootID)
-            placeHorizontal(rootID, depth: 0, top: 0, direction: 1)
-        }
-
-        let rects = nodes.values.map(\.rect)
-        let bounds = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -80, dy: -80)
-        layout = MindmapLayout(nodes: nodes, order: order, bounds: bounds)
-    }
-
-    private func coreSceneLayout() -> MindmapLayout? {
         do {
-            let scene = try capability.mindmapScene(document.contentJson, sheet: sheetIndex,
-                collapsed: Array(collapsedIDs), structure: graphDraft.structure, connector: graphDraft.connectorKind)
-            guard let parsed = MindmapCoreSceneLayout.parse(sceneJSON: scene) else {
-                return nil
-            }
-            let nodes = Dictionary(uniqueKeysWithValues: parsed.nodes.map { node in
-                (
-                    node.id,
-                    MindmapNodeLayout(
-                        id: node.id,
-                        rect: node.rect,
-                        parentID: node.parentID
-                    )
-                )
-            })
-            return MindmapLayout(
-                nodes: nodes,
-                order: parsed.order,
-                bounds: parsed.bounds
+            layout = try projectCoreSceneLayout(
+                contentJson: document.contentJson,
+                sheetIndex: sheetIndex,
+                collapsedIDs: collapsedIDs,
+                knownTopicIDs: Set(topics.keys),
+                rootID: rootID
             )
+            return
         } catch {
-            return nil
+            errorMessage = "Mindmap Core scene 投影失败：\(error.localizedDescription)。已保留上一稳定布局。"
+            status = "Core scene 投影失败，保留上一稳定布局"
+            return
         }
     }
-
-    private func layoutOrgChart(
-        rootID: String,
-        nodeSize: (MindmapTopic) -> CGSize,
-        visibleChildren: (String) -> [String]
-    ) {
-        let gap: CGFloat = 22
-        let rowHeight: CGFloat = 92
-        var widths: [String: CGFloat] = [:]
-        var nodes: [String: MindmapNodeLayout] = [:]
-        var order: [String] = []
-
-        func measureWidth(_ id: String) -> CGFloat {
-            if let cached = widths[id] { return cached }
-            guard let topic = topics[id] else { return 0 }
-            let own = nodeSize(topic).width
-            let children = visibleChildren(id)
-            let childTotal = children.isEmpty
-                ? 0
-                : children.map(measureWidth).reduce(0, +) + gap * CGFloat(children.count - 1)
-            let value = max(own, childTotal)
-            widths[id] = value
-            return value
-        }
-
-        func place(_ id: String, depth: Int, left: CGFloat) {
-            guard let topic = topics[id] else { return }
-            let subtreeWidth = widths[id] ?? measureWidth(id)
-            let size = nodeSize(topic)
-            let rect = CGRect(
-                x: left + (subtreeWidth - size.width) / 2,
-                y: CGFloat(depth) * rowHeight,
-                width: size.width,
-                height: size.height
-            )
-            nodes[id] = MindmapNodeLayout(id: id, rect: rect, parentID: topic.parentID)
-            order.append(id)
-
-            let children = visibleChildren(id)
-            guard !children.isEmpty else { return }
-            let childWidths = children.map { widths[$0] ?? measureWidth($0) }
-            let total = childWidths.reduce(0, +) + gap * CGFloat(children.count - 1)
-            var cursor = left + (subtreeWidth - total) / 2
-            for (index, child) in children.enumerated() {
-                place(child, depth: depth + 1, left: cursor)
-                cursor += childWidths[index] + gap
-            }
-        }
-
-        _ = measureWidth(rootID)
-        place(rootID, depth: 0, left: 0)
-        let rects = nodes.values.map(\.rect)
-        let bounds = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -80, dy: -80)
-        layout = MindmapLayout(nodes: nodes, order: order, bounds: bounds)
-    }
-
 }
 
 @MainActor
 struct KiteMindmapEditorView: View {
     @ObservedObject var model: MindmapEditorModel
     let embedsInWorkbench: Bool
+    private let performanceMode: Bool
     private let onOpenDocument: ((URL) -> Void)?
     private let onSaveAs: ((URL) -> Bool)?
     @State private var dragOrigin: CGSize?
@@ -1677,12 +1523,18 @@ struct KiteMindmapEditorView: View {
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.performanceMode =
+            ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
         self.onOpenDocument = onOpenDocument
         self.onSaveAs = onSaveAs
     }
 
     var body: some View {
-        ZStack {
+        Group {
+            if performanceMode {
+                canvas
+            } else {
+                ZStack {
             Color(red: 0.075, green: 0.078, blue: 0.082)
                 .ignoresSafeArea()
 
@@ -1711,6 +1563,8 @@ struct KiteMindmapEditorView: View {
                 if !model.zenMode {
                     Divider().overlay(Color.white.opacity(0.08))
                     statusBar
+                }
+            }
                 }
             }
         }
@@ -2503,15 +2357,29 @@ struct KiteMindmapEditorView: View {
             scene.scaleBy(x: model.zoom, y: model.zoom)
             let visibleIDs = model.visibleNodeIDs(canvasSize: canvasSize)
             var renderedEdges = 0
-
-            for id in model.layout.order {
-                guard let node = model.layout.nodes[id],
-                      let topic = model.topics[id],
-                      let parentID = node.parentID,
-                      let parent = model.layout.nodes[parentID],
-                      model.edgeIntersectsViewport(parent, node, canvasSize: canvasSize) else { continue }
-                drawEdge(context: &scene, parent: parent, child: node, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
-                renderedEdges += 1
+            let denseOverview = model.zoom <= 0.12 || visibleIDs.count >= 400
+            if denseOverview {
+                renderedEdges = drawDenseOverviewEdges(
+                    context: &scene,
+                    canvasSize: canvasSize,
+                    visibleIDs: visibleIDs
+                )
+                drawDenseOverviewNodes(context: &scene, visibleIDs: visibleIDs)
+            } else {
+                for id in model.layout.order {
+                    guard let node = model.layout.nodes[id],
+                          let topic = model.topics[id],
+                          let parentID = node.parentID,
+                          let parent = model.layout.nodes[parentID],
+                          model.edgeIntersectsViewport(parent, node, canvasSize: canvasSize) else { continue }
+                    drawEdge(context: &scene, parent: parent, child: node, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
+                    renderedEdges += 1
+                }
+                for id in model.layout.order where visibleIDs.contains(id) {
+                    guard let node = model.layout.nodes[id],
+                          let topic = model.topics[id] else { continue }
+                    drawNode(context: &scene, topic: topic, layout: node)
+                }
             }
             for relationship in model.relationships {
                 guard let start = model.layout.nodes[relationship.end1ID],
@@ -2529,11 +2397,6 @@ struct KiteMindmapEditorView: View {
                           worldOverscan: 2
                       ) else { continue }
                 drawBoundary(context: &scene, node: node)
-            }
-            for id in model.layout.order where visibleIDs.contains(id) {
-                guard let node = model.layout.nodes[id],
-                      let topic = model.topics[id] else { continue }
-                drawNode(context: &scene, topic: topic, layout: node)
             }
             for summary in model.summaries {
                 guard let node = model.layout.nodes[summary.ownerID],
@@ -2883,6 +2746,103 @@ struct KiteMindmapEditorView: View {
         }
     }
 
+    private func drawDenseOverviewEdges(
+        context: inout GraphicsContext,
+        canvasSize: CGSize,
+        visibleIDs: Set<String>
+    ) -> Int {
+        var path = Path()
+        var count = 0
+        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
+        for id in visibleIDs {
+            guard let child = model.layout.nodes[id],
+                  let parentID = child.parentID,
+                  let parent = model.layout.nodes[parentID] else { continue }
+            let start: CGPoint
+            let end: CGPoint
+            if model.graphDraft.structure == .orgChart {
+                start = CGPoint(x: parent.rect.midX, y: parent.rect.maxY)
+                end = CGPoint(x: child.rect.midX, y: child.rect.minY)
+            } else if child.rect.midX >= parent.rect.midX {
+                start = CGPoint(x: parent.rect.maxX, y: parent.rect.midY)
+                end = CGPoint(x: child.rect.minX, y: child.rect.midY)
+            } else {
+                start = CGPoint(x: parent.rect.minX, y: parent.rect.midY)
+                end = CGPoint(x: child.rect.maxX, y: child.rect.midY)
+            }
+            path.move(to: start)
+            switch model.graphDraft.connectorKind {
+            case .straight, .elbow, .roundedElbow:
+                path.addLine(to: end)
+            case .curved, .unknown:
+                if extremeOverview {
+                    path.addLine(to: end)
+                } else if model.graphDraft.structure == .orgChart {
+                    let midY = (start.y + end.y) / 2
+                    path.addCurve(
+                        to: end,
+                        control1: CGPoint(x: start.x, y: midY),
+                        control2: CGPoint(x: end.x, y: midY)
+                    )
+                } else {
+                    let midX = (start.x + end.x) / 2
+                    path.addCurve(
+                        to: end,
+                        control1: CGPoint(x: midX, y: start.y),
+                        control2: CGPoint(x: midX, y: end.y)
+                    )
+                }
+            }
+            count += 1
+        }
+        context.stroke(
+            path,
+            with: .color(Color(red: 0.24, green: 0.25, blue: 0.24).opacity(0.5)),
+            lineWidth: 1
+        )
+        return count
+    }
+
+    private func drawDenseOverviewNodes(
+        context: inout GraphicsContext,
+        visibleIDs: Set<String>
+    ) {
+        var regular = Path()
+        var roots = Path()
+        var selected = Path()
+        var complete = Path()
+        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
+        for id in visibleIDs {
+            guard let node = model.layout.nodes[id],
+                  let topic = model.topics[id] else { continue }
+            let path = extremeOverview
+                ? Path(node.rect)
+                : Path(
+                    roundedRect: node.rect,
+                    cornerRadius: max(0, min(4, node.rect.height / 2))
+                )
+            if id == model.selectedID {
+                selected.addPath(path)
+            } else if topic.parentID == nil {
+                roots.addPath(path)
+            } else if topic.isComplete {
+                complete.addPath(path)
+            } else {
+                regular.addPath(path)
+            }
+        }
+        context.fill(regular, with: .color(Color(red: 0.985, green: 0.98, blue: 0.95)))
+        context.fill(complete, with: .color(Color(red: 0.86, green: 0.88, blue: 0.84)))
+        if !extremeOverview {
+            context.stroke(regular, with: .color(.black.opacity(0.18)), lineWidth: 0.8)
+            context.stroke(complete, with: .color(.black.opacity(0.12)), lineWidth: 0.8)
+        }
+        context.fill(roots, with: .color(Color(red: 0.10, green: 0.105, blue: 0.11)))
+        context.stroke(roots, with: .color(.black.opacity(0.6)), lineWidth: 1)
+        context.fill(selected, with: .color(Color(red: 1.0, green: 0.93, blue: 0.82)))
+        context.stroke(selected, with: .color(Color(red: 0.72, green: 0.34, blue: 0.15)), lineWidth: 1.6)
+    }
+
     private func drawNode(context: inout GraphicsContext, topic: MindmapTopic, layout: MindmapNodeLayout) {
         let rect = layout.rect
         let style = topic.style
@@ -3125,6 +3085,13 @@ struct KiteMindmapEditorView: View {
 }
 
 @MainActor
+extension Notification.Name {
+    static let kiteMindmapPerformanceExpandAll = Notification.Name(
+        "KiteMindmapPerformanceExpandAll"
+    )
+}
+
+@MainActor
 final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private static let capability = KiteCapabilityClient(core: KiteCore())
     private static var controllers: [String: KiteMindmapWindowController] = [:]
@@ -3137,6 +3104,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private let model: MindmapEditorModel
     private var keyMonitor: Any?
     private var externalChangeTimer: Timer?
+    private var performanceObserver: NSObjectProtocol?
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -3163,6 +3131,21 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         installKeyboardMonitor()
         installExternalChangeMonitor()
+        performanceObserver = NotificationCenter.default.addObserver(
+            forName: .kiteMindmapPerformanceExpandAll,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.expandAllDescendants()
+            }
+        }
+    }
+
+    deinit {
+        if let performanceObserver {
+            NotificationCenter.default.removeObserver(performanceObserver)
+        }
     }
 
     required init?(coder: NSCoder) {

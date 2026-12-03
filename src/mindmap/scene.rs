@@ -348,8 +348,14 @@ impl MindmapScene {
                 1.0,
                 zoom,
             );
-            detached.shift(0.0, detached_leaf - detached.min_y);
-            detached_leaf = detached.max_y + VERTICAL_GAP * zoom;
+            if let Some(position) = stored_position(topic)
+                && let Some(current) = detached.positions.get(id)
+            {
+                detached.shift(position.x - current.x, position.y - current.y);
+            } else {
+                detached.shift(0.0, detached_leaf - detached.min_y);
+                detached_leaf = detached.max_y + VERTICAL_GAP * zoom;
+            }
             positions.append(&mut detached.positions);
         }
 
@@ -452,6 +458,19 @@ fn visible_children<'a>(
         .iter()
         .filter_map(|id| topics.get(id))
         .collect()
+}
+
+fn stored_position(topic: &MindmapTopic) -> Option<ScenePoint> {
+    let position = topic.opaque_fields.get("position")?;
+    let x = position.get("x")?.as_f64()?;
+    let y = position.get("y")?.as_f64()?;
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    Some(ScenePoint {
+        x: x as f32,
+        y: y as f32,
+    })
 }
 
 fn node_metrics(topic: &MindmapTopic, zoom: f32) -> NodeMetrics {
