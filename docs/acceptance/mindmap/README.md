@@ -29,12 +29,19 @@ The advanced fixture is derived from the MIT-licensed XMind 2026 compatibility
 fixture and adds a stable boundary, attachment collection, attachment topic and
 raw attachment entry. Its manifest pins the SHA-256 and object requirements.
 
-XMind release-gate identity is fixed:
+XMind release-gate identity is fixed per platform:
 
-- Version: `27.01.05089`
-- Build: `2026111606400`
-- DMG SHA-256: `c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382`
-- App executable SHA-256: `104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369`
+| Platform | Version | Build | Artifact | SHA-256 |
+| --- | --- | --- | --- | --- |
+| macOS | `27.01.05089` | `2026111606400` | DMG | `c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382` |
+| macOS | `27.01.05089` | `2026111606400` | `Xmind` app executable | `104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369` |
+| Windows | `27.01.05089` | `202611160719` | signed x64 installer | `4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c` |
+| Windows | `27.01.05089` | `202611160719` | `Xmind.exe` | `f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5` |
+
+The Windows build identifier differs from macOS. The pinned Windows installer is
+`Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe`; its signed payload has
+file version `27.1.5089.202611160719`. Do not apply the macOS build `0640` to a
+Windows executable.
 
 ## Executable infrastructure
 
@@ -171,7 +178,7 @@ python scripts/acceptance/mindmap_release_gate.py windows `
   --native-ui-evidence C:\evidence\native-ui-windows.json `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
   --xmind-version 27.01.05089 `
-  --xmind-build 2026111606400 `
+  --xmind-build 202611160719 `
   --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
   --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
@@ -200,11 +207,14 @@ Windows evidence is rejected even if CI is green.
 
 As of the hardened evidence audit:
 
-- The local Windows XMind package is `27.01.05088`, not required
-  `27.01.05089`.
-- No repository-pinned Windows XMind executable SHA-256 exists yet. The
-  collector therefore records `executable_pin_status: unpinned`, adds a
-  limitation, and cannot claim complete executable binding.
+- The required Windows XMind package is now available as version
+  `27.01.05089`, build `202611160719`, and its executable SHA-256 is pinned in
+  both the screenshot collector and release-gate collector. The older local
+  `27.01.05088` package remains diagnostic-only and cannot pass the gate.
+- A hosted Windows diagnostic manifest using the pinned build/executable now
+  records `executable_pin_status: pinned` and a matching executable hash. That
+  is still not physical or XMind release acceptance and leaves
+  `acceptance_validated: false`.
 - Acceptance requires a clean worktree at the captured commit
   (`git.working_tree_dirty: false`).
 - The legacy Windows captures are diagnostic-only. They used weak non-black
@@ -224,9 +234,10 @@ Do not close #299 or re-label Mindmap as XMind 1:1 complete until:
 1. `audit` passes.
 2. Physical macOS collector produces `release_gate_eligible: true`.
 3. Physical Windows collector produces `release_gate_eligible: true`.
-4. Both physical collectors use exactly XMind `27.01.05089` and record the
-   executable hash/version/build plus clean readbacks for both Kite-written
-   outputs.
+4. Both physical collectors use exactly XMind `27.01.05089`; macOS uses build
+   `2026111606400` and Windows uses build `202611160719`. Each manifest records
+   the platform-specific executable hash plus clean readbacks for both
+   Kite-written outputs.
 5. Every screenshot passes OCR title/marker, structure, pixel, uniqueness,
    manifest-hash, DPI and provenance assertions.
 6. `validate` reports `status: passed`.

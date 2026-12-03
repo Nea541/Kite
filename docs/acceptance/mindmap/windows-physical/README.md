@@ -6,12 +6,24 @@ This run must happen on physical Windows hardware. UTM, Parallels, VMware,
 Hyper-V, VirtualBox, QEMU and GitHub-hosted `windows-latest` are not acceptable
 for `physical-windows` evidence.
 
+## Evidence status
+
+The advanced-object controls for relationships, boundaries, summaries, notes,
+hyperlinks, image references, and attachments are implemented in the Windows GPUI
+editor and have automated Core/controller coverage. They are not current Windows
+UI gaps.
+
+Automated coverage is not physical acceptance. Physical Windows interaction
+captures and clean XMind `27.01.05089` readback still have not been accepted.
+Keep this runbook and the release gate open until every collection, readback,
+cross-platform equality, and manual visual check below passes.
+
 ## 1. Prerequisites
 
 - Windows 10/11 x64 with a local interactive desktop session.
 - Rust stable and Visual Studio C++ build tools.
 - Python 3.11+.
-- XMind desktop exactly `27.01.05089`, build `2026111606400`.
+- XMind desktop exactly `27.01.05089`, build `202611160719` (signed Windows x64 installer/executable pins are recorded in the acceptance README).
 - The first-run XMind license/quick-start overlay has been dismissed once.
 - Tesseract OCR on `PATH` or supplied with `--ocr-command`.
 
@@ -159,7 +171,11 @@ The Windows collector deliberately does not treat Rust Core output as native UI
 evidence. Supply a JSON file conforming to
 [`native-ui-evidence.schema.json`](../native-ui-evidence.schema.json) and
 containing one passed observation for open, search, collapse, zoom, pan, edit,
-save, reopen and advanced objects. Every observation must reference the
+save, reopen and advanced objects. The `advanced_objects` observation must cover
+the implemented relationship, boundary, summary, note, hyperlink, image-reference
+and attachment surfaces, including the resulting editor state. Every
+observation must reference the physical Windows Kite screenshot IDs from the
+screenshot manifest, use
 physical Windows Kite screenshot IDs from the screenshot manifest, use
 `observed_via: gpui-interaction`, and use this exact attestation:
 
@@ -182,7 +198,7 @@ python scripts/acceptance/mindmap_release_gate.py windows `
   --native-ui-evidence C:\evidence\native-ui-windows.json `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
   --xmind-version 27.01.05089 `
-  --xmind-build 2026111606400 `
+  --xmind-build 202611160719 `
   --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
   --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
@@ -224,13 +240,16 @@ visually confirm on the physical Windows screenshots:
 - Search narrows the outline.
 - Collapse/expand, zoom, pan and selection work.
 - Inline edit, save and reopen preserve the edit.
-- Markers, TODO completion, dates, fonts, connectors and styles render.
 - Markers, TODO completion, dates, fonts, connectors and styles render in the
   implemented editor surface.
+- Relationship lines, boundaries, summaries, notes, hyperlinks, image
+  references, and attachments can be created or edited through the Inspector,
+  remain visible after save/reopen, and preserve the intended target topics.
 - XMind `27.01.05089` displays the same hierarchy and does not show a
   compatibility warning or repair prompt.
 
-Relationship, boundary, summary, rich-note, and hyperlink editing are current
-Windows UI gaps. Do not mark them as visually accepted unless the editor surface
-and corresponding native interaction evidence are actually implemented and
-captured.
+Relationship, boundary, summary, rich-note, hyperlink, image-reference, and
+attachment behavior is implemented and has automated coverage, but it is not yet
+physically verified. Do not mark these surfaces as accepted until the physical
+Windows native interaction evidence and the clean XMind `27.01.05089` readback
+are captured and pass the release gate.

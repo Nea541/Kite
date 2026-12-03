@@ -293,7 +293,7 @@
           "const": "27.01.05089"
         },
         "required_build": {
-          "const": "2026111606400"
+          "const": "202611160719"
         },
         "version_matches_required": {
           "type": "boolean"
@@ -332,17 +332,10 @@
           "type": "boolean"
         },
         "executable_pin_status": {
-          "enum": [
-            "pinned",
-            "unpinned"
-          ]
+          "const": "pinned"
         },
         "pinned_sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-f]{64}$"
+          "const": "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
         },
         "pinned_sha256_matches": {
           "type": [

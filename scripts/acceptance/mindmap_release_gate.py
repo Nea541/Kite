@@ -43,9 +43,16 @@ MACOS_WINDOW_INFO_SCRIPT = Path("scripts/acceptance/macos_window_info.swift")
 MACOS_VISION_OCR_SCRIPT = Path("scripts/acceptance/macos_vision_ocr.js")
 
 XMIND_VERSION = "27.01.05089"
-XMIND_BUILD = "2026111606400"
+XMIND_MACOS_BUILD = "2026111606400"
+XMIND_WINDOWS_BUILD = "202611160719"
 XMIND_DMG_SHA256 = "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382"
 XMIND_APP_SHA256 = "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369"
+XMIND_WINDOWS_SHA256 = (
+    "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
+)
+XMIND_WINDOWS_INSTALLER_SHA256 = (
+    "4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c"
+)
 EVIDENCE_CLASSES = {
     "physical-macos",
     "physical-windows",
@@ -879,7 +886,7 @@ def inspect_xmind_dmg(dmg: Path) -> dict[str, Any]:
         )
         executable = app / "Contents/MacOS/Xmind"
         app_hash = sha256_file(executable)
-        if version != XMIND_VERSION or build != XMIND_BUILD:
+        if version != XMIND_VERSION or build != XMIND_MACOS_BUILD:
             raise RuntimeError(f"XMind version/build mismatch: {version} ({build})")
         if app_hash != XMIND_APP_SHA256:
             raise RuntimeError(f"XMind app hash mismatch: {app_hash}")
@@ -1778,9 +1785,16 @@ def windows_xmind_evidence(
     resolved = executable.expanduser().resolve()
     if not resolved.is_file():
         raise FileNotFoundError(resolved)
-    if version != XMIND_VERSION or build != XMIND_BUILD:
+    if version != XMIND_VERSION or build != XMIND_WINDOWS_BUILD:
         raise RuntimeError(
-            f"XMind Windows version/build must be {XMIND_VERSION} ({XMIND_BUILD})"
+            "XMind Windows version/build must be "
+            f"{XMIND_VERSION} ({XMIND_WINDOWS_BUILD})"
+        )
+    executable_hash = sha256_file(resolved)
+    if executable_hash != XMIND_WINDOWS_SHA256:
+        raise RuntimeError(
+            "XMind Windows executable SHA-256 mismatch: "
+            f"expected {XMIND_WINDOWS_SHA256}, observed {executable_hash}"
         )
     return {
         "platform": "windows",
@@ -1789,7 +1803,7 @@ def windows_xmind_evidence(
         "build": build,
         "executable": {
             "path": portable_path(resolved),
-            "sha256": sha256_file(resolved),
+            "sha256": executable_hash,
         },
         "quick_start_overlay_dismissed": True,
         "readbacks": readbacks,
@@ -2968,11 +2982,25 @@ def validate_manifest(
     if xmind.get("platform") != xmind_platform:
         failures.append(f"XMind evidence platform must be {xmind_platform}")
     if xmind.get("evidence_available") is True:
-        if xmind.get("version") != XMIND_VERSION or xmind.get("build") != XMIND_BUILD:
-            failures.append("XMind version/build mismatch")
+        expected_xmind_build = (
+            XMIND_WINDOWS_BUILD if xmind_platform == "windows" else XMIND_MACOS_BUILD
+        )
+        if (
+            xmind.get("version") != XMIND_VERSION
+            or xmind.get("build") != expected_xmind_build
+        ):
+            failures.append(
+                "XMind version/build mismatch: expected "
+                f"{XMIND_VERSION} ({expected_xmind_build})"
+            )
         if xmind_platform == "windows":
             executable = xmind.get("executable")
             _verify_file_record(executable, "xmind.executable", failures)
+            if (
+                isinstance(executable, dict)
+                and executable.get("sha256") != XMIND_WINDOWS_SHA256
+            ):
+                failures.append("XMind Windows executable SHA-256 mismatch")
         else:
             if xmind.get("dmg_sha256") != XMIND_DMG_SHA256:
                 failures.append("XMind DMG hash mismatch")

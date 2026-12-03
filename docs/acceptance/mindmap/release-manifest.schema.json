@@ -1026,9 +1026,9 @@
               ]
             },
             "build": {
-              "type": [
-                "string",
-                "null"
+              "enum": [
+                "202611160719",
+                null
               ]
             },
             "executable": {
@@ -1049,8 +1049,7 @@
                       "minLength": 1
                     },
                     "sha256": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
+                      "const": "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
                     }
                   }
                 }
@@ -1094,9 +1093,9 @@
               ]
             },
             "build": {
-              "type": [
-                "string",
-                "null"
+              "enum": [
+                "2026111606400",
+                null
               ]
             },
             "dmg_sha256": {

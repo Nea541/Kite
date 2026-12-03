@@ -7,7 +7,9 @@ use crate::actions::{
     CloseTab, NewTab, NextTab, PreviousTab, ShowDocumentsMode, ShowFilesMode, ShowGitMode,
 };
 use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
-use crate::documents_workspace::{DocumentsWorkspace, OpenDocumentOutcome};
+use crate::documents_workspace::{
+    DocumentsWorkspace, DocumentsWorkspaceEvent, OpenDocumentOutcome,
+};
 use crate::git_workspace::GitWorkspace;
 use crate::windows_capability_ui::{
     self as session, GitClientWindowState as GitClientWindowSessionDto,
@@ -52,6 +54,7 @@ pub struct KiteWindow {
     restore_warning: Option<SharedString>,
     last_persisted_session: Option<SessionStateDto>,
     _documents_subscription: Subscription,
+    _documents_close_subscription: Subscription,
     _git_subscriptions: Vec<Subscription>,
 }
 
@@ -96,6 +99,15 @@ impl KiteWindow {
             this.persist_session(cx);
             cx.notify();
         });
+        let documents_close_subscription = cx.subscribe_in(
+            &documents,
+            window,
+            |_, _, event: &DocumentsWorkspaceEvent, window, _| {
+                if *event == DocumentsWorkspaceEvent::ReadyToCloseWindow {
+                    window.remove_window();
+                }
+            },
+        );
         let mut this = Self {
             files_tabs: Vec::new(),
             active_files_index: 0,
@@ -111,6 +123,7 @@ impl KiteWindow {
             restore_warning: None,
             last_persisted_session: None,
             _documents_subscription: documents_subscription,
+            _documents_close_subscription: documents_close_subscription,
             _git_subscriptions: Vec::new(),
         };
 
@@ -148,7 +161,7 @@ impl KiteWindow {
         } else if this.active_mode == WorkbenchTabKind::Git {
             let path = this.active_files_path(cx);
             if let Some(path) = path {
-                let _ = this.ensure_git_workspace(path, window, cx);
+                let _ = this.ensure_git_workspace(path, GitScopeUpdate::Preserve, window, cx);
             }
         }
 
@@ -212,7 +225,7 @@ impl KiteWindow {
             let dirty_documents = documents.read(app).has_dirty_documents(app);
             if dirty_documents {
                 documents.update(app, |documents, cx| {
-                    documents.close_first_dirty(window, cx);
+                    documents.begin_window_close(window, cx);
                 });
                 return false;
             }
@@ -439,7 +452,8 @@ impl KiteWindow {
     fn set_mode(&mut self, mode: WorkbenchTabKind, window: &mut Window, cx: &mut Context<Self>) {
         if mode == WorkbenchTabKind::Git
             && let Some(path) = self.active_files_path(cx)
-            && let Err(error) = self.ensure_git_workspace(path, window, cx)
+            && let Err(error) =
+                self.ensure_git_workspace(path, GitScopeUpdate::Preserve, window, cx)
         {
             self.status_message = Some(error.into());
         }
@@ -453,15 +467,18 @@ impl KiteWindow {
     fn ensure_git_workspace(
         &mut self,
         path: PathBuf,
+        scope_update: GitScopeUpdate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let repository_root = GitWorkspace::repository_root_for(&path)?;
         let key = repository_key(&repository_root);
         if let Some(workspace) = self.git_workspaces.get(&key).cloned() {
-            workspace.update(cx, |workspace, cx| {
-                workspace.update_scope(&path, window, cx)
-            });
+            if should_refresh_git_scope(true, scope_update) {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.update_scope(&path, window, cx)
+                });
+            }
             self.active_git_repository = Some(key);
             self.status_message = None;
             return Ok(());
@@ -505,7 +522,7 @@ impl KiteWindow {
     }
 
     fn open_git_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match self.ensure_git_workspace(path, window, cx) {
+        match self.ensure_git_workspace(path, GitScopeUpdate::Apply, window, cx) {
             Ok(()) => {
                 self.active_mode = WorkbenchTabKind::Git;
                 self.status_message = None;
@@ -997,6 +1014,16 @@ fn mode_from_id(id: &str) -> Option<WorkbenchTabKind> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitScopeUpdate {
+    Preserve,
+    Apply,
+}
+
+fn should_refresh_git_scope(existing: bool, update: GitScopeUpdate) -> bool {
+    existing && update == GitScopeUpdate::Apply
+}
+
 fn repository_key(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
@@ -1074,8 +1101,9 @@ impl Render for KiteWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTabKind,
-        active_after_close, mode_from_id, next_tab_index, previous_tab_index, repository_key,
+        GitScopeUpdate, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT,
+        WorkbenchTabKind, active_after_close, mode_from_id, next_tab_index, previous_tab_index,
+        repository_key, should_refresh_git_scope,
     };
     use std::path::Path;
 
@@ -1121,5 +1149,12 @@ mod tests {
         } else {
             assert_eq!(key, r"C:\Repo");
         }
+    }
+
+    #[test]
+    fn git_scope_is_preserved_on_mode_switch_and_refreshed_on_explicit_open() {
+        assert!(!should_refresh_git_scope(false, GitScopeUpdate::Preserve));
+        assert!(!should_refresh_git_scope(true, GitScopeUpdate::Preserve));
+        assert!(should_refresh_git_scope(true, GitScopeUpdate::Apply));
     }
 }
