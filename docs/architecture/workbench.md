@@ -1,6 +1,6 @@
 # Kite Workbench 架构
 
-- 状态：P0 规范；macOS Mindmap 文档生命周期已接入 `document_*`，Windows Mindmap 适配与直接领域 FFI 收口仍由 #251 跟踪
+- 状态：P0 规范；macOS Mindmap 已接入 `document_*`、`mindmap_content` 和 `mindmap_import_*`；Windows Mindmap 适配仍由 #251 跟踪
 - 总 Issue：[#244](https://github.com/wyz541/Kite/issues/244)
 - 设计讨论：[#192](https://github.com/wyz541/Kite/discussions/192)
 - Core：[#245](https://github.com/wyz541/Kite/issues/245)
@@ -332,7 +332,7 @@ pub struct EditorResolution {
 
 - Core、CLI、MCP 已有统一 provider/session/document 契约与 `core_api_workbench` 固定 fixture。
 - Windows/macOS Workbench host 已使用 `session_*`，Provider 路由已改为 `document_resolve` 的 `view_kind`，不再保留 UI 私有 Provider 路由表。
-- Windows Preview/Document 与 macOS TextEditor/Workbench 文档宿主已接入 `document_*`。macOS Mindmap 现在在写穿保存后通过 `document_save` 对账 revision/baseline，并统一执行 `document_status`、`document_recover` 和 `document_close`；直接 Mindmap 领域 FFI 仍作为 Provider 内部编辑适配，Windows 对应收口仍由 #251 跟踪。
+- Windows Preview/Document 与 macOS TextEditor/Workbench 文档宿主已接入 `document_*`。macOS Mindmap 先在 `mindmap_content` 中生成工作副本，再由 `document_save` 检查 revision、内容哈希与外部修改后写盘；状态、恢复和关闭也统一走 `document_*`。导入走 `mindmap_import_*`，并将输出交给 Workbench Documents；Windows 对应收口仍由 #251 跟踪。
 - `src/tabs.rs` 的 6 个 `workbench` 直接依赖键、12 个调用已迁到 `windows_capability_ui` 的 DTO 边界，没有保留无说明例外。
 
 ## 格式能力矩阵

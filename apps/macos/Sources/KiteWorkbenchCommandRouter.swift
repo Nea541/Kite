@@ -284,11 +284,12 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     /// mode is active. Unknown and office formats still fall back to
     /// NSWorkspace inside the Documents workspace.
     @discardableResult
-    func openDocuments(_ paths: [String]) -> Bool {
+    func openDocuments(_ paths: [String], queueIfUnavailable: Bool = true) -> Bool {
         let normalized = uniqueCanonicalPaths(paths)
         guard !normalized.isEmpty else { return false }
 
         guard let host = currentHost ?? visibleHost, let documentsWorkspace = host.documentsWorkspace else {
+            guard queueIfUnavailable else { return false }
             pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
             return true
         }

@@ -4,9 +4,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex
 use gpui_kit::*;
 
 use crate::context_menu::{ContextMenuCapabilities, ContextMenuTarget, render_context_menu};
-use crate::fs::{FileEntry, SortKey, SortSpec, VcsStatus, sort_entries};
 use crate::vcs::{VcsSnapshot, apply_statuses};
 use crate::windows_capability_ui as ui_preferences;
+use crate::windows_capability_ui::{
+    FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec, sort_entries,
+};
 use gpui_kit::assets::IconName;
 
 pub struct FileTableDelegate {
@@ -571,7 +573,7 @@ fn vcs_cell_text(entry: &FileEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::{FileIconKind, FileTableDelegate};
-    use crate::fs::SortSpec;
+    use crate::windows_capability_ui::SortSpec;
     use std::path::PathBuf;
 
     #[test]

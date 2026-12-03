@@ -30,6 +30,7 @@ pub mod git_rebase;
 pub mod global_name_search;
 pub mod indexed_search;
 pub mod mindmap;
+mod mindmap_capability;
 pub mod mindmap_ffi;
 pub mod mindmap_import;
 pub mod mindmap_ui_model;

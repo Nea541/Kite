@@ -201,9 +201,10 @@ struct KiteContextMenuView: View {
         let textEditorAvailable = context.targets.count == 1
             && !(context.primaryTarget?.isDirectory ?? false)
             && KitePlatform.isEditableTextFile(context.primaryTarget?.path ?? "")
-        let mindmapAvailable = context.targets.count == 1
-            && !(context.primaryTarget?.isDirectory ?? false)
-            && KitePlatform.isMindmapFile(context.primaryTarget?.path ?? "")
+        let candidate = context.targets.count == 1 && context.primaryTarget?.isDirectory == false
+            ? context.primaryTarget?.path : nil
+        let mindmapAvailable = candidate.flatMap { try? model.capability.documentResolve(path: $0) }?.viewKind == "mindmap"
+        let mindmapImportAvailable = candidate.flatMap { try? model.capability.mindmapImportSource(path: $0) }?.format.supported == true
         let request = ContextMenuRequestDto(
             surface: context.surface.rawValue,
             platform: "macos",
@@ -242,9 +243,7 @@ struct KiteContextMenuView: View {
             propertiesAvailable: context.targets.count == 1,
             textEditorAvailable: textEditorAvailable,
             mindmapAvailable: mindmapAvailable,
-            mindmapImportAvailable: context.targets.count == 1
-                && !(context.primaryTarget?.isDirectory ?? false)
-                && KitePlatform.isMindmapImportFile(context.primaryTarget?.path ?? ""),
+            mindmapImportAvailable: mindmapImportAvailable,
             isShellNamespace: false,
             nativePlaneAvailable: KiteNativeMenuBridge.isAvailable,
             openWith: openWithCatalog.catalog(
