@@ -10,7 +10,7 @@ SKIP_FIXTURE="${KITE_MINDMAP_PERF_SKIP_FIXTURE:-0}"
 SKIP_SYNTHETIC="${KITE_MINDMAP_PERF_SKIP_SYNTHETIC:-0}"
 ALLOW_PARTIAL="${KITE_MINDMAP_PERF_ALLOW_PARTIAL:-0}"
 INPUT_DRIVER_MODE="${KITE_MINDMAP_PERF_DRIVER:-auto}"
-INPUT_FRAMES="${KITE_MINDMAP_PERF_INPUT_FRAMES:-120}"
+INPUT_FRAMES="${KITE_MINDMAP_PERF_INPUT_FRAMES:-320}"
 OUT="${KITE_MINDMAP_PERF_OUT:-$ROOT/target/mindmap-performance/macos}"
 SYNTHETIC="$OUT/synthetic-$SYNTHETIC_NODES.xmind"
 INPUT_DRIVER="$OUT/mindmap-macos-input-driver"
@@ -55,6 +55,7 @@ launch_acceptance_app() {
             --env KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
             --env KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
             --env KITE_MINDMAP_PERF_TRACE=1 \
+            --env KITE_MINDMAP_PERF_EXPAND_ALL=1 \
             -o "$log" --stderr "$log"
         deadline=$((SECONDS + 20))
         while (( SECONDS < deadline )); do
@@ -72,6 +73,7 @@ launch_acceptance_app() {
     KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
     KITE_MINDMAP_PERF_TRACE=1 \
+    KITE_MINDMAP_PERF_EXPAND_ALL=1 \
         "$APP_EXE" >"$log" 2>&1 &
     PID=$!
 }

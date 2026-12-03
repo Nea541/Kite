@@ -3490,6 +3490,10 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    static func configurePerformanceAcceptance() {
+        frontmostController()?.model.expandAllDescendants()
+    }
+
     static func runReleaseAcceptanceScenario(mode: String) {
         guard let controller = frontmostController() else {
             KiteAcceptanceCapture.fail("release acceptance has no frontmost Mindmap window")

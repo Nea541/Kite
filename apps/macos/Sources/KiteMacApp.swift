@@ -193,6 +193,9 @@ struct KiteMacApp: App {
                                 sheetIndex: sheet,
                                 beginEditing: shouldEdit
                             )
+                            if environment["KITE_MINDMAP_PERF_EXPAND_ALL"] == "1" {
+                                KiteMindmapWindowController.configurePerformanceAcceptance()
+                            }
                             if mode == "editor-full" || mode == "editor-advanced" {
                                 KiteMindmapWindowController.runReleaseAcceptanceScenario(mode: mode)
                             }

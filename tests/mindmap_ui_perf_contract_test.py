@@ -164,7 +164,7 @@ class PerformanceContractTests(unittest.TestCase):
             with zipfile.ZipFile(path) as archive:
                 content = json.loads(archive.read("content.json"))
         root = content[0]["rootTopic"]
-        self.assertEqual(len(root["children"]["attached"]), 500)
+        self.assertEqual(len(root["children"]["attached"]), 250)
 
         def count(topic: dict) -> int:
             attached = topic.get("children", {}).get("attached", [])
@@ -175,7 +175,7 @@ class PerformanceContractTests(unittest.TestCase):
             return 1 + max((depth(child) for child in attached), default=0)
 
         self.assertEqual(count(root), 5_000)
-        self.assertEqual(depth(root), 11)
+        self.assertEqual(depth(root), 21)
 
 
 if __name__ == "__main__":

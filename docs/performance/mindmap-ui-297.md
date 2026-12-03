@@ -82,7 +82,7 @@ KITE_MINDMAP_PERF_DRIVER=native \
 ```
 
 `KITE_MINDMAP_PERF_INPUT_FRAMES` controls the pan-event target (minimum 30,
-default 120). `KITE_MINDMAP_PERF_DRIVER=auto` is the default: it uses CGEvent, and
+default 320). `KITE_MINDMAP_PERF_DRIVER=auto` is the default: it uses CGEvent, and
 falls back to the manual prompt only when an interactive terminal is available
 and Accessibility permission is missing. Use `native` to make missing permission
 a hard failure, or `manual` to bypass CGEvent entirely.

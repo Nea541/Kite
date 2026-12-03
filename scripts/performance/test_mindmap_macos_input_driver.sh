@@ -14,7 +14,7 @@ xcrun swiftc \
 
 "$WORK_DIR/macos-mindmap-input-driver" \
     --self-test \
-    --frames 120 \
+    --frames 320 \
     --output "$WORK_DIR/self-test.json"
 
 python3 - "$WORK_DIR/self-test.json" <<'PY'
@@ -24,8 +24,8 @@ from pathlib import Path
 
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 assert report["status"] == "self-test-passed", report
-assert report["pan_gestures"] >= 12, report
-assert report["pan_move_events"] >= 120, report
+assert report["pan_gestures"] >= 32, report
+assert report["pan_move_events"] >= 320, report
 assert report["expected_zoom_samples"] >= 20, report
 print("macOS Mindmap input driver self-test passed")
 PY
