@@ -1,6 +1,6 @@
 {
   "active_path" : "/Users/example/.paseo/worktrees/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
-  "captured_at" : "2026-12-03T09:21:27Z",
+  "captured_at" : "2026-12-03T09:34:12Z",
   "checks" : {
     "active_tab_restored" : true,
     "invalid_path_reported" : true,
@@ -13,7 +13,7 @@
   ],
   "issue" : 295,
   "missing_paths" : [
-    "/Users/example/.paseo/worktrees/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/kite-mindmap-missing-12817.xmind"
+    "/Users/example/.paseo/worktrees/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/kite-mindmap-missing-71326.xmind"
   ],
   "platform" : "macos",
   "primary_sheet_index" : 1,

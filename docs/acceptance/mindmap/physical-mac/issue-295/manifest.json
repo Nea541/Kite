@@ -1,5 +1,5 @@
 {
-  "captured_at": "2026-12-03T09:21:21Z",
+  "captured_at": "2026-12-03T09:34:07Z",
   "captures": [
     {
       "backend": "screencapture",
@@ -9,15 +9,15 @@
       "path": "docs/acceptance/mindmap/physical-mac/issue-295/macos-mindmap-tabs-3.png",
       "ready": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.ready.json",
-        "sha256": "eb4377b7e09e08d20901b7defb0bcec0bf2e726956e8d492d21fd0acac0c20fb",
+        "sha256": "ba6c520af43213807e3357f41ba7ad6ba9ff660bdc3be629b353dce2fe759725",
         "tabbed_window_count": 3
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.report.json",
-        "sha256": "61d000e49739be492cd33e531f96b47387dc649b5edac43605148cba50a44c53",
+        "sha256": "926c44b577f3646888cde44bf8e417c15b0125caec63ade59f6c2b36ed9a935b",
         "status": "passed"
       },
-      "sha256": "4dc4a37e23a7cd260aec3c3a8e83811d1574a3a1bf84c432bf122ea87fc1dbe2",
+      "sha256": "96c9c48d697dcb447c69cd4a4c6414a21cdcdbf587b3d2f4265974dd08747e97",
       "width": 2000
     },
     {
@@ -28,15 +28,15 @@
       "path": "docs/acceptance/mindmap/physical-mac/issue-295/macos-mindmap-restore-tabs.png",
       "ready": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.ready.json",
-        "sha256": "5cc2fb6b11c0fa23ed5bbf53b43d11cd380e8fdb3844d814818c809d3ec1f7f1",
+        "sha256": "b717ebbcd77fb7486972c3de6d6256d9ce80e81041cfd9927635efb65820d9dc",
         "tabbed_window_count": 3
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.report.json",
-        "sha256": "4ab5edd5b5270294775c62bdf3e800f317eade56e8d592220600ab67bde24b12",
+        "sha256": "552e30c7d0a262d802cad8c7490b6a81fcb28c738f7d3b4d28b265125ce8bdb8",
         "status": "passed"
       },
-      "sha256": "be62d80bafd1e7f9f088f207c82c7d8ac0a75fc44b865c01952ced5715b3d7b5",
+      "sha256": "44e3836bf2144e34ccf39395a66af7efe27b6263ef6a83a0014e78eff269e4b6",
       "width": 2000
     }
   ],
@@ -54,11 +54,11 @@
   "runtime": {
     "app": "KiteMindmapDev",
     "build": "debug app bundle from apps/macos/build/Kite.app; ad-hoc signed copy with a unique CFBundleIdentifier to avoid colliding with another running dev instance",
-    "built_app_executable_sha256": "c2f022fc9d6a42a39676f8ad215808a366e4b0e6269645e2cee62513d3b0ca1c",
+    "built_app_executable_sha256": "7fa825f4be9e2e3762218ad76bc14c913c7ca837589c63595b930e4e6a9bff03",
     "executable": "Kite.app/Contents/MacOS/KiteMindmapDev",
-    "executable_sha256": "a4a2e6ce1da59f85c7e99ab7950487b8165af5e7242e472291516f8176a4fba3"
+    "executable_sha256": "98b2528de287e0de83f9094c4fe57e45a6833d33ea00724ca2f1598606c5b68f"
   },
   "schema_version": 1,
   "scope": "functional multi-document tab lifecycle evidence; not a release gate or Windows sign-off",
-  "source_commit": "7da1be8c89e3a1ebadd8c10b83cd245fae3a7d2f"
+  "source_commit": "060fc21ee06344c9faab64703846638b34b7884d"
 }

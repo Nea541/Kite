@@ -11,7 +11,9 @@ physical gates.
 - Host: MacBook Pro `MacBookPro18,2`, Apple M1 Max, 64 GB
 - OS: macOS 27.0.1 build `26A434`
 - Hypervisor marker: `kern.hv_vmm_present = 0` (physical Mac)
-- Source commit: `7da1be8c89e3a1ebadd8c10b83cd245fae3a7d2f`
+- Source commit: `060fc21ee06344c9faab64703846638b34b7884d`, rebased onto
+  `60314a9ace04a0a4e4e6d3b5919d0f5993fe5cc1` so the capability, scene/history,
+  and dense Canvas integration remain in the same runtime.
 - Runtime: debug `Kite.app` built by `apps/macos/build.sh` from the committed
   Swift sources, copied to a unique acceptance `CFBundleIdentifier` and
   ad-hoc signed so it can run beside another active dev instance. Executable
