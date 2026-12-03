@@ -12,13 +12,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::diff::DiffEndpoint;
 
 use crate::diff_viewer_window::{DiffLogScope, DiffViewer};
-use kite_core::git::GitService;
-use kite_core::git::log::{
-    self, GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope,
-    GitLogCommit, GitLogFilter, GitLogPage, GitRef, GitRefKind, GitTreeEntry,
+use crate::windows_capability_ui::{
+    DiffEndpoint, GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope,
+    GitLogCommit, GitLogFilter, GitLogPage, GitRef, GitRefKind, GitTreeEntry, git_commit_details,
+    git_commit_tree, git_graph_context, git_log_page, git_repository_root,
 };
 
 const PAGE_SIZE: u32 = 200;
@@ -42,6 +41,10 @@ const GRAPH_COLORS: [u32; 10] = [
 ];
 
 static OPEN_WINDOWS: OnceLock<Mutex<HashMap<String, WindowHandle<GitLogWindow>>>> = OnceLock::new();
+
+pub(crate) enum GitLogWindowEvent {
+    ShowChanges,
+}
 
 fn open_windows() -> &'static Mutex<HashMap<String, WindowHandle<GitLogWindow>>> {
     OPEN_WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -177,6 +180,8 @@ pub(crate) struct GitLogWindow {
     embedded: bool,
     _subscription: Subscription,
 }
+
+impl EventEmitter<GitLogWindowEvent> for GitLogWindow {}
 
 impl GitLogWindow {
     fn new(
@@ -330,11 +335,10 @@ impl GitLogWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let context = log::git_graph_context(&repository_root, &scope)
+                    let context = git_graph_context(&repository_root, scope.clone())
                         .map_err(|error| error.to_string())?;
                     let page =
-                        log::git_graph_page(&repository_root, &scope, filter, None, PAGE_SIZE)
-                            .map_err(|error| error.to_string());
+                        git_log_page(&repository_root, scope.clone(), filter, None, PAGE_SIZE);
                     Ok::<_, String>((context, page))
                 })
                 .await;
@@ -398,8 +402,13 @@ impl GitLogWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    log::git_graph_page(&repository_root, &scope, filter, Some(&cursor), PAGE_SIZE)
-                        .map_err(|error| error.to_string())
+                    git_log_page(
+                        &repository_root,
+                        scope.clone(),
+                        filter,
+                        Some(&cursor),
+                        PAGE_SIZE,
+                    )
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -467,10 +476,7 @@ impl GitLogWindow {
             let result = cx
                 .background_spawn({
                     let hash = hash.clone();
-                    async move {
-                        log::git_graph_commit_details(&repository_root, &scope, &hash)
-                            .map_err(|error| error.to_string())
-                    }
+                    async move { git_commit_details(&repository_root, scope.clone(), &hash) }
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -519,10 +525,7 @@ impl GitLogWindow {
             let result = cx
                 .background_spawn({
                     let hash = hash.clone();
-                    async move {
-                        log::git_graph_commit_tree(&repository_root, &scope, &hash)
-                            .map_err(|error| error.to_string())
-                    }
+                    async move { git_commit_tree(&repository_root, scope.clone(), &hash) }
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -1025,18 +1028,22 @@ impl GitLogWindow {
                             .icon(IconName::GitCommitHorizontal)
                             .label("Local Changes")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                match crate::git_client_window::open_git_client_window(
-                                    this.repository_root.clone(),
-                                    window,
-                                    cx,
-                                ) {
-                                    Ok(()) => {
-                                        this.error = None;
-                                        this.notice = Some("Git 客户端已打开".into());
-                                    }
-                                    Err(error) => {
-                                        this.notice = None;
-                                        this.error = Some(error.into());
+                                if this.embedded {
+                                    cx.emit(GitLogWindowEvent::ShowChanges);
+                                } else {
+                                    match crate::git_client_window::open_git_client_window(
+                                        this.repository_root.clone(),
+                                        window,
+                                        cx,
+                                    ) {
+                                        Ok(()) => {
+                                            this.error = None;
+                                            this.notice = Some("Git 客户端已打开".into());
+                                        }
+                                        Err(error) => {
+                                            this.notice = None;
+                                            this.error = Some(error.into());
+                                        }
                                     }
                                 }
                                 cx.notify();
@@ -2330,10 +2337,7 @@ pub(crate) fn scope_for_path(path: &Path, repository_root: &Path) -> GitGraphSco
 }
 
 pub(crate) fn open_git_log_window(path: PathBuf, cx: &mut App) -> Result<(), String> {
-    let repository = GitService::shared()
-        .discover_repository(&path)
-        .map_err(|error| error.to_string())?;
-    let repository_root = repository.work_tree;
+    let repository_root = git_repository_root(&path)?;
     let scope = scope_for_path(&path, &repository_root);
     let key = repository_key(&repository_root);
     let existing = {

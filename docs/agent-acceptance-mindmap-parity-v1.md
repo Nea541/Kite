@@ -39,10 +39,12 @@ Rust Core tests and fixtures cover important serialization behavior, including
 round-trip preservation and non-zero advanced-object counts for notes,
 hyperlinks, images, attachments, relationships, boundaries, and summaries.
 
-That is not the same as physical Windows acceptance. The Windows editor now has
-Inspector surfaces and controller tests for relationships, boundaries, summaries,
-notes, hyperlinks, image references and attachments, but those surfaces still
-need physical interaction and XMind visual readback before release-gate closure.
+That is not the same as physical Windows acceptance. The Windows editor implements
+Inspector surfaces for relationships, boundaries, summaries, notes, hyperlinks,
+image references and attachments, with automated Core/model/controller coverage.
+That coverage proves implementation behavior only. Physical interaction and clean
+XMind `27.01.05089` visual readback remain unverified and are required before
+release-gate closure.
 
 ## Hardened screenshot contract
 
@@ -71,10 +73,12 @@ separate diagnostic and acceptance classes. Acceptance requires all of:
   process is interrupted between moves, the retained `*.backup-*` directory is
   restored on the next run or can be recovered manually.
 - A clean git worktree (`working_tree_dirty=false`) at the captured commit.
-- Exact detected XMind version/build matching `27.01.05089` /
-  `2026111606400`; declared values never substitute for missing detection.
-- A repository-pinned Windows XMind executable SHA-256. No such pin exists yet,
-  so full executable binding is intentionally a current blocker.
+- Exact detected XMind version/build matching the platform: macOS
+  `27.01.05089` / `2026111606400`; Windows `27.01.05089` / `202611160719`.
+  Declared values never substitute for missing detection.
+- Repository-pinned XMind artifacts: macOS app `104accf2...4c5369`, Windows
+  executable `f7ce67bb...72926e5`, and Windows signed installer
+  `4aa219de...b21050c`. Full paths and hashes are in the acceptance README.
 
 ## Evidence-tooling verification
 

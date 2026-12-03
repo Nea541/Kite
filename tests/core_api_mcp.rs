@@ -71,6 +71,13 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
     );
     assert!(tools.iter().any(|tool| tool["name"] == "files_read_text"));
     assert!(tools.iter().any(|tool| tool["name"] == "git_status"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "git_branch_snapshot")
+    );
+    assert!(tools.iter().any(|tool| tool["name"] == "git_rebase_plan"));
+    assert!(tools.iter().any(|tool| tool["name"] == "git_diff_document"));
     assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
     for name in [
         "updater_check",

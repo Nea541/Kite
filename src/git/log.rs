@@ -33,7 +33,7 @@ pub struct GitRef {
     pub is_head: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitLogContext {
     pub repository_root: PathBuf,
     pub current_branch: Option<String>,
@@ -81,7 +81,7 @@ impl GitGraphScope {
 }
 
 /// A validated scope with its repository-relative pathspec.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedGitGraphScope {
     pub repository_root: PathBuf,
     /// Scope normalized to a repository-relative path.
@@ -91,7 +91,7 @@ pub struct ResolvedGitGraphScope {
 }
 
 /// Repository context plus the validated Graph/Log scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitGraphContext {
     pub log: GitLogContext,
     pub scope: GitGraphScope,
@@ -110,14 +110,14 @@ pub struct GitLogFilter {
     pub hash: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitGraphEdge {
     pub from_lane: u32,
     pub to_lane: u32,
     pub color_index: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitGraphRow {
     pub lane: u32,
     pub lane_count: u32,
@@ -125,7 +125,7 @@ pub struct GitGraphRow {
     pub edges: Vec<GitGraphEdge>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitLogCommit {
     pub hash: String,
     pub short_hash: String,
@@ -141,7 +141,7 @@ pub struct GitLogCommit {
     pub graph: GitGraphRow,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitLogPage {
     pub repository_root: PathBuf,
     pub commits: Vec<GitLogCommit>,
@@ -150,7 +150,7 @@ pub struct GitLogPage {
     pub loaded_count: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitSignature {
     pub status_code: String,
     pub signer: Option<String>,
@@ -177,14 +177,14 @@ impl GitSignature {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitChangedFile {
     pub status: String,
     pub path: String,
     pub old_path: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitCommitDetails {
     pub commit: GitLogCommit,
     pub body: String,
@@ -194,7 +194,7 @@ pub struct GitCommitDetails {
     pub cherry_picked: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitTreeEntry {
     pub path: String,
     pub name: String,

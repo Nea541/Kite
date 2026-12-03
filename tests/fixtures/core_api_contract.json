@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 12,
+  "schemaVersion": 13,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -4662,6 +4662,12 @@
                   "null"
                 ]
               },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "hash": {
                 "type": [
                   "string",
@@ -6826,6 +6832,3303 @@
         "readOnly": true,
         "destructive": false,
         "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_branch_snapshot",
+      "capability": "git_branch_snapshot",
+      "schemaVersion": 1,
+      "description": "Read canonical Git HEAD, local/remote branches, tags, merged state, and linked worktrees.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_branch_snapshot",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_compare_branches",
+      "capability": "git_compare_branches",
+      "schemaVersion": 1,
+      "description": "Compare two Git refs and return ahead/behind counts, commits, and changed-file statistics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string",
+            "minLength": 1
+          },
+          "head": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "base",
+          "head"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_compare_branches",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_operation_status",
+      "capability": "git_operation_status",
+      "schemaVersion": 1,
+      "description": "Read the current Git operation, branch, conflict state, and stash count.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_operation_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_commit_state",
+      "capability": "git_commit_state",
+      "schemaVersion": 1,
+      "description": "Read staged changes, identity, templates, recent messages, conflicts, and signing defaults for the commit window.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_commit_state",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_commit_check",
+      "capability": "git_commit_check",
+      "schemaVersion": 1,
+      "description": "Validate a draft commit message with the same non-blocking subject warning used by the commit window.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_commit_check",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_graph_context",
+      "capability": "git_graph_context",
+      "schemaVersion": 1,
+      "description": "Resolve a Git log scope and return HEAD, branches, and refs for deterministic graph rendering.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_graph_context",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_log",
+      "capability": "git_log",
+      "schemaVersion": 1,
+      "description": "Read a deterministic paged Git graph with repository, file, or directory scope and history filters.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "until": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "regex": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_log",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_commit_details",
+      "capability": "git_commit_details",
+      "schemaVersion": 1,
+      "description": "Read a commit body, signature, containing branches, changed files, and cherry-pick state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "commit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "commit"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_commit_details",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_commit_tree",
+      "capability": "git_commit_tree",
+      "schemaVersion": 1,
+      "description": "Read the full tree of a Git commit with path, mode, object id, and byte size.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "repository",
+                  "directory",
+                  "file",
+                  "paths"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "commit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "commit"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_commit_tree",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_rebase_plan",
+      "capability": "git_rebase_plan",
+      "schemaVersion": 1,
+      "description": "Build an interactive rebase plan without rewriting history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_rebase_plan",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_rebase_status",
+      "capability": "git_rebase_status",
+      "schemaVersion": 1,
+      "description": "Read whether Kite or Git currently has a rebase in progress.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_rebase_status",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_diff_document",
+      "capability": "git_diff_document",
+      "schemaVersion": 1,
+      "description": "Read a structured Git diff document for the standalone diff viewer, including rows, hunks, syntax spans, and images.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "old": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "index",
+                  "working_tree"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "new": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "index",
+                  "working_tree"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "ignore_whitespace": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "path",
+          "old",
+          "new"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_diff_document",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_list",
+      "capability": "git_stash_list",
+      "schemaVersion": 1,
+      "description": "List Git stashes newest first with stable selectors and commit metadata.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_list",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_diff",
+      "capability": "git_stash_diff",
+      "schemaVersion": 1,
+      "description": "Read a bounded patch for one Git stash.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_diff",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_checkout",
+      "capability": "git_checkout",
+      "schemaVersion": 1,
+      "description": "Checkout a local/remote branch, tag, or commit with explicit dirty-worktree policy.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "local_branch",
+              "remote_branch",
+              "tag",
+              "commit"
+            ]
+          },
+          "dirty_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "cancel",
+              "stash",
+              null
+            ],
+            "default": "cancel"
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "target",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_checkout",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_branch_create",
+      "capability": "git_branch_create",
+      "schemaVersion": 1,
+      "description": "Create a local Git branch from HEAD or a specified start point.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_point": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_branch_create",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_branch_rename",
+      "capability": "git_branch_rename",
+      "schemaVersion": 1,
+      "description": "Rename a local Git branch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "old_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "new_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "old_name",
+          "new_name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_branch_rename",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_branch_delete",
+      "capability": "git_branch_delete",
+      "schemaVersion": 1,
+      "description": "Delete one or more local Git branches; force requires explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "force": {
+            "type": "boolean",
+            "default": false
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "names"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_branch_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_remote_branch_delete",
+      "capability": "git_remote_branch_delete",
+      "schemaVersion": 1,
+      "description": "Delete a remote Git branch after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "remote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "remote",
+          "branch"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_remote_branch_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_branch_set_upstream",
+      "capability": "git_branch_set_upstream",
+      "schemaVersion": 1,
+      "description": "Set or clear a local Git branch upstream.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "branch"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_branch_set_upstream",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_tag_create",
+      "capability": "git_tag_create",
+      "schemaVersion": 1,
+      "description": "Create a lightweight or annotated Git tag.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "annotated": {
+            "type": "boolean",
+            "default": false
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "name",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_tag_create",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_tag_delete",
+      "capability": "git_tag_delete",
+      "schemaVersion": 1,
+      "description": "Delete a local Git tag after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_tag_delete",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_tag_push",
+      "capability": "git_tag_push",
+      "schemaVersion": 1,
+      "description": "Push one Git tag to a remote.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "remote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "remote",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_tag_push",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_tag_delete_remote",
+      "capability": "git_tag_delete_remote",
+      "schemaVersion": 1,
+      "description": "Delete one Git tag from a remote after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "remote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "remote",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_tag_delete_remote",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_worktree_create",
+      "capability": "git_worktree_create",
+      "schemaVersion": 1,
+      "description": "Create a linked Git worktree for an existing branch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "destination",
+          "branch"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_worktree_create",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_operation_control",
+      "capability": "git_operation_control",
+      "schemaVersion": 1,
+      "description": "Continue, skip, or abort the current merge/rebase/cherry-pick/revert operation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "skip",
+              "abort"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_operation_control",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_rebase_start",
+      "capability": "git_rebase_start",
+      "schemaVersion": 1,
+      "description": "Rewrite Git history using an explicit interactive rebase plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "object",
+            "properties": {
+              "upstream": {
+                "type": "string",
+                "minLength": 1
+              },
+              "onto": {
+                "type": "string",
+                "minLength": 1
+              },
+              "options": {
+                "type": "object",
+                "properties": {
+                  "update_refs": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "autosquash": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "preserve_merges": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "allow_rewrite_pushed": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "todo": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "commit": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "Pick",
+                        "Reword",
+                        "Edit",
+                        "Squash",
+                        "Fixup",
+                        "Drop"
+                      ]
+                    },
+                    "message": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "commit",
+                    "action"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "upstream",
+              "onto",
+              "options",
+              "todo"
+            ],
+            "additionalProperties": false
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_rebase_start",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_rebase_control",
+      "capability": "git_rebase_control",
+      "schemaVersion": 1,
+      "description": "Continue, skip, or abort an in-progress Git rebase.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "skip",
+              "abort"
+            ]
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_rebase_control",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_rebase_fixup_worktree",
+      "capability": "git_rebase_fixup_worktree",
+      "schemaVersion": 1,
+      "description": "Fold current tracked worktree changes into a selected historical commit.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "commit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "allow_rewrite_pushed": {
+            "type": "boolean",
+            "default": false
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "commit"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_rebase_fixup_worktree",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_save",
+      "capability": "git_stash_save",
+      "schemaVersion": 1,
+      "description": "Save all or selected Git worktree changes to a stash.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_untracked": {
+            "type": "boolean",
+            "default": false
+          },
+          "keep_index": {
+            "type": "boolean",
+            "default": false
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_save",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_apply",
+      "capability": "git_stash_apply",
+      "schemaVersion": 1,
+      "description": "Apply one Git stash without removing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_apply",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_pop",
+      "capability": "git_stash_pop",
+      "schemaVersion": 1,
+      "description": "Apply one Git stash and remove it when Git can do so safely.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_pop",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_drop",
+      "capability": "git_stash_drop",
+      "schemaVersion": 1,
+      "description": "Permanently drop one Git stash after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_drop",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_clear",
+      "capability": "git_stash_clear",
+      "schemaVersion": 1,
+      "description": "Permanently clear all Git stashes after explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_clear",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_stash_branch",
+      "capability": "git_stash_branch",
+      "schemaVersion": 1,
+      "description": "Create and checkout a new branch from one Git stash.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "index",
+          "branch"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_stash_branch",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_reset",
+      "capability": "git_reset",
+      "schemaVersion": 1,
+      "description": "Reset the current Git branch using soft, mixed, hard, or keep mode.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "soft",
+              "mixed",
+              "hard",
+              "keep"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "mode",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_reset",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_revert",
+      "capability": "git_revert",
+      "schemaVersion": 1,
+      "description": "Revert one or more commits in caller-supplied order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "commits": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "commits"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_revert",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_revert_continue",
+      "capability": "git_revert_continue",
+      "schemaVersion": 1,
+      "description": "Continue an in-progress Git revert.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_revert_continue",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_revert_abort",
+      "capability": "git_revert_abort",
+      "schemaVersion": 1,
+      "description": "Abort an in-progress Git revert.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_revert_abort",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_cherry_pick",
+      "capability": "git_cherry_pick",
+      "schemaVersion": 1,
+      "description": "Cherry-pick one or more commits in caller-supplied order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "commits": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository",
+          "commits"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_cherry_pick",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_cherry_pick_continue",
+      "capability": "git_cherry_pick_continue",
+      "schemaVersion": 1,
+      "description": "Continue an in-progress Git cherry-pick.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_cherry_pick_continue",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_cherry_pick_skip",
+      "capability": "git_cherry_pick_skip",
+      "schemaVersion": 1,
+      "description": "Skip the current commit in an in-progress Git cherry-pick.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_cherry_pick_skip",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": false,
+        "idempotent": false,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "git_cherry_pick_abort",
+      "capability": "git_cherry_pick_abort",
+      "schemaVersion": 1,
+      "description": "Abort an in-progress Git cherry-pick.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 30000
+          },
+          "operation_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "git_cherry_pick_abort",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
+        "idempotent": false,
         "cancellable": false
       },
       "errors": [],

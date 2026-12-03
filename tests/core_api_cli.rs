@@ -1279,6 +1279,28 @@ fn cli_git_friendly_commands_use_the_shared_vcs_registry() {
         "tracked.txt"
     );
 
+    let branch_snapshot = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
+        .args([
+            "--read-only",
+            "call",
+            "git_branch_snapshot",
+            "--args",
+            &format!(
+                "{{\"repository\":{}}}",
+                serde_json::to_string(repo.to_str().unwrap()).unwrap()
+            ),
+        ])
+        .output()
+        .expect("run git branch snapshot CLI");
+    assert!(
+        branch_snapshot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&branch_snapshot.stderr)
+    );
+    let branch_value: Value =
+        serde_json::from_slice(&branch_snapshot.stdout).expect("branch snapshot JSON");
+    assert_eq!(branch_value["data"]["head_branch"], "main");
+
     let clean = Command::new(env!("CARGO_BIN_EXE_kite-cli"))
         .args([
             "git",

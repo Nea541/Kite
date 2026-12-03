@@ -9,12 +9,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{DiffNextChange, DiffPreviousChange};
-use crate::fs::format_size;
 use crate::preview_window::preview_render_image;
-use crate::windows_capability_ui::PreviewUiImage;
-use kite_core::diff::{
+use crate::windows_capability_ui::{
     DiffContentKind, DiffEndpoint, DiffLine, DiffRow, DiffRowKind, DiffSyntaxKind, DiffSyntaxSpan,
-    GitDiffDocument, GitDiffRequest, git_diff,
+    GitDiffDocument, PreviewUiImage, format_size, git_diff_document, git_repository_root,
 };
 
 const DIFF_WINDOW_WIDTH: f32 = 1080.0;
@@ -272,14 +270,17 @@ impl DiffViewer {
         self.error = None;
         self.document = None;
         self.current_change = 0;
-        let request = GitDiffRequest {
-            path: self.path.clone(),
-            old: self.old.clone(),
-            new: self.new.clone(),
-            ignore_whitespace: self.ignore_whitespace,
-        };
+        let path = self.path.clone();
+        let old = self.old.clone();
+        let new = self.new.clone();
+        let ignore_whitespace = self.ignore_whitespace;
         self._load_task = cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { git_diff(&request) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let repository = git_repository_root(&path)?;
+                    git_diff_document(&repository, &path, old, new, ignore_whitespace)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
@@ -1054,7 +1055,7 @@ struct HighlightSegment {
 
 fn highlighted_segments(
     text: &str,
-    word_ranges: &[kite_core::diff::DiffWordRange],
+    word_ranges: &[crate::windows_capability_ui::DiffWordRange],
     syntax_spans: &[DiffSyntaxSpan],
 ) -> Vec<HighlightSegment> {
     let word_bytes: Vec<_> = word_ranges
@@ -1192,7 +1193,7 @@ fn centered_message(message: &str, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{DiffLogScope, highlighted_segments, utf16_offset_to_byte};
-    use kite_core::diff::{DiffSyntaxKind, DiffSyntaxSpan, DiffWordRange};
+    use crate::windows_capability_ui::{DiffSyntaxKind, DiffSyntaxSpan, DiffWordRange};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 

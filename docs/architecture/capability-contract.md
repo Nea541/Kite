@@ -196,10 +196,10 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
 | 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
 | Git/SVN 已支持路径 | status/diff/history/stage/unstage/commit/fetch/pull/push/clean、SVN 写操作与 operation 已进入双平台 | 保持同一 capability id 和失败语义 |
-| Git 高级路径 | branch/tag/worktree、stash/reset/revert/cherry-pick、rebase、remote、line selection、VCS menu 仍直接调用领域 | #275 建立 canonical capability 后删除 release-blocking fingerprint |
+| Git 高级路径 | Windows 高级窗口的 branch/tag/worktree、commit details/tree、stash/reset/revert/cherry-pick、rebase 与 structured diff 已进入 canonical `git_*`；macOS 高级 Git/SVN UI、`app.rs` 最终收口、line selection 与 VCS menu 仍为业务债 | 分阶段统一 UI 入口并删除剩余 release-blocking fingerprint |
 | 设置/会话/导航 | `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` 已进入双平台 | 保持 revision/冲突/恢复 fixture |
 | 压缩/解压 | `archive_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 operation/cancel fixture |
-| 截图/标注/OCR/长任务 | `capture.*`、`annotation.*`、`ocr.*`、`recording.gif`、`output.*` 已进入 Core API、CLI 和 MCP；Windows headless 已实测，双端桌面与 macOS runtime 待验收；见 [Capture / Preview 验收](capture-acceptance.md) | 完成 Windows 桌面矩阵与 macOS Xcode/TCC/runtime 验收后再关闭 #272 |
+| 截图/标注/OCR/长任务 | `capture.*`、`annotation.*`、`ocr.*`、`recording.gif`、`output.*`、Pin 与 CaptureHistory 已进入 Core API、CLI 和 MCP；Windows headless 已实测，双端桌面与 macOS runtime 待验收；见 [Capture / Preview 验收](capture-acceptance.md) | 完成 Windows 桌面矩阵与 macOS Xcode/TCC/runtime 验收后再关闭 #272 |
 | 预览/编辑器 | `preview_inspect` 与 `document_*` 已迁移现有双平台内容宿主 | #271/#315 独立 Preview/Edit 宿主另行验收 |
 | Workbench/EditorProvider | `session_*`、`document_providers_list`、`document_resolve`、`document_*` 已进入双平台 | 保持同一 session/document fixture；不得恢复 UI provider 枚举 |
 | 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
@@ -208,7 +208,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 右键菜单/tool catalog | 菜单展示可 UI-only；VCS snapshot、revalidation、tool catalog/invocation 仍为业务债 | #275 将查询/执行移入 canonical capability |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
-| UI 边界门禁 | 540 keys / 727 calls；91 条机器可读规则；462 keys / 616 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
+| UI 边界门禁 | 540 keys / 727 calls，91 条机器可读规则；462 keys / 616 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。

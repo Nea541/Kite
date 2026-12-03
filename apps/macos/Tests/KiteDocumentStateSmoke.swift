@@ -129,6 +129,26 @@ struct KiteDocumentStateSmoke {
             !KiteDocumentAccessPolicy.isReadOnly(fileExists: false, isWritable: false),
             "a missing file is handled by recovery rather than read-only state"
         )
+        expect(
+            KiteMindmapProviderPolicy.canEdit(providerCanEdit: true, stateReadOnly: false),
+            "writable Mindmap providers must remain editable"
+        )
+        expect(
+            !KiteMindmapProviderPolicy.canEdit(providerCanEdit: true, stateReadOnly: true),
+            "runtime read-only state must override provider edit capability"
+        )
+        expect(
+            !KiteMindmapProviderPolicy.canEdit(providerCanEdit: false, stateReadOnly: false),
+            "provider edit capability must not be inferred by the UI"
+        )
+        expect(
+            KiteMindmapProviderPolicy.canSaveAs(providerCanSaveAs: true),
+            "save-as must follow the provider declaration"
+        )
+        expect(
+            !KiteMindmapProviderPolicy.canSaveAs(providerCanSaveAs: false),
+            "save-as must stay unavailable when the provider does not declare it"
+        )
 
         expect(
             KiteMindmapDocumentActionRouter.target(for: .open, embedsInWorkbench: true)

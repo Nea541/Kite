@@ -24,7 +24,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
   其中 13 个仍直接依赖领域形状 UniFFI，合计 128 个指纹键、148 个调用。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 580 个直接依赖指纹、769 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 再删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 540 个直接依赖指纹、727 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 再删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -37,9 +37,9 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 
 | 分类 | Fingerprint keys | 直接调用 | 是否允许发布 |
 | --- | ---: | ---: | --- |
-| `ui-only` | 46 | 69 | 允许 |
+| `ui-only` | 44 | 67 | 允许 |
 | `system-native` | 34 | 44 | 允许，需平台 shell 验收 |
-| `business-debt` | 500 | 656 | 阻止发布 |
+| `business-debt` | 462 | 616 | 阻止发布 |
 
 `python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
 

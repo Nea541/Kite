@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 
+use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 
 use crate::vcs::configured_command;
@@ -23,7 +24,8 @@ const MAX_NUMSTAT_BYTES: usize = 256 * 1024;
 const MAX_WORD_HIGHLIGHT_BYTES: usize = 64 * 1024;
 const MAX_SYNTAX_HIGHLIGHT_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffEndpoint {
     Revision(String),
     Index,
@@ -47,7 +49,7 @@ impl DiffEndpoint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDiffRequest {
     pub path: PathBuf,
     pub old: DiffEndpoint,
@@ -66,14 +68,16 @@ impl GitDiffRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffContentKind {
     Text,
     Binary,
     Image,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffRowKind {
     File,
     Hunk,
@@ -83,7 +87,7 @@ pub enum DiffRowKind {
     Modification,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffWordRange {
     /// UTF-16 code-unit offsets, matching Swift's `NSRange` and easy to adapt
     /// to GPUI's UTF-8 string slicing in the Windows renderer.
@@ -91,7 +95,8 @@ pub struct DiffWordRange {
     pub end_utf16: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffSyntaxKind {
     Keyword,
     String,
@@ -101,14 +106,14 @@ pub enum DiffSyntaxKind {
     Function,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffSyntaxSpan {
     pub start_utf16: u32,
     pub end_utf16: u32,
     pub kind: DiffSyntaxKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffLine {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
@@ -131,7 +136,7 @@ impl DiffLine {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffRow {
     pub kind: DiffRowKind,
     pub text: String,
@@ -140,7 +145,7 @@ pub struct DiffRow {
     pub change_index: Option<u32>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffStats {
     pub files: u32,
     pub additions: u32,
@@ -150,7 +155,7 @@ pub struct DiffStats {
     pub new_bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffHunk {
     pub header: String,
     pub old_start: u32,
@@ -161,7 +166,7 @@ pub struct DiffHunk {
     pub row_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDiffDocument {
     pub repository_root: PathBuf,
     pub relative_path: String,

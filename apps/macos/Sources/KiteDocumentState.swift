@@ -139,6 +139,16 @@ enum KiteDocumentAccessPolicy {
     }
 }
 
+enum KiteMindmapProviderPolicy {
+    static func canEdit(providerCanEdit: Bool, stateReadOnly: Bool) -> Bool {
+        providerCanEdit && !stateReadOnly
+    }
+
+    static func canSaveAs(providerCanSaveAs: Bool) -> Bool {
+        providerCanSaveAs
+    }
+}
+
 enum KiteMindmapDocumentAction: Equatable {
     case open
     case saveAs

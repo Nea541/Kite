@@ -49,6 +49,8 @@ actions!(
         ShowFilesMode,
         ShowGitMode,
         ShowDocumentsMode,
+        NewDocument,
+        OpenWorkbenchDocument,
         SetDefaultExplorer,
         RestoreDefaultExplorer,
         CreateStartMenuShortcut,
