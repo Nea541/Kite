@@ -54,7 +54,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 10;
+pub const CORE_API_CONTRACT_VERSION: u32 = 11;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize)]
@@ -2560,7 +2560,7 @@ impl CoreApi {
         }
         context.remaining_ms(MAX_WAIT_TIMEOUT_MS)?;
         let mut arguments = normalize_arguments(arguments)?;
-        if requires_document_idempotency(tool, &arguments)
+        if (requires_document_idempotency(tool, &arguments) || tool == "mindmap_import_convert")
             && context
                 .idempotency_key
                 .as_deref()
@@ -2568,7 +2568,7 @@ impl CoreApi {
         {
             return Err(CoreError::new(
                 "idempotency_key_required",
-                "idempotency_key is required for this document write capability",
+                "idempotency_key is required for this write capability",
             )
             .with_kind(CoreErrorKind::InvalidInput)
             .with_recovery(
@@ -2859,6 +2859,15 @@ impl CoreApi {
                         changed,
                         idempotent_replay,
                     })
+            }
+            "mindmap_content" => {
+                crate::mindmap_capability::content(arguments).map(DispatchOutcome::unchanged)
+            }
+            "mindmap_import_inspect" => {
+                crate::mindmap_capability::import_inspect(arguments).map(DispatchOutcome::unchanged)
+            }
+            "mindmap_import_convert" => {
+                crate::mindmap_capability::import_convert(arguments).map(DispatchOutcome::changed)
             }
             "preview_inspect"
             | "document_providers_list"
@@ -4754,6 +4763,31 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
             false,
             false,
+        ),
+        spec(
+            "mindmap_content",
+            "Project style/scene or apply a sheet or formatting edit to an in-memory Mindmap working copy; never writes files.",
+            crate::mindmap_capability::schema::content(),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "mindmap_import_inspect",
+            "List supported source formats, detect one source, or preview its conversion without writing files.",
+            crate::mindmap_capability::schema::inspect(),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "mindmap_import_convert",
+            "Convert a source matching the preview hash into an XMind package. Requires a non-empty execution idempotency key and explicit confirmation; overwrite defaults to false.",
+            crate::mindmap_capability::schema::convert(),
+            false,
+            true,
+            false,
+            true,
         ),
         spec_with_idempotent(
             "document_open",

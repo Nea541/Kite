@@ -6,17 +6,19 @@
 //! treating the source document as a destination.
 
 use std::fs;
+use std::io::{Read, Write};
+
+use atomicwrites::{AllowOverwrite, AtomicFile, DisallowOverwrite};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::mindmap::XmindPackage;
 use crate::mindmap_import::{
     ConversionOptions, ConversionReport, ConversionStats, ConversionWarning, ConversionWarningCode,
-    DocxAdapter, HtmlAdapter, MarkdownAdapter, OpmlAdapter, OutlineAdapter, OutlineDocument,
-    OutlineNode, OutlineNodeKind, SourceFormat, SourceInput, TextAdapter, write_xmind_bytes,
-    write_xmind_file,
+    DocxAdapter, HtmlAdapter, ImportError, MarkdownAdapter, OpmlAdapter, OutlineAdapter,
+    OutlineDocument, OutlineNode, OutlineNodeKind, SourceFormat, SourceInput, TextAdapter,
+    write_xmind_bytes,
 };
 
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
@@ -169,11 +171,11 @@ pub fn preview(
     source_path: &Path,
     options: &ConversionOptions,
     strategies: ContentStrategies,
-) -> Result<ConversionPreview, crate::mindmap_import::ImportError> {
+) -> Result<ConversionPreview, ImportError> {
     let source = required_source(source_path)?;
     let (bytes, source_sha256) = read_source(&source.path)?;
     let document = extract_document(&source, &bytes, options, strategies)?;
-    let written = write_xmind_bytes(&document, options)?;
+    let written = write_xmind_bytes(&document, options).map_err(package_error)?;
     let sample = sample_tree(&document)?;
     let stats = document.stats.clone();
     let structure_confidence = preview_structure_confidence(&document);
@@ -201,35 +203,125 @@ pub fn generate(
     overwrite_existing: bool,
     options: &ConversionOptions,
     strategies: ContentStrategies,
-) -> Result<ConversionOutcome, crate::mindmap_import::ImportError> {
+) -> Result<ConversionOutcome, ImportError> {
+    if !valid_source_sha256(expected_source_sha256) {
+        return Err(ImportError::InvalidOptions(
+            "expected_source_sha256 必须是 64 位十六进制 SHA-256".to_string(),
+        ));
+    }
     let source = required_source(source_path)?;
     let (bytes, source_sha256) = read_source(&source.path)?;
-    if !expected_source_sha256.trim().is_empty() && expected_source_sha256 != source_sha256 {
-        return Err(crate::mindmap_import::ImportError::InvalidOptions(
-            "源文件自预览后已发生变化，请重新生成预览".to_string(),
-        ));
+    if !expected_source_sha256.eq_ignore_ascii_case(&source_sha256) {
+        return Err(ImportError::SourceChanged);
     }
 
     let output_path = validated_output_path(&source.path, output_path, overwrite_existing)?;
     let document = extract_document(&source, &bytes, options, strategies)?;
-    let written = write_xmind_file(&document, options, &output_path)?;
-    let output_bytes = fs::read(&output_path)?;
-    let output_sha256 = sha256(&output_bytes);
-    XmindPackage::from_bytes(output_bytes)?;
-    let source_unchanged = sha256(&fs::read(&source.path)?) == source_sha256;
+    let written = write_xmind_bytes(&document, options).map_err(package_error)?;
+    let output_sha256 = sha256(&written.bytes);
+    // The writer already validated these exact bytes; do not reread the destination.
+    commit_conversion(
+        &source.path,
+        &source_sha256,
+        &output_path,
+        overwrite_existing,
+        &written.bytes,
+    )?;
+    Ok(committed_outcome(
+        &source.path,
+        source_sha256,
+        output_path,
+        output_sha256,
+        written.report,
+    ))
+}
 
-    Ok(ConversionOutcome {
+fn committed_outcome(
+    source: &Path,
+    source_sha256: String,
+    output_path: PathBuf,
+    output_sha256: String,
+    report: ConversionReport,
+) -> ConversionOutcome {
+    // Once the output is committed, an unreadable, modified or missing source
+    // cannot turn the completed write into a reported failure.
+    ConversionOutcome {
+        source_unchanged: source_matches(source, &source_sha256),
         output_path,
         source_sha256,
         output_sha256,
-        source_unchanged,
-        report: written.report,
-    })
+        report,
+    }
 }
 
-fn required_source(path: &Path) -> Result<ImportSourceInfo, crate::mindmap_import::ImportError> {
+pub(crate) fn valid_source_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn package_error(error: ImportError) -> ImportError {
+    match error {
+        // These errors came from building the output ZIP, not decoding a source.
+        ImportError::Io(_) | ImportError::Json(_) | ImportError::Zip(_) | ImportError::Xmind(_) => {
+            ImportError::Write(error.to_string())
+        }
+        other => other,
+    }
+}
+
+fn source_matches(path: &Path, expected: &str) -> bool {
+    hash_source(path).is_ok_and(|digest| digest == expected)
+}
+
+fn hash_source(path: &Path) -> std::io::Result<String> {
+    let mut reader = fs::File::open(path)?.take(MAX_SOURCE_BYTES + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn commit_conversion(
+    source: &Path,
+    digest: &str,
+    output: &Path,
+    overwrite: bool,
+    bytes: &[u8],
+) -> Result<(), ImportError> {
+    let mode = if overwrite {
+        AllowOverwrite
+    } else {
+        DisallowOverwrite
+    };
+    AtomicFile::new(output, mode)
+        .write(|file| {
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| ImportError::Write(error.to_string()))?;
+            if !source_matches(source, digest) {
+                return Err(ImportError::SourceChanged);
+            }
+            Ok::<(), ImportError>(())
+        })
+        .map_err(|error| match error {
+            atomicwrites::Error::User(error) => error,
+            atomicwrites::Error::Internal(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                ImportError::TargetExists
+            }
+            atomicwrites::Error::Internal(error) => ImportError::Write(error.to_string()),
+        })
+}
+
+fn required_source(path: &Path) -> Result<ImportSourceInfo, ImportError> {
     let source = detect_source(path).ok_or_else(|| {
-        crate::mindmap_import::ImportError::UnsupportedFormat(SourceFormat::Other(
+        ImportError::UnsupportedFormat(SourceFormat::Other(
             path.extension()
                 .and_then(|value| value.to_str())
                 .unwrap_or("unknown")
@@ -237,29 +329,37 @@ fn required_source(path: &Path) -> Result<ImportSourceInfo, crate::mindmap_impor
         ))
     })?;
     if !source.format.supported {
-        return Err(crate::mindmap_import::ImportError::UnsupportedFormat(
-            SourceFormat::Other(source.format.id.clone()),
-        ));
+        return Err(ImportError::UnsupportedFormat(SourceFormat::Other(
+            source.format.id.clone(),
+        )));
     }
     let metadata = fs::metadata(&source.path)?;
     if !metadata.is_file() {
-        return Err(crate::mindmap_import::ImportError::InvalidDocument(
+        return Err(ImportError::InvalidDocument(
             "导入源必须是普通文件".to_string(),
         ));
     }
     if metadata.len() > MAX_SOURCE_BYTES {
-        return Err(crate::mindmap_import::ImportError::InvalidDocument(
-            format!(
-                "源文件超过 {} MiB 的导入上限",
-                MAX_SOURCE_BYTES / (1024 * 1024)
-            ),
-        ));
+        return Err(source_size_limit());
     }
     Ok(source)
 }
 
-fn read_source(path: &Path) -> Result<(Vec<u8>, String), crate::mindmap_import::ImportError> {
-    let bytes = fs::read(path)?;
+fn source_size_limit() -> ImportError {
+    ImportError::LimitExceeded {
+        limit: "import source bytes",
+        maximum: MAX_SOURCE_BYTES as usize,
+    }
+}
+
+fn read_source(path: &Path) -> Result<(Vec<u8>, String), ImportError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(source_size_limit());
+    }
     let digest = sha256(&bytes);
     Ok((bytes, digest))
 }
@@ -269,7 +369,7 @@ fn extract_document(
     bytes: &[u8],
     options: &ConversionOptions,
     strategies: ContentStrategies,
-) -> Result<OutlineDocument, crate::mindmap_import::ImportError> {
+) -> Result<OutlineDocument, ImportError> {
     options.validate()?;
     let format = source_format(&source.format.id)?;
     let input = SourceInput {
@@ -284,9 +384,7 @@ fn extract_document(
         SourceFormat::Html => HtmlAdapter.extract(input, options)?,
         SourceFormat::Opml => OpmlAdapter.extract(input, options)?,
         _ => {
-            return Err(crate::mindmap_import::ImportError::UnsupportedFormat(
-                format,
-            ));
+            return Err(ImportError::UnsupportedFormat(format));
         }
     };
     apply_content_strategies(&mut document, strategies);
@@ -303,16 +401,16 @@ fn extract_document(
     Ok(document)
 }
 
-fn source_format(id: &str) -> Result<SourceFormat, crate::mindmap_import::ImportError> {
+fn source_format(id: &str) -> Result<SourceFormat, ImportError> {
     match id {
         "markdown" => Ok(SourceFormat::Markdown),
         "text" => Ok(SourceFormat::Text),
         "docx" => Ok(SourceFormat::Docx),
         "html" => Ok(SourceFormat::Html),
         "opml" => Ok(SourceFormat::Opml),
-        other => Err(crate::mindmap_import::ImportError::UnsupportedFormat(
-            SourceFormat::Other(other.to_string()),
-        )),
+        other => Err(ImportError::UnsupportedFormat(SourceFormat::Other(
+            other.to_string(),
+        ))),
     }
 }
 
@@ -486,9 +584,7 @@ struct SampleTree {
     node_count: usize,
 }
 
-fn sample_tree(
-    document: &OutlineDocument,
-) -> Result<SampleTree, crate::mindmap_import::ImportError> {
+fn sample_tree(document: &OutlineDocument) -> Result<SampleTree, ImportError> {
     let mut sampled = 0usize;
     let mut root_children = Vec::new();
     for (index, child) in document.children.iter().enumerate() {
@@ -590,40 +686,39 @@ fn validated_output_path(
     source_path: &Path,
     output_path: &Path,
     overwrite_existing: bool,
-) -> Result<PathBuf, crate::mindmap_import::ImportError> {
+) -> Result<PathBuf, ImportError> {
     let output = normalized_path(output_path);
     let extension = output
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
     if !extension.eq_ignore_ascii_case("xmind") {
-        return Err(crate::mindmap_import::ImportError::InvalidOptions(
+        return Err(ImportError::InvalidOptions(
             "输出文件名必须以 .xmind 结尾".to_string(),
         ));
     }
     let source_canonical = fs::canonicalize(source_path)?;
     let output_canonical = if output.exists() {
-        fs::canonicalize(&output)?
+        fs::canonicalize(&output).map_err(|error| ImportError::Write(error.to_string()))?
     } else {
-        let parent = output.parent().ok_or_else(|| {
-            crate::mindmap_import::ImportError::InvalidOptions("输出路径缺少父目录".to_string())
-        })?;
-        let parent = fs::canonicalize(parent).map_err(|_| {
-            crate::mindmap_import::ImportError::InvalidOptions("输出目录不存在".to_string())
-        })?;
-        parent.join(output.file_name().ok_or_else(|| {
-            crate::mindmap_import::ImportError::InvalidOptions("输出文件名不能为空".to_string())
-        })?)
+        let parent = output
+            .parent()
+            .ok_or_else(|| ImportError::InvalidOptions("输出路径缺少父目录".to_string()))?;
+        let parent = fs::canonicalize(parent)
+            .map_err(|_| ImportError::Write("输出目录不存在或不可访问".to_string()))?;
+        parent.join(
+            output
+                .file_name()
+                .ok_or_else(|| ImportError::InvalidOptions("输出文件名不能为空".to_string()))?,
+        )
     };
     if output_canonical == source_canonical {
-        return Err(crate::mindmap_import::ImportError::InvalidOptions(
+        return Err(ImportError::InvalidOptions(
             "输出路径不能覆盖源文件".to_string(),
         ));
     }
     if output.exists() && !overwrite_existing {
-        return Err(crate::mindmap_import::ImportError::InvalidOptions(
-            "输出文件已存在；请确认允许覆盖".to_string(),
-        ));
+        return Err(ImportError::TargetExists);
     }
     Ok(output)
 }
@@ -661,4 +756,76 @@ fn unique_output_path(source_path: &Path) -> PathBuf {
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "kite-import-commit-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn non_overwrite_commit_rejects_late_target_and_stale_source() {
+        let dir = Fixture::new("conversion");
+        let source = dir.0.join("source.md");
+        let target = dir.0.join("target.xmind");
+        fs::write(&source, b"# Original").unwrap();
+        let hash = hash_source(&source).unwrap();
+        let target = validated_output_path(&source, &target, false).unwrap();
+        // Another writer creates the file after destination validation.
+        fs::write(&target, b"other writer's bytes").unwrap();
+        let err = commit_conversion(&source, &hash, &target, false, b"converted").unwrap_err();
+        assert!(matches!(err, ImportError::TargetExists));
+        assert_eq!(fs::read(&target).unwrap(), b"other writer's bytes");
+        fs::write(&source, b"# Modified during conversion").unwrap();
+        let err = commit_conversion(&source, &hash, &target, true, b"converted").unwrap_err();
+        assert!(matches!(err, ImportError::SourceChanged));
+        assert_eq!(fs::read(&target).unwrap(), b"other writer's bytes");
+    }
+
+    #[test]
+    fn source_disappearing_after_commit_reports_the_saved_output() {
+        let dir = Fixture::new("conversion");
+        let source = dir.0.join("source.md");
+        let target = dir.0.join("target.xmind");
+        fs::write(&source, b"# Original\n").unwrap();
+        let info = required_source(&source).unwrap();
+        let (bytes, digest) = read_source(&source).unwrap();
+        let opts = ConversionOptions::default();
+        let outline = extract_document(&info, &bytes, &opts, ContentStrategies::default()).unwrap();
+        let written = write_xmind_bytes(&outline, &opts).unwrap();
+        commit_conversion(&source, &digest, &target, false, &written.bytes).unwrap();
+        fs::remove_file(&source).unwrap();
+        let outcome = committed_outcome(
+            &source,
+            digest,
+            target.clone(),
+            sha256(&written.bytes),
+            written.report,
+        );
+        assert!(!outcome.source_unchanged);
+        assert_eq!(outcome.output_path, target);
+        assert_eq!(fs::read(&target).unwrap(), written.bytes);
+    }
 }

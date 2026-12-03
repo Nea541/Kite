@@ -69,7 +69,6 @@ struct MindmapOutlineRow: Identifiable {
 @MainActor
 struct MindmapSnapshot {
     let contentJson: String
-    let sourceSha256: String
 }
 
 struct MindmapDocumentTab: Identifiable, Equatable {
@@ -149,60 +148,47 @@ final class MindmapEditorModel: ObservableObject {
     private var copiedTopicJSON: String?
     private var undoStack: [MindmapSnapshot] = []
     private var redoStack: [MindmapSnapshot] = []
-    private let recoveryStore = MindmapRecoveryStore()
-    private let capability: KiteCapabilityClient?
+    private let capability: KiteCapabilityClient
     private var documentSession: KiteDocumentSession?
 
-    init(path: String, capability: KiteCapabilityClient? = nil) throws {
+    var documentID: String? { documentSession?.descriptor.documentID }
+
+    init(path: String, capability: KiteCapabilityClient) throws {
         let normalizedPath = MindmapPathIdentity.canonicalPath(path)
-        let openedSession: KiteDocumentSession?
-        if let capability {
-            switch try capability.openDocument(
-                path: normalizedPath,
-                mode: "edit",
-                includeContent: false
-            ) {
-            case .opened(let session):
-                openedSession = session
-            case .externalRequired:
-                throw KiteCapabilityClientError.operationFailed(
-                    "Mindmap Provider 未返回可编辑文档会话。"
-                )
-            }
-        } else {
-            openedSession = nil
+        guard case .opened(let session) = try capability.openDocument(
+            path: normalizedPath, mode: "edit", includeContent: true
+        ) else {
+            throw KiteCapabilityClientError.operationFailed("Mindmap Provider 未返回文档会话。")
         }
         let openedDocument: MindmapDocumentDto
         do {
-            openedDocument = try openMindmapDocument(path: normalizedPath)
+            openedDocument = try Self.projectDocument(session)
         } catch {
-            if let capability, let openedSession {
-                try? capability.closeDocument(openedSession, discardDirty: false)
-            }
+            try? capability.closeDocument(session, discardDirty: false)
             throw error
         }
-        self.path = normalizedPath
+        self.path = openedDocument.path
         self.document = openedDocument
         self.capability = capability
-        self.documentSession = openedSession
-        self.sheetTitles = MindmapTreeCanonicalizer.sheetTitles(
-            contentJSON: document.contentJson
-        )
-        if let coreDocument = try? openMindmapCoreDocument(path: self.path) {
-            let coreTitles = coreDocument.sheets
-                .sorted { $0.index < $1.index }
-                .map(\.title)
-            if !coreTitles.isEmpty {
-                self.sheetTitles = coreTitles
-            }
-        }
-        if let style = try? readMindmapDocumentStyle(path: self.path, sheetIndex: UInt32(sheetIndex)) {
-            graphDraft = Self.graphDraft(from: style)
-        }
+        self.documentSession = session
+        sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
+        applyDocumentState(session)
+        refreshGraphDraft()
         rebuildFromDocument(initial: true)
-        refreshRecoverySnapshot()
-        applyDocumentSession(openedSession)
         status = "Rust Core 已读取 \(topics.count) 个主题"
+    }
+
+    private static func projectDocument(_ session: KiteDocumentSession) throws -> MindmapDocumentDto {
+        guard let path = session.descriptor.path,
+              let content = session.content, content.kind == "mindmap", !content.truncated,
+              let json = content.contentJSON, let entryCount = content.entryCount else {
+            throw KiteCapabilityClientError.invalidResponse("Mindmap 会话缺少工作副本内容。")
+        }
+        return MindmapDocumentDto(
+            path: path, contentJson: json, sourceSha256: session.state.baselineDiskSHA256,
+            sheetCount: UInt32(clamping: MindmapTreeCanonicalizer.sheetTitles(contentJSON: json).count),
+            entryCount: entryCount
+        )
     }
 
     var selectedTopic: MindmapTopic? {
@@ -550,8 +536,7 @@ final class MindmapEditorModel: ObservableObject {
     func undo() {
         guard let snapshot = undoStack.popLast() else { return }
         let current = MindmapSnapshot(
-            contentJson: document.contentJson,
-            sourceSha256: document.sourceSha256
+            contentJson: document.contentJson
         )
         if restore(snapshot) {
             redoStack.append(current)
@@ -563,8 +548,7 @@ final class MindmapEditorModel: ObservableObject {
     func redo() {
         guard let snapshot = redoStack.popLast() else { return }
         let current = MindmapSnapshot(
-            contentJson: document.contentJson,
-            sourceSha256: document.sourceSha256
+            contentJson: document.contentJson
         )
         if restore(snapshot) {
             undoStack.append(current)
@@ -684,73 +668,36 @@ final class MindmapEditorModel: ObservableObject {
             errorMessage = "当前文档的图结构或连线样式未知，Kite 不会覆盖原值"
             return
         }
-        performDocumentOperation(status: "已更新图结构与连线", fitAfter: true) {
-            try updateMindmapDocumentStyle(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                patch: MindmapDocumentStylePatchDto(
-                    structure: structure,
-                    connectorKind: connectorKind,
-                    connectorCornerRadius: UInt16(max(0, min(256, self.graphDraft.cornerRadius))),
-                    connectorWidth: self.graphDraft.connectorWidth,
-                    connectorColor: self.graphDraft.connectorColor,
-                    connectorPattern: self.graphDraft.connectorPattern
-                )
-            )
-        }
+        performDocumentOperation(.graphStyle(MindmapDocumentStylePatchDto(
+            structure: structure,
+            connectorKind: connectorKind,
+            connectorCornerRadius: UInt16(max(0, min(256, graphDraft.cornerRadius))),
+            connectorWidth: graphDraft.connectorWidth,
+            connectorColor: graphDraft.connectorColor,
+            connectorPattern: graphDraft.connectorPattern
+        )), status: "已更新图结构与连线", fitAfter: true)
     }
 
-    func applyPriority(_ level: Int) {
-        guard let topicID = selectedID else { return }
-        performDocumentOperation(status: level == 0 ? "已清除优先级" : "已设置优先级 P\(level)") {
-            try setMindmapPriority(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                level: UInt8(max(0, min(9, level)))
-            )
-        }
+    @discardableResult
+    func applyPriority(_ level: Int) -> Bool {
+        guard let topicID = selectedID else { return false }
+        return performDocumentOperation(.priority(topic: topicID, level: UInt8(clamping: level)),
+            status: level == 0 ? "已清除优先级" : "已设置优先级 P\(level)")
     }
 
     func applyTaskProgress() {
         guard let topicID = selectedID else { return }
-        performDocumentOperation(status: taskProgressMarkerID.isEmpty ? "已清除任务进度" : "已更新任务进度") {
-            try setMindmapTaskProgress(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                markerId: self.taskProgressMarkerID
-            )
-        }
+        performDocumentOperation(.taskProgress(topic: topicID, marker: taskProgressMarkerID), status: "已更新任务进度")
     }
 
     func addMarker(_ markerID: String) {
         guard let topicID = selectedID else { return }
-        performDocumentOperation(status: "已添加标记 \(markerID)") {
-            try addMindmapMarker(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                markerId: markerID
-            )
-        }
+        performDocumentOperation(.addMarker(topic: topicID, marker: markerID), status: "已添加标记 \(markerID)")
     }
 
     func removeMarker(_ markerID: String) {
         guard let topicID = selectedID else { return }
-        performDocumentOperation(status: "已移除标记 \(markerID)") {
-            try removeMindmapMarker(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                markerId: markerID
-            )
-        }
+        performDocumentOperation(.removeMarker(topic: topicID, marker: markerID), status: "已移除标记 \(markerID)")
     }
 
     func setTodoCompletion(_ completed: Bool) {
@@ -765,14 +712,7 @@ final class MindmapEditorModel: ObservableObject {
             applyTaskProgress()
             return
         }
-        performDocumentOperation(status: topicIsComplete ? "已恢复为未完成" : "已标记完成") {
-            try toggleMindmapTodo(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID
-            )
-        }
+        performDocumentOperation(.todo(topic: topicID), status: topicIsComplete ? "已恢复为未完成" : "已标记完成")
     }
 
     func insertDate() {
@@ -801,15 +741,7 @@ final class MindmapEditorModel: ObservableObject {
             systemDateOrder: systemPattern?.0,
             systemDateSeparator: systemPattern?.1
         )
-        performDocumentOperation(status: "已插入日期") {
-            try insertMindmapDate(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                request: request
-            ).document
-        }
+        performDocumentOperation(.date(topic: topicID, request: request), status: "已插入日期")
     }
 
     func applyTopicFormat() {
@@ -833,15 +765,7 @@ final class MindmapEditorModel: ObservableObject {
             borderPattern: topicFormat.borderPattern,
             cornerRadius: UInt16(max(0, min(512, topicFormat.cornerRadius)))
         )
-        performDocumentOperation(status: "已更新文字与节点格式") {
-            try updateMindmapTopicStyle(
-                path: self.path,
-                expectedSourceSha256: self.document.sourceSha256,
-                sheetIndex: UInt32(self.sheetIndex),
-                topicId: topicID,
-                style: style
-            )
-        }
+        performDocumentOperation(.topicStyle(topic: topicID, style: style), status: "已更新文字与节点格式")
     }
 
     func toggleZenMode() {
@@ -944,84 +868,40 @@ final class MindmapEditorModel: ObservableObject {
         )
     }
 
-    func saveCurrentContent() {
-        guard !inlineEditSession.isEditing || commitInlineEdit() else { return }
+    @discardableResult
+    func saveCurrentContent() -> Bool {
+        // Committing the draft already invokes the exact same persistence path.
+        if inlineEditSession.isEditing, inlineEditSession.draft.trimmingCharacters(in: .whitespacesAndNewlines) != topics[inlineEditSession.editingID ?? ""]?.title {
+            return commitInlineEdit()
+        }
         guard !isReadOnly else {
             errorMessage = "该文档当前为只读，不能保存。"
-            status = "文档只读"
-            return
+            return false
         }
-        if let capability, let session = documentSession {
-            isWorking = true
-            defer { isWorking = false }
-            do {
-                let saved = try capability.saveDocument(
-                    session,
-                    text: document.contentJson
-                )
-                applyDocumentSession(saved)
-                document = MindmapDocumentDto(
-                    path: path,
-                    contentJson: document.contentJson,
-                    sourceSha256: saved.state.diskSHA256 ?? saved.state.baselineDiskSHA256,
-                    sheetCount: document.sheetCount,
-                    entryCount: document.entryCount
-                )
-                refreshRecoverySnapshot()
-                clearExternalChange()
-                errorMessage = nil
-                status = "文档已通过统一 document_save 保存"
-            } catch {
-                errorMessage = error.localizedDescription
-                status = "保存失败"
-            }
-            return
-        }
-        isWorking = true
-        defer { isWorking = false }
+        guard !inlineEditSession.isEditing || commitInlineEdit() else { return false }
         do {
-            let result = try saveMindmapContent(
-                path: path,
-                expectedSourceSha256: document.sourceSha256,
-                contentJson: document.contentJson
-            )
-            status = result.byteIdentical
-                ? "文件已是最新状态"
-                : "已保存 \(result.bytesWritten) 字节"
-            document = try openMindmapDocument(path: path)
-            refreshRecoverySnapshot()
-            clearExternalChange()
+            try persist(document.contentJson)
+            status = "已保存"
+            errorMessage = nil
+            return true
         } catch {
-            errorMessage = error.localizedDescription
-            status = "保存失败"
+            reportSaveFailure(error, status: "保存失败")
+            return false
         }
     }
 
     @discardableResult
     func saveAs(to destination: URL) -> URL? {
         let normalized = MindmapPathIdentity.canonicalURL(destination)
-        guard normalized.pathExtension.lowercased() == "xmind" else {
-            errorMessage = "另存为需要 .xmind 扩展名"
-            return nil
-        }
         guard canSaveAs else {
             errorMessage = "当前 Provider 不允许另存为。"
             return nil
         }
-        let source = URL(fileURLWithPath: path)
-        if FileManager.default.fileExists(atPath: source.path),
-           inlineEditSession.isEditing,
-           !commitInlineEdit() {
-            return nil
-        }
-        guard !MindmapPathIdentity.sameFile(source, normalized) else {
-            saveCurrentContent()
-            return externalChangeDetected ? nil : normalized
-        }
-        if let capability, let session = documentSession,
-           FileManager.default.fileExists(atPath: source.path) {
-            var overwriteConfirmed = false
+        guard normalized.path != path else { return saveCurrentContent() ? normalized : nil }
+        do {
+            let targetHash: String?
             if FileManager.default.fileExists(atPath: normalized.path) {
+                targetHash = try capability.documentDestinationSHA256(normalized.path)
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = "目标文件已存在"
@@ -1029,222 +909,137 @@ final class MindmapEditorModel: ObservableObject {
                 alert.addButton(withTitle: "覆盖")
                 alert.addButton(withTitle: "取消")
                 guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-                overwriteConfirmed = true
-            }
-            isWorking = true
-            defer { isWorking = false }
-            do {
-                let saved = try capability.saveDocumentAs(
-                    session,
-                    text: document.contentJson,
-                    destinationPath: normalized.path,
-                    overwriteConfirmed: overwriteConfirmed
-                )
-                applyDocumentSession(saved)
-                path = normalized.path
-                document = MindmapDocumentDto(
-                    path: path,
-                    contentJson: document.contentJson,
-                    sourceSha256: saved.state.diskSHA256 ?? saved.state.baselineDiskSHA256,
-                    sheetCount: document.sheetCount,
-                    entryCount: document.entryCount
-                )
-                sheetIndex = min(sheetIndex, max(0, Int(document.sheetCount) - 1))
-                refreshGraphDraft()
-                rebuildFromDocument(initial: true)
-                refreshRecoverySnapshot()
-                clearExternalChange()
-                errorMessage = nil
-                status = "已另存为 \(normalized.lastPathComponent)"
-                return normalized
-            } catch {
-                errorMessage = error.localizedDescription
-                status = "另存为失败"
-                return nil
-            }
-        }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            let validatedSource = try MindmapFileLifecycle.validatedSourceForSaveAs(
-                source: source,
-                expectedSourceSHA256: document.sourceSha256,
-                recovery: recoveryStore.snapshotURL(for: path)
-            )
-            try MindmapFileLifecycle.atomicallyCopy(
-                from: validatedSource,
-                to: normalized
-            )
-            let journalURL = recoveryStore.journalURL(for: path)
-            if let recovery = try? readMindmapRecoveryJournal(journalPath: journalURL.path),
-               MindmapPathIdentity.canonicalPath(recovery.sourcePath)
-                   == MindmapPathIdentity.canonicalPath(path),
-               recovery.sourceSha256 == document.sourceSha256,
-               recovery.hasUnsavedChanges {
-                let destinationHash = try MindmapFileLifecycle.sha256(path: normalized.path)
-                _ = try saveMindmapContent(
-                    path: normalized.path,
-                    expectedSourceSha256: destinationHash,
-                    contentJson: recovery.contentJson
-                )
-            }
-
-            path = normalized.path
-            document = try openMindmapDocument(path: path)
-            sheetIndex = min(sheetIndex, max(0, Int(document.sheetCount) - 1))
-            refreshGraphDraft()
-            rebuildFromDocument(initial: true)
-            refreshRecoverySnapshot()
-            try? FileManager.default.removeItem(at: journalURL)
-            clearExternalChange()
-            if inlineEditSession.isEditing, !commitInlineEdit() {
-                status = "已从恢复快照另存为，但当前标题仍未保存"
             } else {
-                status = "已另存为 \(normalized.lastPathComponent)"
+                targetHash = nil
             }
-            return normalized
+            // Apply the inline draft in memory. Never write it to the old path.
+            let content = try contentIncludingInlineDraft()
+            try persist(content, destination: normalized.path, confirmedTargetHash: targetHash)
+            inlineEditSession.finish(committed: true)
+            refreshGraphDraft()
+            rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
+            status = "已另存为 \(normalized.lastPathComponent)"
+            errorMessage = nil
+            return URL(fileURLWithPath: path)
         } catch {
-            errorMessage = error.localizedDescription
-            status = "另存为失败"
+            reportSaveFailure(error, status: "另存为失败")
             return nil
         }
     }
 
+    private func contentIncludingInlineDraft() throws -> String {
+        guard let id = inlineEditSession.editingID else { return document.contentJson }
+        let title = inlineEditSession.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            throw KiteCapabilityClientError.invalidArguments("主题标题不能为空")
+        }
+        guard title != topics[id]?.title else { return document.contentJson }
+        return try capability.mindmapEditedContent(document.contentJson, sheet: sheetIndex,
+            edit: .sheet(.rename(topicId: id, title: title)))
+    }
+
+    private func persist(_ content: String, destination: String? = nil, confirmedTargetHash: String? = nil) throws {
+        guard let session = documentSession else {
+            throw KiteCapabilityClientError.operationFailed("Mindmap 会话已关闭。")
+        }
+        isWorking = true
+        defer { isWorking = false }
+        let saved: KiteDocumentSession
+        if let destination {
+            saved = try capability.saveDocumentAs(session, text: content, destinationPath: destination,
+                overwriteConfirmed: confirmedTargetHash != nil, confirmedTargetSHA256: confirmedTargetHash)
+        } else {
+            saved = try capability.saveDocument(session, text: content)
+        }
+        try installDocument(saved)
+    }
+
+    private func reportSaveFailure(_ error: Error, status: String) {
+        checkForExternalModification()
+        errorMessage = error.localizedDescription
+        self.status = status
+    }
+
+    func currentDocumentStatus(checkExternal: Bool = true) throws -> KiteDocumentSession? {
+        guard let session = documentSession else { return nil }
+        // The draft is not necessarily valid content (for example an empty
+        // title). Still report it dirty to Core with a separate hash domain.
+        let material = inlineEditSession.isEditing
+            ? "mindmap-inline-draft:\(inlineEditSession.editingID ?? ""):\(inlineEditSession.draft):\(document.contentJson)"
+            : document.contentJson
+        let hash = capability.documentContentSHA256(material, providerID: session.descriptor.providerID)
+        return try capability.documentStatus(documentID: session.descriptor.documentID,
+            workingCopySHA256: hash, checkExternal: checkExternal)
+    }
+
     func checkForExternalModification() {
         guard !isWorking else { return }
-        if let capability, let session = documentSession {
-            do {
-                let hash = capability.documentContentSHA256(
-                    document.contentJson,
-                    providerID: session.descriptor.providerID
-                )
-                let current = try capability.documentStatus(
-                    documentID: session.descriptor.documentID,
-                    workingCopySHA256: hash
-                )
-                applyDocumentSession(current)
-                if !current.state.externalChanged {
-                    clearExternalChange()
-                }
-            } catch {
-                status = "文档状态检查失败：\(error.localizedDescription)"
-            }
-            return
-        }
-        let url = URL(fileURLWithPath: path)
-        switch MindmapFileLifecycle.sourceState(
-            path: url,
-            expectedSourceSHA256: document.sourceSha256
-        ) {
-        case .unchanged:
-            clearExternalChange()
-        case .changed:
-            let diskSHA256 = try? MindmapFileLifecycle.sha256(path: path)
-            externalChangeDetected = true
-            externalChange = KiteDocumentExternalChangeState(
-                observation: .modified(sha256: diskSHA256),
-                hasUnsavedChanges: hasUnsavedChanges,
-                acknowledgedSHA256: nil
-            )
-        case .missing:
-            externalChangeDetected = true
-            externalChange = KiteDocumentExternalChangeState(
-                observation: .missing,
-                hasUnsavedChanges: hasUnsavedChanges,
-                acknowledgedSHA256: nil
-            )
-            status = "原文件已被删除；可从恢复快照另存为"
-        }
-    }
-
-    private func clearExternalChange() {
-        externalChangeDetected = false
-        externalChange = nil
-    }
-
-    @discardableResult
-    private func synchronizeProviderWriteWithDocument() -> Bool {
-        guard let capability, let session = documentSession else { return true }
         do {
-            let saved = try capability.saveDocument(session, text: document.contentJson)
-            applyDocumentSession(saved)
-            return true
+            guard let current = try currentDocumentStatus() else { return }
+            // Status observes disk and dirty state; it cannot grant permission
+            // to write over a new revision that this editor has not loaded.
+            applyDocumentState(current)
         } catch {
-            documentDirty = true
-            errorMessage = error.localizedDescription
-            status = "Provider 已写盘，但统一文档状态同步失败"
-            return false
+            status = "文档状态检查失败：\(error.localizedDescription)"
         }
     }
 
-    private func applyDocumentSession(_ session: KiteDocumentSession?) {
-        guard let session else {
-            documentSession = nil
-            documentDirty = false
-            isReadOnly = false
-            canSaveAs = true
-            clearExternalChange()
-            return
-        }
-        documentSession = session
-        documentDirty = session.state.dirty
+    private func applyDocumentState(_ session: KiteDocumentSession) {
+        documentDirty = session.state.dirty && !inlineEditSession.isEditing
         isReadOnly = !KiteMindmapProviderPolicy.canEdit(
-            providerCanEdit: session.descriptor.canEdit,
-            stateReadOnly: session.state.readOnly
-        )
-        canSaveAs = KiteMindmapProviderPolicy.canSaveAs(
-            providerCanSaveAs: session.descriptor.canSaveAs
-        )
-        if session.state.externalChanged {
-            let observation: KiteDocumentDiskObservation = session.state.externalChangeKind == "missing"
-                ? .missing
-                : .modified(sha256: session.state.diskSHA256)
-            externalChangeDetected = true
-            externalChange = KiteDocumentExternalChangeState(
-                observation: observation,
-                hasUnsavedChanges: session.state.dirty || inlineEditSession.isEditing,
-                acknowledgedSHA256: session.state.externalChangeAcknowledged ? session.state.diskSHA256 : nil,
-                recoveryOptionNames: session.state.recoveryOptions
-            )
-        } else {
-            clearExternalChange()
-        }
+            providerCanEdit: session.descriptor.canEdit, stateReadOnly: session.state.readOnly)
+        canSaveAs = KiteMindmapProviderPolicy.canSaveAs(providerCanSaveAs: session.descriptor.canSaveAs)
+        externalChangeDetected = session.state.externalChanged
+        externalChange = session.state.externalChanged ? KiteDocumentExternalChangeState(
+            observation: session.state.externalChangeKind == "missing" ? .missing : .modified(sha256: session.state.diskSHA256),
+            hasUnsavedChanges: session.state.dirty || inlineEditSession.isEditing,
+            acknowledgedSHA256: session.state.externalChangeAcknowledged ? session.state.diskSHA256 : nil,
+            recoveryOptionNames: session.state.recoveryOptions
+        ) : nil
+    }
+
+    private func installDocument(_ session: KiteDocumentSession) throws {
+        let accepted = try Self.projectDocument(session)
+        documentSession = session
+        document = accepted
+        path = accepted.path
+        sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: accepted.contentJson)
+        sheetIndex = min(sheetIndex, max(0, sheetTitles.count - 1))
+        applyDocumentState(session)
     }
 
     func reloadFromDisk() {
-        isWorking = true
-        defer { isWorking = false }
+        _ = reloadFromDisk {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "丢弃未保存的更改并重新载入？"
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+    }
+
+    @discardableResult
+    func reloadFromDisk(confirmDiscard: () -> Bool) -> Bool {
         do {
-            if let capability, let session = documentSession {
-                let hash = capability.documentContentSHA256(
-                    document.contentJson,
-                    providerID: session.descriptor.providerID
-                )
-                let current = try capability.documentStatus(
-                    documentID: session.descriptor.documentID,
-                    workingCopySHA256: hash
-                )
-                let reloaded = try capability.recoverDocument(
-                    current,
-                    action: "reload_from_disk",
-                    includeContent: false,
-                    confirmed: current.state.dirty
-                )
-                applyDocumentSession(reloaded)
-            }
-            document = try openMindmapDocument(path: path)
+            guard let current = try currentDocumentStatus() else { return false }
+            let dirty = hasUnsavedChanges || current.state.dirty
+            guard !dirty || confirmDiscard() else { return false }
+            let reloaded = try capability.recoverDocument(current, action: "reload_from_disk",
+                includeContent: true, confirmed: dirty)
+            try installDocument(reloaded)
             inlineEditSession.cancel()
             undoStack.removeAll()
             redoStack.removeAll()
-            rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
             refreshGraphDraft()
-            refreshRecoverySnapshot()
-            clearExternalChange()
+            rebuildFromDocument(initial: false, selectionRule: .keep(selectedID ?? rootID ?? ""))
             errorMessage = nil
             status = "已从磁盘重新载入"
+            return true
         } catch {
             errorMessage = error.localizedDescription
             status = "重新载入失败"
+            return false
         }
     }
 
@@ -1254,36 +1049,17 @@ final class MindmapEditorModel: ObservableObject {
 
     @discardableResult
     func closeDocumentSession(discardDirty: Bool) -> Bool {
-        guard let capability, let session = documentSession else { return true }
         do {
-            let hash = capability.documentContentSHA256(
-                document.contentJson,
-                providerID: session.descriptor.providerID
-            )
-            let current = try capability.documentStatus(
-                documentID: session.descriptor.documentID,
-                workingCopySHA256: hash
-            )
+            guard let current = try currentDocumentStatus(checkExternal: false) else { return true }
             try capability.closeDocument(current, discardDirty: discardDirty)
             documentSession = nil
             documentDirty = false
+            inlineEditSession.cancel()
             return true
         } catch {
             errorMessage = error.localizedDescription
             status = "关闭文档失败：\(error.localizedDescription)"
             return false
-        }
-    }
-
-    private func refreshRecoverySnapshot() {
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        do {
-            try recoveryStore.writeSnapshot(
-                from: URL(fileURLWithPath: path),
-                for: path
-            )
-        } catch {
-            status = "恢复快照写入失败：\(error.localizedDescription)"
         }
     }
 
@@ -1293,44 +1069,16 @@ final class MindmapEditorModel: ObservableObject {
         case newest
     }
 
+    @discardableResult
     private func performDocumentOperation(
+        _ edit: KiteMindmapContentEdit,
         status successStatus: String,
-        fitAfter: Bool = false,
-        operation: () throws -> MindmapDocumentDto
-    ) {
-        guard !isReadOnly else {
-            errorMessage = "该文档当前为只读，不能编辑。"
-            status = "文档只读"
-            return
-        }
-        isWorking = true
-        defer { isWorking = false }
-        let previousIDs = Set(topics.keys)
-        let snapshot = MindmapSnapshot(
-            contentJson: document.contentJson,
-            sourceSha256: document.sourceSha256
-        )
-        do {
-            document = try operation()
-            let synchronized = synchronizeProviderWriteWithDocument()
-            undoStack.append(snapshot)
-            redoStack.removeAll()
-            rebuildFromDocument(
-                initial: false,
-                previousIDs: previousIDs,
-                selectionRule: .keep(selectedID ?? rootID ?? "")
-            )
-            refreshRecoverySnapshot()
-            clearExternalChange()
-            if fitAfter { fit() }
-            if synchronized {
-                status = "\(successStatus) · 已保存"
-                errorMessage = nil
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-            status = "格式编辑未保存"
-        }
+        fitAfter: Bool = false
+    ) -> Bool {
+        guard !inlineEditSession.isEditing || commitInlineEdit() else { return false }
+        let saved = applyAndSave(edit, selecting: .keep(selectedID ?? rootID ?? ""), status: successStatus)
+        if saved && fitAfter { fit() }
+        return saved
     }
 
     private func seedInspector(from topic: MindmapTopic?) {
@@ -1387,7 +1135,7 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     private func refreshGraphDraft() {
-        if let style = try? readMindmapDocumentStyle(path: path, sheetIndex: UInt32(sheetIndex)) {
+        if let style = try? capability.mindmapStyle(document.contentJson, sheet: sheetIndex) {
             graphDraft = Self.graphDraft(from: style)
         }
     }
@@ -1451,40 +1199,31 @@ final class MindmapEditorModel: ObservableObject {
         _ edit: MindmapSheetEditDto,
         selecting rule: SelectionRule
     ) -> Bool {
+        applyAndSave(.sheet(edit), selecting: rule, status: "已应用到 sheet \(sheetIndex + 1)")
+    }
+
+    private func applyAndSave(_ edit: KiteMindmapContentEdit, selecting rule: SelectionRule, status successStatus: String) -> Bool {
         guard !isReadOnly else {
             errorMessage = "该文档当前为只读，不能编辑。"
             status = "文档只读"
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
         let previousIDs = Set(topics.keys)
-        let snapshot = MindmapSnapshot(
-            contentJson: document.contentJson,
-            sourceSha256: document.sourceSha256
-        )
+        let snapshot = MindmapSnapshot(contentJson: document.contentJson)
         do {
-            document = try editMindmapDocumentSheet(
-                path: path,
-                expectedSourceSha256: document.sourceSha256,
-                sheetIndex: UInt32(sheetIndex),
-                edit: edit
-            )
-            let synchronized = synchronizeProviderWriteWithDocument()
-            sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: document.contentJson)
-            undoStack.append(snapshot)
-            redoStack.removeAll()
-            rebuildFromDocument(initial: false, previousIDs: previousIDs, selectionRule: rule)
-            refreshRecoverySnapshot()
-            clearExternalChange()
-            if synchronized {
-                errorMessage = nil
-                status = "已应用到 sheet \(sheetIndex + 1) 并保存"
+            let content = try capability.mindmapEditedContent(snapshot.contentJson, sheet: sheetIndex, edit: edit)
+            try persist(content)
+            if content != snapshot.contentJson {
+                undoStack.append(snapshot)
+                redoStack.removeAll()
             }
-            return synchronized
+            refreshGraphDraft()
+            rebuildFromDocument(initial: false, previousIDs: previousIDs, selectionRule: rule)
+            errorMessage = nil
+            status = "\(successStatus) · 已保存"
+            return true
         } catch {
-            errorMessage = error.localizedDescription
-            status = "编辑未保存"
+            reportSaveFailure(error, status: "编辑未保存")
             return false
         }
     }
@@ -1638,16 +1377,8 @@ final class MindmapEditorModel: ObservableObject {
             errorMessage = "该文档当前为只读，不能恢复历史版本。"
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
         do {
-            _ = try saveMindmapContent(
-                path: path,
-                expectedSourceSha256: document.sourceSha256,
-                contentJson: snapshot.contentJson
-            )
-            document = try openMindmapDocument(path: path)
-            let synchronized = synchronizeProviderWriteWithDocument()
+            try persist(snapshot.contentJson)
             let previousGraphDraft = graphDraft
             refreshGraphDraft()
             rebuildFromDocument(
@@ -1655,17 +1386,12 @@ final class MindmapEditorModel: ObservableObject {
                 previousIDs: Set(topics.keys),
                 selectionRule: .keep(selectedID ?? rootID ?? "")
             )
-            refreshRecoverySnapshot()
-            clearExternalChange()
             if previousGraphDraft != graphDraft { fit() }
-            if synchronized {
-                status = "已恢复历史版本"
-                errorMessage = nil
-            }
-            return synchronized
+            status = "已恢复历史版本"
+            errorMessage = nil
+            return true
         } catch {
-            errorMessage = error.localizedDescription
-            status = "撤销/重做失败"
+            reportSaveFailure(error, status: "撤销/重做失败")
             return false
         }
     }
@@ -1848,17 +1574,10 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     private func coreSceneLayout() -> MindmapLayout? {
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
         do {
-            let scene = try buildMindmapScene(
-                path: path,
-                sheetIndex: UInt32(sheetIndex),
-                collapsedTopicIds: Array(collapsedIDs),
-                structure: graphDraft.structure,
-                connectorKind: graphDraft.connectorKind,
-                zoom: 1.0
-            )
-            guard let parsed = MindmapCoreSceneLayout.parse(sceneJSON: scene.sceneJson) else {
+            let scene = try capability.mindmapScene(document.contentJson, sheet: sheetIndex,
+                collapsed: Array(collapsedIDs), structure: graphDraft.structure, connector: graphDraft.connectorKind)
+            guard let parsed = MindmapCoreSceneLayout.parse(sceneJSON: scene) else {
                 return nil
             }
             let nodes = Dictionary(uniqueKeysWithValues: parsed.nodes.map { node in
@@ -3407,6 +3126,7 @@ struct KiteMindmapEditorView: View {
 
 @MainActor
 final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
+    private static let capability = KiteCapabilityClient(core: KiteCore())
     private static var controllers: [String: KiteMindmapWindowController] = [:]
     private static let sessionDefaultsKey = "KiteMindmapOpenDocuments.v1"
     private static var isTerminating = false
@@ -3420,7 +3140,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        self.model = try MindmapEditorModel(path: normalized)
+        self.model = try MindmapEditorModel(path: normalized, capability: KiteMindmapWindowController.capability)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_360, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -3572,12 +3292,13 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 codeStrategy: .topicNote,
                 imageStrategy: .topicLink
             )
-            let result = try convertMindmapFile(
+            let result = try capability.mindmapImportConvert(
                 sourcePath: starter.path,
                 expectedSourceSha256: sourceSHA,
                 outputPath: destination.path,
                 overwriteExistingOutput: true,
-                options: options
+                options: options,
+                idempotencyKey: UUID().uuidString
             )
             open(path: result.outputPath)
         } catch {
@@ -3824,7 +3545,34 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        model.commitInlineEdit()
+        Self.isTerminating || (confirmCloseDecision() && model.closeDocumentSession(discardDirty: model.hasUnsavedChanges))
+    }
+
+    static func confirmTermination() -> Bool {
+        controllers.values.allSatisfy { $0.confirmCloseDecision() }
+    }
+
+    static func closeSessionsForTermination() -> Bool {
+        controllers.values.allSatisfy { $0.model.closeDocumentSession(discardDirty: $0.model.hasUnsavedChanges) }
+    }
+
+    private func confirmCloseDecision() -> Bool {
+        guard model.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "关闭前保存 Mindmap 更改？"
+        alert.informativeText = URL(fileURLWithPath: model.path).lastPathComponent
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "不保存")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return model.saveCurrentContent()
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

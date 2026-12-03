@@ -446,6 +446,24 @@ fn conversion_rejects_stale_sources_and_invalid_outputs() {
     )
     .expect("preview");
 
+    // The legacy exported service must enforce the same nonempty digest rule,
+    // even when called without the Core capability adapter.
+    let existing = root.join("existing.xmind");
+    let sentinel = b"existing output remains untouched";
+    fs::write(&existing, sentinel).unwrap();
+    for invalid in ["", "  ", "not-a-digest"] {
+        let error = convert_mindmap_file(
+            source_path.to_string_lossy().into_owned(),
+            invalid.into(),
+            existing.to_string_lossy().into_owned(),
+            true,
+            MindmapConversionOptionsDto::default(),
+        )
+        .expect_err("legacy conversion requires a valid digest");
+        assert!(error.to_string().contains("expected_source_sha256"));
+        assert_eq!(fs::read(&existing).unwrap(), sentinel);
+    }
+
     let stale = convert_mindmap_file(
         source_path.to_string_lossy().into_owned(),
         "0".repeat(64),
