@@ -2597,6 +2597,16 @@ impl CoreApi {
                     changed,
                     idempotent_replay,
                 }),
+            "mindmap_content" => {
+                crate::mindmap_capability::content(arguments).map(DispatchOutcome::unchanged)
+            }
+            "mindmap_import_inspect" => {
+                crate::mindmap_capability::import_inspect(arguments).map(DispatchOutcome::unchanged)
+            }
+            "mindmap_import_convert" => {
+                crate::mindmap_capability::import_convert(arguments, context.confirmed)
+                    .map(DispatchOutcome::changed)
+            }
             "preview_inspect"
             | "document_providers_list"
             | "document_resolve"
@@ -3919,6 +3929,56 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             true,
             false,
             false,
+        ),
+        spec(
+            "mindmap_content",
+            "Project style/scene or apply a sheet or formatting edit to an in-memory Mindmap working copy; never writes files.",
+            schema(
+                json!({
+                    "content_json": {"type": "string"},
+                    "sheet_index": {"type": "integer", "minimum": 0},
+                    "request": {"type": "object", "required": ["operation"], "properties": {
+                        "operation": {"enum": ["style", "scene", "sheet_edit", "graph_style", "topic_style", "priority", "task_progress", "add_marker", "remove_marker", "toggle_todo", "insert_date"]}
+                    }}
+                }),
+                &["content_json", "sheet_index", "request"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec(
+            "mindmap_import_inspect",
+            "List supported source formats, detect one source, or preview its conversion without writing files.",
+            schema(
+                json!({
+                    "operation": {"enum": ["formats", "detect", "preview"]},
+                    "source_path": {"type": "string"},
+                    "options": {"type": "object"}
+                }),
+                &["operation"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "mindmap_import_convert",
+            "Convert a source matching the preview hash into an XMind package; replacing an existing output requires confirmation.",
+            schema(
+                json!({
+                    "source_path": {"type": "string", "minLength": 1},
+                    "expected_source_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+                    "output_path": {"type": "string", "minLength": 1},
+                    "overwrite": {"type": "boolean", "default": false},
+                    "options": {"type": "object"}
+                }),
+                &["source_path", "expected_source_sha256", "output_path"],
+            ),
+            false,
+            true,
+            false,
+            true,
         ),
         spec_with_idempotent(
             "document_open",

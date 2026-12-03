@@ -69,12 +69,14 @@ python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-pa
 - P4.6 macOS 内容域：基线 `558 → 546`，删除 12 个指纹键、17 个直接调用。
 - P4.7 #323 Workbench：基线 `546 → 540`，删除 `src/tabs.rs` 的 6 个 `workbench` 指纹键、12 个调用；没有新增键。Workbench DTO 通过 `windows_capability_ui` 能力适配层消费。
 
+- #251 macOS Mindmap：基线 `540 → 519`，只删除 21 个 macOS 指纹键（29 次基线调用）；#251 macOS 例外 `3 → 0`，Windows 的 5 条规则不变。编辑先经 `mindmap_content` 在内存应用，再通过 `document_save` 校验 revision、内容哈希与磁盘状态；导入通过 `mindmap_import_inspect` / `mindmap_import_convert` 独立触发，不改变普通打开的 Provider 路由。
+
 残余边界：
 
 - Agent review 的原子多文件 apply 仍无 Core operation；不得用顺序 `document_save` 伪装原子性。
 - `renderLiveMarkdown` 仍是 Markdown 渲染 helper，属于 UI-only 展示例外。
 - macOS updater helper 的真实 app replacement、Gatekeeper、rollback 和重启后 journal 仍需要物理 macOS smoke。
-- Workbench session/EditorProvider 路由和 DTO 边界已由 #323 统一；Mindmap Provider 的自动保存、外部恢复与 #251 能力边界仍待后续；本切片不实现 #271/#315 独立 Preview 宿主、图片缩放/平移或布局恢复。
+- Workbench session/EditorProvider 路由和 DTO 边界已由 #323 统一；#251 Windows Mindmap 迁移仍待完成；本切片不实现 #271/#315 独立 Preview 宿主、图片缩放/平移或布局恢复。
 
 验证覆盖：
 

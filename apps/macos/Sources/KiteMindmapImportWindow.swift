@@ -125,6 +125,7 @@ private struct ImportPreviewRow: Identifiable {
 private final class KiteMindmapImportModel: ObservableObject {
     let source: MindmapImportSourceDto
     let formats: [MindmapImportFormatDto]
+    private let capability: KiteCapabilityClient
 
     @Published var outputPath: String
     @Published var preset: ImportPresetChoice = .structureFirst
@@ -146,10 +147,11 @@ private final class KiteMindmapImportModel: ObservableObject {
     private var conversionTask: Task<Void, Never>?
     private var overwriteApprovedPath: String?
 
-    init(source: MindmapImportSourceDto) {
+    init(source: MindmapImportSourceDto, formats: [MindmapImportFormatDto], capability: KiteCapabilityClient) {
         self.source = source
         self.outputPath = source.defaultOutputPath
-        self.formats = supportedMindmapImportFormats()
+        self.formats = formats
+        self.capability = capability
         requestPreview(debounce: false)
     }
 
@@ -203,6 +205,7 @@ private final class KiteMindmapImportModel: ObservableObject {
         previewTask?.cancel()
         let options = makeOptions()
         let sourcePath = source.path
+        let capability = self.capability
         isPreviewing = true
         errorMessage = nil
         status = "正在生成预览…"
@@ -214,7 +217,7 @@ private final class KiteMindmapImportModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try previewMindmapConversion(sourcePath: sourcePath, options: options)
+                    try capability.mindmapImportPreview(sourcePath: sourcePath, options: options)
                 }.value
                 guard !Task.isCancelled, let self else { return }
                 self.preview = result
@@ -273,6 +276,7 @@ private final class KiteMindmapImportModel: ObservableObject {
 
         let options = makeOptions()
         let sourcePath = source.path
+        let capability = self.capability
         let expectedSha = preview.sourceSha256
         isConverting = true
         errorMessage = nil
@@ -281,7 +285,7 @@ private final class KiteMindmapImportModel: ObservableObject {
         conversionTask = Task { [weak self] in
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try convertMindmapFile(
+                    try capability.mindmapImportConvert(
                         sourcePath: sourcePath,
                         expectedSourceSha256: expectedSha,
                         outputPath: outputURL.path,
@@ -344,11 +348,12 @@ private final class KiteMindmapImportModel: ObservableObject {
 
 @MainActor
 final class KiteMindmapImportWindowController: NSWindowController, NSWindowDelegate {
+    private static let capability = KiteCapabilityClient(core: KiteCore())
     private static var controllers: [String: KiteMindmapImportWindowController] = [:]
     private let model: KiteMindmapImportModel
 
-    init(source: MindmapImportSourceDto) {
-        self.model = KiteMindmapImportModel(source: source)
+    init(source: MindmapImportSourceDto, formats: [MindmapImportFormatDto]) {
+        self.model = KiteMindmapImportModel(source: source, formats: formats, capability: Self.capability)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_080, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -381,11 +386,12 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        let extensions = Set(
-            supportedMindmapImportFormats()
-                .filter(\.supported)
-                .flatMap(\.extensions)
-        )
+        let formats: [MindmapImportFormatDto]
+        do { formats = try capability.mindmapFormats() } catch {
+            presentError(title: "无法读取转换格式", message: error.localizedDescription)
+            return
+        }
+        let extensions = Set(formats.filter(\.supported).flatMap(\.extensions))
         let types = extensions.compactMap { UTType(filenameExtension: $0) }
         if !types.isEmpty {
             panel.allowedContentTypes = types
@@ -403,11 +409,18 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
             existing.scheduleAcceptanceCapture()
             return
         }
-        guard let source = detectMindmapImportSource(path: normalized) else {
-            presentError(
-                title: "无法转换此文件",
-                message: "Kite 未识别该文件格式。支持 Markdown、TXT、DOCX、HTML 和 OPML。"
-            )
+        let source: MindmapImportSourceDto
+        let formats: [MindmapImportFormatDto]
+        do {
+            formats = try capability.mindmapFormats()
+            guard let detected = try capability.mindmapImportSource(path: normalized) else {
+                let supported = formats.filter(\.supported).map(\.displayName).joined(separator: "、")
+                presentError(title: "无法转换此文件", message: "Kite 未识别该文件格式。支持：\(supported)。")
+                return
+            }
+            source = detected
+        } catch {
+            presentError(title: "无法读取转换来源", message: error.localizedDescription)
             return
         }
         guard source.format.supported else {
@@ -419,7 +432,7 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
             )
             return
         }
-        let controller = KiteMindmapImportWindowController(source: source)
+        let controller = KiteMindmapImportWindowController(source: source, formats: formats)
         controllers[normalized] = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)

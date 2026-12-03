@@ -274,7 +274,7 @@ macOS 可与 Finder 共享文件剪贴板。
 | Git advanced operations | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
 | Agent settings/diagnostics | `agent_profiles_list`, `agent_connection_test`, `agent_diagnostics` | 已覆盖 | 已覆盖 | 部分迁移 | 直接 FFI | release-blocking |
 | Agent review writes | `document_*` (save-as only); multi-file apply 未覆盖 | 部分覆盖 | 部分覆盖 | 部分迁移 | 直接 FFI | release-blocking |
-| Mindmap provider lifecycle | `document_*` (provider partial) | 部分覆盖 | 部分覆盖 | 直接 FFI | 直接 FFI | release-blocking |
+| Mindmap provider lifecycle | `document_*`, `mindmap_content`, `mindmap_import_*` | Core registry | Core registry | 直接 FFI | Core API（会话、保存、转换） | release-blocking |
 | Context-menu VCS/tool catalog | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
 | Devices/Shell namespace | - | 不适用 | 不适用 | 系统原生 | 系统原生 | system-native例外 |
 | UI layout/focus/motion | - | 不适用 | 不适用 | UI-only | UI-only | ui-only |

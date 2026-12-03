@@ -90,7 +90,7 @@ pub struct MindmapRecoveryDto {
     pub has_unsaved_changes: bool,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapImportFormatDto {
     pub id: String,
     pub display_name: String,
@@ -99,7 +99,7 @@ pub struct MindmapImportFormatDto {
     pub support_note: String,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapImportSourceDto {
     pub path: String,
     pub file_name: String,
@@ -107,7 +107,8 @@ pub struct MindmapImportSourceDto {
     pub default_output_path: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapImportPresetDto {
     StructureFirst,
     ExpandedContent,
@@ -115,25 +116,28 @@ pub enum MindmapImportPresetDto {
     SentenceSplit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapImportTableStrategyDto {
     Note,
     RowsAsTopics,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapImportCodeStrategyDto {
     TopicNote,
     ParentNote,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapImportImageStrategyDto {
     TopicLink,
     ParentNote,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapConversionOptionsDto {
     pub preset: MindmapImportPresetDto,
     pub split_content: bool,
@@ -169,7 +173,7 @@ impl Default for MindmapConversionOptionsDto {
     }
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapImportWarningDto {
     pub code: String,
     pub severity: String,
@@ -177,7 +181,7 @@ pub struct MindmapImportWarningDto {
     pub location: Option<String>,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapConversionPreviewDto {
     pub source: MindmapImportSourceDto,
     pub output_path: String,
@@ -204,7 +208,7 @@ pub struct MindmapConversionPreviewDto {
     pub sampled_node_count: u32,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapConversionResultDto {
     pub output_path: String,
     pub source_sha256: String,
@@ -215,7 +219,8 @@ pub struct MindmapConversionResultDto {
     pub warnings: Vec<MindmapImportWarningDto>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapGraphStructureDto {
     MindMap,
     LogicRight,
@@ -225,7 +230,8 @@ pub enum MindmapGraphStructureDto {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapConnectorKindDto {
     Curved,
     Straight,
@@ -234,7 +240,7 @@ pub enum MindmapConnectorKindDto {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapDocumentStyleDto {
     pub structure: MindmapGraphStructureDto,
     pub connector_kind: MindmapConnectorKindDto,
@@ -244,7 +250,7 @@ pub struct MindmapDocumentStyleDto {
     pub connector_pattern: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapDocumentStylePatchDto {
     pub structure: MindmapGraphStructureDto,
     pub connector_kind: MindmapConnectorKindDto,
@@ -290,7 +296,9 @@ pub struct MindmapTodoDto {
     pub todo_progress: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+#[derive(
+    Clone, Debug, Default, PartialEq, uniffi::Record, serde::Serialize, serde::Deserialize,
+)]
 pub struct MindmapTopicStyleDto {
     pub font_family: Option<String>,
     pub font_size: Option<f64>,
@@ -309,7 +317,8 @@ pub struct MindmapTopicStyleDto {
     pub corner_radius: Option<u16>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDateStyleDto {
     Iso,
     Chinese,
@@ -317,39 +326,44 @@ pub enum MindmapDateStyleDto {
     System,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDatePrecisionDto {
     DateOnly,
     Minutes,
     Seconds,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDateTargetDto {
     Title,
     Note,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDatePlacementDto {
     Start,
     End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDateKindDto {
     Date,
     Due,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapDatePartOrderDto {
     YearMonthDay,
     MonthDayYear,
     DayMonthYear,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapDateRequestDto {
     pub date: String,
     pub time: Option<String>,
@@ -368,19 +382,21 @@ pub struct MindmapDateInsertionResultDto {
     pub text: String,
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapFieldValueDto {
     Set { value_json: String },
     Delete,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct MindmapObjectFieldPatchDto {
     pub path: Vec<String>,
     pub value: MindmapFieldValueDto,
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapNoteEditDto {
     Set {
         fields: Vec<MindmapObjectFieldPatchDto>,
@@ -388,7 +404,8 @@ pub enum MindmapNoteEditDto {
     Delete,
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapImageEditDto {
     Set {
         fields: Vec<MindmapObjectFieldPatchDto>,
@@ -396,7 +413,8 @@ pub enum MindmapImageEditDto {
     Delete,
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapAttachmentEditDto {
     Add {
         parent_topic_id: String,
@@ -416,7 +434,8 @@ pub enum MindmapAttachmentEditDto {
     },
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapRelationshipEditDto {
     Add {
         relationship_id: String,
@@ -433,7 +452,8 @@ pub enum MindmapRelationshipEditDto {
     },
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapBoundaryEditDto {
     Add {
         owner_topic_id: String,
@@ -450,7 +470,8 @@ pub enum MindmapBoundaryEditDto {
     },
 }
 
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapSummaryEditDto {
     Add {
         owner_topic_id: String,
@@ -473,7 +494,8 @@ pub enum MindmapSummaryEditDto {
 }
 
 /// Sheet-aware structural and advanced-object edit contract.
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MindmapSheetEditDto {
     Rename {
         topic_id: String,
@@ -1127,52 +1149,60 @@ pub fn update_mindmap_document_style(
     sheet_index: u32,
     patch: MindmapDocumentStylePatchDto,
 ) -> Result<MindmapDocumentDto, KiteError> {
-    let structure = graph_structure_from_dto(patch.structure)?;
-    let connector_kind = connector_kind_from_dto(patch.connector_kind)?;
+    mutate_mindmap_document(path, expected_source_sha256, |package| {
+        package
+            .edit_content_json(|content| {
+                update_mindmap_document_style_in_content(content, sheet_index, patch)
+            })
+            .map_err(|error| error.to_string())
+    })
+}
+
+pub(crate) fn update_mindmap_document_style_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    patch: MindmapDocumentStylePatchDto,
+) -> Result<(), crate::mindmap::XmindError> {
+    let structure = graph_structure_from_dto(patch.structure)
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
+    let connector_kind = connector_kind_from_dto(patch.connector_kind)
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
     let corner_radius = patch
         .connector_corner_radius
         .map(ConnectorCornerRadius::new)
         .transpose()
-        .map_err(|error| KiteError::OperationFailed {
-            message: error.to_string(),
-        })?;
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
     let width = patch
         .connector_width
         .filter(|value| !value.trim().is_empty())
         .map(ConnectorWidth::new)
         .transpose()
-        .map_err(|error| KiteError::OperationFailed {
-            message: error.to_string(),
-        })?;
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
     let color = patch
         .connector_color
         .filter(|value| !value.trim().is_empty())
         .map(ConnectorColor::new)
         .transpose()
-        .map_err(|error| KiteError::OperationFailed {
-            message: error.to_string(),
-        })?;
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
     let pattern = patch
         .connector_pattern
         .filter(|value| !value.trim().is_empty())
         .map(|value| ConnectorLinePattern::from_xmind_value(&value));
-    mutate_mindmap_document(path, expected_source_sha256, |package| {
-        package
-            .apply_document_graph_style(
-                sheet_index as usize,
-                &DocumentGraphStylePatch {
-                    structure: Some(structure),
-                    connector: Some(ConnectorStylePatch {
-                        kind: Some(connector_kind),
-                        corner_radius,
-                        width,
-                        color,
-                        pattern,
-                    }),
-                },
-            )
-            .map_err(|error| error.to_string())
-    })
+    crate::mindmap::graph_style::apply_document_graph_style(
+        content,
+        sheet_index as usize,
+        &DocumentGraphStylePatch {
+            structure: Some(structure),
+            connector: Some(ConnectorStylePatch {
+                kind: Some(connector_kind),
+                corner_radius,
+                width,
+                color,
+                pattern,
+            }),
+        },
+    )
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1198,29 +1228,40 @@ pub fn set_mindmap_priority(
     topic_id: String,
     level: u8,
 ) -> Result<MindmapDocumentDto, KiteError> {
+    mutate_mindmap_document(path, expected_source_sha256, |package| {
+        package
+            .edit_content_json(|content| {
+                set_mindmap_priority_in_content(content, sheet_index, topic_id, level)
+            })
+            .map_err(|error| error.to_string())
+    })
+}
+
+pub(crate) fn set_mindmap_priority_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    level: u8,
+) -> Result<(), crate::mindmap::XmindError> {
     let priority = if level == 0 {
         SlotUpdate::Clear
     } else {
         let marker_id = format!("priority-{level}");
         let value = PriorityMarker::from_xmind_id(&marker_id).ok_or_else(|| {
-            KiteError::OperationFailed {
-                message: format!("优先级必须是 0-9，当前为 {level}"),
-            }
+            crate::mindmap::XmindError::Save(format!("优先级必须是 0-9，当前为 {level}"))
         })?;
         SlotUpdate::Set(value)
     };
-    mutate_mindmap_document(path, expected_source_sha256, |package| {
-        package
-            .apply_topic_markers(
-                sheet_index as usize,
-                &topic_id,
-                &TopicMarkerPatch {
-                    priority,
-                    ..TopicMarkerPatch::default()
-                },
-            )
-            .map_err(|error| error.to_string())
-    })
+    crate::mindmap::topic_markers::apply_topic_markers(
+        content,
+        sheet_index as usize,
+        &topic_id,
+        &TopicMarkerPatch {
+            priority,
+            ..TopicMarkerPatch::default()
+        },
+    )
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1231,27 +1272,39 @@ pub fn set_mindmap_task_progress(
     topic_id: String,
     marker_id: String,
 ) -> Result<MindmapDocumentDto, KiteError> {
+    mutate_mindmap_document(path, expected_source_sha256, |package| {
+        package
+            .edit_content_json(|content| {
+                set_mindmap_task_progress_in_content(content, sheet_index, topic_id, marker_id)
+            })
+            .map_err(|error| error.to_string())
+    })
+}
+
+pub(crate) fn set_mindmap_task_progress_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    marker_id: String,
+) -> Result<(), crate::mindmap::XmindError> {
     let progress = if marker_id.trim().is_empty() {
         SlotUpdate::Clear
     } else {
-        let value =
-            TaskProgress::from_xmind_id(&marker_id).ok_or_else(|| KiteError::OperationFailed {
-                message: format!("未知任务进度标记：{marker_id}"),
-            })?;
+        let value = TaskProgress::from_xmind_id(&marker_id).ok_or_else(|| {
+            crate::mindmap::XmindError::Save(format!("未知任务进度标记：{marker_id}"))
+        })?;
         SlotUpdate::Set(value)
     };
-    mutate_mindmap_document(path, expected_source_sha256, |package| {
-        package
-            .apply_topic_markers(
-                sheet_index as usize,
-                &topic_id,
-                &TopicMarkerPatch {
-                    task_progress: progress,
-                    ..TopicMarkerPatch::default()
-                },
-            )
-            .map_err(|error| error.to_string())
-    })
+    crate::mindmap::topic_markers::apply_topic_markers(
+        content,
+        sheet_index as usize,
+        &topic_id,
+        &TopicMarkerPatch {
+            task_progress: progress,
+            ..TopicMarkerPatch::default()
+        },
+    )
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1264,16 +1317,29 @@ pub fn add_mindmap_marker(
 ) -> Result<MindmapDocumentDto, KiteError> {
     mutate_mindmap_document(path, expected_source_sha256, |package| {
         package
-            .apply_topic_markers(
-                sheet_index as usize,
-                &topic_id,
-                &TopicMarkerPatch {
-                    add: vec![marker_id],
-                    ..TopicMarkerPatch::default()
-                },
-            )
+            .edit_content_json(|content| {
+                add_mindmap_marker_in_content(content, sheet_index, topic_id, marker_id)
+            })
             .map_err(|error| error.to_string())
     })
+}
+
+pub(crate) fn add_mindmap_marker_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    marker_id: String,
+) -> Result<(), crate::mindmap::XmindError> {
+    crate::mindmap::topic_markers::apply_topic_markers(
+        content,
+        sheet_index as usize,
+        &topic_id,
+        &TopicMarkerPatch {
+            add: vec![marker_id],
+            ..TopicMarkerPatch::default()
+        },
+    )
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1286,9 +1352,29 @@ pub fn remove_mindmap_marker(
 ) -> Result<MindmapDocumentDto, KiteError> {
     mutate_mindmap_document(path, expected_source_sha256, |package| {
         package
-            .remove_topic_marker(sheet_index as usize, &topic_id, &marker_id)
+            .edit_content_json(|content| {
+                remove_mindmap_marker_in_content(content, sheet_index, topic_id, marker_id)
+            })
             .map_err(|error| error.to_string())
     })
+}
+
+pub(crate) fn remove_mindmap_marker_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    marker_id: String,
+) -> Result<(), crate::mindmap::XmindError> {
+    crate::mindmap::topic_markers::apply_topic_markers(
+        content,
+        sheet_index as usize,
+        &topic_id,
+        &TopicMarkerPatch {
+            remove: vec![marker_id],
+            ..TopicMarkerPatch::default()
+        },
+    )
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1319,16 +1405,28 @@ pub fn toggle_mindmap_todo(
 ) -> Result<MindmapDocumentDto, KiteError> {
     mutate_mindmap_document(path, expected_source_sha256, |package| {
         package
-            .apply_topic_todo(
-                sheet_index as usize,
-                &topic_id,
-                &crate::mindmap::TopicTodoPatch {
-                    update: TodoUpdate::ToggleCompletion,
-                },
-            )
-            .map(|_| ())
+            .edit_content_json(|content| {
+                toggle_mindmap_todo_in_content(content, sheet_index, topic_id)
+            })
             .map_err(|error| error.to_string())
     })
+}
+
+pub(crate) fn toggle_mindmap_todo_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+) -> Result<(), crate::mindmap::XmindError> {
+    crate::mindmap::topic_todo::apply_topic_todo(
+        content,
+        sheet_index as usize,
+        &topic_id,
+        &crate::mindmap::TopicTodoPatch {
+            update: TodoUpdate::ToggleCompletion,
+        },
+    )
+    .map(|_| ())
+    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 #[uniffi::export]
@@ -1339,24 +1437,41 @@ pub fn insert_mindmap_date(
     topic_id: String,
     request: MindmapDateRequestDto,
 ) -> Result<MindmapDateInsertionResultDto, KiteError> {
+    let mut text = String::new();
+    let document = mutate_mindmap_document(path, expected_source_sha256, |package| {
+        text = package
+            .edit_content_json(|content| {
+                insert_mindmap_date_in_content(content, sheet_index, topic_id, request)
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })?;
+    Ok(MindmapDateInsertionResultDto { document, text })
+}
+
+pub(crate) fn insert_mindmap_date_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    request: MindmapDateRequestDto,
+) -> Result<String, crate::mindmap::XmindError> {
     let date = NaiveDate::parse_from_str(&request.date, "%Y-%m-%d").map_err(|error| {
-        KiteError::OperationFailed {
-            message: format!("日期格式必须是 YYYY-MM-DD：{error}"),
-        }
+        crate::mindmap::XmindError::Save(format!("日期格式必须是 YYYY-MM-DD：{error}"))
     })?;
     let time = request
         .time
         .as_deref()
         .map(|value| NaiveTime::parse_from_str(value, "%H:%M:%S"))
         .transpose()
-        .map_err(|error| KiteError::OperationFailed {
-            message: format!("时间格式必须是 HH:MM:SS：{error}"),
+        .map_err(|error| {
+            crate::mindmap::XmindError::Save(format!("时间格式必须是 HH:MM:SS：{error}"))
         })?;
     let mut value = StaticDateValue::new(date);
     if let Some(time) = time {
         value = value.with_time(time);
     }
-    let format = date_format_from_dto(&request)?;
+    let format = date_format_from_dto(&request)
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
     let insertion = DateInsertionRequest {
         value: value.clone(),
         format,
@@ -1364,41 +1479,28 @@ pub fn insert_mindmap_date(
         placement: date_placement_from_dto(request.placement),
     };
 
-    let mut rendered = String::new();
-    let document = mutate_mindmap_document(path, expected_source_sha256, |package| {
-        package
-            .edit_content_json(|content| {
-                let sheet = content
-                    .as_array_mut()
-                    .and_then(|sheets| sheets.get_mut(sheet_index as usize))
-                    .ok_or_else(|| crate::mindmap::XmindError::Save("sheet 不存在".to_string()))?;
-                let root = sheet.get_mut("rootTopic").ok_or_else(|| {
-                    crate::mindmap::XmindError::Save("缺少 rootTopic".to_string())
-                })?;
-                let topic = find_topic_mut(root, &topic_id).ok_or_else(|| {
-                    crate::mindmap::XmindError::Save(format!("找不到主题 {topic_id}"))
-                })?;
-                if matches!(request.kind, MindmapDateKindDto::Due) {
-                    let text = value
-                        .format(format)
-                        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
-                    rendered = format!("截止 {text}");
-                    insert_text_into_topic(topic, &rendered, insertion.target, insertion.placement)
-                        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
-                } else {
-                    let result = insert_date_into_topic(topic, &insertion)
-                        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
-                    rendered = result.text;
-                }
-                Ok(())
-            })
-            .map_err(|error| error.to_string())
-    })?;
-
-    Ok(MindmapDateInsertionResultDto {
-        document,
-        text: rendered,
-    })
+    let sheet = content
+        .as_array_mut()
+        .and_then(|sheets| sheets.get_mut(sheet_index as usize))
+        .ok_or_else(|| crate::mindmap::XmindError::Save("sheet 不存在".to_string()))?;
+    let root = sheet
+        .get_mut("rootTopic")
+        .ok_or_else(|| crate::mindmap::XmindError::Save("缺少 rootTopic".to_string()))?;
+    let topic = find_topic_mut(root, &topic_id)
+        .ok_or_else(|| crate::mindmap::XmindError::Save(format!("找不到主题 {topic_id}")))?;
+    if matches!(request.kind, MindmapDateKindDto::Due) {
+        let text = value
+            .format(format)
+            .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
+        let rendered = format!("截止 {text}");
+        insert_text_into_topic(topic, &rendered, insertion.target, insertion.placement)
+            .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
+        Ok(rendered)
+    } else {
+        let result = insert_date_into_topic(topic, &insertion)
+            .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
+        Ok(result.text)
+    }
 }
 
 #[uniffi::export]
@@ -1427,25 +1529,34 @@ pub fn update_mindmap_topic_style(
     topic_id: String,
     style: MindmapTopicStyleDto,
 ) -> Result<MindmapDocumentDto, KiteError> {
-    let patch = topic_style_patch_from_dto(style)?;
     mutate_mindmap_document(path, expected_source_sha256, |package| {
         package
             .edit_content_json(|content| {
-                let sheet = content
-                    .as_array_mut()
-                    .and_then(|sheets| sheets.get_mut(sheet_index as usize))
-                    .ok_or_else(|| crate::mindmap::XmindError::Save("sheet 不存在".to_string()))?;
-                let root = sheet.get_mut("rootTopic").ok_or_else(|| {
-                    crate::mindmap::XmindError::Save("缺少 rootTopic".to_string())
-                })?;
-                let topic = find_topic_mut(root, &topic_id).ok_or_else(|| {
-                    crate::mindmap::XmindError::Save(format!("找不到主题 {topic_id}"))
-                })?;
-                crate::mindmap::apply_topic_style(topic, &patch)
-                    .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
+                update_mindmap_topic_style_in_content(content, sheet_index, topic_id, style)
             })
             .map_err(|error| error.to_string())
     })
+}
+
+pub(crate) fn update_mindmap_topic_style_in_content(
+    content: &mut Value,
+    sheet_index: u32,
+    topic_id: String,
+    style: MindmapTopicStyleDto,
+) -> Result<(), crate::mindmap::XmindError> {
+    let patch = topic_style_patch_from_dto(style)
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))?;
+    let sheet = content
+        .as_array_mut()
+        .and_then(|sheets| sheets.get_mut(sheet_index as usize))
+        .ok_or_else(|| crate::mindmap::XmindError::Save("sheet 不存在".to_string()))?;
+    let root = sheet
+        .get_mut("rootTopic")
+        .ok_or_else(|| crate::mindmap::XmindError::Save("缺少 rootTopic".to_string()))?;
+    let topic = find_topic_mut(root, &topic_id)
+        .ok_or_else(|| crate::mindmap::XmindError::Save(format!("找不到主题 {topic_id}")))?;
+    crate::mindmap::apply_topic_style(topic, &patch)
+        .map_err(|error| crate::mindmap::XmindError::Save(error.to_string()))
 }
 
 fn mutate_mindmap_document(
@@ -1464,7 +1575,9 @@ fn mutate_mindmap_document(
     document_dto(path, &package)
 }
 
-fn document_style_dto(style: crate::mindmap::DocumentGraphStyle) -> MindmapDocumentStyleDto {
+pub(crate) fn document_style_dto(
+    style: crate::mindmap::DocumentGraphStyle,
+) -> MindmapDocumentStyleDto {
     let structure = style
         .structure
         .as_ref()

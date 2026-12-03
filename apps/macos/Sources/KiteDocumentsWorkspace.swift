@@ -69,9 +69,10 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
                 }
                 .store(in: &cancellables)
         case .mindmap:
-            let model = try MindmapEditorModel(path: path)
+            let model = try MindmapEditorModel(path: path, capability: capability)
             textModel = nil
             mindmapModel = model
+            self.documentID = model.documentID ?? self.documentID
             model.objectWillChange
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
@@ -96,7 +97,11 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
     }
 
     var isReadOnly: Bool {
-        textModel?.isReadOnly == true
+        textModel?.isReadOnly == true || mindmapModel?.isReadOnly == true
+    }
+
+    var canSaveAs: Bool {
+        textModel?.canSaveAs == true || mindmapModel?.canSaveAs == true
     }
 
     var saveFailureDetail: String {
@@ -118,8 +123,7 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         if let textModel {
             saved = textModel.save()
         } else if let mindmapModel {
-            mindmapModel.saveCurrentContent()
-            saved = !mindmapModel.hasUnsavedChanges
+            saved = mindmapModel.saveCurrentContent()
         } else {
             saved = false
         }
@@ -129,6 +133,9 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 
     @discardableResult
     func saveAs(to destination: URL) -> Bool {
+        guard canSaveAs else {
+            return false
+        }
         if let textModel {
             guard textModel.saveAs(to: destination) else { return false }
             path = destination.standardizedFileURL.path
@@ -146,7 +153,13 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
 
     @discardableResult
     func closeDocumentSession(discardDirty: Bool) -> Bool {
-        textModel?.close(discardDirty: discardDirty) ?? true
+        if let textModel {
+            return textModel.close(discardDirty: discardDirty)
+        }
+        if let mindmapModel {
+            return mindmapModel.closeDocumentSession(discardDirty: discardDirty)
+        }
+        return true
     }
 
     func showFind(replace: Bool) {
@@ -353,6 +366,10 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @discardableResult
     func saveActive() -> Bool {
         guard let activeTab else { return false }
+        guard !activeTab.isReadOnly else {
+            presentFailure("保存不可用", "\(activeTab.title)：当前文档为只读。")
+            return false
+        }
         guard activeTab.save() else {
             presentFailure(
                 "保存失败",
@@ -368,6 +385,10 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @discardableResult
     func saveAsActive() -> Bool {
         guard let activeTab else { return false }
+        guard activeTab.canSaveAs else {
+            presentFailure("另存为不可用", "\(activeTab.title)：当前 Provider 未声明另存为能力。")
+            return false
+        }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = activeTab.title
