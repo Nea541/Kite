@@ -2919,6 +2919,7 @@ struct KiteMindmapEditorView: View {
     ) -> Int {
         var path = Path()
         var count = 0
+        let extremeOverview = visibleIDs.count >= 3_000
         for id in visibleIDs {
             guard let child = model.layout.nodes[id],
                   let parentID = child.parentID,
@@ -2938,6 +2939,8 @@ struct KiteMindmapEditorView: View {
             path.move(to: start)
             switch model.graphDraft.connectorKind {
             case .straight, .elbow, .roundedElbow:
+                path.addLine(to: end)
+            case .curved, .unknown where extremeOverview:
                 path.addLine(to: end)
             case .curved, .unknown:
                 if model.graphDraft.structure == .orgChart {
@@ -2974,13 +2977,16 @@ struct KiteMindmapEditorView: View {
         var roots = Path()
         var selected = Path()
         var complete = Path()
+        let extremeOverview = visibleIDs.count >= 3_000
         for id in visibleIDs {
             guard let node = model.layout.nodes[id],
                   let topic = model.topics[id] else { continue }
-            let path = Path(
-                roundedRect: node.rect,
-                cornerRadius: max(0, min(4, node.rect.height / 2))
-            )
+            let path = extremeOverview
+                ? Path(node.rect)
+                : Path(
+                    roundedRect: node.rect,
+                    cornerRadius: max(0, min(4, node.rect.height / 2))
+                )
             if id == model.selectedID {
                 selected.addPath(path)
             } else if topic.parentID == nil {
@@ -2992,9 +2998,11 @@ struct KiteMindmapEditorView: View {
             }
         }
         context.fill(regular, with: .color(Color(red: 0.985, green: 0.98, blue: 0.95)))
-        context.stroke(regular, with: .color(.black.opacity(0.18)), lineWidth: 0.8)
         context.fill(complete, with: .color(Color(red: 0.86, green: 0.88, blue: 0.84)))
-        context.stroke(complete, with: .color(.black.opacity(0.12)), lineWidth: 0.8)
+        if !extremeOverview {
+            context.stroke(regular, with: .color(.black.opacity(0.18)), lineWidth: 0.8)
+            context.stroke(complete, with: .color(.black.opacity(0.12)), lineWidth: 0.8)
+        }
         context.fill(roots, with: .color(Color(red: 0.10, green: 0.105, blue: 0.11)))
         context.stroke(roots, with: .color(.black.opacity(0.6)), lineWidth: 1)
         context.fill(selected, with: .color(Color(red: 1.0, green: 0.93, blue: 0.82)))
