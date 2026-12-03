@@ -1134,7 +1134,23 @@ def capture_macos_xmind_artifact(
     destination = output_dir / f"xmind27-{artifact_role}-{index}.png"
     destination.unlink(missing_ok=True)
     try:
-        subprocess.run(["open", "-a", str(app), str(artifact)], check=True)
+        launch_error = ""
+        for attempt in range(4):
+            opened = subprocess.run(
+                ["open", "-n", "--fresh", "-a", str(app), str(artifact)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if opened.returncode == 0:
+                break
+            launch_error = opened.stderr.strip()
+            if attempt == 3:
+                raise RuntimeError(
+                    "could not open the XMind readback document after retries: "
+                    f"{launch_error}"
+                )
+            time.sleep(2)
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             launched_pids = macos_processes_for_app(app)
