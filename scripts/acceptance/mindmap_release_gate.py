@@ -1049,6 +1049,9 @@ def wait_for_macos_window(
 
 
 def quit_macos_app(app: Path, launched_pids: list[int]) -> None:
+    live_pids = set(launched_pids) | set(macos_processes_for_app(app))
+    if not live_pids:
+        return
     plist = app / "Contents/Info.plist"
     bundle_id = command_output(
         ["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", str(plist)],
@@ -1061,15 +1064,26 @@ def quit_macos_app(app: Path, launched_pids: list[int]) -> None:
             capture_output=True,
             check=False,
         )
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if not any(_pid_exists(pid) for pid in launched_pids):
+        if not any(_pid_exists(pid) for pid in live_pids):
             return
         time.sleep(0.2)
-    for pid in launched_pids:
+    for pid in live_pids:
         if _pid_exists(pid):
             try:
                 os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not any(_pid_exists(pid) for pid in live_pids):
+            return
+        time.sleep(0.2)
+    for pid in live_pids:
+        if _pid_exists(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -1104,10 +1118,13 @@ def capture_macos_xmind_artifact(
         raise RuntimeError("installed XMind executable does not match the pinned app hash")
     existing = macos_processes_for_app(app)
     if existing:
-        raise RuntimeError(
-            "quit the existing XMind process before acceptance capture so the "
-            "readback cannot be inherited from another document"
-        )
+        quit_macos_app(app, existing)
+        existing = macos_processes_for_app(app)
+        if existing:
+            raise RuntimeError(
+                "could not quit the existing pinned XMind process before "
+                f"acceptance capture: {existing}"
+            )
 
     artifact = output_path.expanduser().resolve()
     if not artifact.is_file() or not zipfile.is_zipfile(artifact):
