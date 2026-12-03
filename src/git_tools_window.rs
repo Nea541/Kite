@@ -1,6 +1,14 @@
 use std::path::PathBuf;
 
 use crate::diff_viewer_window;
+use crate::windows_capability_ui::{
+    DiffEndpoint, GitDiffLine, GitDiffLineKind, GitOperationState, GitRepositoryStatus,
+    GitResetMode, GitStashEntry, GitStashSaveOptions, git_cherry_pick, git_cherry_pick_abort,
+    git_cherry_pick_continue, git_cherry_pick_skip, git_operation_status,
+    git_reset_capability as git_reset, git_revert, git_revert_abort, git_revert_continue,
+    git_stash_apply, git_stash_branch, git_stash_clear, git_stash_diff, git_stash_drop,
+    git_stash_list, git_stash_pop, git_stash_save, vcs_history_text,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Selectable as _, SelectableText};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,16 +20,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::diff::DiffEndpoint;
-use kite_core::git::{GitDiffLine, GitDiffLineKind, GitOperationState};
-use kite_core::git_ops::{
-    GitCommandOutcome, GitRepositoryStatus, GitResetMode, GitStashEntry, GitStashSaveOptions,
-    git_cherry_pick, git_cherry_pick_abort, git_cherry_pick_continue, git_cherry_pick_skip,
-    git_operation_status, git_reset, git_revert, git_revert_abort, git_revert_continue,
-    git_stash_apply, git_stash_branch, git_stash_clear, git_stash_diff, git_stash_drop,
-    git_stash_list, git_stash_pop, git_stash_save,
-};
-use kite_core::vcs::{VcsQuery, VcsTool, run_vcs_query};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GitToolsTab {
@@ -127,7 +125,7 @@ impl GitToolsWindow {
                 .background_spawn(async move {
                     let status = git_operation_status(&path);
                     let stashes = git_stash_list(&path);
-                    let log = run_vcs_query(VcsTool::Git, VcsQuery::Log, &path);
+                    let log = vcs_history_text("git", &path, &path);
                     (status, stashes, log)
                 })
                 .await;
@@ -219,7 +217,7 @@ impl GitToolsWindow {
         };
         let path = self.path.clone();
         self.run_operation("正在应用 Stash…", window, cx, move || {
-            git_stash_apply(&path, index).map(outcome_message)
+            git_stash_apply(&path, index)
         });
     }
 
@@ -229,7 +227,7 @@ impl GitToolsWindow {
         };
         let path = self.path.clone();
         self.run_operation("正在弹出 Stash…", window, cx, move || {
-            git_stash_pop(&path, index).map(outcome_message)
+            git_stash_pop(&path, index)
         });
     }
 
@@ -301,7 +299,7 @@ impl GitToolsWindow {
         let branch = self.branch_input.read(cx).value().trim().to_string();
         let path = self.path.clone();
         self.run_operation("正在从 Stash 创建分支…", window, cx, move || {
-            git_stash_branch(&path, index, &branch).map(outcome_message)
+            git_stash_branch(&path, index, &branch)
         });
     }
 
@@ -324,7 +322,7 @@ impl GitToolsWindow {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.run_operation("正在删除 Stash…", window, cx, move || {
-                    git_stash_drop(&path, index, true)
+                    git_stash_drop(&path, index)
                 });
             });
         });
@@ -352,7 +350,7 @@ impl GitToolsWindow {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.run_operation("正在清空 Stash…", window, cx, move || {
-                    git_stash_clear(&path, true)
+                    git_stash_clear(&path)
                 });
             });
         });
@@ -386,13 +384,13 @@ impl GitToolsWindow {
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.run_operation("正在执行 Git reset…", window, cx, move || {
-                        git_reset(&path, mode, &target, true)
+                        git_reset(&path, mode, &target)
                     });
                 });
             });
         } else {
             self.run_operation("正在执行 Git reset…", window, cx, move || {
-                git_reset(&path, mode, &target, false)
+                git_reset(&path, mode, &target)
             });
         }
     }
@@ -401,7 +399,7 @@ impl GitToolsWindow {
         let commits = parse_commits(&self.commits_input.read(cx).value());
         let path = self.path.clone();
         self.run_operation("正在还原提交…", window, cx, move || {
-            git_revert(&path, &commits).map(outcome_message)
+            git_revert(&path, &commits)
         });
     }
 
@@ -409,7 +407,7 @@ impl GitToolsWindow {
         let commits = parse_commits(&self.commits_input.read(cx).value());
         let path = self.path.clone();
         self.run_operation("正在拣选提交…", window, cx, move || {
-            git_cherry_pick(&path, &commits).map(outcome_message)
+            git_cherry_pick(&path, &commits)
         });
     }
 
@@ -421,9 +419,9 @@ impl GitToolsWindow {
             .is_some_and(|status| status.operation == Some(GitOperationState::CherryPicking));
         self.run_operation("正在继续 Git 操作…", window, cx, move || {
             if cherry_picking {
-                git_cherry_pick_continue(&path).map(outcome_message)
+                git_cherry_pick_continue(&path)
             } else {
-                git_revert_continue(&path).map(outcome_message)
+                git_revert_continue(&path)
             }
         });
     }
@@ -431,7 +429,7 @@ impl GitToolsWindow {
     fn skip_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
         self.run_operation("正在跳过当前提交…", window, cx, move || {
-            git_cherry_pick_skip(&path).map(outcome_message)
+            git_cherry_pick_skip(&path)
         });
     }
 
@@ -1114,14 +1112,6 @@ pub(crate) fn open_git_tools_window(
     })
     .map(|_| ())
     .map_err(|error| format!("无法打开 Git 工具窗口：{error}"))
-}
-
-fn outcome_message(outcome: GitCommandOutcome) -> String {
-    let mut message = outcome.message;
-    if outcome.has_conflicts {
-        message.push_str(" 请在修复冲突后继续或中止。");
-    }
-    message
 }
 
 fn parse_commits(value: &str) -> Vec<String> {

@@ -78,7 +78,7 @@ pub struct GitRebaseSpec {
     pub todo: Vec<GitRebaseTodo>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRebaseCommit {
     pub hash: String,
     pub short_hash: String,
@@ -90,7 +90,7 @@ pub struct GitRebaseCommit {
     pub pushed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRebasePlan {
     pub repository_root: PathBuf,
     pub branch: Option<String>,

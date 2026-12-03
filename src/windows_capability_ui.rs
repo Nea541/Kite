@@ -23,7 +23,25 @@ pub use kite_core::workbench::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use kite_core::diff::{
+    DiffContentKind, DiffEndpoint, DiffLine, DiffRow, DiffRowKind, DiffSyntaxKind, DiffSyntaxSpan,
+    DiffWordRange, GitDiffDocument,
+};
 pub use kite_core::fs::SortSpec;
+pub use kite_core::git::log::{
+    GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope, GitLogCommit,
+    GitLogFilter, GitLogPage, GitRef, GitRefKind, GitTreeEntry,
+};
+pub use kite_core::git::{GitCommitState, GitDiffLine, GitDiffLineKind, GitSigningMode};
+pub use kite_core::git_branches::{
+    GitBranch, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy, GitRefKind as GitBranchRefKind,
+    GitTag, GitWorktree,
+};
+pub use kite_core::git_ops::{GitResetMode, GitStashEntry, GitStashSaveOptions};
+pub use kite_core::git_rebase::{
+    GitRebaseAction, GitRebaseCommit, GitRebaseOptions, GitRebasePlan, GitRebaseSpec,
+    GitRebaseState, GitRebaseStatus, GitRebaseTodo,
+};
 pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference, ColumnViewRule};
 
 static UI_CORE: OnceLock<CoreClient> = OnceLock::new();
@@ -84,7 +102,7 @@ fn timestamp_label(value: Option<u64>) -> String {
         })
         .unwrap_or_else(|| "未知".to_string())
 }
-fn format_size(bytes: u64) -> String {
+pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut size = bytes as f64;
     let mut unit = 0usize;
@@ -2236,7 +2254,7 @@ impl GitOperationState {
         match value {
             "rebase" | "rebasing" => Some(Self::Rebasing),
             "merge" | "merging" => Some(Self::Merging),
-            "cherry_pick" | "cherry-picking" => Some(Self::CherryPicking),
+            "cherry_pick" | "cherry-picking" | "cherry_picking" => Some(Self::CherryPicking),
             "revert" | "reverting" => Some(Self::Reverting),
             "bisect" | "bisecting" => Some(Self::Bisecting),
             _ => None,
@@ -2252,6 +2270,15 @@ impl GitOperationState {
         }
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRepositoryStatus {
+    pub repository_root: PathBuf,
+    pub branch: Option<String>,
+    pub operation: Option<GitOperationState>,
+    pub has_conflicts: bool,
+    pub stash_count: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct GitFileChange {
     pub path: String,
@@ -2584,6 +2611,29 @@ pub fn start_git_clean(repository: &Path, scope: Value) -> Result<VcsOperationTi
     })
 }
 
+pub fn start_git_stash_save(repository: &Path) -> Result<VcsOperationTicket, String> {
+    let result = write_capability(
+        "git_stash_save",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "message": null,
+            "include_untracked": true,
+            "keep_index": false,
+            "paths": [],
+            "wait_ms": 0
+        }),
+    )?;
+    let operation_id = result
+        .get("operation")
+        .and_then(|operation| operation.get("operation_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "VCS capability did not return operation_id".to_string())?;
+    Ok(VcsOperationTicket {
+        operation_id: operation_id.to_string(),
+    })
+}
+
 pub fn start_svn_add(repository: &Path, scope: Value) -> Result<VcsOperationTicket, String> {
     start_vcs(CoreRequest::SvnAdd {
         schema_version: Some(1),
@@ -2854,6 +2904,831 @@ pub fn vcs_history_text(tool: &str, repository: &Path, path: &Path) -> Result<St
 
 pub fn current_unix_ms() -> u64 {
     unix_ms_now()
+}
+
+fn read_capability(tool: &str, arguments: Value) -> Result<Value, String> {
+    core()
+        .invoke_with_context(
+            tool,
+            arguments,
+            ExecutionContext {
+                read_only: true,
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map(|result| result.data)
+        .map_err(error_text)
+}
+
+fn write_capability(tool: &str, arguments: Value) -> Result<Value, String> {
+    core()
+        .invoke_with_context(
+            tool,
+            arguments,
+            ExecutionContext {
+                trace_id: next_id("windows-vcs"),
+                idempotency_key: Some(next_id("windows-vcs-write")),
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map(|result| result.data)
+        .map_err(error_text)
+}
+
+fn wait_capability_result(operation_id: &str) -> Result<Value, String> {
+    loop {
+        let data = read_capability(
+            "vcs_operation_status",
+            json!({
+                "schema_version": 1,
+                "operation_id": operation_id,
+                "wait_ms": 1000,
+                "include_events": true
+            }),
+        )?;
+        let operation = data
+            .get("operation")
+            .ok_or_else(|| "VCS operation snapshot missing".to_string())?;
+        let state = json_string(operation, "state").unwrap_or_default();
+        match state.as_str() {
+            "succeeded" => {
+                return Ok(operation.get("result").cloned().unwrap_or(Value::Null));
+            }
+            "partial" | "failed" | "cancelled" | "timed_out" => {
+                let message = operation
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("VCS operation did not succeed");
+                let code = operation
+                    .get("error")
+                    .and_then(|error| error.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(state.as_str());
+                let recovery = operation
+                    .get("error")
+                    .and_then(|error| error.get("recovery"))
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                return Err(match recovery {
+                    Some(recovery) => format!("{state}/{code}: {message}（{recovery}）"),
+                    None => format!("{state}/{code}: {message}"),
+                });
+            }
+            _ => std::thread::sleep(Duration::from_millis(150)),
+        }
+    }
+}
+
+fn run_vcs_capability(tool: &str, arguments: Value) -> Result<Value, String> {
+    let started = write_capability(tool, arguments)?;
+    let operation_id = started
+        .get("operation")
+        .and_then(|operation| operation.get("operation_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "VCS capability did not return operation_id".to_string())?;
+    wait_capability_result(operation_id)
+}
+
+fn completion_message(result: Value) -> Result<String, String> {
+    result
+        .get("message")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            result
+                .get("subject")
+                .and_then(Value::as_str)
+                .map(|subject| format!("已创建提交 {subject}"))
+        })
+        .ok_or_else(|| "VCS operation completed without a display message".to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitOperationAction {
+    Continue,
+    Skip,
+    Abort,
+}
+
+impl GitOperationAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Skip => "skip",
+            Self::Abort => "abort",
+        }
+    }
+}
+
+pub fn git_repository_root(path: &Path) -> Result<PathBuf, String> {
+    let data = read_capability(
+        "git_operation_status",
+        json!({"schema_version": 1, "repository": path.to_string_lossy()}),
+    )?;
+    let root = data
+        .get("repository_root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Git operation status did not return repository_root".to_string())?;
+    Ok(PathBuf::from(root))
+}
+
+pub fn git_operation_status(repository: &Path) -> Result<GitRepositoryStatus, String> {
+    let data = read_capability(
+        "git_operation_status",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    Ok(GitRepositoryStatus {
+        repository_root: PathBuf::from(json_string(&data, "repository_root").unwrap_or_default()),
+        branch: json_string(&data, "branch"),
+        operation: json_string(&data, "operation")
+            .as_deref()
+            .and_then(GitOperationState::from_core),
+        has_conflicts: data
+            .get("has_conflicts")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        stash_count: json_u64(&data, "stash_count").unwrap_or(0) as u32,
+    })
+}
+
+pub fn git_branch_snapshot(repository: &Path) -> Result<GitBranchSnapshot, String> {
+    let data = read_capability(
+        "git_branch_snapshot",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_branch_snapshot response: {error}"))
+}
+
+pub fn git_compare_branches(
+    repository: &Path,
+    base: &str,
+    head: &str,
+) -> Result<GitCompareResult, String> {
+    let data = read_capability(
+        "git_compare_branches",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "base": base,
+            "head": head
+        }),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_compare_branches response: {error}"))
+}
+
+pub fn git_checkout_capability(
+    repository: &Path,
+    target: &str,
+    kind: GitBranchRefKind,
+    dirty_policy: GitDirtyPolicy,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_checkout",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "target": target,
+            "kind": kind,
+            "dirty_policy": dirty_policy,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_branch_create_capability(
+    repository: &Path,
+    name: &str,
+    start_point: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_branch_create",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "name": name,
+            "start_point": (!start_point.trim().is_empty()).then_some(start_point),
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_branch_rename_capability(
+    repository: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_branch_rename",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "old_name": old_name,
+            "new_name": new_name,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_branch_delete_capability(
+    repository: &Path,
+    names: &[String],
+    force: bool,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_branch_delete",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "names": names,
+            "force": force,
+            "wait_ms": 0
+        }),
+    )?;
+    Ok(result
+        .get("deleted_branches")
+        .and_then(Value::as_array)
+        .map(|items| format!("已删除 {} 个本地分支", items.len()))
+        .unwrap_or_else(|| "本地分支已删除".to_string()))
+}
+
+pub fn git_remote_branch_delete_capability(
+    repository: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_remote_branch_delete",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "remote": remote,
+            "branch": branch,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_branch_upstream_capability(
+    repository: &Path,
+    branch: &str,
+    upstream: Option<&str>,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_branch_set_upstream",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "branch": branch,
+            "upstream": upstream,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_tag_create_capability(
+    repository: &Path,
+    name: &str,
+    target: &str,
+    annotated: bool,
+    message: Option<&str>,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_tag_create",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "name": name,
+            "target": target,
+            "annotated": annotated,
+            "message": message,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_tag_delete_capability(repository: &Path, name: &str) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_tag_delete",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "name": name,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_tag_push_capability(
+    repository: &Path,
+    remote: &str,
+    name: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_tag_push",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "remote": remote,
+            "name": name,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_tag_delete_remote_capability(
+    repository: &Path,
+    remote: &str,
+    name: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_tag_delete_remote",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "remote": remote,
+            "name": name,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_worktree_create_capability(
+    repository: &Path,
+    destination: &Path,
+    branch: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_worktree_create",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "destination": destination.to_string_lossy(),
+            "branch": branch,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn start_git_operation_control(
+    repository: &Path,
+    action: GitOperationAction,
+) -> Result<VcsOperationTicket, String> {
+    let result = write_capability(
+        "git_operation_control",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "action": action.as_str(),
+            "wait_ms": 0
+        }),
+    )?;
+    let operation_id = result
+        .get("operation")
+        .and_then(|operation| operation.get("operation_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "VCS capability did not return operation_id".to_string())?;
+    Ok(VcsOperationTicket {
+        operation_id: operation_id.to_string(),
+    })
+}
+
+pub fn git_commit_state(repository: &Path) -> Result<GitCommitState, String> {
+    let data = read_capability(
+        "git_commit_state",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_commit_state response: {error}"))
+}
+
+pub fn git_commit_subject_warning(repository: &Path, message: &str) -> Option<String> {
+    read_capability(
+        "git_commit_check",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "message": message
+        }),
+    )
+    .ok()
+    .and_then(|data| {
+        data.get("warning")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitCommitUiOptions {
+    pub message: String,
+    pub amend: bool,
+    pub signoff: bool,
+    pub signing: GitSigningMode,
+    pub skip_hooks: bool,
+    pub author: Option<String>,
+    pub push: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitCommitUiResult {
+    pub short_hash: String,
+    pub subject: String,
+    pub amended: bool,
+    pub pushed: bool,
+    pub command_output: Option<String>,
+    pub push_error: Option<String>,
+}
+
+pub fn git_commit_capability(
+    repository: &Path,
+    options: GitCommitUiOptions,
+) -> Result<GitCommitUiResult, String> {
+    let result = run_vcs_capability(
+        "git_commit",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "message": options.message,
+            "amend": options.amend,
+            "signoff": options.signoff,
+            "signing": options.signing,
+            "skip_hooks": options.skip_hooks,
+            "author": options.author,
+            "push_after": options.push.then(|| json!({})),
+            "wait_ms": 0
+        }),
+    )?;
+    let push_value = result.get("push").unwrap_or(&Value::Null);
+    Ok(GitCommitUiResult {
+        short_hash: json_string(&result, "short_hash").unwrap_or_default(),
+        subject: json_string(&result, "subject").unwrap_or_default(),
+        amended: result
+            .get("amended")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        pushed: push_value
+            .get("succeeded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        command_output: json_string(&result, "hook_output"),
+        push_error: push_value
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    })
+}
+
+fn graph_scope_value(scope: &GitGraphScope) -> Value {
+    match scope {
+        GitGraphScope::Repository => json!({"kind": "repository"}),
+        GitGraphScope::Directory(path) => json!({
+            "kind": "directory",
+            "path": path.to_string_lossy().replace('\\', "/")
+        }),
+        GitGraphScope::File(path) => json!({
+            "kind": "file",
+            "path": path.to_string_lossy().replace('\\', "/")
+        }),
+    }
+}
+
+pub fn git_graph_context(
+    repository: &Path,
+    scope: GitGraphScope,
+) -> Result<GitGraphContext, String> {
+    let data = read_capability(
+        "git_graph_context",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "scope": graph_scope_value(&scope),
+        }),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_graph_context response: {error}"))
+}
+
+pub fn git_log_page(
+    repository: &Path,
+    scope: GitGraphScope,
+    filter: GitLogFilter,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Result<GitLogPage, String> {
+    let data = read_capability(
+        "git_log",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "scope": graph_scope_value(&scope),
+            "filters": filter,
+            "limit": limit,
+            "cursor": cursor,
+        }),
+    )?;
+    serde_json::from_value(data).map_err(|error| format!("invalid git_log response: {error}"))
+}
+
+pub fn git_commit_details(
+    repository: &Path,
+    scope: GitGraphScope,
+    hash: &str,
+) -> Result<GitCommitDetails, String> {
+    let data = read_capability(
+        "git_commit_details",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "scope": graph_scope_value(&scope),
+            "commit": hash,
+        }),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_commit_details response: {error}"))
+}
+
+pub fn git_commit_tree(
+    repository: &Path,
+    scope: GitGraphScope,
+    hash: &str,
+) -> Result<Vec<GitTreeEntry>, String> {
+    let data = read_capability(
+        "git_commit_tree",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "scope": graph_scope_value(&scope),
+            "commit": hash,
+        }),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_commit_tree response: {error}"))
+}
+
+pub fn git_rebase_plan(repository: &Path) -> Result<GitRebasePlan, String> {
+    let data = read_capability(
+        "git_rebase_plan",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_rebase_plan response: {error}"))
+}
+
+pub fn git_rebase_status(repository: &Path) -> Result<Option<GitRebaseState>, String> {
+    let data = read_capability(
+        "git_rebase_status",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    data.get("state")
+        .cloned()
+        .filter(|value| !value.is_null())
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("invalid git_rebase_status response: {error}"))
+}
+
+pub fn git_rebase_start(repository: &Path, spec: GitRebaseSpec) -> Result<GitRebaseState, String> {
+    let result = run_vcs_capability(
+        "git_rebase_start",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "spec": spec,
+            "wait_ms": 0
+        }),
+    )?;
+    serde_json::from_value(result)
+        .map_err(|error| format!("invalid git_rebase_start response: {error}"))
+}
+
+pub fn git_rebase_control(
+    repository: &Path,
+    action: GitOperationAction,
+) -> Result<GitRebaseState, String> {
+    let result = run_vcs_capability(
+        "git_rebase_control",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "action": action.as_str(),
+            "wait_ms": 0
+        }),
+    )?;
+    serde_json::from_value(result)
+        .map_err(|error| format!("invalid git_rebase_control response: {error}"))
+}
+
+pub fn git_rebase_fixup_worktree(
+    repository: &Path,
+    commit: &str,
+    allow_rewrite_pushed: bool,
+) -> Result<GitRebaseState, String> {
+    let result = run_vcs_capability(
+        "git_rebase_fixup_worktree",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "commit": commit,
+            "allow_rewrite_pushed": allow_rewrite_pushed,
+            "wait_ms": 0
+        }),
+    )?;
+    serde_json::from_value(result)
+        .map_err(|error| format!("invalid git_rebase_fixup_worktree response: {error}"))
+}
+
+pub fn git_diff_document(
+    repository: &Path,
+    path: &Path,
+    old: DiffEndpoint,
+    new: DiffEndpoint,
+    ignore_whitespace: bool,
+) -> Result<GitDiffDocument, String> {
+    let relative = path
+        .strip_prefix(repository)
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+    let data = read_capability(
+        "git_diff_document",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "path": relative,
+            "old": old,
+            "new": new,
+            "ignore_whitespace": ignore_whitespace,
+        }),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_diff_document response: {error}"))
+}
+
+pub fn git_stash_list(repository: &Path) -> Result<Vec<GitStashEntry>, String> {
+    let data = read_capability(
+        "git_stash_list",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy()}),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_stash_list response: {error}"))
+}
+
+pub fn git_stash_diff(repository: &Path, index: u32) -> Result<Vec<GitDiffLine>, String> {
+    let data = read_capability(
+        "git_stash_diff",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy(), "index": index}),
+    )?;
+    serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_stash_diff response: {error}"))
+}
+
+pub fn git_stash_save(repository: &Path, options: GitStashSaveOptions) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_stash_save",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "message": options.message,
+            "include_untracked": options.include_untracked,
+            "keep_index": options.keep_index,
+            "paths": options.paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+fn stash_index_message(repository: &Path, tool: &str, index: u32) -> Result<String, String> {
+    let result = run_vcs_capability(
+        tool,
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "index": index,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_stash_apply(repository: &Path, index: u32) -> Result<String, String> {
+    stash_index_message(repository, "git_stash_apply", index)
+}
+
+pub fn git_stash_pop(repository: &Path, index: u32) -> Result<String, String> {
+    stash_index_message(repository, "git_stash_pop", index)
+}
+
+pub fn git_stash_drop(repository: &Path, index: u32) -> Result<String, String> {
+    stash_index_message(repository, "git_stash_drop", index)
+}
+
+pub fn git_stash_clear(repository: &Path) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_stash_clear",
+        json!({"schema_version": 1, "repository": repository.to_string_lossy(), "wait_ms": 0}),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_stash_branch(repository: &Path, index: u32, branch: &str) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_stash_branch",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "index": index,
+            "branch": branch,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_reset_capability(
+    repository: &Path,
+    mode: GitResetMode,
+    target: &str,
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        "git_reset",
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "mode": mode,
+            "target": target,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+fn git_commits_message(
+    repository: &Path,
+    tool: &str,
+    commits: &[String],
+) -> Result<String, String> {
+    let result = run_vcs_capability(
+        tool,
+        json!({
+            "schema_version": 1,
+            "repository": repository.to_string_lossy(),
+            "commits": commits,
+            "wait_ms": 0
+        }),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_revert(repository: &Path, commits: &[String]) -> Result<String, String> {
+    git_commits_message(repository, "git_revert", commits)
+}
+
+pub fn git_cherry_pick(repository: &Path, commits: &[String]) -> Result<String, String> {
+    git_commits_message(repository, "git_cherry_pick", commits)
+}
+
+fn git_simple_message(repository: &Path, tool: &str) -> Result<String, String> {
+    let result = run_vcs_capability(
+        tool,
+        json!({"schema_version": 1, "repository": repository.to_string_lossy(), "wait_ms": 0}),
+    )?;
+    completion_message(result)
+}
+
+pub fn git_revert_continue(repository: &Path) -> Result<String, String> {
+    git_simple_message(repository, "git_revert_continue")
+}
+
+pub fn git_revert_abort(repository: &Path) -> Result<String, String> {
+    git_simple_message(repository, "git_revert_abort")
+}
+
+pub fn git_cherry_pick_continue(repository: &Path) -> Result<String, String> {
+    git_simple_message(repository, "git_cherry_pick_continue")
+}
+
+pub fn git_cherry_pick_skip(repository: &Path) -> Result<String, String> {
+    git_simple_message(repository, "git_cherry_pick_skip")
+}
+
+pub fn git_cherry_pick_abort(repository: &Path) -> Result<String, String> {
+    git_simple_message(repository, "git_cherry_pick_abort")
 }
 
 #[cfg(test)]
