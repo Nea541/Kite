@@ -147,6 +147,23 @@ jobs:
           python3 -m unittest tests/test_mindmap_release_gate.py -v
           python3 scripts/acceptance/mindmap_release_gate.py audit
 
+      - name: Validate macOS release evidence helpers
+        run: |
+          osacompile -l JavaScript -o "$RUNNER_TEMP/macos-window-info.scpt" scripts/acceptance/macos_window_info.js
+          osacompile -l JavaScript -o "$RUNNER_TEMP/macos-vision-ocr.scpt" scripts/acceptance/macos_vision_ocr.js
+          osascript -l JavaScript scripts/acceptance/macos_vision_ocr.js \
+            docs/acceptance/mindmap/physical-mac/release-gate/xmind27-capability-readback.png \
+            > "$RUNNER_TEMP/macos-vision-ocr.json"
+          python3 - "$RUNNER_TEMP/macos-vision-ocr.json" <<'PY'
+          import json
+          import sys
+
+          payload = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert payload["passed"] is True, payload
+          assert payload["engine"] == "apple-vision", payload
+          assert payload["text"].strip(), payload
+          PY
+
       - name: Build macOS app for screenshot acceptance
         env:
           KITE_BUILD_PROFILE: debug

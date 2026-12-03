@@ -9,6 +9,7 @@
     "evidence_class",
     "release_gate_eligible",
     "generated_at",
+    "git",
     "environment",
     "artifacts",
     "fixtures",
@@ -533,12 +534,48 @@
               "string",
               "null"
             ]
+          },
+          "window_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "window_owner_pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_process": {
+            "type": "boolean"
+          },
+          "provenance_verified": {
+            "type": "boolean"
+          },
+          "dpi": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scale": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "validation": {
+            "$ref": "#/$defs/captureValidation"
           }
         }
       }
     },
     "xmind": {
       "$ref": "#/$defs/xmindEvidence"
+    },
+    "visual_review": {
+      "$ref": "#/$defs/visualReview"
     },
     "missing": {
       "type": "array",
@@ -874,6 +911,90 @@
         },
         "verified": {
           "type": "boolean"
+        }
+      }
+    },
+    "captureValidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "passed",
+        "screenshot_sha256",
+        "window",
+        "pixels",
+        "ocr",
+        "source_binding"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "screenshot_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "window": {
+          "type": "object"
+        },
+        "pixels": {
+          "type": "object"
+        },
+        "ocr": {
+          "type": "object"
+        },
+        "source_binding": {
+          "type": "object"
+        }
+      }
+    },
+    "visualReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "status",
+        "attested_at",
+        "attestation",
+        "capture_ids"
+      ],
+      "properties": {
+        "platform": {
+          "enum": [
+            "macOS",
+            "Windows"
+          ]
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ]
+        },
+        "attested_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attestation": {
+          "type": "string"
+        },
+        "capture_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
         }
       }
     },

@@ -18,3 +18,9 @@ current acceptance contract:
   hyperlink, relationship, boundary, and summary remains open.
 
 Do not close #299 or describe Mindmap as XMind 1:1 complete from this directory.
+
+For the current collector and required physical run, use
+`docs/acceptance/mindmap/physical-mac/README.md`. The collector now launches
+the pinned XMind app itself, requires live window/OCR/pixel provenance, binds
+each readback to the exact Kite-written output hash, and requires the explicit
+human visual-review attestation.

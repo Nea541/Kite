@@ -71,12 +71,29 @@ python3 scripts/acceptance/mindmap_release_gate.py macos \
   --build \
   --build-core \
   --xmind-dmg "$HOME/Library/Caches/Homebrew/Cask/xmind--27.01.05089-202611160640.dmg" \
-  --xmind-screenshot "kite-capability-output=/absolute/path/to/xmind27-capability-readback.png" \
-  --xmind-screenshot "kite-advanced-objects-output=/absolute/path/to/xmind27-advanced-objects-readback.png"
+  --xmind-app /Applications/Xmind.app \
+  --capture-xmind
 ```
 
 The collector refuses to run on a VM/hosted runner. It launches the real
-SwiftUI editor through `editor-full` and `editor-advanced` acceptance modes:
+SwiftUI editor through `editor-full` and `editor-advanced` acceptance modes. It
+requires live `screencapture -l` windows with owner PID/title provenance.
+`--capture-xmind` then launches the pinned XMind app separately for each
+Kite-written output, applies Apple Vision OCR and pixel checks, rejects first-run
+overlays, writes OCR sidecars, and proves XMind did not mutate the input file.
+Manual `--xmind-screenshot` inputs are diagnostic-only and cannot become
+release-gate eligible. The collector requires a clean Git worktree and stops
+with `release_gate_eligible: false` pending human review. After inspecting both
+PNGs and OCR sidecars, apply the explicit attestation without recapturing:
+
+```bash
+python3 scripts/acceptance/mindmap_release_gate.py finalize-macos \
+  --manifest target/mindmap-acceptance/macos-release/release-manifest.json \
+  --visual-review-attestation \
+    "I visually reviewed both XMind readbacks for markers, TODO, dates, fonts, connectors, advanced objects, and unknown fields."
+```
+
+The native UI scenario:
 
 - Open the 3,019-topic capability fixture.
 - Search and verify non-empty results.
@@ -88,6 +105,9 @@ SwiftUI editor through `editor-full` and `editor-advanced` acceptance modes:
 - Restore the original title, save/reload, and verify canonical identity returns.
 - Open the advanced-object fixture and verify all seven required object kinds.
 - Compare Rust and Swift canonical hashes for both fixtures.
+
+The full physical-macOS runbook is
+`docs/acceptance/mindmap/physical-mac/README.md`.
 
 If no XMind screenshot is supplied, the manifest is written with
 `release_gate_eligible: false` and `missing` names the exact missing artifact.

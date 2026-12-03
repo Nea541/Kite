@@ -5,6 +5,7 @@ import hashlib
 from dataclasses import replace
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -677,6 +678,10 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         )
 
 
+    @unittest.skipUnless(
+        os.name == "nt",
+        "mindmap_screenshots.py captures native Windows HWNDs only",
+    )
     def test_cli_failed_manifest_matches_schema_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kite-cli-schema-") as temporary:
             output = Path(temporary) / "evidence"

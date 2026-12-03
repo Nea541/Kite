@@ -14,11 +14,14 @@ import json
 import os
 import platform
 import re
+import signal
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -36,6 +39,8 @@ ADVANCED_MANIFEST = Path(
 CANONICAL_BASELINE = Path("tests/fixtures/mindmap/acceptance/release-canonical.json")
 MANIFEST_SCHEMA = Path("docs/acceptance/mindmap/release-manifest.schema.json")
 NATIVE_UI_SCHEMA = Path("docs/acceptance/mindmap/native-ui-evidence.schema.json")
+MACOS_WINDOW_INFO_SCRIPT = Path("scripts/acceptance/macos_window_info.js")
+MACOS_VISION_OCR_SCRIPT = Path("scripts/acceptance/macos_vision_ocr.js")
 
 XMIND_VERSION = "27.01.05089"
 XMIND_BUILD = "2026111606400"
@@ -51,6 +56,11 @@ PHYSICAL_ATTESTATION = "I confirm this is physical hardware, not a VM or hosted 
 NATIVE_UI_ATTESTATION = (
     "I confirm these observations came from the native Kite UI, not Rust Core output."
 )
+MACOS_VISUAL_ATTESTATION = (
+    "I visually reviewed both XMind readbacks for markers, TODO, dates, fonts, "
+    "connectors, advanced objects, and unknown fields."
+)
+MACOS_VISUAL_REVIEW_MISSING = "macOS operator visual review attestation"
 REQUIRED_OPERATIONS = (
     "open",
     "search",
@@ -73,6 +83,22 @@ REQUIRED_ADVANCED_OBJECTS = (
 OUTPUT_ROLES = (
     "kite-capability-output",
     "kite-advanced-objects-output",
+)
+MACOS_XMIND_REQUIRED_TERMS = {
+    OUTPUT_ROLES[0]: ("Rust", "GPUI", "3019"),
+    OUTPUT_ROLES[1]: ("acceptance", "attachment", "test"),
+}
+MACOS_XMIND_FORBIDDEN_TERMS = (
+    "sign in",
+    "log in",
+    "get started",
+    "start for free",
+    "continue with google",
+    "welcome to xmind",
+    "登录",
+    "登入",
+    "免费开始",
+    "升级专业版",
 )
 VM_MARKERS = (
     "virtual",
@@ -305,6 +331,174 @@ def png_size(path: Path) -> tuple[int, int]:
     if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"{path} is not a PNG")
     return struct.unpack(">II", header[16:24])
+
+
+def normalize_ocr_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    normalized = normalized.replace("×", "x")
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def evaluate_ocr_terms(
+    text: str,
+    required_terms: tuple[str, ...] | list[str],
+    forbidden_terms: tuple[str, ...] | list[str] = (),
+) -> dict[str, Any]:
+    normalized = normalize_ocr_text(text)
+    matched = [
+        term for term in required_terms if normalize_ocr_text(term) in normalized
+    ]
+    missing = [
+        term for term in required_terms if normalize_ocr_text(term) not in normalized
+    ]
+    forbidden = [
+        term for term in forbidden_terms if normalize_ocr_text(term) in normalized
+    ]
+    return {
+        "status": "passed" if not missing and not forbidden else "failed",
+        "passed": not missing and not forbidden,
+        "required_terms": list(required_terms),
+        "matched_terms": matched,
+        "missing_terms": missing,
+        "forbidden_terms_found": forbidden,
+    }
+
+
+def analyze_macos_screenshot(
+    path: Path,
+    *,
+    minimum_width: int = 600,
+    minimum_height: int = 400,
+) -> dict[str, Any]:
+    """Reject blank, tiny, or implausibly flat physical screenshots."""
+    try:
+        from PIL import Image, ImageFilter, ImageOps, ImageStat
+    except ImportError as error:
+        raise RuntimeError(
+            "Pillow is required for physical macOS screenshot validation"
+        ) from error
+    failures: list[str] = []
+    with Image.open(path) as source:
+        image_format = source.format
+        width, height = source.size
+        source.verify()
+    if image_format != "PNG":
+        failures.append(f"format is {image_format!r}, expected PNG")
+    if width < minimum_width or height < minimum_height:
+        failures.append(
+            f"dimensions {width}x{height} are below {minimum_width}x{minimum_height}"
+        )
+    with Image.open(path) as source:
+        rgb = source.convert("RGB")
+        box = (
+            int(width * 0.02),
+            int(height * 0.14),
+            int(width * 0.98),
+            int(height * 0.86),
+        )
+        crop = rgb.crop(box)
+        data = crop.tobytes()
+        colors = {
+            (data[index] // 16, data[index + 1] // 16, data[index + 2] // 16)
+            for index in range(0, len(data), 3)
+        }
+        gray = ImageOps.grayscale(crop)
+        stddev = float(ImageStat.Stat(gray).stddev[0])
+        edge_ratio = sum(gray.filter(ImageFilter.FIND_EDGES).histogram()[33:]) / float(
+            max(1, crop.width * crop.height)
+        )
+    if len(colors) < 16:
+        failures.append(f"quantized colors {len(colors)} < 16")
+    if stddev < 4.0:
+        failures.append(f"luminance stddev {stddev:.2f} < 4.0")
+    if edge_ratio < 0.0008:
+        failures.append(f"edge ratio {edge_ratio:.4%} < 0.0800%")
+    return {
+        "passed": not failures,
+        "failures": failures,
+        "format": image_format,
+        "width": width,
+        "height": height,
+        "quantized_colors": len(colors),
+        "luminance_stddev": round(stddev, 4),
+        "edge_ratio": round(edge_ratio, 8),
+    }
+
+
+def macos_processes_for_app(app: Path) -> list[int]:
+    if platform.system() != "Darwin":
+        return []
+    executable = (app / "Contents/MacOS/Xmind").resolve()
+    if not executable.is_file():
+        return []
+    process_fragment = f"{app.name}/Contents/MacOS/{executable.name}"
+    result = subprocess.run(
+        ["pgrep", "-f", re.escape(process_fragment)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr.strip() or "pgrep failed")
+    candidates = sorted(
+        {int(line) for line in result.stdout.splitlines() if line.strip()}
+    )
+    verified: list[int] = []
+    for pid in candidates:
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            text=True,
+            capture_output=True,
+            check=False,
+        ).stdout
+        if process_fragment in command:
+            verified.append(pid)
+    return verified
+
+
+def macos_window_info(pid: int) -> list[dict[str, Any]]:
+    if platform.system() != "Darwin":
+        return []
+    script = REPO_ROOT / MACOS_WINDOW_INFO_SCRIPT
+    result = subprocess.run(
+        ["osascript", "-l", "JavaScript", str(script), str(pid)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"could not enumerate macOS windows: {result.stderr.strip()}"
+        )
+    try:
+        windows = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"invalid macOS window metadata: {result.stdout!r}") from error
+    if not isinstance(windows, list):
+        raise RuntimeError("macOS window metadata must be an array")
+    return windows
+
+
+def macos_vision_ocr(image: Path) -> dict[str, Any]:
+    if platform.system() != "Darwin":
+        raise RuntimeError("Apple Vision OCR is available only on macOS")
+    script = REPO_ROOT / MACOS_VISION_OCR_SCRIPT
+    result = subprocess.run(
+        ["osascript", "-l", "JavaScript", str(script), str(image.resolve())],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Apple Vision OCR failed: {result.stderr.strip()}")
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"invalid Apple Vision OCR output: {result.stdout!r}") from error
+    if not payload.get("passed"):
+        raise RuntimeError(f"Apple Vision OCR failed: {payload.get('error')}")
+    return payload
 
 
 def deterministic_hash(value: Any) -> str:
@@ -630,9 +824,7 @@ def macos_environment() -> dict[str, Any]:
         "hosted_runner": os.environ.get("GITHUB_ACTIONS") == "true",
         "virtual_machine": hypervisor != "0",
         "physical_attestation": (
-            "sysctl kern.hv_vmm_present=0; local operator capture"
-            if hypervisor == "0"
-            else "failed hypervisor check"
+            PHYSICAL_ATTESTATION if hypervisor == "0" else "failed hypervisor check"
         ),
         "hypervisor_marker": hypervisor or None,
     }
@@ -703,6 +895,317 @@ def inspect_xmind_dmg(dmg: Path) -> dict[str, Any]:
         shutil.rmtree(mount, ignore_errors=True)
 
 
+def macos_window_bounds(window: dict[str, Any]) -> tuple[float, float]:
+    bounds = window.get("bounds", {})
+    if not isinstance(bounds, dict):
+        return 0.0, 0.0
+    return float(bounds.get("Width", 0) or 0), float(bounds.get("Height", 0) or 0)
+
+
+def macos_window_scale(
+    window: dict[str, Any], image_width: int, image_height: int
+) -> tuple[float | None, int | None]:
+    point_width, point_height = macos_window_bounds(window)
+    if point_width <= 0 or point_height <= 0:
+        return None, None
+    horizontal = image_width / point_width
+    vertical = image_height / point_height
+    if horizontal <= 0 or vertical <= 0:
+        return None, None
+    if abs(horizontal - vertical) / max(horizontal, vertical) > 0.08:
+        return None, None
+    scale = round((horizontal + vertical) / 2, 4)
+    return scale, round(72 * scale)
+
+
+def validate_macos_window(
+    window: dict[str, Any],
+    *,
+    pid: int,
+    image_width: int,
+    image_height: int,
+    expected_title_fragment: str | None = None,
+) -> dict[str, Any]:
+    failures: list[str] = []
+    if window.get("owner_pid") != pid:
+        failures.append("window owner PID does not match the live process")
+    if window.get("layer") != 0:
+        failures.append("window is not a normal layer-0 application window")
+    if window.get("onscreen") is not True:
+        failures.append("window is not on screen")
+    title = str(window.get("title") or "")
+    if not title:
+        failures.append("window title is unavailable; grant Screen Recording permission")
+    if expected_title_fragment and expected_title_fragment not in title:
+        failures.append(
+            f"window title does not contain expected source name {expected_title_fragment!r}"
+        )
+    scale, dpi = macos_window_scale(window, image_width, image_height)
+    if scale is None or dpi is None or not 0.5 <= scale <= 4.0:
+        failures.append("window-to-screenshot scale is unavailable or implausible")
+    return {
+        "passed": not failures,
+        "failures": failures,
+        "window_id": window.get("window_id"),
+        "owner_pid": window.get("owner_pid"),
+        "owner_name": window.get("owner_name"),
+        "title": title,
+        "layer": window.get("layer"),
+        "onscreen": window.get("onscreen"),
+        "bounds": window.get("bounds"),
+        "live_process": True,
+        "scale": scale,
+        "dpi": dpi,
+    }
+
+
+def wait_for_macos_window(
+    *,
+    pid: int,
+    timeout_seconds: float,
+    expected_title_fragment: str,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_seconds
+    last_windows: list[dict[str, Any]] = []
+    while time.monotonic() < deadline:
+        last_windows = macos_window_info(pid)
+        candidates = []
+        for window in last_windows:
+            width, height = macos_window_bounds(window)
+            if (
+                window.get("owner_pid") == pid
+                and window.get("layer") == 0
+                and window.get("onscreen") is True
+                and width >= 700
+                and height >= 400
+            ):
+                candidates.append(window)
+        titled = [
+            window
+            for window in candidates
+            if expected_title_fragment in str(window.get("title") or "")
+        ]
+        if titled:
+            return max(titled, key=lambda row: macos_window_bounds(row)[0] * macos_window_bounds(row)[1])
+        if len(candidates) == 1:
+            return candidates[0]
+        time.sleep(0.5)
+    raise RuntimeError(
+        "timed out waiting for exactly one XMind window tied to "
+        f"{expected_title_fragment!r}; observed windows={last_windows!r}. "
+        "Close first-run/sign-in dialogs, grant Screen Recording permission, "
+        "and ensure the Mac display is unlocked."
+    )
+
+
+def quit_macos_app(app: Path, launched_pids: list[int]) -> None:
+    plist = app / "Contents/Info.plist"
+    bundle_id = command_output(
+        ["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", str(plist)],
+        check=False,
+    )
+    if bundle_id:
+        subprocess.run(
+            ["osascript", "-e", f'tell application id "{bundle_id}" to quit'],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if not any(_pid_exists(pid) for pid in launched_pids):
+            return
+        time.sleep(0.2)
+    for pid in launched_pids:
+        if _pid_exists(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def capture_macos_xmind_artifact(
+    *,
+    output_dir: Path,
+    artifact_role: str,
+    output_path: Path,
+    xmind_app: Path,
+    index: int,
+    timeout_seconds: float = 90,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Launch XMind on one Kite-written output and collect bound readback proof."""
+    if platform.system() != "Darwin":
+        raise RuntimeError("XMind readback capture is macOS-only")
+    app = xmind_app.expanduser().resolve()
+    executable = app / "Contents/MacOS/Xmind"
+    if not executable.is_file():
+        raise FileNotFoundError(executable)
+    if sha256_file(executable) != XMIND_APP_SHA256:
+        raise RuntimeError("installed XMind executable does not match the pinned app hash")
+    existing = macos_processes_for_app(app)
+    if existing:
+        raise RuntimeError(
+            "quit the existing XMind process before acceptance capture so the "
+            "readback cannot be inherited from another document"
+        )
+
+    artifact = output_path.expanduser().resolve()
+    if not artifact.is_file() or not zipfile.is_zipfile(artifact):
+        raise FileNotFoundError(f"Kite-written XMind output is missing: {artifact}")
+    source_hash_before = sha256_file(artifact)
+    launched_pids: list[int] = []
+    destination = output_dir / f"xmind27-{artifact_role}-{index}.png"
+    destination.unlink(missing_ok=True)
+    try:
+        subprocess.run(["open", "-a", str(app), str(artifact)], check=True)
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            launched_pids = macos_processes_for_app(app)
+            if launched_pids:
+                break
+            time.sleep(0.5)
+        if len(launched_pids) != 1:
+            raise RuntimeError(
+                f"expected one newly launched XMind process, found {launched_pids}"
+            )
+        pid = launched_pids[0]
+        window = wait_for_macos_window(
+            pid=pid,
+            timeout_seconds=timeout_seconds,
+            expected_title_fragment=artifact.stem,
+        )
+        time.sleep(2)
+
+        ocr_ready: dict[str, Any] | None = None
+        ocr_terms: dict[str, Any] | None = None
+        capture_deadline = time.monotonic() + min(timeout_seconds, 60)
+        while time.monotonic() < capture_deadline:
+            capture = subprocess.run(
+                [
+                    "/usr/sbin/screencapture",
+                    "-x",
+                    "-o",
+                    "-l",
+                    str(window["window_id"]),
+                    str(destination),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if capture.returncode != 0 or not destination.is_file():
+                raise RuntimeError(
+                    "screencapture -l failed; grant Screen Recording permission: "
+                    f"{capture.stderr.strip()}"
+                )
+            ocr_ready = macos_vision_ocr(destination)
+            ocr_terms = evaluate_ocr_terms(
+                str(ocr_ready.get("text", "")),
+                MACOS_XMIND_REQUIRED_TERMS[artifact_role],
+                MACOS_XMIND_FORBIDDEN_TERMS,
+            )
+            if ocr_terms["passed"]:
+                break
+            time.sleep(2)
+        if not ocr_ready or not ocr_terms or not ocr_terms["passed"]:
+            raise RuntimeError(
+                "XMind readback OCR did not reach a clean acceptance state: "
+                f"{ocr_terms}. Close first-run/sign-in overlays and keep the "
+                "requested Kite-written document visible."
+            )
+
+        width, height = png_size(destination)
+        pixels = analyze_macos_screenshot(
+            destination, minimum_width=1400, minimum_height=800
+        )
+        if not pixels["passed"]:
+            raise RuntimeError(f"XMind readback pixel validation failed: {pixels}")
+        window_validation = validate_macos_window(
+            window,
+            pid=pid,
+            image_width=width,
+            image_height=height,
+            expected_title_fragment=artifact.stem,
+        )
+        if not window_validation["passed"]:
+            raise RuntimeError(
+                f"XMind readback window validation failed: {window_validation}"
+            )
+        source_hash_after = sha256_file(artifact)
+        source_unchanged = source_hash_after == source_hash_before
+        source_binding = {
+            "passed": source_unchanged,
+            "path": portable_path(artifact),
+            "sha256_before": source_hash_before,
+            "sha256_after": source_hash_after,
+            "unchanged": source_unchanged,
+        }
+        if not source_unchanged:
+            raise RuntimeError("XMind modified the Kite-written output during readback")
+
+        capture_id = f"xmind27-{artifact_role}-{index}"
+        ocr_text = str(ocr_ready.get("text", ""))
+        ocr_relative = Path("ocr") / f"{capture_id}.txt"
+        ocr_path = output_dir / ocr_relative
+        ocr_path.parent.mkdir(parents=True, exist_ok=True)
+        ocr_path.write_text(ocr_text, encoding="utf-8")
+        validation = {
+            "status": "passed",
+            "passed": True,
+            "screenshot_sha256": sha256_file(destination),
+            "window": window_validation,
+            "pixels": pixels,
+            "ocr": {
+                **ocr_terms,
+                "engine": ocr_ready.get("engine"),
+                "text_path": ocr_relative.as_posix(),
+                "text_sha256": hashlib.sha256(ocr_text.encode("utf-8")).hexdigest(),
+            },
+            "source_binding": source_binding,
+        }
+        capture_record = {
+            "id": capture_id,
+            "role": "xmind-readback",
+            "platform": "macOS",
+            "artifact_role": artifact_role,
+            "path": portable_path(destination),
+            "sha256": sha256_file(destination),
+            "width": width,
+            "height": height,
+            "capture_backend": "screencapture -l",
+            "source_artifact_sha256": source_hash_before,
+            "xmind_executable_sha256": XMIND_APP_SHA256,
+            "xmind_version": XMIND_VERSION,
+            "window_title": window_validation["title"],
+            "window_owner_pid": pid,
+            "live_process": True,
+            "provenance_verified": True,
+            "dpi": window_validation["dpi"],
+            "scale": window_validation["scale"],
+            "validation": validation,
+        }
+        readback = {
+            "capture_id": capture_id,
+            "artifact_role": artifact_role,
+            "source_artifact_sha256": source_hash_before,
+            "status": "passed",
+            "verified": True,
+        }
+        return capture_record, readback
+    finally:
+        quit_macos_app(app, launched_pids)
+
+
 def capture_macos_app(
     app_executable: Path,
     mode: str,
@@ -763,28 +1266,56 @@ def capture_macos_app(
         if payload.get("status") != "ready":
             raise RuntimeError(f"acceptance app failed: {payload}")
         window_number = int(payload["windowNumber"])
+        windows = macos_window_info(process.pid)
+        matching_window = next(
+            (
+                window
+                for window in windows
+                if window.get("window_id") == window_number
+            ),
+            None,
+        )
+        if matching_window is None:
+            raise RuntimeError(
+                "acceptance-ready Kite window is not present in live macOS window metadata"
+            )
         capture = subprocess.run(
             ["/usr/sbin/screencapture", "-x", "-o", "-l", str(window_number), str(output)],
             text=True,
             capture_output=True,
             check=False,
         )
-        backend = "screencapture -l"
         if capture.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
-            if not cache.is_file():
-                raise RuntimeError(
-                    f"screencapture failed and cacheDisplay fallback is missing: {capture.stderr}"
-                )
-            shutil.copy2(cache, output)
-            backend = "cacheDisplay"
+            raise RuntimeError(
+                "screencapture -l is required for physical macOS evidence; "
+                f"grant Screen Recording permission: {capture.stderr.strip()}"
+            )
         width, height = png_size(output)
-        if width < 600 or height < 400:
-            raise RuntimeError(f"capture is unexpectedly small: {width}x{height}")
+        pixels = analyze_macos_screenshot(output, minimum_width=1200, minimum_height=700)
+        if not pixels["passed"]:
+            raise RuntimeError(f"Kite readback pixel validation failed: {pixels}")
+        window_validation = validate_macos_window(
+            matching_window,
+            pid=process.pid,
+            image_width=width,
+            image_height=height,
+        )
+        ready_title = str(payload.get("windowTitle") or "")
+        if ready_title and window_validation.get("title") != ready_title:
+            window_validation["passed"] = False
+            window_validation["failures"].append(
+                "live window title does not match the acceptance-ready window title"
+            )
+        if not window_validation["passed"]:
+            raise RuntimeError(
+                f"Kite readback window validation failed: {window_validation}"
+            )
         if not report.is_file():
             raise RuntimeError(f"acceptance report missing: {report}")
         operation_report = read_json(report)
         if operation_report.get("status") != "passed":
             raise RuntimeError(f"application acceptance failed: {operation_report}")
+        source_sha256 = sha256_file(fixture)
         capture_record = {
             "id": f"macos-{label}",
             "role": "kite-ui",
@@ -794,7 +1325,14 @@ def capture_macos_app(
             "sha256": sha256_file(output),
             "width": width,
             "height": height,
-            "capture_backend": backend,
+            "capture_backend": "screencapture -l",
+            "source_artifact_sha256": source_sha256,
+            "window_title": window_validation["title"],
+            "window_owner_pid": process.pid,
+            "live_process": True,
+            "provenance_verified": True,
+            "dpi": window_validation["dpi"],
+            "scale": window_validation["scale"],
         }
         return capture_record, operation_report
     finally:
@@ -1029,6 +1567,8 @@ def xmind_readback_record(
     index: int,
     capture_backend: str,
     platform_name: str,
+    verified: bool = True,
+    validation: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     source = screenshot.expanduser().resolve()
     if not source.is_file():
@@ -1050,13 +1590,20 @@ def xmind_readback_record(
         "source_artifact_sha256": source_artifact_sha256,
         "xmind_executable_sha256": None,
         "xmind_version": None,
+        "window_title": None,
+        "window_owner_pid": None,
+        "live_process": False,
+        "provenance_verified": False,
+        "dpi": None,
+        "scale": None,
+        "validation": validation,
     }
     readback = {
         "capture_id": capture_id,
         "artifact_role": artifact_role,
         "source_artifact_sha256": source_artifact_sha256,
-        "status": "passed",
-        "verified": True,
+        "status": "passed" if verified else "blocked",
+        "verified": verified,
     }
     return capture, readback
 
@@ -1185,6 +1732,7 @@ def macos_command(args: argparse.Namespace) -> int:
         output_dir=output_dir,
     )
     outputs = [capability_output, advanced_output]
+    initial_output_hashes = {output["role"]: output["sha256"] for output in outputs}
     capability_copy = REPO_ROOT / capability_output["path"]
     advanced_copy = REPO_ROOT / advanced_output["path"]
     capability_capture, capability_ui = capture_macos_app(
@@ -1202,6 +1750,29 @@ def macos_command(args: argparse.Namespace) -> int:
         output_dir,
         artifact_role=advanced_output["role"],
     )
+    if (
+        capability_ui["fixture"].get("source_sha256_before")
+        != initial_output_hashes[capability_output["role"]]
+    ):
+        raise RuntimeError("capability SwiftUI acceptance opened the wrong output hash")
+    if (
+        advanced_ui["fixture"].get("source_sha256")
+        != initial_output_hashes[advanced_output["role"]]
+    ):
+        raise RuntimeError("advanced SwiftUI acceptance opened the wrong output hash")
+    capability_native_hash = str(capability_ui["fixture"]["source_sha256_after_restore"])
+    advanced_native_hash = str(advanced_ui["fixture"]["source_sha256"])
+    for output, native_hash in (
+        (capability_output, capability_native_hash),
+        (advanced_output, advanced_native_hash),
+    ):
+        artifact_path = REPO_ROOT / output["path"]
+        observed_hash = sha256_file(artifact_path)
+        if observed_hash != native_hash:
+            raise RuntimeError(
+                f"native UI report hash does not match Kite-written output: {output['role']}"
+            )
+        output["sha256"] = observed_hash
 
     capability_swift_hash = capability_ui["canonical"]["before_edit_sha256"]
     capability_rust_hash = capability_core["canonical"]["whole_tree_sha256_before_edit"]
@@ -1230,27 +1801,52 @@ def macos_command(args: argparse.Namespace) -> int:
     captures = [capability_capture, advanced_capture]
     readbacks: list[dict[str, Any]] = []
     output_by_role = {output["role"]: output for output in outputs}
-    for index, screenshot in enumerate(args.xmind_screenshot or [], 1):
-        if "=" in screenshot:
-            artifact_role, path = parse_role_path(screenshot)
-        else:
-            artifact_role = OUTPUT_ROLES[min(index - 1, len(OUTPUT_ROLES) - 1)]
-            path = Path(screenshot)
-        output = output_by_role[artifact_role]
-        capture, readback = xmind_readback_record(
-            output_dir=output_dir,
-            artifact_role=artifact_role,
-            source_artifact_sha256=output["sha256"],
-            screenshot=path,
-            index=index,
-            capture_backend=args.xmind_capture_backend,
-            platform_name="macOS",
-        )
-        captures.append(capture)
-        readbacks.append(readback)
+    if args.capture_xmind and args.xmind_screenshot:
+        raise RuntimeError("use --capture-xmind or --xmind-screenshot, not both")
+    if args.capture_xmind:
+        if xmind is None:
+            raise RuntimeError("--capture-xmind requires the pinned XMind DMG")
+        if not args.xmind_app:
+            raise RuntimeError("--capture-xmind requires --xmind-app")
+        xmind_app = Path(args.xmind_app).expanduser().resolve()
+        for index, output in enumerate(outputs, 1):
+            capture, readback = capture_macos_xmind_artifact(
+                output_dir=output_dir,
+                artifact_role=output["role"],
+                output_path=REPO_ROOT / output["path"],
+                xmind_app=xmind_app,
+                index=index,
+            )
+            captures.append(capture)
+            readbacks.append(readback)
+    else:
+        for index, screenshot in enumerate(args.xmind_screenshot or [], 1):
+            if "=" in screenshot:
+                artifact_role, path = parse_role_path(screenshot)
+            else:
+                artifact_role = OUTPUT_ROLES[min(index - 1, len(OUTPUT_ROLES) - 1)]
+                path = Path(screenshot)
+            output = output_by_role[artifact_role]
+            capture, readback = xmind_readback_record(
+                output_dir=output_dir,
+                artifact_role=artifact_role,
+                source_artifact_sha256=output["sha256"],
+                screenshot=path,
+                index=index,
+                capture_backend=args.xmind_capture_backend,
+                platform_name="macOS",
+                verified=False,
+            )
+            captures.append(capture)
+            readbacks.append(readback)
     for role in OUTPUT_ROLES:
-        if not any(readback["artifact_role"] == role for readback in readbacks):
+        if not any(
+            readback["artifact_role"] == role and readback.get("verified") is True
+            for readback in readbacks
+        ):
             missing.append(f"XMind 27.01 readback for {role}")
+    visual_review_passed = False
+    missing.append(MACOS_VISUAL_REVIEW_MISSING)
 
     if xmind is None:
         xmind = {
@@ -1268,7 +1864,10 @@ def macos_command(args: argparse.Namespace) -> int:
             {
                 "platform": "macOS",
                 "evidence_available": True,
-                "quick_start_overlay_dismissed": bool(readbacks),
+                "quick_start_overlay_dismissed": all(
+                    readback.get("verified") is True for readback in readbacks
+                )
+                and len(readbacks) >= len(OUTPUT_ROLES),
                 "readbacks": readbacks,
             }
         )
@@ -1334,6 +1933,7 @@ def macos_command(args: argparse.Namespace) -> int:
     }
     eligible = (
         not missing
+        and visual_review_passed
         and all_advanced
         and xmind["evidence_available"]
         and len(readbacks) >= 2
@@ -1396,6 +1996,23 @@ def macos_command(args: argparse.Namespace) -> int:
         },
         "captures": captures,
         "xmind": xmind,
+        "visual_review": {
+            "platform": "macOS",
+            "status": "passed" if visual_review_passed else "blocked",
+            "attested_at": (
+                datetime.now(timezone.utc).isoformat()
+                if visual_review_passed
+                else None
+            ),
+            "attestation": (
+                MACOS_VISUAL_ATTESTATION if visual_review_passed else ""
+            ),
+            "capture_ids": [
+                readback["capture_id"]
+                for readback in readbacks
+                if readback.get("verified") is True
+            ],
+        },
         "missing": missing,
     }
     manifest_path = output_dir / "release-manifest.json"
@@ -1424,6 +2041,77 @@ def macos_command(args: argparse.Namespace) -> int:
         "advanced_objects": advanced_counts,
         "missing": missing,
     }, indent=2, ensure_ascii=False))
+    return 0 if eligible else 2
+
+
+def finalize_macos_command(args: argparse.Namespace) -> int:
+    if args.visual_review_attestation != MACOS_VISUAL_ATTESTATION:
+        raise RuntimeError(
+            "pass the exact attesting statement only after visually reviewing both readbacks"
+        )
+    manifest_path = evidence_path(args.manifest)
+    manifest = read_json(manifest_path)
+    if manifest.get("evidence_class") != "physical-macos":
+        raise RuntimeError("finalize-macos requires a physical-macos manifest")
+    if manifest.get("release_gate_eligible") is True:
+        raise RuntimeError("manifest is already marked release-gate eligible")
+    current_git = git_info(REPO_ROOT)
+    if manifest.get("git", {}).get("commit") != current_git.get("commit"):
+        raise RuntimeError(
+            "finalize-macos must run at the exact commit recorded by the collector"
+        )
+    if current_git.get("working_tree") is not False:
+        raise RuntimeError("finalize-macos requires a clean working tree")
+    precheck = validate_manifest(
+        manifest_path, "physical-macos", require_eligible=False
+    )
+    if precheck["failures"]:
+        raise RuntimeError(
+            "captured macOS manifest is not review-ready: "
+            + "; ".join(precheck["failures"])
+        )
+    missing = list(manifest.get("missing", []))
+    if MACOS_VISUAL_REVIEW_MISSING not in missing:
+        raise RuntimeError(
+            "manifest does not identify the pending macOS visual-review attestation"
+        )
+    readbacks = manifest.get("xmind", {}).get("readbacks", [])
+    verified_capture_ids = sorted(
+        str(readback.get("capture_id"))
+        for readback in readbacks
+        if isinstance(readback, dict) and readback.get("verified") is True
+    )
+    if len(verified_capture_ids) != len(OUTPUT_ROLES):
+        raise RuntimeError(
+            "both verified XMind readbacks are required before visual attestation"
+        )
+    manifest["missing"] = [
+        item for item in missing if item != MACOS_VISUAL_REVIEW_MISSING
+    ]
+    manifest["visual_review"] = {
+        "platform": "macOS",
+        "status": "passed",
+        "attested_at": datetime.now(timezone.utc).isoformat(),
+        "attestation": MACOS_VISUAL_ATTESTATION,
+        "capture_ids": verified_capture_ids,
+    }
+    eligible = write_validated_manifest(
+        manifest_path,
+        manifest,
+        evidence_class="physical-macos",
+        eligible=True,
+    )
+    print(manifest_path)
+    print(
+        json.dumps(
+            {
+                "evidence_class": "physical-macos",
+                "release_gate_eligible": eligible,
+                "visual_review": manifest["visual_review"]["status"],
+            },
+            indent=2,
+        )
+    )
     return 0 if eligible else 2
 
 
@@ -1890,6 +2578,9 @@ def validate_manifest(
         failures.append("physical macOS requires kern.hv_vmm_present=0")
     if expected_class == "physical-windows" and not environment.get("bios_serial_sha256"):
         failures.append("physical Windows requires hashed BIOS serial evidence")
+    git = manifest.get("git", {})
+    if require_eligible and git.get("working_tree") is not False:
+        failures.append("release evidence must be collected from a clean working tree")
 
     schema_version = manifest.get("schema_version")
     if schema_version != 3:
@@ -2146,6 +2837,7 @@ def validate_manifest(
         failures.append("xmind.readbacks must be an array")
         readbacks = []
     readback_roles: set[str] = set()
+    readback_role_counts: dict[str, int] = {}
     xmind_executable_hash = (
         xmind.get("executable", {}).get("sha256")
         if xmind_platform == "windows" and isinstance(xmind.get("executable"), dict)
@@ -2169,6 +2861,7 @@ def validate_manifest(
             continue
         role = readback.get("artifact_role")
         readback_roles.add(str(role))
+        readback_role_counts[str(role)] = readback_role_counts.get(str(role), 0) + 1
         output = output_by_role.get(str(role))
         if output is None:
             failures.append(f"XMind readback references unknown output role: {role}")
@@ -2184,12 +2877,98 @@ def validate_manifest(
                 failures.append(f"XMind readback {role} capture has the wrong artifact role")
             if capture.get("source_artifact_sha256") != (output or {}).get("sha256"):
                 failures.append(f"XMind readback {role} capture is not tied to the output hash")
+            if expected_class == "physical-macos" and require_eligible:
+                if capture.get("capture_backend") != "screencapture -l":
+                    failures.append(
+                        f"XMind readback {role} did not use screencapture -l"
+                    )
+                if capture.get("live_process") is not True:
+                    failures.append(
+                        f"XMind readback {role} is not tied to a live process"
+                    )
+                if capture.get("provenance_verified") is not True:
+                    failures.append(
+                        f"XMind readback {role} has no verified window provenance"
+                    )
+                if capture.get("window_owner_pid") is None:
+                    failures.append(
+                        f"XMind readback {role} has no live window owner PID"
+                    )
+                validation = capture.get("validation")
+                if not isinstance(validation, dict):
+                    failures.append(
+                        f"XMind readback {role} has no screenshot validation record"
+                    )
+                else:
+                    if (
+                        validation.get("status") != "passed"
+                        or validation.get("passed") is not True
+                    ):
+                        failures.append(
+                            f"XMind readback {role} screenshot validation did not pass"
+                        )
+                    if validation.get("screenshot_sha256") != capture.get("sha256"):
+                        failures.append(
+                            f"XMind readback {role} validation has the wrong screenshot hash"
+                        )
+                    window = validation.get("window", {})
+                    pixels = validation.get("pixels", {})
+                    ocr = validation.get("ocr", {})
+                    source_binding = validation.get("source_binding", {})
+                    if not isinstance(window, dict) or window.get("passed") is not True:
+                        failures.append(
+                            f"XMind readback {role} live-window validation did not pass"
+                        )
+                    if not isinstance(pixels, dict) or pixels.get("passed") is not True:
+                        failures.append(
+                            f"XMind readback {role} pixel validation did not pass"
+                        )
+                    if not isinstance(ocr, dict) or ocr.get("passed") is not True:
+                        failures.append(
+                            f"XMind readback {role} OCR validation did not pass"
+                        )
+                    if (
+                        not isinstance(source_binding, dict)
+                        or source_binding.get("passed") is not True
+                        or source_binding.get("unchanged") is not True
+                        or source_binding.get("sha256_before") != (output or {}).get("sha256")
+                        or source_binding.get("sha256_after") != (output or {}).get("sha256")
+                    ):
+                        failures.append(
+                            f"XMind readback {role} is not bound to an unchanged Kite output"
+                        )
         if readback.get("status") != "passed" or readback.get("verified") is not True:
             failures.append(f"XMind readback {role} is not verified")
+    for role, count in readback_role_counts.items():
+        if count != 1:
+            failures.append(f"XMind readback role {role} must appear exactly once")
     if require_eligible:
         for role in OUTPUT_ROLES:
             if role not in readback_roles:
                 failures.append(f"missing XMind readback for Kite-written output {role}")
+
+    readback_capture_ids = {
+        str(readback.get("capture_id"))
+        for readback in readbacks
+        if isinstance(readback, dict) and readback.get("capture_id")
+    }
+
+    if require_eligible and not xmind.get("quick_start_overlay_dismissed"):
+        failures.append("XMind first-run/quick-start overlay is not verified as dismissed")
+
+    if expected_class == "physical-macos" and require_eligible:
+        visual_review = manifest.get("visual_review", {})
+        if not isinstance(visual_review, dict):
+            failures.append("macOS visual review record is missing")
+        else:
+            if visual_review.get("platform") != "macOS":
+                failures.append("macOS visual review has the wrong platform")
+            if visual_review.get("status") != "passed":
+                failures.append("macOS visual review did not pass")
+            if visual_review.get("attestation") != MACOS_VISUAL_ATTESTATION:
+                failures.append("macOS visual review attestation is missing or incorrect")
+            if set(visual_review.get("capture_ids", [])) != readback_capture_ids:
+                failures.append("macOS visual review does not cover both XMind readbacks")
 
     if require_eligible and manifest.get("missing"):
         failures.append(f"manifest still reports missing evidence: {manifest['missing']}")
@@ -2343,15 +3122,33 @@ def build_parser() -> argparse.ArgumentParser:
     macos.add_argument("--build", action="store_true")
     macos.add_argument("--build-core", action="store_true")
     macos.add_argument("--xmind-dmg")
+    macos.add_argument("--xmind-app")
+    macos.add_argument(
+        "--capture-xmind",
+        action="store_true",
+        help="Launch the pinned installed XMind app for both readbacks.",
+    )
     macos.add_argument(
         "--xmind-screenshot",
         action="append",
         metavar="ROLE=PATH",
-        help="Bind an XMind screenshot to a Kite-written output role.",
+        help="Diagnostic-only XMind screenshot; it cannot become release eligible.",
     )
     macos.add_argument("--xmind-capture-backend", default="screencapture -l")
     macos.add_argument("--keep-intermediates", action="store_true")
     macos.set_defaults(func=macos_command)
+
+    finalize_macos = subparsers.add_parser(
+        "finalize-macos",
+        help="apply post-review attestation to a captured physical macOS manifest",
+    )
+    finalize_macos.add_argument("--manifest", required=True)
+    finalize_macos.add_argument(
+        "--visual-review-attestation",
+        required=True,
+        help="Exact attestation after manually reviewing both XMind readbacks.",
+    )
+    finalize_macos.set_defaults(func=finalize_macos_command)
 
     windows = subparsers.add_parser("windows", help="collect physical Windows evidence")
     windows.add_argument("--kite-exe", required=True)
