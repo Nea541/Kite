@@ -14,7 +14,7 @@
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.report.json",
-        "sha256": "9b107b801e92a022234541fed0f4c417832a08a7ab59891c7705e64313d9e67b",
+        "sha256": "61d000e49739be492cd33e531f96b47387dc649b5edac43605148cba50a44c53",
         "status": "passed"
       },
       "sha256": "4dc4a37e23a7cd260aec3c3a8e83811d1574a3a1bf84c432bf122ea87fc1dbe2",
@@ -33,7 +33,7 @@
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.report.json",
-        "sha256": "99eeabea95d02154d8b24a030f1801e8482862d3a035eb321068d964fe48ecf5",
+        "sha256": "4ab5edd5b5270294775c62bdf3e800f317eade56e8d592220600ab67bde24b12",
         "status": "passed"
       },
       "sha256": "be62d80bafd1e7f9f088f207c82c7d8ac0a75fc44b865c01952ced5715b3d7b5",
