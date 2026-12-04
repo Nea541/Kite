@@ -1,5 +1,6 @@
 {
   "captured_at": "2026-12-03T09:34:07Z",
+  "evidence_class": "physical-macos",
   "captures": [
     {
       "backend": "screencapture",
