@@ -4035,8 +4035,8 @@ impl CoreApi {
     fn capture_sources(&self, arguments: &Map<String, Value>) -> Result<Value, CoreError> {
         #[cfg(target_os = "macos")]
         {
-            return crate::capture::macos::capture_sources(&Value::Object(arguments.clone()))
-                .map_err(CoreError::from);
+            crate::capture::macos::capture_sources(&Value::Object(arguments.clone()))
+                .map_err(CoreError::from)
         }
         #[cfg(target_os = "windows")]
         {

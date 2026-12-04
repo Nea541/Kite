@@ -265,6 +265,7 @@ pub(crate) fn normalize_ocr_result(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn ocr_backend_error(
     code: &str,
     message: impl Into<String>,

@@ -1,5 +1,7 @@
 use super::long::LongCaptureDirection;
-use super::model::{CaptureError, CaptureErrorKind, CaptureResult};
+use super::model::CaptureResult;
+#[cfg(not(target_os = "macos"))]
+use super::model::{CaptureError, CaptureErrorKind};
 
 pub(crate) fn scroll(direction: LongCaptureDirection, amount: u32) -> CaptureResult<()> {
     #[cfg(target_os = "windows")]

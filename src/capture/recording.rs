@@ -811,6 +811,7 @@ fn mark_failed(operation: &Arc<GifOperation>, error: CaptureError) {
 }
 
 #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+#[allow(dead_code)]
 fn set_runtime_state(operation: &Arc<GifOperation>, state: GifRecordingState, message: &str) {
     let _ = update_operation_status(operation, |status| {
         status.state = state;
