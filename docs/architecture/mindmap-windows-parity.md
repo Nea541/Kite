@@ -173,3 +173,10 @@ when the tests actually execute and pass. A skipped step, compile-only result, o
 build aborted before the tests start is blocked evidence, not acceptance.
 Validation status is recorded in the PR and issue; none of these results may be
 described as physical or XMind visual acceptance.
+
+For physical acceptance, run
+`scripts/acceptance/mindmap_windows_keyboard.py`. It drives the real GPUI HWND,
+uses UIA for input controls, and requires the feature-gated
+`KITE_MINDMAP_ACCEPTANCE_TRACE` JSONL emitted by the acceptance build. The
+driver fails closed on missing focus/navigation/edit/IME/dialog evidence and
+records screenshot hashes with the manifest.

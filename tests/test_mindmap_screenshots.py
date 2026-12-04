@@ -11,6 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
 
@@ -87,6 +88,9 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         self.artifacts.mkdir()
         self.fixture = self.root / "fixture.txt"
         self.fixture.write_text("fixture", encoding="utf-8")
+        self.installer = self.root / "Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe"
+        self.installer.write_bytes(b"xmind installer")
+        self.installer_hash = sha(self.installer)
         self.expectation = SHOTS.CaptureExpectation(
             id="test-capture",
             role="kite-ui",
@@ -229,6 +233,18 @@ class ScreenshotEvidenceTests(unittest.TestCase):
             "environment": {"system_dpi": 144, "system_scale": 1.5},
             "xmind": {
                 "sha256": self.xmind_hash,
+                "installer": {
+                    "filename": self.installer.name,
+                    "sha256": self.installer_hash,
+                    "version": "27.1.5089.202611160719",
+                    "normalized_version": "27.01.05089",
+                    "build": "202611160719",
+                    "required_sha256": SHOTS.REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256,
+                    "sha256_matches_required": True,
+                    "version_matches_required": True,
+                    "build_matches_required": True,
+                    "matches_required": True,
+                },
                 "declared_version": "27.01.05089",
                 "declared_build": "202611160719",
                 "detected_version": "27.1.5089.202611160719",
@@ -243,9 +259,10 @@ class ScreenshotEvidenceTests(unittest.TestCase):
                 "detected_build_matches_required": True,
                 "version_matches_required": True,
                 "declaration_matches_detection": True,
-                "executable_pin_status": "pinned",
-                "pinned_sha256": self.xmind_hash,
-                "pinned_sha256_matches": True,
+                "installer_pin_status": "pinned",
+                "overlay_attestation": SHOTS.XMIND_OVERLAY_ATTESTATION,
+                "quick_start_overlay_dismissed": True,
+                "capture_session_restored": True,
                 "version_source": "detected",
             },
             "fixtures": [
@@ -271,8 +288,10 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         pin_self: bool = True,
     ) -> dict:
         expectations = [self.expectation, *(extra_expectations or [])]
-        pin = self.xmind_hash if pin_self else None
-        with mock.patch.object(SHOTS, "REQUIRED_XMIND_WINDOWS_SHA256", pin):
+        pin = self.installer_hash if pin_self else None
+        with mock.patch.object(
+            SHOTS, "REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256", pin
+        ):
             return SHOTS.evaluate_manifest(
                 manifest,
                 self.artifacts,
@@ -291,6 +310,97 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         self.assertFalse(SHOTS.analyze_pixels(blank)["passed"])
         self.assertFalse(SHOTS.analyze_pixels(weak)["passed"])
         self.assertTrue(SHOTS.analyze_pixels(rich)["passed"])
+
+    def test_command_output_uses_locale_independent_utf8_decoding(self) -> None:
+        completed = mock.Mock(returncode=0, stdout="Kite 中文", stderr="")
+        with mock.patch.object(SHOTS.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(SHOTS.command_output(["tool"]), "Kite 中文")
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(run.call_args.kwargs["errors"], "replace")
+
+    def test_run_ocr_uses_locale_independent_utf8_decoding(self) -> None:
+        source = self.artifacts / "ocr-source.png"
+        make_rich_png(source)
+        completed = mock.Mock(
+            returncode=0,
+            stdout="markdown-normal.md\nImport Corpus\nUnsupportedElement\n",
+            stderr="",
+        )
+        with mock.patch.object(
+            SHOTS, "resolve_ocr_command", return_value="tesseract"
+        ), mock.patch.object(
+            SHOTS, "tesseract_version", return_value="5.4.0"
+        ), mock.patch.object(
+            SHOTS.subprocess, "run", return_value=completed
+        ) as run:
+            observation = SHOTS.run_ocr(source, "tesseract", "eng")
+        self.assertEqual(observation["status"], "passed")
+        self.assertIn("Import Corpus", observation["_text"])
+        self.assertTrue(run.call_args_list)
+        self.assertTrue(
+            any(
+                call.args[0][call.args[0].index("--psm") + 1] == "6"
+                for call in run.call_args_list
+            )
+        )
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["encoding"], "utf-8")
+            self.assertEqual(call.kwargs["errors"], "replace")
+
+    def test_xmind_view_preparation_centers_and_zooms_out(self) -> None:
+        events: list[tuple[int, int, int]] = []
+        fake_user32 = types.SimpleNamespace(
+            ShowWindow=lambda hwnd, command: None,
+            SetForegroundWindow=lambda hwnd: 1,
+            GetForegroundWindow=lambda: 42,
+            keybd_event=lambda vk, scan, flags, extra: events.append((vk, flags, extra)),
+        )
+        with mock.patch.object(
+            SHOTS, "bring_window_to_foreground"
+        ), mock.patch.object(
+            SHOTS.ctypes,
+            "windll",
+            types.SimpleNamespace(user32=fake_user32),
+        ), mock.patch.object(SHOTS.time, "sleep"):
+            result = SHOTS.prepare_xmind_view_for_capture(42)
+        self.assertEqual(result, "center-root-zoom-out-2")
+        self.assertEqual(
+            [event[0] for event in events],
+            [
+                0x11,
+                0x52,
+                0x52,
+                0x11,
+                0x11,
+                0xBD,
+                0xBD,
+                0x11,
+                0x11,
+                0xBD,
+                0xBD,
+                0x11,
+            ],
+        )
+
+    def test_ocr_term_matching_accepts_deterministic_near_spellings(self) -> None:
+        expected = "Structure & Marker Target"
+        for observed in (
+            "Structure Se Marker targ.",
+            "Structure & MarkerTarg=",
+        ):
+            with self.subTest(observed=observed):
+                result = SHOTS.match_terms(observed, (expected,))
+                self.assertTrue(result["passed"])
+                self.assertEqual(result["matched_terms"], [expected])
+                self.assertEqual(result["fuzzy_matched_terms"], [expected])
+
+    def test_ocr_term_matching_does_not_fuzzy_match_short_or_unrelated_text(self) -> None:
+        short = SHOTS.match_terms("targ", ("Target",))
+        unrelated = SHOTS.match_terms("Structure Marker Unrelated", (
+            "Structure & Marker Target",
+        ))
+        self.assertFalse(short["passed"])
+        self.assertFalse(unrelated["passed"])
 
     def test_rich_capture_with_ocr_and_title_is_acceptance_valid(self) -> None:
         path = self.artifacts / "test-capture.png"
@@ -561,14 +671,14 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         self.assertIn("artifact_role must be", joined)
         self.assertIn("fixture SHA-256 does not match expectation", joined)
 
-    def test_unpinned_xmind_executable_cannot_claim_full_acceptance(self) -> None:
+    def test_unpinned_xmind_installer_cannot_claim_full_acceptance(self) -> None:
         path = self.artifacts / "test-capture.png"
         make_rich_png(path)
         manifest = self.manifest([self.record(path)])
         report = self.evaluate(manifest, pin_self=False)
         self.assertFalse(report["accepted"])
         self.assertTrue(
-            any("not repository-pinned" in value for value in report["failures"])
+            any("installer SHA-256 differs" in value for value in report["failures"])
         )
 
     def test_replace_with_backup_failure_preserves_existing_evidence(self) -> None:
@@ -706,6 +816,337 @@ class ScreenshotEvidenceTests(unittest.TestCase):
         )
 
 
+    def test_existing_single_xmind_window_tab_is_a_valid_readback_target(self) -> None:
+        existing = SHOTS.WindowInfo(
+            17,
+            99,
+            "xmind-readback-" + "a" * 32 + ".xmind - XMind",
+            "Chrome_WidgetWin_1",
+            (0, 0, 1600, 900),
+        )
+        unrelated = SHOTS.WindowInfo(
+            18,
+            100,
+            "Original Document - XMind",
+            "Chrome_WidgetWin_1",
+            (0, 0, 1600, 900),
+        )
+        with mock.patch.object(
+            SHOTS, "xmind_windows_for_executable", return_value=[unrelated, existing]
+        ):
+            window = SHOTS.wait_for_xmind_readback_window(
+                Path("C:/Xmind.exe"),
+                "xmind-readback-" + "a" * 32,
+                timeout_seconds=1.0,
+            )
+        self.assertEqual(window.hwnd, 17)
+        self.assertEqual(
+            SHOTS.xmind_capture_session_mode(window, {17}),
+            "existing-window-tab",
+        )
+        self.assertEqual(
+            SHOTS.xmind_capture_session_mode(window, set()),
+            "new-window",
+        )
+
+    def test_xmind_tab_restoration_requires_original_title_and_no_temp_stem(self) -> None:
+        restored = SHOTS.WindowInfo(
+            17, 99, "Original Document - XMind", "Chrome_WidgetWin_1", (0, 0, 10, 10)
+        )
+        still_temp = SHOTS.WindowInfo(
+            17,
+            99,
+            "xmind-readback-" + "a" * 32 + ".xmind - XMind",
+            "Chrome_WidgetWin_1",
+            (0, 0, 10, 10),
+        )
+        wrong_document = SHOTS.WindowInfo(
+            17, 99, "Different Document - XMind", "Chrome_WidgetWin_1", (0, 0, 10, 10)
+        )
+        self.assertTrue(
+            SHOTS.xmind_window_restored(
+                restored,
+                original_title="Original Document - XMind",
+                package_stem="xmind-readback-" + "a" * 32,
+            )
+        )
+        self.assertFalse(
+            SHOTS.xmind_window_restored(
+                still_temp,
+                original_title="Original Document - XMind",
+                package_stem="xmind-readback-" + "a" * 32,
+            )
+        )
+        self.assertFalse(
+            SHOTS.xmind_window_restored(
+                wrong_document,
+                original_title="Original Document - XMind",
+                package_stem="xmind-readback-" + "a" * 32,
+            )
+        )
+
+    def test_xmind_overlay_detection_is_fail_closed(self) -> None:
+        blocked = SHOTS.xmind_overlay_observation(
+            "Welcome to XMind\nQuick Start",
+            SHOTS.XMIND_OVERLAY_ATTESTATION,
+        )
+        self.assertFalse(blocked["passed"])
+        self.assertIn("quick start", blocked["found_terms"])
+        self.assertIn("welcome to xmind", blocked["found_terms"])
+        missing_attestation = SHOTS.xmind_overlay_observation("Rust GPUI", "")
+        self.assertFalse(missing_attestation["passed"])
+        accepted = SHOTS.xmind_overlay_observation(
+            "Rust GPUI\nOUTLINE",
+            SHOTS.XMIND_OVERLAY_ATTESTATION,
+        )
+        self.assertTrue(accepted["passed"])
+
+    def test_xmind_installer_identity_binds_build_hash_and_version(self) -> None:
+        with mock.patch.object(
+            SHOTS,
+            "windows_file_version",
+            return_value="27.1.5089.202611160719",
+        ), mock.patch.object(
+            SHOTS,
+            "REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256",
+            self.installer_hash,
+        ):
+            identity = SHOTS.xmind_installer_identity(self.installer)
+        self.assertTrue(identity["matches_required"])
+        self.assertEqual(identity["normalized_version"], "27.01.05089")
+        self.assertEqual(identity["build"], "202611160719")
+        with mock.patch.object(
+            SHOTS,
+            "windows_file_version",
+            return_value="27.1.5089.2026111606400",
+        ), mock.patch.object(
+            SHOTS,
+            "REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256",
+            self.installer_hash,
+        ):
+            wrong = SHOTS.xmind_installer_identity(self.installer)
+        self.assertFalse(wrong["matches_required"])
+
+    def test_xmind_user_data_dir_is_optional_and_passed_as_one_argv_item(self) -> None:
+        xmind_exe = self.root / "Xmind.exe"
+        package = self.root / "readback.xmind"
+        profile = self.root / "XMind Profile"
+        package.write_bytes(b"package")
+        profile.mkdir()
+
+        self.assertEqual(
+            SHOTS.xmind_launch_arguments(xmind_exe, package),
+            [str(xmind_exe), str(package)],
+        )
+        self.assertEqual(
+            SHOTS.xmind_launch_arguments(
+                xmind_exe,
+                package,
+                xmind_user_data_dir=profile,
+            ),
+            [
+                str(xmind_exe),
+                f"--user-data-dir={profile.resolve()}",
+                str(package),
+            ],
+        )
+
+    def test_capture_xmind_uses_user_data_dir_profile_switch(self) -> None:
+        profile = self.root / "XMind Profile"
+        profile.mkdir()
+        package = self.root / ("xmind-readback-" + "a" * 32 + ".xmind")
+        package.write_bytes(b"package")
+        process = mock.Mock()
+        with mock.patch.object(
+            SHOTS, "wait_for_no_xmind_processes"
+        ), mock.patch.object(
+            SHOTS, "xmind_windows_for_executable", return_value=[]
+        ), mock.patch.object(
+            SHOTS, "current_executable_pids", return_value=set()
+        ), mock.patch.object(
+            SHOTS.subprocess, "Popen", return_value=process
+        ) as popen, mock.patch.object(
+            SHOTS,
+            "wait_for_xmind_readback_window",
+            side_effect=RuntimeError("test stop"),
+        ), mock.patch.object(
+            SHOTS, "stop_xmind_processes"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "test stop"):
+                SHOTS.capture_xmind(
+                    self.root / "Xmind.exe",
+                    self.expectation,
+                    package,
+                    package,
+                    self.root / "capture.png",
+                    repo_root=self.root,
+                    xmind_info={"sha256": "a" * 64},
+                    xmind_user_data_dir=profile,
+                    capture_class="physical",
+                    validation_class="acceptance",
+                    ocr_command="",
+                    ocr_language="eng",
+                    overlay_attestation=SHOTS.XMIND_OVERLAY_ATTESTATION,
+                    timeout_seconds=1.0,
+                )
+        self.assertEqual(
+            popen.call_args.args[0],
+            [
+                str(self.root / "Xmind.exe"),
+                f"--user-data-dir={profile.resolve()}",
+                str(package),
+            ],
+        )
+
+    def test_xmind_capture_refuses_preexisting_processes(self) -> None:
+        with mock.patch.object(
+            SHOTS,
+            "active_xmind_processes",
+            return_value=[
+                {
+                    "pid": 39396,
+                    "executable": r"D:\tools\XMind\XMind.exe",
+                    "command_line": [r"D:\tools\XMind\XMind.exe"],
+                }
+            ],
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pre-existing XMind"):
+                SHOTS.wait_for_no_xmind_processes(timeout_seconds=0)
+
+    def test_xmind_process_must_be_portable_and_use_requested_profile(self) -> None:
+        xmind = self.root / "Xmind.exe"
+        xmind.write_bytes(b"portable xmind")
+        profile = self.root / "XMind Profile"
+        profile.mkdir()
+        profile_arg = f"--user-data-dir={profile.resolve()}"
+        with mock.patch.object(
+            SHOTS,
+            "process_executable_and_command_line",
+            return_value=(str(xmind), [str(xmind), profile_arg]),
+        ):
+            verification = SHOTS.verify_xmind_process(
+                123,
+                xmind,
+                profile,
+                repo_root=self.root,
+            )
+        self.assertEqual(verification["executable"], xmind.name)
+        self.assertTrue(verification["user_data_dir_verified"])
+        self.assertEqual(verification["executable_sha256"], sha(xmind))
+
+        with mock.patch.object(
+            SHOTS,
+            "process_executable_and_command_line",
+            return_value=(r"D:\tools\XMind\XMind.exe", [r"D:\tools\XMind\XMind.exe"]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "expected portable"):
+                SHOTS.verify_xmind_process(
+                    123,
+                    xmind,
+                    profile,
+                    repo_root=self.root,
+                )
+
+        with mock.patch.object(
+            SHOTS,
+            "process_executable_and_command_line",
+            return_value=(str(xmind), [str(xmind)]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "user-data-dir"):
+                SHOTS.verify_xmind_process(
+                    123,
+                    xmind,
+                    profile,
+                    repo_root=self.root,
+                )
+
+    def test_xmind_profile_session_reset_preserves_first_run_flags(self) -> None:
+        profile = self.root / "XMind Profile"
+        state_path = (
+            profile / "Electron v3" / "vana" / "state" / "editors.json"
+        )
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text(
+            json.dumps(
+                {
+                    "hasShownTutorial": True,
+                    "hasShownOnboarding": True,
+                    "recentlyOpenedItems": [{"source": "old"}],
+                    "docBrowsingInfos": [{"docURL": "old"}],
+                    "lastViewStatuses": [{"id": "old"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        workbooks = profile / "Electron v3" / "vana" / "workbooks"
+        workbooks.mkdir()
+        (workbooks / "stale-cache").write_text("stale", encoding="utf-8")
+        self.assertTrue(SHOTS.prepare_xmind_profile_session(profile))
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertTrue(state["hasShownTutorial"])
+        self.assertTrue(state["hasShownOnboarding"])
+        self.assertEqual(state["recentlyOpenedItems"], [])
+        self.assertEqual(state["docBrowsingInfos"], [])
+        self.assertEqual(state["lastViewStatuses"], [])
+        self.assertFalse(workbooks.exists())
+        self.assertEqual(
+            len(list(workbooks.parent.glob("workbooks.reset-*"))),
+            1,
+        )
+
+    def test_cli_accepts_optional_xmind_user_data_dir(self) -> None:
+        with mock.patch.object(sys, "argv", [str(MODULE_PATH)]):
+            args = SHOTS.parse_args()
+        self.assertIsNone(args.xmind_user_data_dir)
+        self.assertEqual(args.xmind_timeout, 90.0)
+        profile = self.root / "XMind Profile"
+        profile.mkdir()
+        with mock.patch.object(
+            sys,
+            "argv",
+            [str(MODULE_PATH), "--xmind-user-data-dir", str(profile)],
+        ):
+            self.assertEqual(SHOTS.parse_args().xmind_user_data_dir, profile)
+
+    def test_base_manifest_records_xmind_user_data_dir_provenance(self) -> None:
+        profile = self.root / "XMind Profile"
+        profile.mkdir()
+        xmind_exe = self.root / "Xmind.exe"
+        xmind_exe.write_bytes(b"xmind")
+        kite_exe = self.root / "kite-explorer.exe"
+        kite_exe.write_bytes(b"kite")
+        manifest = SHOTS.make_base_manifest(
+            repo_root=self.root,
+            git={},
+            environment={},
+            xmind_info={
+                "path": str(xmind_exe),
+                "sha256": sha(xmind_exe),
+                "version": SHOTS.REQUIRED_XMIND_VERSION,
+                "build": SHOTS.REQUIRED_XMIND_BUILD,
+                "version_matches_required": True,
+                "declaration_matches_detection": True,
+                "installer": {"matches_required": True},
+            },
+            xmind_user_data_dir=profile,
+            expectations={"test-capture": self.expectation},
+            expectations_path=self.fixture,
+            kite_exe=kite_exe,
+            cargo_features=("windows-ui",),
+            capture_class="physical",
+            validation_class="acceptance",
+            physical_attestation=SHOTS.PHYSICAL_ATTESTATION,
+            skips=[],
+        )
+        self.assertEqual(
+            manifest["xmind"]["launch"],
+            {
+                "package_argument": "positional",
+                "user_data_dir": SHOTS.portable_path(profile, self.root),
+                "user_data_dir_switch": "--user-data-dir",
+            },
+        )
+
     @unittest.skipUnless(
         os.name == "nt",
         "mindmap_screenshots.py captures native Windows HWNDs only",
@@ -762,6 +1203,31 @@ class ScreenshotEvidenceTests(unittest.TestCase):
                 "windows-xmind-advanced-objects",
             },
         )
+
+    def test_windows_xmind_capability_expectation_matches_fixture_root_markers(
+        self,
+    ) -> None:
+        expectations = SHOTS.load_expectations(
+            REPO_ROOT / SHOTS.EXPECTATIONS_PATH, REPO_ROOT
+        )
+        expectation = expectations["windows-xmind-capability"]
+        self.assertEqual(
+            expectation.required_ocr_terms,
+            ("Kite",),
+        )
+        with zipfile.ZipFile(expectation.fixture) as archive:
+            content = json.loads(archive.read("content.json"))
+        titles: list[str] = []
+
+        def visit(topic: dict) -> None:
+            titles.append(str(topic.get("title", "")))
+            for children in topic.get("children", {}).values():
+                for child in children:
+                    visit(child)
+
+        for sheet in content:
+            visit(sheet.get("rootTopic", {}))
+        self.assertTrue(any("Kite" in title for title in titles))
 
 
 if __name__ == "__main__":

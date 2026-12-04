@@ -24,6 +24,9 @@ cross-platform equality, and manual visual check below passes.
 - Rust stable and Visual Studio C++ build tools.
 - Python 3.11+.
 - XMind desktop exactly `27.01.05089`, build `202611160719` (signed Windows x64 installer/executable pins are recorded in the acceptance README).
+- Official installer `Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe`
+  with SHA-256
+  `4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c`.
 - The first-run XMind license/quick-start overlay has been dismissed once.
 - Tesseract OCR on `PATH` or supplied with `--ocr-command`.
 
@@ -33,9 +36,8 @@ cross-platform equality, and manual visual check below passes.
 > match exactly. A declared `--xmind-version` never substitutes for missing
 > executable detection.
 >
-> There is currently no repository-pinned Windows XMind executable SHA-256.
-> Acceptance records this as a limitation and refuses to claim complete
-> executable binding until a reviewed pin is added.
+> The installer hash, FileVersion and installed executable version/build are
+> all fail-closed checks. The 05088/`202611110744` installation is rejected.
 - Checkout of the exact PR commit under review with a clean worktree
   (`git status --porcelain` empty) when acceptance is attempted.
 
@@ -83,7 +85,44 @@ python scripts/performance/mindmap_ui_windows.py `
   --frames 120
 ```
 
-## 3. Capture Kite screenshots
+## 3. Keyboard and native-input acceptance
+
+Issue #296 is covered by a repository-owned driver that sends real Win32
+messages to the GPUI HWND and inspects controls through UI Automation. It also
+requires an opt-in JSONL trace from the acceptance build, so a model/unit test
+or a screenshot-only claim cannot pass the gate.
+
+```powershell
+python -m pip install --disable-pip-version-check pillow psutil pywin32 pywinauto
+
+python scripts/acceptance/mindmap_windows_keyboard.py `
+  --repo-root "$PWD" `
+  --kite-exe target\debug\kite-explorer.exe `
+  --fixture tests\fixtures\mindmap\xmind-zen-multisheet.xmind `
+  --output-dir target\mindmap-acceptance\windows-keyboard `
+  --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
+```
+
+Run this on a physical Windows desktop with an interactive session. The driver
+uses foreground OS key events only for modifier combinations (`Alt+Up/Down` and
+`Ctrl+O/N/Shift+S`), and restores the previous foreground window when it exits.
+It writes:
+
+- `mindmap-windows-keyboard.json` with per-step status, window dimensions,
+  commit, executable SHA-256, trace SHA-256, UIA dialog records and screenshot
+  hashes;
+- `screenshots/*.png` for initial focus, keyboard chain, reorder, inline edit,
+  search, Inspector date input, IME and final window;
+- `mindmap-keyboard.trace.jsonl` containing the actual GPUI focus, navigation,
+  edit and dialog events.
+
+The IME step injects the Win32 `WM_IME_COMPOSITION` path and fails closed unless
+the installed input method produces a fresh post-completion result and the
+Chinese text is committed through the inline input. `pywinauto` UIA is required
+for the Inspector control probe. A failed run exits non-zero and retains the
+failed evidence; do not relabel it as acceptance.
+
+## 4. Capture Kite screenshots
 
 Generate both Kite-written `.xmind` artifacts before opening them in either
 editor. The physical wrapper does this automatically; for a manual run:
@@ -112,7 +151,10 @@ python scripts/acceptance/mindmap_screenshots.py `
   --capability-fixture target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --advanced-fixture target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-installer target\downloads\xmind\Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe `
   --xmind-version 27.01.05089 `
+  --xmind-build 202611160719 `
+  --xmind-overlay-attestation "I confirm XMind quick-start, repair, compatibility, and upgrade overlays were dismissed before every readback capture." `
   --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --capture-mode acceptance `
@@ -133,7 +175,7 @@ capture script writes OCR sidecars, uniqueness checks, structural/pixel metrics,
 and a false manifest to a sibling `*.rejected-*` directory if any acceptance
 assertion fails. A rejected run never replaces previously published evidence.
 
-## 4. Verify XMind 27.01 readback
+## 5. Verify XMind 27.01 readback
 
 The screenshot command above opens the two **Kite-written outputs** in XMind
 27.01 and records `windows-xmind-capability.png` and
@@ -155,8 +197,12 @@ For each screenshot:
 - Save as PNG without image editing.
 - Record SHA-256 with `Get-FileHash -Algorithm SHA256`.
 
-If first-run UI blocks automation, capture the same two files manually and pass
-them with `--xmind-readback ROLE=PATH` to the collector in step 6 instead.
+The capture tool supports the common single-window/tab case: it waits for the
+temporary file stem in the existing XMind window title, captures that window,
+sends `Ctrl+W` only to the temporary tab, then verifies the original window title
+is restored. A failed restoration rejects the run. Manual `--xmind-readback`
+images have no title/session provenance and therefore cannot produce an eligible
+physically attested manifest; use them only for diagnosis.
 
 Suggested filenames:
 
@@ -165,7 +211,7 @@ C:\evidence\xmind27-capability.png
 C:\evidence\xmind27-advanced-objects.png
 ```
 
-## 5. Produce native UI interaction evidence
+## 6. Produce native UI interaction evidence
 
 The Windows collector deliberately does not treat Rust Core output as native UI
 evidence. Supply a JSON file conforming to
@@ -186,7 +232,7 @@ I confirm these observations came from the native Kite UI, not Rust Core output.
 The evidence file must contain the SHA-256 of the exact `kite-explorer.exe`
 under test. Evidence copied or relabelled from a Rust Core report is rejected.
 
-## 6. Produce the physical manifest
+## 7. Produce the physical manifest
 
 ```powershell
 python scripts/acceptance/mindmap_release_gate.py windows `
@@ -197,10 +243,12 @@ python scripts/acceptance/mindmap_release_gate.py windows `
   --screenshots-manifest target\mindmap-acceptance\windows-release\screenshots\manifest.json `
   --native-ui-evidence C:\evidence\native-ui-windows.json `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-installer target\downloads\xmind\Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe `
   --xmind-version 27.01.05089 `
   --xmind-build 202611160719 `
   --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
   --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
+  --xmind-overlay-attestation "I confirm XMind quick-start, repair, compatibility, and upgrade overlays were dismissed before every readback capture." `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
 ```
 
@@ -208,7 +256,7 @@ The command refuses hosted/VM environments and prints the manifest path. A
 non-zero exit with `release_gate_eligible: false` means the gate is still open;
 never edit the manifest by hand to make it pass.
 
-## 7. Commit evidence
+## 8. Commit evidence
 
 Copy the generated manifest and screenshots into:
 
@@ -231,7 +279,7 @@ python3 scripts/acceptance/mindmap_release_gate.py validate \
   --windows-manifest docs/acceptance/mindmap/windows-physical/release-manifest.json
 ```
 
-## 8. Manual visual checklist
+## 9. Manual visual checklist
 
 The automated report covers model state and hashes. The operator must also
 visually confirm on the physical Windows screenshots:

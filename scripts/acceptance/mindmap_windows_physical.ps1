@@ -5,10 +5,13 @@ param(
     [string[]]$XMindScreenshots = @(),
     [string]$NativeUIEvidence = "",
     [string]$XMindExe = "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe",
+    [string]$XMindInstaller = "target\downloads\xmind\Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe",
     [string]$XMindVersion = "27.01.05089",
     [string]$XMindBuild = "202611160719",
+    [string]$XMindOverlayAttestation = "I confirm XMind quick-start, repair, compatibility, and upgrade overlays were dismissed before every readback capture.",
     [switch]$BuildCore,
     [switch]$RunGpuNativeTests,
+    [switch]$RunKeyboard,
     [switch]$Force
 )
 
@@ -36,6 +39,15 @@ if ($actualXMindSha256 -ne $expectedXMindSha256) {
 $kite = (Resolve-Path $KiteExe).Path
 $output = Join-Path $repo $OutputDir
 $screenshots = Join-Path $output "screenshots"
+$installer = (Resolve-Path $XMindInstaller).Path
+$installerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+if ($installerHash -ne "4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c") {
+    throw "XMind installer SHA-256 mismatch: $installerHash"
+}
+$installerVersion = (Get-Item -LiteralPath $installer).VersionInfo.FileVersion
+if ($installerVersion -ne "27.1.5089.202611160719") {
+    throw "XMind installer FileVersion mismatch: $installerVersion"
+}
 New-Item -ItemType Directory -Force -Path $output, $screenshots | Out-Null
 
 Write-Host "Physical Windows attestation"
@@ -64,6 +76,16 @@ if ($RunGpuNativeTests) {
     if ($LASTEXITCODE -ne 0) { throw "Windows GPUI keyboard routing tests failed." }
 }
 
+if ($RunKeyboard) {
+    python scripts/acceptance/mindmap_windows_keyboard.py `
+        --repo-root $repo `
+        --kite-exe $kite `
+        --fixture "tests\fixtures\mindmap\xmind-zen-multisheet.xmind" `
+        --output-dir (Join-Path $output "keyboard") `
+        --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
+    if ($LASTEXITCODE -ne 0) { throw "Physical Windows keyboard acceptance failed." }
+}
+
 $coreAcceptance = (Resolve-Path "target\debug\kite-mindmap-acceptance.exe").Path
 $generatedCapability = Join-Path $output "kite-capability-output.xmind"
 $generatedAdvanced = Join-Path $output "kite-advanced-objects-output.xmind"
@@ -89,7 +111,10 @@ python scripts/acceptance/mindmap_screenshots.py `
     --capability-fixture $generatedCapability `
     --advanced-fixture $generatedAdvanced `
     --xmind-exe $XMindExe `
+    --xmind-installer $installer `
     --xmind-version $XMindVersion `
+    --xmind-build $XMindBuild `
+    --xmind-overlay-attestation $XMindOverlayAttestation `
     --xmind-capability-input $generatedCapability `
     --xmind-advanced-input $generatedAdvanced `
     --evidence-class physical-windows `
@@ -118,11 +143,17 @@ if (-not [string]::IsNullOrWhiteSpace($NativeUIEvidence)) {
 if (-not [string]::IsNullOrWhiteSpace($XMindExe)) {
     $pythonArgs += @("--xmind-exe", (Resolve-Path $XMindExe).Path)
 }
+if (-not [string]::IsNullOrWhiteSpace($XMindInstaller)) {
+    $pythonArgs += @("--xmind-installer", $installer)
+}
 if (-not [string]::IsNullOrWhiteSpace($XMindVersion)) {
     $pythonArgs += @("--xmind-version", $XMindVersion)
 }
 if (-not [string]::IsNullOrWhiteSpace($XMindBuild)) {
     $pythonArgs += @("--xmind-build", $XMindBuild)
+}
+if (-not [string]::IsNullOrWhiteSpace($XMindOverlayAttestation)) {
+    $pythonArgs += @("--xmind-overlay-attestation", $XMindOverlayAttestation)
 }
 $readbackRoles = @("kite-capability-output", "kite-advanced-objects-output")
 for ($i = 0; $i -lt $XMindScreenshots.Count; $i++) {

@@ -35,6 +35,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
@@ -47,11 +48,29 @@ REQUIRED_XMIND_VERSION = "27.01.05089"
 # contains Xmind.exe 27.1.5089.202611160719. Windows and macOS use different
 # build identifiers for the same 27.01.05089 release.
 REQUIRED_XMIND_WINDOWS_BUILD = "202611160719"
+REQUIRED_XMIND_BUILD = REQUIRED_XMIND_WINDOWS_BUILD
 REQUIRED_XMIND_WINDOWS_SHA256 = (
     "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
 )
 REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256 = (
     "4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c"
+)
+XMIND_OVERLAY_ATTESTATION = (
+    "I confirm XMind quick-start, repair, compatibility, and upgrade overlays "
+    "were dismissed before every readback capture."
+)
+XMIND_BLOCKING_OVERLAY_TERMS = (
+    "quick start",
+    "getting started",
+    "welcome to xmind",
+    "repair file",
+    "compatibility mode",
+    "unsupported file",
+    "快速入门",
+    "开始使用",
+    "欢迎使用",
+    "修复文件",
+    "兼容模式",
 )
 PHYSICAL_ATTESTATION = "I confirm this is physical hardware, not a VM or hosted runner."
 CAPTURE_ENVIRONMENTS = {"ci", "hosted", "physical"}
@@ -197,7 +216,14 @@ def write_json_atomic(path: Path, value: Any) -> None:
 
 def command_output(args: list[str], *, check: bool = False) -> str:
     try:
-        result = subprocess.run(args, text=True, capture_output=True, check=False)
+        result = subprocess.run(
+            args,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=False,
+        )
     except OSError:
         return ""
     if check and result.returncode != 0:
@@ -271,9 +297,51 @@ def windows_file_version(path: Path) -> str | None:
         return None
 
 
+def xmind_installer_identity(installer: Path | None) -> dict[str, Any]:
+    if installer is None:
+        return {
+            "filename": None,
+            "sha256": None,
+            "version": None,
+            "normalized_version": None,
+            "build": None,
+            "required_sha256": REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256,
+            "sha256_matches_required": False,
+            "version_matches_required": False,
+            "build_matches_required": False,
+            "matches_required": False,
+        }
+    resolved = installer.expanduser().resolve()
+    detected_version = windows_file_version(resolved)
+    normalized_version = normalize_xmind_release(detected_version)
+    detected_build = normalize_xmind_build(detected_version)
+    digest = sha256_file(resolved) if resolved.is_file() else None
+    matches = bool(
+        resolved.is_file()
+        and digest == REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256
+        and normalized_version == REQUIRED_XMIND_VERSION
+        and detected_build == REQUIRED_XMIND_BUILD
+    )
+    return {
+        "filename": resolved.name,
+        "sha256": digest,
+        "version": detected_version,
+        "normalized_version": normalized_version,
+        "build": detected_build,
+        "required_sha256": REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256,
+        "sha256_matches_required": (
+            digest == REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256
+        ),
+        "version_matches_required": normalized_version == REQUIRED_XMIND_VERSION,
+        "build_matches_required": detected_build == REQUIRED_XMIND_BUILD,
+        "matches_required": matches,
+    }
+
+
 def xmind_identity(
     xmind_exe: Path,
     *,
+    installer: Path | None = None,
     declared_version: str = "",
     declared_build: str = "",
 ) -> dict[str, Any]:
@@ -294,10 +362,11 @@ def xmind_identity(
         or (detected_build is not None and declared_build == detected_build)
     )
     executable_sha256 = sha256_file(xmind_exe) if xmind_exe.is_file() else None
-    pinned = REQUIRED_XMIND_WINDOWS_SHA256 is not None
+    installer_identity = xmind_installer_identity(installer)
     return {
         "path": str(xmind_exe),
         "sha256": executable_sha256,
+        "installer": installer_identity,
         "declared_version": declared_version or None,
         "declared_build": declared_build or None,
         "detected_version": detected_version,
@@ -318,15 +387,77 @@ def xmind_identity(
         "declaration_matches_detection": (
             declaration_matches_detection and declared_build_matches_detection
         ),
-        "executable_pin_status": "pinned" if pinned else "unpinned",
-        "pinned_sha256": REQUIRED_XMIND_WINDOWS_SHA256,
-        "pinned_sha256_matches": (
-            executable_sha256 == REQUIRED_XMIND_WINDOWS_SHA256
-            if pinned
-            else None
+        "installer_pin_status": (
+            "pinned" if installer_identity["matches_required"] else "unpinned"
         ),
+        "executable_pin_status": (
+            "pinned"
+            if executable_sha256 == REQUIRED_XMIND_WINDOWS_SHA256
+            else "unpinned"
+        ),
+        "pinned_sha256": REQUIRED_XMIND_WINDOWS_SHA256,
+        "pinned_sha256_matches": executable_sha256
+        == REQUIRED_XMIND_WINDOWS_SHA256,
         "version_source": "detected" if detected_version else "unavailable",
     }
+
+
+def xmind_launch_arguments(
+    xmind_exe: Path,
+    package_path: Path,
+    *,
+    xmind_user_data_dir: Path | None = None,
+) -> list[str]:
+    """Build an argv-only XMind launch command without shell interpolation."""
+    arguments = [str(xmind_exe)]
+    if xmind_user_data_dir is not None:
+        profile = xmind_user_data_dir.expanduser().resolve()
+        arguments.append(f"--user-data-dir={profile}")
+    arguments.append(str(package_path))
+    return arguments
+
+
+def xmind_launch_provenance(
+    repo_root: Path,
+    xmind_user_data_dir: Path | None,
+) -> dict[str, str | None]:
+    profile = (
+        portable_path(xmind_user_data_dir, repo_root)
+        if xmind_user_data_dir is not None
+        else None
+    )
+    return {
+        "package_argument": "positional",
+        "user_data_dir": profile,
+        "user_data_dir_switch": "--user-data-dir" if profile else None,
+    }
+
+
+def prepare_xmind_profile_session(user_data_dir: Path | None) -> bool:
+    """Clear stale restored-document state while preserving first-run flags."""
+    if user_data_dir is None:
+        return False
+    profile_root = user_data_dir.expanduser().resolve()
+    vana_root = profile_root / "Electron v3" / "vana"
+    prepared = False
+    state_path = vana_root / "state" / "editors.json"
+    if state_path.is_file():
+        state = read_json(state_path)
+        if not isinstance(state, dict):
+            raise RuntimeError(f"XMind editor state is not an object: {state_path}")
+        state["recentlyOpenedItems"] = []
+        state["docBrowsingInfos"] = []
+        state["lastViewStatuses"] = []
+        write_json_atomic(state_path, state)
+        prepared = True
+    workbooks = (vana_root / "workbooks").resolve()
+    if profile_root not in workbooks.parents:
+        raise RuntimeError(f"unsafe XMind workbooks path: {workbooks}")
+    if workbooks.is_dir():
+        backup = workbooks.with_name(f"workbooks.reset-{uuid.uuid4().hex}")
+        os.replace(workbooks, backup)
+        prepared = True
+    return prepared
 
 
 def enable_dpi_awareness() -> None:
@@ -476,13 +607,69 @@ def normalize_ocr_text(value: str) -> str:
     return re.sub(r"[\W_]+", "", normalized, flags=re.UNICODE)
 
 
+def ocr_word_tokens(value: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return re.findall(r"[^\W_]+", normalized, flags=re.UNICODE)
+
+
+def fuzzy_ocr_term_match(term: str, text: str) -> bool:
+    """Match ambiguous OCR spelling without accepting unrelated short terms."""
+    expected = normalize_ocr_text(term)
+    expected_tokens = ocr_word_tokens(term)
+    observed_tokens = ocr_word_tokens(text)
+    if len(expected) < 8 or not expected_tokens or not observed_tokens:
+        return False
+
+    spans = (
+        (1,)
+        if len(expected_tokens) == 1
+        else range(max(1, len(expected_tokens) - 1), len(expected_tokens) + 3)
+    )
+    max_length_delta = max(4, len(expected) // 4)
+    for start in range(len(observed_tokens)):
+        for span in spans:
+            candidate = "".join(observed_tokens[start : start + span])
+            if abs(len(candidate) - len(expected)) > max_length_delta:
+                continue
+            if SequenceMatcher(None, expected, candidate).ratio() >= 0.88:
+                return True
+    return False
+
+
+def xmind_overlay_observation(text: str, attestation: str) -> dict[str, Any]:
+    haystack = normalize_ocr_text(text)
+    found = [
+        term
+        for term in XMIND_BLOCKING_OVERLAY_TERMS
+        if normalize_ocr_text(term) in haystack
+    ]
+    attested = attestation == XMIND_OVERLAY_ATTESTATION
+    return {
+        "applicable": True,
+        "attestation": attestation or None,
+        "required_attestation": XMIND_OVERLAY_ATTESTATION,
+        "forbidden_terms": list(XMIND_BLOCKING_OVERLAY_TERMS),
+        "found_terms": found,
+        "operator_attested": attested,
+        "passed": attested and not found,
+    }
+
+
 def match_terms(text: str, required_terms: tuple[str, ...]) -> dict[str, Any]:
     haystack = normalize_ocr_text(text)
-    matched = [term for term in required_terms if normalize_ocr_text(term) in haystack]
+    matched: list[str] = []
+    fuzzy_matched: list[str] = []
+    for term in required_terms:
+        if normalize_ocr_text(term) in haystack:
+            matched.append(term)
+        elif fuzzy_ocr_term_match(term, text):
+            matched.append(term)
+            fuzzy_matched.append(term)
     missing = [term for term in required_terms if term not in matched]
     return {
         "required_terms": list(required_terms),
         "matched_terms": matched,
+        "fuzzy_matched_terms": fuzzy_matched,
         "missing_terms": missing,
         "passed": not missing,
     }
@@ -509,10 +696,15 @@ def run_ocr(path: Path, command: str, language: str) -> dict[str, Any]:
                     (max(1, gray.width * 2), max(1, gray.height * 2)),
                     Image.Resampling.LANCZOS,
                 )
-                variants = [prepared, ImageOps.invert(prepared)]
+                variants = [
+                    ("scan", prepared, "11"),
+                    ("inverse", ImageOps.invert(prepared), "11"),
+                    ("threshold-80", prepared.point(lambda value: 0 if value < 80 else 255), "6"),
+                    ("threshold-140", prepared.point(lambda value: 0 if value < 140 else 255), "6"),
+                ]
                 texts: list[str] = []
-                for index, variant in enumerate(variants):
-                    variant_path = Path(temporary) / f"variant-{index}.png"
+                for index, (variant_name, variant, psm) in enumerate(variants):
+                    variant_path = Path(temporary) / f"variant-{index}-{variant_name}.png"
                     variant.save(variant_path)
                     result = subprocess.run(
                         [
@@ -522,9 +714,11 @@ def run_ocr(path: Path, command: str, language: str) -> dict[str, Any]:
                             "-l",
                             language,
                             "--psm",
-                            "11",
+                            psm,
                         ],
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         capture_output=True,
                         timeout=45,
                         check=False,
@@ -736,6 +930,7 @@ def validate_capture_artifact(
     require_ocr: bool,
     live_process: bool,
     title_required_fragment: str | None = None,
+    overlay_attestation: str = "",
 ) -> dict[str, Any]:
     structure = validate_png_structure(
         path,
@@ -805,7 +1000,22 @@ def validate_capture_artifact(
         "scale": round(dpi / 96.0, 4),
     }
     artifact_passed = structure["passed"] and pixels["passed"] and evidence["passed"]
-    acceptance_passed = artifact_passed and ocr.get("passed") is True and live_process
+    overlays = (
+        xmind_overlay_observation(str(ocr.get("_text", "")), overlay_attestation)
+        if expectation.mode == "xmind"
+        else {
+            "applicable": False,
+            "operator_attested": True,
+            "found_terms": [],
+            "passed": True,
+        }
+    )
+    acceptance_passed = (
+        artifact_passed
+        and ocr.get("passed") is True
+        and live_process
+        and overlays["passed"]
+    )
     if require_ocr and not ocr.get("passed"):
         acceptance_passed = False
     return {
@@ -815,6 +1025,7 @@ def validate_capture_artifact(
         "structure": structure,
         "pixels": pixels,
         "ocr": ocr,
+        "overlays": overlays,
         "evidence": evidence,
     }
 
@@ -851,6 +1062,7 @@ def capture_until_ready(
     require_ocr: bool,
     live_process: bool,
     title_required_fragment: str | None = None,
+    overlay_attestation: str = "",
     timeout_seconds: float = 45.0,
     poll_seconds: float = 1.0,
 ) -> tuple[int, int, str, dict[str, Any]]:
@@ -871,6 +1083,7 @@ def capture_until_ready(
             require_ocr=require_ocr,
             live_process=live_process,
             title_required_fragment=title_required_fragment,
+            overlay_attestation=overlay_attestation,
         )
         last_validation = validation
         if validation["acceptance_passed"]:
@@ -980,6 +1193,87 @@ def current_executable_pids(executable: Path) -> set[int]:
             if process_image(window.pid) == target:
                 pids.add(window.pid)
     return pids
+
+
+def active_xmind_processes() -> list[dict[str, Any]]:
+    import psutil
+
+    rows: list[dict[str, Any]] = []
+    for process in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
+        try:
+            info = process.info
+            executable = info.get("exe")
+            name = str(info.get("name") or "")
+            if Path(str(executable or name)).name.casefold() != "xmind.exe":
+                continue
+            rows.append(
+                {
+                    "pid": int(info["pid"]),
+                    "executable": executable,
+                    "command_line": list(info.get("cmdline") or []),
+                }
+            )
+        except (psutil.Error, OSError, ValueError, KeyError):
+            continue
+    return rows
+
+
+def wait_for_no_xmind_processes(timeout_seconds: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        rows = active_xmind_processes()
+        if not rows:
+            return
+        if time.monotonic() >= deadline:
+            details = ", ".join(
+                f"pid={row['pid']} exe={row.get('executable')!r}" for row in rows
+            )
+            raise RuntimeError(
+                "refusing XMind capture because pre-existing XMind "
+                f"process(es) remain: {details}"
+            )
+        time.sleep(0.25)
+
+
+def process_executable_and_command_line(pid: int) -> tuple[str, list[str]]:
+    import psutil
+
+    process = psutil.Process(pid)
+    return process.exe(), process.cmdline()
+
+
+def verify_xmind_process(
+    pid: int,
+    expected_executable: Path,
+    user_data_dir: Path | None,
+    *,
+    repo_root: Path,
+) -> dict[str, Any]:
+    executable, command_line = process_executable_and_command_line(pid)
+    expected = expected_executable.expanduser().resolve()
+    actual = Path(executable).expanduser().resolve()
+    if str(actual).casefold() != str(expected).casefold():
+        raise RuntimeError(
+            f"XMind capture window belongs to {actual}, expected portable {expected}"
+        )
+    profile = user_data_dir.expanduser().resolve() if user_data_dir else None
+    expected_profile_arg = f"--user-data-dir={profile}" if profile else None
+    profile_verified = bool(
+        expected_profile_arg
+        and any(argument.casefold() == expected_profile_arg.casefold() for argument in command_line)
+    )
+    if expected_profile_arg and not profile_verified:
+        raise RuntimeError(
+            "XMind process is missing the requested --user-data-dir profile: "
+            f"{profile}"
+        )
+    return {
+        "pid": pid,
+        "executable": portable_path(actual, repo_root),
+        "executable_sha256": sha256_file(expected),
+        "user_data_dir": portable_path(profile, repo_root) if profile else None,
+        "user_data_dir_verified": profile_verified,
+    }
 
 
 def wait_for_window(
@@ -1233,31 +1527,154 @@ def capture_kite_window(
         stop_process_tree(process, kite_exe)
 
 
-def capture_new_xmind_window(
+def xmind_windows_for_executable(xmind_exe: Path) -> list[WindowInfo]:
+    expected_image = str(xmind_exe.resolve()).lower()
+    return [
+        window
+        for window in enumerate_windows()
+        if window.class_name == "Chrome_WidgetWin_1"
+        and process_image(window.pid) == expected_image
+    ]
+
+
+def xmind_window_is_readback(window: WindowInfo, package_stem: str) -> bool:
+    return package_stem.lower() in window.title.lower()
+
+
+def wait_for_xmind_readback_window(
     xmind_exe: Path,
-    output_path: Path,
-    existing_hwnds: set[int],
-    existing_pids: set[int],
     package_stem: str,
     timeout_seconds: float,
 ) -> WindowInfo:
-    expected_image = str(xmind_exe.resolve()).lower()
+    """Wait for either a new XMind window or an existing window's temporary tab."""
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         candidates = [
             window
-            for window in enumerate_windows()
-            if window.hwnd not in existing_hwnds
-            and window.class_name == "Chrome_WidgetWin_1"
-            and window.pid not in existing_pids
-            and process_image(window.pid) == expected_image
-            and package_stem.lower() in window.title.lower()
+            for window in xmind_windows_for_executable(xmind_exe)
+            if xmind_window_is_readback(window, package_stem)
         ]
         if candidates:
             return max(candidates, key=lambda row: row.area)
         time.sleep(0.5)
     raise TimeoutError(
-        "timed out waiting for a rendered XMind window tied to the live input"
+        "timed out waiting for a rendered XMind window or tab tied to the live input"
+    )
+
+
+def xmind_capture_session_mode(
+    window: WindowInfo,
+    baseline_hwnds: set[int],
+) -> str:
+    return "existing-window-tab" if window.hwnd in baseline_hwnds else "new-window"
+
+
+def xmind_window_restored(
+    window: WindowInfo,
+    *,
+    original_title: str,
+    package_stem: str,
+) -> bool:
+    return (
+        package_stem.lower() not in window.title.lower()
+        and window.title == original_title
+    )
+
+
+def wait_for_xmind_window_restoration(
+    hwnd: int,
+    *,
+    original_title: str,
+    package_stem: str,
+    timeout_seconds: float,
+) -> WindowInfo:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        for window in enumerate_windows():
+            if window.hwnd == hwnd and xmind_window_restored(
+                window,
+                original_title=original_title,
+                package_stem=package_stem,
+            ):
+                return window
+        time.sleep(0.25)
+    raise TimeoutError(
+        "XMind temporary readback tab did not restore the original window title"
+    )
+
+
+def bring_window_to_foreground(hwnd: int) -> None:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    foreground = user32.GetForegroundWindow()
+    current_thread = kernel32.GetCurrentThreadId()
+    foreground_thread = (
+        user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+    )
+    attached = False
+    try:
+        if foreground_thread and foreground_thread != current_thread:
+            attached = bool(
+                user32.AttachThreadInput(current_thread, foreground_thread, True)
+            )
+        user32.BringWindowToTop(hwnd)
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        user32.SetActiveWindow(hwnd)
+        user32.SetFocus(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(current_thread, foreground_thread, False)
+    time.sleep(0.25)
+    if user32.GetForegroundWindow() != hwnd:
+        raise RuntimeError("refusing input because the target window is not foreground")
+
+
+def send_window_ctrl_w(hwnd: int) -> None:
+    user32 = ctypes.windll.user32
+    bring_window_to_foreground(hwnd)
+    try:
+        user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down
+        user32.keybd_event(0x57, 0, 0, 0)  # W down
+        user32.keybd_event(0x57, 0, 0x0002, 0)  # W up
+    finally:
+        user32.keybd_event(0x11, 0, 0x0002, 0)  # VK_CONTROL up
+
+
+def prepare_xmind_view_for_capture(hwnd: int) -> str:
+    user32 = ctypes.windll.user32
+    bring_window_to_foreground(hwnd)
+
+    def ctrl_key(vk: int) -> None:
+        try:
+            user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, 0x0002, 0)
+        finally:
+            user32.keybd_event(0x11, 0, 0x0002, 0)  # VK_CONTROL up
+        time.sleep(0.2)
+
+    ctrl_key(0x52)  # Ctrl+R: center the root topic.
+    for _ in range(2):
+        ctrl_key(0xBD)  # Ctrl+-: zoom out to include nearby branches.
+    time.sleep(0.75)
+    return "center-root-zoom-out-2"
+
+
+def close_existing_xmind_readback_tab(
+    window: WindowInfo,
+    *,
+    original_title: str,
+    package_stem: str,
+    timeout_seconds: float,
+) -> WindowInfo:
+    """Close only the temporary tab created by this capture and wait for restore."""
+    send_window_ctrl_w(window.hwnd)
+    return wait_for_xmind_window_restoration(
+        window.hwnd,
+        original_title=original_title,
+        package_stem=package_stem,
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -1270,50 +1687,101 @@ def capture_xmind(
     *,
     repo_root: Path,
     xmind_info: dict[str, Any],
+    xmind_user_data_dir: Path | None,
     capture_class: str,
     validation_class: str,
     ocr_command: str,
     ocr_language: str,
+    overlay_attestation: str,
     timeout_seconds: float,
 ) -> dict[str, Any]:
     effective_expectation = effective_capture_expectation(
         expectation, validation_class
     )
-    existing_hwnds = {window.hwnd for window in enumerate_windows()}
+    wait_for_no_xmind_processes()
+    profile_session_prepared = prepare_xmind_profile_session(xmind_user_data_dir)
+    baseline_windows = xmind_windows_for_executable(xmind_exe)
+    baseline_by_hwnd = {window.hwnd: window for window in baseline_windows}
+    baseline_hwnds = set(baseline_by_hwnd)
     existing_pids = current_executable_pids(xmind_exe)
     process = subprocess.Popen(
-        [str(xmind_exe), str(package_path)],
+        xmind_launch_arguments(
+            xmind_exe,
+            package_path,
+            xmind_user_data_dir=xmind_user_data_dir,
+        ),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         text=True,
         creationflags=CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
     try:
-        window = capture_new_xmind_window(
+        window = wait_for_xmind_readback_window(
             xmind_exe,
-            output_path,
-            existing_hwnds,
-            existing_pids,
             package_path.stem,
             timeout_seconds,
         )
-        dpi = window_dpi(window.hwnd)
-        width, height, digest, validation = capture_until_ready(
-            window.hwnd,
-            output_path,
-            effective_expectation,
-            actual_window_title=window.title,
-            window_class=window.class_name,
-            dpi=dpi,
-            source_fixture_path=expectation.fixture,
-            source_fixture_sha256=sha256_file(expectation.fixture),
-            ocr_command=ocr_command,
-            ocr_language=ocr_language,
-            require_ocr=validation_class == "acceptance",
-            live_process=True,
-            title_required_fragment=package_path.stem,
-            timeout_seconds=min(timeout_seconds, 30.0),
+        process_verification = verify_xmind_process(
+            window.pid,
+            xmind_exe,
+            xmind_user_data_dir,
+            repo_root=repo_root,
         )
+        view_preparation = prepare_xmind_view_for_capture(window.hwnd)
+        session_mode = xmind_capture_session_mode(window, baseline_hwnds)
+        original_title = (
+            baseline_by_hwnd[window.hwnd].title
+            if session_mode == "existing-window-tab"
+            else ""
+        )
+        capture_failure: Exception | None = None
+        width = height = 0
+        digest = ""
+        validation: dict[str, Any] = {}
+        try:
+            dpi = window_dpi(window.hwnd)
+            width, height, digest, validation = capture_until_ready(
+                window.hwnd,
+                output_path,
+                effective_expectation,
+                actual_window_title=window.title,
+                window_class=window.class_name,
+                dpi=dpi,
+                source_fixture_path=expectation.fixture,
+                source_fixture_sha256=sha256_file(expectation.fixture),
+                ocr_command=ocr_command,
+                ocr_language=ocr_language,
+                require_ocr=validation_class == "acceptance",
+                live_process=True,
+                title_required_fragment=package_path.stem,
+                overlay_attestation=overlay_attestation,
+                timeout_seconds=min(timeout_seconds, 90.0),
+            )
+        except Exception as error:
+            capture_failure = error
+
+        restored_window: WindowInfo | None = None
+        restore_failure: Exception | None = None
+        if session_mode == "existing-window-tab":
+            try:
+                restored_window = close_existing_xmind_readback_tab(
+                    window,
+                    original_title=original_title,
+                    package_stem=package_path.stem,
+                    timeout_seconds=min(timeout_seconds, 20.0),
+                )
+            except Exception as error:
+                restore_failure = error
+        if restore_failure is not None:
+            if capture_failure is not None:
+                raise RuntimeError(
+                    f"XMind capture failed ({capture_failure}); "
+                    f"temporary-tab cleanup also failed ({restore_failure})"
+                ) from capture_failure
+            raise restore_failure
+        if capture_failure is not None:
+            raise capture_failure
+
         validation = attach_ocr_sidecar(
             validation, output_path.parent, expectation.id
         )
@@ -1332,6 +1800,9 @@ def capture_xmind(
             "source_fixture_sha256": sha256_file(expectation.fixture),
             "fixture_sha256": sha256_file(expectation.fixture),
             "xmind_executable_sha256": xmind_info.get("sha256"),
+            "xmind_installer_sha256": (
+                xmind_info.get("installer", {}).get("sha256")
+            ),
             "xmind_version": xmind_info.get("version"),
             "xmind_build": xmind_info.get("build"),
             "width": width,
@@ -1340,8 +1811,23 @@ def capture_xmind(
             "window": {
                 "title": window.title,
                 "class": window.class_name,
-                "dpi": dpi,
-                "scale": round(dpi / 96.0, 4),
+                "dpi": window_dpi(window.hwnd),
+                "scale": round(window_dpi(window.hwnd) / 96.0, 4),
+            },
+            "xmind_session": {
+                "mode": session_mode,
+                "original_window_title": original_title or None,
+                "target_window_title": window.title,
+                "process": process_verification,
+                "profile_session_state_prepared": profile_session_prepared,
+                "view_preparation": view_preparation,
+                "restored": (
+                    restored_window is not None
+                    or session_mode == "new-window"
+                ),
+                "restored_window_title": (
+                    restored_window.title if restored_window is not None else None
+                ),
             },
             "validation": validation,
         }
@@ -1415,6 +1901,7 @@ def make_base_manifest(
     git: dict[str, Any],
     environment: dict[str, Any],
     xmind_info: dict[str, Any],
+    xmind_user_data_dir: Path | None,
     expectations: dict[str, CaptureExpectation],
     expectations_path: Path,
     kite_exe: Path,
@@ -1438,10 +1925,11 @@ def make_base_manifest(
         )
     if not xmind_info.get("declaration_matches_detection"):
         limitations.append("declared XMind version/build differs from executable identity")
-    if xmind_info.get("executable_pin_status") != "pinned":
+    installer = xmind_info.get("installer", {})
+    if installer.get("matches_required") is not True:
         limitations.append(
-            "XMind Windows executable SHA-256 is not repository-pinned; "
-            "complete executable binding is not claimed"
+            "XMind Windows installer does not match the pinned 27.01.05089 "
+            "build 202611160719 SHA-256"
         )
     if skips:
         limitations.append("required capture steps were skipped: " + ", ".join(skips))
@@ -1466,6 +1954,7 @@ def make_base_manifest(
         "xmind": {
             **xmind_info,
             "path": portable_path(Path(str(xmind_info["path"])), repo_root),
+            "launch": xmind_launch_provenance(repo_root, xmind_user_data_dir),
         },
         "scripts": [
             {
@@ -1658,6 +2147,29 @@ def _verify_capture_record(
 
     ocr = validation.get("ocr", {}) if isinstance(validation, dict) else {}
     ocr_passed = False
+    overlay_passed = expectation.mode != "xmind"
+    session_passed = expectation.mode != "xmind"
+    if expectation.mode == "xmind" and require_acceptance:
+        overlays = validation.get("overlays", {}) if isinstance(validation, dict) else {}
+        if not isinstance(overlays, dict) or overlays.get("passed") is not True:
+            failures.append(f"{capture_id}: XMind overlay validation did not pass")
+        elif overlays.get("attestation") != XMIND_OVERLAY_ATTESTATION:
+            failures.append(f"{capture_id}: XMind overlay attestation is missing or wrong")
+        else:
+            overlay_passed = True
+        session = record.get("xmind_session")
+        if not isinstance(session, dict):
+            failures.append(f"{capture_id}: XMind capture session evidence is missing")
+        elif session.get("mode") not in ("existing-window-tab", "new-window"):
+            failures.append(f"{capture_id}: XMind capture session mode is invalid")
+        elif session.get("restored") is not True:
+            failures.append(f"{capture_id}: XMind temporary readback tab was not restored")
+        elif session.get("mode") == "existing-window-tab" and not session.get(
+            "original_window_title"
+        ):
+            failures.append(f"{capture_id}: original XMind window title was not recorded")
+        else:
+            session_passed = True
     text_path = ocr.get("text_path")
     expected_text_path = f"ocr/{capture_id}.txt"
     if isinstance(text_path, str) and text_path:
@@ -1686,6 +2198,18 @@ def _verify_capture_record(
                     failures.append(
                         f"{capture_id}: OCR evidence lacks {result['missing_terms']}"
                     )
+                if expectation.mode == "xmind" and require_acceptance:
+                    overlays = validation.get("overlays", {})
+                    actual_overlay = xmind_overlay_observation(
+                        sidecar.read_text(encoding="utf-8"),
+                        str(overlays.get("attestation") or ""),
+                    )
+                    overlay_passed = bool(actual_overlay["passed"])
+                    if not overlay_passed:
+                        failures.append(
+                            f"{capture_id}: XMind overlay evidence failed: "
+                            f"found_terms={actual_overlay['found_terms']}"
+                        )
     elif require_acceptance:
         failures.append(f"{capture_id}: OCR evidence sidecar is missing")
 
@@ -1694,6 +2218,8 @@ def _verify_capture_record(
         and pixels_passed
         and evidence_passed
         and ocr_passed
+        and overlay_passed
+        and session_passed
         and record.get("capture_class") is not None
         and record.get("validation_class") is not None
     )
@@ -1821,24 +2347,32 @@ def evaluate_manifest(
             )
         if not xmind.get("sha256"):
             failures.append("acceptance requires XMind executable SHA-256")
-        if REQUIRED_XMIND_WINDOWS_SHA256 is None:
+        installer = xmind.get("installer", {})
+        if installer.get("matches_required") is not True:
             message = (
-                "XMind Windows executable SHA-256 is not repository-pinned; "
-                "the capture cannot claim complete executable binding"
+                "XMind Windows installer does not match the pinned 27.01.05089 "
+                "build 202611160719 SHA-256"
             )
             failures.append(message)
             if message not in limitations:
                 limitations.append(message)
-        elif xmind.get("sha256") != REQUIRED_XMIND_WINDOWS_SHA256:
-            failures.append("XMind Windows executable SHA-256 differs from repository pin")
-        if xmind.get("executable_pin_status") != (
-            "pinned" if REQUIRED_XMIND_WINDOWS_SHA256 is not None else "unpinned"
-        ):
-            failures.append("XMind executable pin status is inconsistent")
+        if installer.get("sha256") != REQUIRED_XMIND_WINDOWS_INSTALLER_SHA256:
+            failures.append("XMind Windows installer SHA-256 differs from repository pin")
+        if installer.get("version_matches_required") is not True:
+            failures.append("XMind Windows installer version differs from repository pin")
+        if installer.get("build_matches_required") is not True:
+            failures.append("XMind Windows installer build differs from repository pin")
+        if xmind.get("installer_pin_status") != "pinned":
+            failures.append("XMind installer pin status is inconsistent")
         if not xmind.get("declaration_matches_detection"):
             failures.append(
                 "declared XMind version/build differs from detected executable identity"
             )
+        if xmind.get("quick_start_overlay_dismissed") is not True:
+            failures.append("XMind quick-start/repair overlay was not dismissed")
+        if xmind.get("capture_session_restored") is not True:
+            failures.append("XMind temporary readback tab restoration is not verified")
+        launch_profile = xmind.get("launch", {}).get("user_data_dir")
         for record in captures:
             if not isinstance(record, dict) or record.get("role") != "xmind-readback":
                 continue
@@ -1854,6 +2388,42 @@ def evaluate_manifest(
                 failures.append(
                     f"{record.get('id')}: XMind capture executable hash does not match manifest"
                 )
+            if record.get("xmind_installer_sha256") != installer.get("sha256"):
+                failures.append(
+                    f"{record.get('id')}: XMind capture installer hash does not match manifest"
+                )
+            if launch_profile:
+                session = record.get("xmind_session")
+                process = session.get("process") if isinstance(session, dict) else None
+                if not isinstance(process, dict):
+                    failures.append(
+                        f"{record.get('id')}: XMind process provenance is missing"
+                    )
+                    continue
+                if process.get("user_data_dir_verified") is not True:
+                    failures.append(
+                        f"{record.get('id')}: XMind dedicated profile was not verified"
+                    )
+                if process.get("user_data_dir") != launch_profile:
+                    failures.append(
+                        f"{record.get('id')}: XMind process profile does not match manifest"
+                    )
+                if process.get("executable") != xmind.get("path"):
+                    failures.append(
+                        f"{record.get('id')}: XMind process executable does not match manifest"
+                    )
+                if process.get("executable_sha256") != xmind.get("sha256"):
+                    failures.append(
+                        f"{record.get('id')}: XMind process executable hash does not match manifest"
+                    )
+                if session.get("profile_session_state_prepared") is not True:
+                    failures.append(
+                        f"{record.get('id')}: XMind profile session state was not prepared"
+                    )
+                if not session.get("view_preparation"):
+                    failures.append(
+                        f"{record.get('id')}: XMind view preparation is missing"
+                    )
     accepted = bool(require_acceptance and not failures)
     status = (
         "passed" if accepted else "diagnostic" if not require_acceptance else "failed"
@@ -2026,9 +2596,27 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--physical-attestation", default="")
     parser.add_argument("--xmind-close-existing", action="store_true")
-    parser.add_argument("--xmind-timeout", type=float, default=45.0)
+    parser.add_argument(
+        "--xmind-user-data-dir",
+        type=Path,
+        help=(
+            "Dedicated XMind profile directory. When supplied, it is passed "
+            "to XMind as one --user-data-dir=<path> argument."
+        ),
+    )
+    parser.add_argument("--xmind-timeout", type=float, default=90.0)
     parser.add_argument("--xmind-version", default="")
     parser.add_argument("--xmind-build", default="")
+    parser.add_argument(
+        "--xmind-installer",
+        type=Path,
+        help="Official Windows XMind installer used to verify build/hash identity.",
+    )
+    parser.add_argument(
+        "--xmind-overlay-attestation",
+        default="",
+        help="Exact operator attestation that XMind overlays were dismissed.",
+    )
     parser.add_argument(
         "--xmind-capability-input",
         type=Path,
@@ -2083,6 +2671,16 @@ def main() -> int:
     repo_root = args.repo_root.resolve()
     kite_exe = args.kite_exe.resolve()
     xmind_exe = args.xmind_exe.resolve()
+    xmind_user_data_dir = (
+        args.xmind_user_data_dir.expanduser().resolve()
+        if args.xmind_user_data_dir is not None
+        else None
+    )
+    if xmind_user_data_dir is not None and not xmind_user_data_dir.is_dir():
+        raise FileNotFoundError(
+            f"XMind user data directory is missing or not a directory: "
+            f"{xmind_user_data_dir}"
+        )
     output_dir = args.output_dir.resolve()
     expectations_path = args.expectations.resolve()
     expectations = load_expectations(expectations_path, repo_root)
@@ -2094,6 +2692,7 @@ def main() -> int:
     )
     xmind_info = xmind_identity(
         xmind_exe,
+        installer=args.xmind_installer,
         declared_version=args.xmind_version,
         declared_build=args.xmind_build,
     )
@@ -2108,6 +2707,7 @@ def main() -> int:
         git=git_snapshot(repo_root),
         environment=environment,
         xmind_info=xmind_info,
+        xmind_user_data_dir=xmind_user_data_dir,
         expectations=expectations,
         expectations_path=expectations_path,
         kite_exe=kite_exe,
@@ -2204,10 +2804,12 @@ def main() -> int:
                             staging_dir / f"{capture_id}.png",
                             repo_root=repo_root,
                             xmind_info=xmind_info,
+                            xmind_user_data_dir=xmind_user_data_dir,
                             capture_class=capture_class,
                             validation_class=validation_class,
                             ocr_command=args.ocr_command,
                             ocr_language=args.ocr_language,
+                            overlay_attestation=args.xmind_overlay_attestation,
                             timeout_seconds=args.xmind_timeout,
                         )
                     )
@@ -2254,10 +2856,12 @@ def main() -> int:
                         staging_dir / "xmind27-readback.png",
                         repo_root=repo_root,
                         xmind_info=xmind_info,
+                        xmind_user_data_dir=xmind_user_data_dir,
                         capture_class=capture_class,
                         validation_class=validation_class,
                         ocr_command=args.ocr_command,
                         ocr_language=args.ocr_language,
+                        overlay_attestation=args.xmind_overlay_attestation,
                         timeout_seconds=args.xmind_timeout,
                     )
                 )
@@ -2265,6 +2869,37 @@ def main() -> int:
                 temp_package.unlink(missing_ok=True)
     except Exception as error:
         operational_error = f"{type(error).__name__}: {error}"
+
+    xmind_captures = [
+        record for record in captures if record.get("role") == "xmind-readback"
+    ]
+    manifest["xmind"]["overlay_attestation"] = (
+        args.xmind_overlay_attestation or None
+    )
+    manifest["xmind"]["quick_start_overlay_dismissed"] = bool(
+        xmind_captures
+        and all(
+            record.get("validation", {}).get("overlays", {}).get("passed") is True
+            for record in xmind_captures
+        )
+    )
+    manifest["xmind"]["capture_session_restored"] = bool(
+        xmind_captures
+        and all(
+            record.get("xmind_session", {}).get("restored") is True
+            for record in xmind_captures
+        )
+    )
+    manifest["xmind"]["profile_session_state_prepared"] = bool(
+        xmind_captures
+        and all(
+            record.get("xmind_session", {}).get(
+                "profile_session_state_prepared"
+            )
+            is True
+            for record in xmind_captures
+        )
+    )
 
     if operational_error:
         report = {
