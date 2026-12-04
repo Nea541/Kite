@@ -144,8 +144,13 @@ enum KiteAcceptanceCapture {
             "windowNumber": window.windowNumber,
             "windowTitle": window.title,
             "tabbedWindowCount": window.tabbedWindows?.count ?? 1,
+            "tabbedWindowTitles": window.tabbedWindows?.map(\.title) ?? [window.title],
             "screenshotFile": screenshotFile ?? "",
             "screenshotExists": screenshotFile.map {
+                FileManager.default.fileExists(atPath: $0)
+            } ?? false,
+            "reportFile": reportFile ?? "",
+            "reportExists": reportFile.map {
                 FileManager.default.fileExists(atPath: $0)
             } ?? false,
         ]

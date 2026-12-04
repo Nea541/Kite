@@ -680,6 +680,7 @@ fn in_memory_scene_builder_preserves_sheets_detached_roots_collapse_and_anchors(
                     "detached": [{
                         "id": "detached-a",
                         "title": "Detached A",
+                        "position": {"x": 320.0, "y": 260.0},
                         "children": {
                             "attached": [{"id": "detached-child-a", "title": "Detached Child A"}]
                         }
@@ -795,6 +796,115 @@ fn in_memory_scene_builder_preserves_sheets_detached_roots_collapse_and_anchors(
         .is_err(),
         "in-memory scene construction must use Core document validation"
     );
+}
+
+#[test]
+fn dirty_scene_preserves_detached_layout_ids_and_anchors_across_history_and_reopen() {
+    let dir = test_dir("dirty-detached-scene");
+    let source = dir.join("dirty-detached.xmind");
+    let content = json!([
+        {
+            "id": "sheet-a",
+            "title": "Sheet A",
+            "rootTopic": {
+                "id": "root-a",
+                "title": "Root A",
+                "children": {
+                    "attached": [{"id": "attached-a", "title": "Attached A"}],
+                    "detached": [{
+                        "id": "detached-a",
+                        "title": "Detached A",
+                        "position": {"x": 320.0, "y": 260.0},
+                        "children": {
+                            "attached": [{"id": "detached-child-a", "title": "Child A"}]
+                        }
+                    }]
+                }
+            }
+        },
+        {
+            "id": "sheet-b",
+            "title": "Sheet B",
+            "rootTopic": {"id": "root-b", "title": "Root B"}
+        }
+    ]);
+    fs::write(&source, zip_content(content)).unwrap();
+    let mut session = MindmapSession::open(&source).unwrap();
+    let baseline = scene_value(&session, 0);
+    let detached_rect = scene_node(&baseline, "detached-a")["rect"].clone();
+    let detached_edge = scene_edge(&baseline, "detached-a", "detached-child-a");
+
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "root-a".to_owned(),
+            title: "Root B".to_owned(),
+        })
+        .unwrap();
+    let after_main_edit = scene_value(&session, 0);
+    assert_eq!(
+        scene_node(&after_main_edit, "detached-a")["rect"],
+        detached_rect
+    );
+    assert_eq!(
+        scene_edge(&after_main_edit, "detached-a", "detached-child-a"),
+        detached_edge
+    );
+    assert_eq!(
+        scene_node_ids(&after_main_edit),
+        scene_node_ids(&baseline),
+        "editing the attached tree must not change scene IDs or ordering"
+    );
+
+    let second_sheet = scene_value(&session, 1);
+    assert_eq!(second_sheet["sheetId"], "sheet-b");
+    assert_eq!(second_sheet["nodes"].as_array().unwrap().len(), 1);
+    let after_sheet_round_trip = scene_value(&session, 0);
+    assert_eq!(after_sheet_round_trip, after_main_edit);
+
+    session
+        .execute(MindmapCommand::RenameTopic {
+            sheet_index: 0,
+            topic_id: "detached-a".to_owned(),
+            title: "Detached B".to_owned(),
+        })
+        .unwrap();
+    let after_detached_rename = scene_value(&session, 0);
+    session
+        .execute(MindmapCommand::AddChild {
+            sheet_index: 0,
+            parent_id: "detached-a".to_owned(),
+            topic_id: "detached-new".to_owned(),
+            title: "New Child".to_owned(),
+        })
+        .unwrap();
+    let edited = scene_value(&session, 0);
+    assert_eq!(
+        scene_node(&edited, "detached-new")["parentId"],
+        "detached-a"
+    );
+    assert!(scene_node_ids(&edited).contains(&"detached-new".to_string()));
+    let edited_rect = scene_node(&edited, "detached-a")["rect"].clone();
+    let edited_edge = scene_edge(&edited, "detached-a", "detached-new");
+
+    session.undo().unwrap();
+    assert_eq!(scene_value(&session, 0), after_detached_rename);
+    session.redo().unwrap();
+    assert_eq!(scene_value(&session, 0), edited);
+
+    session.save().unwrap();
+    let reopened = MindmapSession::open(&source).unwrap();
+    let reopened_scene = scene_value(&reopened, 0);
+    assert_eq!(reopened_scene, edited);
+    assert_eq!(
+        scene_node(&reopened_scene, "detached-a")["rect"],
+        edited_rect
+    );
+    assert_eq!(
+        scene_edge(&reopened_scene, "detached-a", "detached-new"),
+        edited_edge
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1129,6 +1239,47 @@ fn synthetic_detached_package() -> Vec<u8> {
             }
         }
     }]))
+}
+
+fn scene_value(session: &MindmapSession, sheet_index: u32) -> Value {
+    let content = serde_json::to_string(session.package().content()).unwrap();
+    let scene = build_mindmap_scene_from_content(
+        content,
+        sheet_index,
+        Vec::new(),
+        MindmapGraphStructureDto::LogicRight,
+        MindmapConnectorKindDto::Curved,
+        1.0,
+    )
+    .unwrap();
+    serde_json::from_str(&scene.scene_json).unwrap()
+}
+
+fn scene_node<'a>(scene: &'a Value, id: &str) -> &'a Value {
+    scene["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == id)
+        .unwrap_or_else(|| panic!("missing scene node {id}"))
+}
+
+fn scene_node_ids(scene: &Value) -> Vec<String> {
+    scene["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn scene_edge<'a>(scene: &'a Value, parent_id: &str, child_id: &str) -> &'a Value {
+    scene["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["parentId"] == parent_id && edge["childId"] == child_id)
+        .unwrap_or_else(|| panic!("missing scene edge {parent_id} -> {child_id}"))
 }
 
 fn zip_content(content: Value) -> Vec<u8> {

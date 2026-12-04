@@ -23,7 +23,7 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 - macOS 有 59 个被审计的 Swift 文件；#251 的 Mindmap、导入窗口和平台路由已无直接领域依赖。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 279 个直接依赖指纹、372 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 319 个直接依赖指纹、418 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -36,9 +36,9 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 
 | 分类 | Fingerprint keys | 直接调用 | 是否允许发布 |
 | --- | ---: | ---: | --- |
-| `ui-only` | 40 | 59 | 允许 |
+| `ui-only` | 42 | 61 | 允许 |
 | `system-native` | 33 | 43 | 允许，需平台 shell 验收 |
-| `business-debt` | 206 | 270 | 阻止发布 |
+| `business-debt` | 244 | 314 | 阻止发布 |
 
 `python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
 
@@ -141,7 +141,7 @@ app.rs 集成清单（本切片有意未重写）：
 验证覆盖：
 
 - `cargo test --locked --test core_api_search --test core_api_settings --test core_api_vcs --test core_api_contract --test core_api_ffi` 通过。
-- `python .github/scripts/check-ui-boundary.py` 通过：31 个 Windows UI 文件、59 个 macOS UI 文件、279 个精确基线指纹。
+- `python .github/scripts/check-ui-boundary.py` 通过：32 个 Windows UI 文件、77 个 macOS UI 文件、319 个精确基线指纹。
 - `cargo fmt --all -- --check` 与 `git diff --check` 通过。
 - 新增 `KiteCapabilityClientSmoke.swift`，在 macOS CI 中编译生成的 UniFFI bindings，并通过 `files_list` 验证 capability facade 与共享 Core 客户端。
 

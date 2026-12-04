@@ -175,12 +175,27 @@ struct KitePreviewPane: View {
             columns: [GridItem(.flexible()), GridItem(.flexible())],
             spacing: 8
         ) {
-            KitePreviewAction(title: "打开", systemImage: "arrow.up.forward.app", prominent: true) {
-                KitePlatform.open(entry.path)
+            KitePreviewAction(
+                title: entry.isDirectory ? "打开" : "独立预览",
+                systemImage: entry.isDirectory ? "arrow.up.forward.app" : "rectangle.righthalf.inset.filled",
+                prominent: true
+            ) {
+                if entry.isDirectory {
+                    KitePlatform.open(entry.path)
+                } else {
+                    KitePlatform.openPreview(entry.path)
+                }
             }
 
-            KitePreviewAction(title: "快速查看", systemImage: "eye") {
-                KitePlatform.quickLook(entry.path)
+            KitePreviewAction(
+                title: entry.isDirectory ? "快速查看" : "系统打开",
+                systemImage: entry.isDirectory ? "eye" : "arrow.up.forward.app"
+            ) {
+                if entry.isDirectory {
+                    KitePlatform.quickLook(entry.path)
+                } else {
+                    KitePlatform.open(entry.path)
+                }
             }
 
             if content.canEdit {

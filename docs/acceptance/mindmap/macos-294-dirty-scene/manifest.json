@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-03T09:23:23Z",
+  "capture_environment": {
+    "kind": "physical-mac",
+    "virtual_machine": false,
+    "kern_hv_vmm_present": 0,
+    "host_model": "MacBookPro18,2",
+    "cpu_model": "Apple M1 Max",
+    "os_version": "27.0.1",
+    "os_build": "26A434"
+  },
+  "source": {
+    "base_commit": "ca792ba3718251a902950e5402eec25767771fdb",
+    "working_tree_dirty": true,
+    "build_profile": "debug",
+    "app_executable": "KiteMindmapDev",
+    "app_sha256": "df0bd99956d94f1e8fc1f65288465cac6e4a0ac64892912335a54e91c3821d69",
+    "fixture": "tests/fixtures/mindmap/xmind-zen-multisheet.xmind",
+    "fixture_sha256": "839c9a3caa8e3e4ff6a21ea3fc334d0ff4bfb85a89ce9a8ce56999bcb6fbf8b0"
+  },
+  "captures": [
+    {
+      "path": "docs/acceptance/mindmap/macos-294-dirty-scene/macos-mindmap-294-zen-sheet0-detached.png",
+      "sha256": "af91a67e3e27da878258b3e895bc10e4d6aaa261fc9a4559f917c707a2422474",
+      "width": 3116,
+      "height": 1692,
+      "sheet_index": 0,
+      "window_title": "Mindmap — xmind-zen-multisheet.xmind",
+      "backend": "screencapture",
+      "state": "detached subtree visible"
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-294-dirty-scene/macos-mindmap-294-zen-sheet0-dirty-detached.png",
+      "sha256": "1ae7a56777d6d0385bab18767cd8379639723b41e9e224468124775e55e492aa",
+      "width": 3116,
+      "height": 1692,
+      "sheet_index": 0,
+      "window_title": "Mindmap — xmind-zen-multisheet.xmind",
+      "backend": "screencapture",
+      "state": "inline dirty edit with detached subtree visible"
+    },
+    {
+      "path": "docs/acceptance/mindmap/macos-294-dirty-scene/macos-mindmap-294-zen-sheet1.png",
+      "sha256": "9749902e9aca45149095704f65ded7df2cff08f8d73f34503be37b148e34913a",
+      "width": 3116,
+      "height": 1692,
+      "sheet_index": 1,
+      "window_title": "Mindmap — xmind-zen-multisheet.xmind",
+      "backend": "screencapture",
+      "state": "second sheet after switch"
+    }
+  ],
+  "evidence_class": "physical-macos",
+  "release_gate_eligible": false,
+  "release_gate_note": "Issue #294 scene/detached-topic evidence only; full release gates remain open."
+}

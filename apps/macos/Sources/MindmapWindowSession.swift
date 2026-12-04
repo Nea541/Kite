@@ -50,3 +50,60 @@ struct MindmapWindowSession: Codable, Equatable {
         tabs.first { $0.path == path }
     }
 }
+
+struct MindmapWindowRestorePlan: Equatable {
+    var session: MindmapWindowSession
+    var missingPaths: [String]
+    var duplicatePaths: [String]
+}
+
+extension MindmapWindowSession {
+    /// Canonicalizes remembered tabs, removes missing paths, and collapses
+    /// symlink/hardlink aliases before the controller reopens any window.
+    func restorePlan(
+        canonicalPath: (String) -> String,
+        pathExists: (String) -> Bool,
+        sameFile: (String, String) -> Bool
+    ) -> MindmapWindowRestorePlan {
+        var kept: [MindmapWindowTabSession] = []
+        var missing: [String] = []
+        var duplicates: [String] = []
+        for tab in tabs {
+            let canonical = canonicalPath(tab.path)
+            guard !canonical.isEmpty, pathExists(canonical) else {
+                missing.append(tab.path)
+                continue
+            }
+            if kept.contains(where: { sameFile($0.path, canonical) }) {
+                duplicates.append(tab.path)
+                continue
+            }
+            kept.append(
+                MindmapWindowTabSession(
+                    path: canonical,
+                    sheetIndex: max(0, tab.sheetIndex)
+                )
+            )
+        }
+
+        var resolvedActivePath: String?
+        if let activePath {
+            resolvedActivePath = kept.first(where: { sameFile($0.path, activePath) })?.path
+            if resolvedActivePath == nil {
+                let canonicalActive = canonicalPath(activePath)
+                resolvedActivePath = kept.first(where: { $0.path == canonicalActive })?.path
+            }
+        }
+        if resolvedActivePath == nil {
+            resolvedActivePath = kept.last?.path
+        }
+        return MindmapWindowRestorePlan(
+            session: MindmapWindowSession(
+                tabs: kept,
+                activePath: resolvedActivePath
+            ),
+            missingPaths: missing,
+            duplicatePaths: duplicates
+        )
+    }
+}

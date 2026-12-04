@@ -1,0 +1,71 @@
+name: Core contracts
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - src/core_api.rs
+      - 'src/capture/**'
+      - src/bin/kite-cli.rs
+      - src/bin/kite-mcp.rs
+      - tests/core_api_contract.rs
+      - tests/core_api_cli.rs
+      - tests/core_api_mcp.rs
+      - tests/fixtures/core_api_contract.json
+      - .github/workflows/core-contracts.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - src/core_api.rs
+      - 'src/capture/**'
+      - src/bin/kite-cli.rs
+      - src/bin/kite-mcp.rs
+      - tests/core_api_contract.rs
+      - tests/core_api_cli.rs
+      - tests/core_api_mcp.rs
+      - tests/fixtures/core_api_contract.json
+      - .github/workflows/core-contracts.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-contracts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Core contracts (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run CLI, MCP, and capability snapshot contracts
+        run: cargo test --locked --test core_api_contract --test core_api_cli --test core_api_mcp

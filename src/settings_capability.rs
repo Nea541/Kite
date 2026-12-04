@@ -1497,42 +1497,52 @@ fn session_from_legacy(
             continue;
         }
         let workspace_id = format!("legacy-{}", workbench_tab.kind.stable_id());
+        let active_document_id = workbench_tab.active_document_tab;
+        let mut active_tab_id = None;
         let tabs = workbench_tab
             .documents
             .into_iter()
             .enumerate()
-            .map(|(index, document)| SessionTabDescriptor {
-                tab_id: format!("{workspace_id}-tab-{}", index + 1),
-                kind: WorkbenchTabKind::Documents,
-                title: Path::new(&document.path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(&document.path)
-                    .to_string(),
-                context: Map::from_iter([(
-                    "project_root".to_string(),
-                    Value::String(document.path.clone()),
-                )]),
-                state: Map::from_iter([
-                    (
-                        "schema".to_string(),
-                        Value::String("kite.document.tab".to_string()),
-                    ),
-                    ("schema_version".to_string(), json!(1)),
-                    ("path".to_string(), Value::String(document.path)),
-                    (
-                        "provider_id".to_string(),
-                        Value::String(document.provider_id),
-                    ),
-                    ("view_state".to_string(), json!(document.view_state)),
-                ]),
+            .map(|(index, document)| {
+                let tab_id = format!("{workspace_id}-tab-{}", index + 1);
+                if active_tab_id.is_none()
+                    && active_document_id.as_deref() == Some(document.document_id.as_str())
+                {
+                    active_tab_id = Some(tab_id.clone());
+                }
+                SessionTabDescriptor {
+                    tab_id,
+                    kind: WorkbenchTabKind::Documents,
+                    title: Path::new(&document.path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(&document.path)
+                        .to_string(),
+                    context: Map::from_iter([(
+                        "project_root".to_string(),
+                        Value::String(document.path.clone()),
+                    )]),
+                    state: Map::from_iter([
+                        (
+                            "schema".to_string(),
+                            Value::String("kite.document.tab".to_string()),
+                        ),
+                        ("schema_version".to_string(), json!(1)),
+                        ("path".to_string(), Value::String(document.path)),
+                        (
+                            "provider_id".to_string(),
+                            Value::String(document.provider_id),
+                        ),
+                        ("view_state".to_string(), json!(document.view_state)),
+                    ]),
+                }
             })
             .collect();
         workspaces.push(SessionWorkspace {
             workspace_id,
             kind: workbench_tab.kind,
             project_root: None,
-            active_tab_id: None,
+            active_tab_id,
             tabs,
         });
     }

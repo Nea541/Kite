@@ -8,6 +8,8 @@ GEN_DIR="$ROOT/apps/macos/Generated"
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 PROFILE="${KITE_BUILD_PROFILE:-release}"
 APP_EXECUTABLE="Kite"
+MACOS_ARCH="${KITE_MACOS_ARCH:-$(uname -m)}"
+SWIFT_TARGET="$MACOS_ARCH-apple-macos13.0"
 
 case "$PROFILE" in
     release)
@@ -47,9 +49,36 @@ else
         --out-dir "$GEN_DIR"
 fi
 
+APP_SWIFT_SOURCES=()
+while IFS= read -r -d '' source; do
+    APP_SWIFT_SOURCES+=("$source")
+done < <(find "$ROOT/apps/macos/Sources" -name '*.swift' ! -path '*/CaptureBackend/*' -print0)
+
+HELPER_SWIFT_SOURCES=()
+while IFS= read -r -d '' source; do
+    HELPER_SWIFT_SOURCES+=("$source")
+done < <(find "$ROOT/apps/macos/Sources/CaptureBackend" -name '*.swift' -print0)
+HELPER_SWIFT_SOURCES+=("$ROOT/apps/macos/CaptureCLI/KiteCaptureCLI.swift")
+
 xcrun swiftc \
     -O \
-    -target arm64-apple-macos13.0 \
+    -target "$SWIFT_TARGET" \
+    -parse-as-library \
+    -framework AppKit \
+    -framework ApplicationServices \
+    -framework ScreenCaptureKit \
+    -framework CoreGraphics \
+    -framework CoreMedia \
+    -framework CoreImage \
+    -framework ImageIO \
+    -framework Vision \
+    -framework UniformTypeIdentifiers \
+    "${HELPER_SWIFT_SOURCES[@]}" \
+    -o "$TARGET_DIR/kite-capture-macos"
+
+xcrun swiftc \
+    -O \
+    -target "$SWIFT_TARGET" \
     -parse-as-library \
     -sdk "$SDK_PATH" \
     -I "$GEN_DIR" \
@@ -61,9 +90,10 @@ xcrun swiftc \
     -framework CryptoKit \
     -framework QuickLookUI \
     -framework WebKit \
+    -framework Carbon \
     -Xlinker -rpath \
     -Xlinker @executable_path/../Frameworks \
-    "$ROOT"/apps/macos/Sources/*.swift \
+    "${APP_SWIFT_SOURCES[@]}" \
     "$GEN_DIR"/kite_core.swift \
     -o "$CONTENTS/MacOS/$APP_EXECUTABLE"
 
@@ -76,6 +106,8 @@ fi
 cp "$ROOT/assets/kite.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp "$ROOT/tests/fixtures/mindmap/kite-rust-gpui-capability.xmind" "$CONTENTS/Resources/"
 cp "$TARGET_DIR/libkite_core.dylib" "$CONTENTS/Frameworks/"
+cp "$TARGET_DIR/kite-capture-macos" "$CONTENTS/MacOS/kite-capture-macos"
+chmod +x "$CONTENTS/MacOS/kite-capture-macos"
 install_name_tool -id @rpath/libkite_core.dylib "$CONTENTS/Frameworks/libkite_core.dylib"
 
 CORE_LINK="$(otool -L "$CONTENTS/MacOS/$APP_EXECUTABLE" | awk '/libkite_core\.dylib/ { print $1; exit }')"

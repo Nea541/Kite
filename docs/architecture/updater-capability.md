@@ -1731,7 +1731,7 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 
 P3.3 Core API 实现补充验收：
 
-- [x] `CORE_API_CONTRACT_VERSION=8`，CLI/MCP 从同一注册表暴露六个 `updater_*` 工具。
+- [x] updater capability 引入时契约版本为 `8`；与截图/录制、预览/文档能力合并后当前版本为 `9`，CLI/MCP 从同一注册表暴露六个 `updater_*` 工具。
 - [x] `tests/core_api_updater.rs` 使用 loopback fixture server 覆盖检查、资产选择、下载、checksum 成功/失败、取消、Range 续传、status、local/release verify 和安装确认/交接边界。
 - [x] 下载终态重新计算大小与 SHA-256；失败 partial 不发布为正式 artifact。
 - [x] install 要求 `ExecutionContext.confirmed=true` 与匹配的 `confirmed_version`，并写原子 install journal。

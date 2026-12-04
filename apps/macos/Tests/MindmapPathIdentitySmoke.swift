@@ -41,6 +41,42 @@ struct MindmapPathIdentitySmoke {
         guard conflict == source.path else {
             fail("Save As open-document conflict did not match a hardlink alias")
         }
+
+        guard MindmapTabPolicy.duplicateOpenPath(
+            for: symlink.path,
+            among: [separate.path, source.path]
+        ) == source.path else {
+            fail("duplicate open did not match a symlink alias")
+        }
+        guard MindmapTabPolicy.resolveSaveAs(
+            destination: symlink.path,
+            currentPath: separate.path,
+            openPaths: [source.path]
+        ) == .openElsewhere(path: source.path) else {
+            fail("Save As did not refuse a symlink target that is already open")
+        }
+        guard MindmapTabPolicy.resolveSaveAs(
+            destination: hardlink.path,
+            currentPath: separate.path,
+            openPaths: [source.path]
+        ) == .openElsewhere(path: source.path) else {
+            fail("Save As did not refuse a hardlink target that is already open")
+        }
+        guard MindmapTabPolicy.resolveSaveAs(
+            destination: source.path,
+            currentPath: source.path,
+            openPaths: [source.path]
+        ) == .currentDocument else {
+            fail("Save As to the current document did not use the guarded save path")
+        }
+        let fresh = root.appendingPathComponent("Fresh.xmind")
+        guard MindmapTabPolicy.resolveSaveAs(
+            destination: fresh.path,
+            currentPath: source.path,
+            openPaths: [source.path, separate.path]
+        ) == .available else {
+            fail("Save As to a fresh path was treated as a conflict")
+        }
         print("Mindmap path identity smoke passed")
     }
 

@@ -36,6 +36,7 @@ The build script creates `apps/macos/build/Kite.app`.
 - Column multi-selection with range and toggle selection.
 - Independent global search window for file names or indexed file content.
 - Independent XMind-compatible Mindmap editor window backed by the Rust core.
+- Independent multi-tab preview/editor window for images, text, code, and Markdown, with Core-backed save conflict protection.
 - Mindmap entry points in the main toolbar, File menu, `.xmind` context menu, and file double-click.
 - Mindmap outline search, inline node editing, keyboard tree operations, and undo/redo.
 - Mindmap graph/connector styles, markers, TODO completion, date insertion, and font/node formatting.
@@ -72,6 +73,12 @@ The build script creates `apps/macos/build/Kite.app`.
 - Cancellable full and shallow Git clone with incomplete-directory cleanup confirmation.
 - Git repository initialization and optional 15-minute background Fetch.
 - UniFFI-generated Swift bindings.
+- ScreenCaptureKit-backed display/window capture through the Core capability bridge.
+- System-level frozen-frame capture overlay with window highlighting, display switching, magnifier, coordinates, and eight-direction selection.
+- Dedicated Kite capture editor with Core-backed annotations, OCR selection/copy/TXT export, clipboard, save, and `NSSharingServicePicker` routing.
+- Menu bar capture entry and a minimal Carbon global shortcut.
+
+Capture and Preview/Edit entries above are source coverage in this checkout. ScreenCaptureKit, Vision OCR, NSSharingServicePicker, Carbon shortcuts, Accessibility-driven long capture, and the independent Preview/Edit window still require a macOS 13+ / Xcode 26 build plus TCC and runtime acceptance. See [Capture / Preview 双平台验收](../../docs/architecture/capture-acceptance.md).
 
 ## Default file viewer
 
@@ -88,7 +95,10 @@ Kite handles `misc/mvis` and `FNDR/show` Apple Events for reveal requests.
 - `KiteGlobalSearchWindow.swift`: separate global search window.
 - `KiteMindmapWindow.swift`: industrial canvas, topic inspector, and Rust-backed XMind edits.
 - `KiteGitClientWindow.swift`: repository-scoped Git client shell, session, and shortcuts.
+- `Sources/CaptureUI`: Capture Core client, overlay, editor, menu-bar entry, and global shortcut.
+- `Sources/CaptureBackend` + `CaptureCLI`: headless ScreenCaptureKit helper used by the Rust Core.
 - `KitePreviewPane.swift`: Quick Look preview, actions, and metadata.
+- `KitePreviewWindow.swift`: shared independent preview/editor window, document tabs, Markdown modes, image zoom, and dirty-close handling.
 - `GlassSurface.swift`: Liquid Glass components, fallback materials, and the Kite backdrop.
 
 All filesystem, sorting, VCS, volume, session, and file-operation logic stays in the Rust `kite_core` library.

@@ -63,6 +63,8 @@ capture_window() {
     local secondary="${5:-}"
     local sheet="${6:-}"
     local edit="${7:-0}"
+    local tertiary="${8:-}"
+    local missing="${9:-}"
     local ready="$OUT/$label.ready.json"
     local cache="$OUT/$label.cache-display.png"
     local backend_file="$OUT/$(basename "$output" .png).backend"
@@ -73,10 +75,13 @@ capture_window() {
     KITE_MINDMAP_ACCEPTANCE="$mode" \
     KITE_MINDMAP_ACCEPTANCE_PATH="$input" \
     KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH="$secondary" \
+    KITE_MINDMAP_ACCEPTANCE_TERTIARY_PATH="$tertiary" \
+    KITE_MINDMAP_ACCEPTANCE_MISSING_PATH="$missing" \
     KITE_MINDMAP_ACCEPTANCE_SHEET="$sheet" \
     KITE_MINDMAP_ACCEPTANCE_EDIT="$edit" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready" \
     KITE_MINDMAP_ACCEPTANCE_SCREENSHOT="$cache" \
+    KITE_MINDMAP_ACCEPTANCE_REPORT="$OUT/$label.report.json" \
         "$APP_EXE" >"$log" 2>&1 &
     pid=$!
     CURRENT_PID="$pid"
@@ -85,12 +90,43 @@ capture_window() {
         return 1
     fi
     window_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["windowNumber"])' "$ready")"
-    if [[ "$mode" == "editor-tabs" ]]; then
+    if [[ "$mode" == "editor-tabs" || "$mode" == "editor-tabs-3" || "$mode" == "editor-restore" ]]; then
         local tab_count
         tab_count="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("tabbedWindowCount", 1))' "$ready")"
-        if (( tab_count < 2 )); then
+        local required_tabs=2
+        [[ "$mode" == "editor-tabs-3" || "$mode" == "editor-restore" ]] && required_tabs=3
+        if (( tab_count < required_tabs )); then
             echo "editor-tabs acceptance did not create native window tabs (count=$tab_count)" >&2
             return 1
+        fi
+        if [[ "$mode" == "editor-tabs-3" ]]; then
+            python3 - "$OUT/$label.report.json" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report.get("status") == "passed", report
+assert report.get("window_tab_count") == 3, report
+checks = report.get("checks") or {}
+for key, value in checks.items():
+    assert value is True, (key, report)
+print("issue 295 macOS isolation report passed")
+PY
+        fi
+        if [[ "$mode" == "editor-restore" ]]; then
+            python3 - "$OUT/$label.report.json" "$missing" <<'PY'
+import json
+import sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report.get("status") == "passed", report
+assert report.get("window_tab_count") == 3, report
+assert report.get("restored_tabs") and len(report["restored_tabs"]) == 3, report
+assert report.get("missing_paths") == [sys.argv[2]], report
+for key, value in (report.get("checks") or {}).items():
+    assert value is True, (key, report)
+print("issue 295 macOS restore report passed")
+PY
         fi
     fi
     if /usr/sbin/screencapture -x -o -l "$window_id" "$output"; then
@@ -160,6 +196,16 @@ PY
 
 capture_window editor "$SAMPLE" "$OUT/macos-mindmap-editor.png" "editor"
 capture_window editor-tabs "$SAMPLE" "$OUT/macos-mindmap-tabs.png" "tabs" "$CAPABILITY"
+TABS_PRIMARY="$OUT/issue-295-primary.xmind"
+TABS_SECONDARY="$OUT/issue-295-secondary.xmind"
+TABS_TERTIARY="$OUT/issue-295-tertiary.xmind"
+cp -f "$MULTI_SHEET" "$TABS_PRIMARY"
+cp -f "$SAMPLE" "$TABS_SECONDARY"
+cp -f "$CAPABILITY" "$TABS_TERTIARY"
+capture_window editor-tabs-3 "$TABS_PRIMARY" "$OUT/macos-mindmap-tabs-3.png" "tabs-3" "$TABS_SECONDARY" "" "0" "$TABS_TERTIARY"
+MISSING_PATH="$OUT/kite-mindmap-missing-$$.xmind"
+rm -f "$MISSING_PATH"
+capture_window editor-restore "$TABS_PRIMARY" "$OUT/macos-mindmap-restore-tabs.png" "restore" "$TABS_SECONDARY" "" "0" "$TABS_TERTIARY" "$MISSING_PATH"
 capture_window editor-sheet "$MULTI_SHEET" "$OUT/macos-mindmap-sheets.png" "sheets" "" "1"
 capture_window editor-edit "$SAMPLE" "$OUT/macos-mindmap-native-text-overlay.png" "native-text-overlay" "" "" "1"
 capture_window import "$MARKDOWN" "$OUT/macos-conversion-preview.png" "preview"
@@ -176,6 +222,8 @@ rows = []
 for mode, name in (
     ("editor", "macos-mindmap-editor.png"),
     ("editor-tabs", "macos-mindmap-tabs.png"),
+    ("editor-tabs-3", "macos-mindmap-tabs-3.png"),
+    ("editor-restore", "macos-mindmap-restore-tabs.png"),
     ("editor-sheet", "macos-mindmap-sheets.png"),
     ("editor-edit", "macos-mindmap-native-text-overlay.png"),
     ("import", "macos-conversion-preview.png"),

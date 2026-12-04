@@ -27,6 +27,37 @@ struct MindmapWindowSessionSmoke {
         guard session.tabs.map(\.path) == ["/a.xmind"], session.activePath == "/a.xmind" else {
             fail("closing the active tab did not select a stable neighbor")
         }
+
+        var restoreSession = MindmapWindowSession()
+        restoreSession.addTab(path: "/real/a.xmind", sheetIndex: 1)
+        restoreSession.addTab(path: "/alias/a.xmind", sheetIndex: 7)
+        restoreSession.addTab(path: "/missing/missing.xmind", sheetIndex: 4)
+        restoreSession.addTab(path: "/real/b.xmind", sheetIndex: -1)
+        restoreSession.activate(path: "/alias/a.xmind")
+        let plan = restoreSession.restorePlan(
+            canonicalPath: { path in
+                path == "/alias/a.xmind" ? "/real/a.xmind" : path
+            },
+            pathExists: { !$0.contains("/missing/") },
+            sameFile: { lhs, rhs in
+                lhs == rhs || (lhs == "/real/a.xmind" && rhs == "/alias/a.xmind")
+            }
+        )
+        guard plan.session.tabs.map(\.path) == ["/real/a.xmind", "/real/b.xmind"] else {
+            fail("restore plan did not deduplicate aliases or drop missing tabs")
+        }
+        guard plan.session.tabs.map(\.sheetIndex) == [1, 0] else {
+            fail("restore plan did not clamp per-tab sheet state")
+        }
+        guard plan.session.activePath == "/real/a.xmind" else {
+            fail("restore plan did not map the active alias to the retained tab")
+        }
+        guard plan.missingPaths == ["/missing/missing.xmind"] else {
+            fail("restore plan did not report the missing path for a user warning")
+        }
+        guard plan.duplicatePaths == ["/alias/a.xmind"] else {
+            fail("restore plan did not report the collapsed duplicate path")
+        }
         print("Mindmap window session smoke passed")
     }
 
