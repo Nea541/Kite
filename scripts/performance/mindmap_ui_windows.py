@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import subprocess
@@ -30,13 +31,16 @@ import win32gui
 import win32process
 
 from mindmap_ui_perf_contract import (
+    CAPABILITY_FIXTURE_SHA256,
     MIN_PAN_SAMPLES,
     MIN_ZOOM_SAMPLES,
     READY_BUDGET_MS,
+    SUPPORTED_MIN_ZOOM,
     VISIBLE_500_P95_BUDGET_MS,
     VISIBLE_2000_P95_BUDGET_MS,
     PerformanceRequirements,
     finalize_case,
+    parse_trace,
     sha256_file,
     summarize_trace,
     synthetic_xmind,
@@ -66,6 +70,131 @@ def wait_for_editor(pid: int, timeout: float = 30.0) -> int:
     raise TimeoutError(f"Mindmap editor window for pid {pid} did not appear")
 
 
+def wait_for_ready_trace(
+    trace_path: Path,
+    process: subprocess.Popen[bytes],
+    timeout: float = 30.0,
+) -> None:
+    """Wait until the editor has submitted its first interactive frame."""
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ready, _ = parse_trace(trace_path)
+        if ready is not None:
+            return
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Kite exited with code {process.returncode} before mindmap_ready"
+            )
+        time.sleep(0.1)
+    raise TimeoutError(f"mindmap_ready was not emitted within {timeout:.0f}s")
+
+
+def _zoom_progress(trace_path: Path) -> tuple[float | None, int]:
+    _, frames = parse_trace(trace_path)
+    zoom_values = []
+    for event in frames:
+        try:
+            zoom = float(event.get("zoom"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(zoom) and zoom > 0.0:
+            zoom_values.append(zoom)
+    return (min(zoom_values) if zoom_values else None), len(zoom_values)
+
+
+def drive_to_min_zoom(
+    hwnd: int,
+    center_x: int,
+    center_y: int,
+    trace_path: Path,
+    process: subprocess.Popen[bytes],
+    timeout: float = 15.0,
+) -> float:
+    """Pace zoom input by observed frames so Windows cannot coalesce the burst."""
+
+    focus_editor(hwnd)
+    win32api.SetCursorPos((center_x, center_y))
+    deadline = time.monotonic() + timeout
+    last_zoom, last_count = _zoom_progress(trace_path)
+    win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
+    try:
+        while time.monotonic() < deadline:
+            if last_zoom is not None and last_zoom <= SUPPORTED_MIN_ZOOM + 0.001:
+                return last_zoom
+            if process.poll() is not None:
+                raise RuntimeError(
+                    f"Kite exited with code {process.returncode} before minimum zoom"
+                )
+            if win32gui.GetForegroundWindow() != hwnd:
+                focus_editor(hwnd)
+            win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, -120, 0)
+            step_deadline = min(deadline, time.monotonic() + 0.75)
+            while time.monotonic() < step_deadline:
+                time.sleep(0.015)
+                current_zoom, current_count = _zoom_progress(trace_path)
+                if (
+                    current_count > last_count
+                    and current_zoom is not None
+                    and (last_zoom is None or current_zoom < last_zoom - 0.0001)
+                ):
+                    last_zoom = current_zoom
+                    last_count = current_count
+                    break
+                if process.poll() is not None:
+                    raise RuntimeError(
+                        f"Kite exited with code {process.returncode} before minimum zoom"
+                    )
+    finally:
+        win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
+    raise TimeoutError(
+        f"native renderer did not report zoom <= {SUPPORTED_MIN_ZOOM:.3f} "
+        f"within {timeout:.0f}s (last zoom {last_zoom!r})"
+    )
+
+
+def focus_editor(hwnd: int) -> None:
+    win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+    win32gui.BringWindowToTop(hwnd)
+    # pywin32 may report None even when SetForegroundWindow succeeds, so the
+    # authoritative check is the foreground HWND after the call.
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    if win32gui.GetForegroundWindow() != hwnd:
+        # Windows can reject SetForegroundWindow when the automation process is
+        # not already foreground. Temporarily attach to the foreground input
+        # queue so the native acceptance window can be raised deterministically.
+        foreground = win32gui.GetForegroundWindow()
+        foreground_thread, _ = win32process.GetWindowThreadProcessId(foreground)
+        current_thread = win32api.GetCurrentThreadId()
+        attached = False
+        try:
+            if foreground and foreground_thread != current_thread:
+                attached = bool(
+                    win32process.AttachThreadInput(
+                        current_thread, foreground_thread, True
+                    )
+                )
+            win32gui.BringWindowToTop(hwnd)
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        finally:
+            if attached:
+                win32process.AttachThreadInput(
+                    current_thread, foreground_thread, False
+                )
+    time.sleep(0.25)
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError(
+            "could not verify the Mindmap editor as the foreground window; "
+            "inactive-window frame throttling would invalidate performance evidence"
+        )
+
+
 def canvas_point(hwnd: int, *, x_ratio: float = 0.55, y_ratio: float = 0.55) -> tuple[int, int]:
     left, top, right, bottom = win32gui.GetClientRect(hwnd)
     x = int((right - left) * x_ratio)
@@ -74,28 +203,23 @@ def canvas_point(hwnd: int, *, x_ratio: float = 0.55, y_ratio: float = 0.55) -> 
     return screen_x, screen_y
 
 
-def _ctrl_scroll(steps: int, delta: int) -> None:
-    win32api.keybd_event(win32con.VK_CONTROL, 0, 0, 0)
-    try:
-        for _ in range(steps):
-            win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
-            time.sleep(0.015)
-    finally:
-        win32api.keybd_event(win32con.VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
-
-
-def drive_pan_and_zoom(hwnd: int, frames: int) -> None:
+def drive_pan_and_zoom(
+    hwnd: int,
+    frames: int,
+    trace_path: Path,
+    process: subprocess.Popen[bytes],
+) -> None:
     """Generate enough independent pan and zoom samples for the hard gates."""
 
-    win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
-    win32gui.SetForegroundWindow(hwnd)
-    time.sleep(0.5)
+    focus_editor(hwnd)
     center_x, center_y = canvas_point(hwnd)
 
     # Reach the editor's minimum zoom so the dense fixture has the opportunity
     # to expose thousands of rendered nodes instead of only the root columns.
-    win32api.SetCursorPos((center_x, center_y))
-    _ctrl_scroll(max(MIN_ZOOM_SAMPLES + 40, frames // 2), -120)
+    # Wait for each zoom frame before sending the next wheel event. A fixed-rate
+    # burst can be coalesced by Windows while the first dense layout is slow,
+    # leaving the driver with too few trace samples.
+    drive_to_min_zoom(hwnd, center_x, center_y, trace_path, process)
 
     # Start in blank canvas space. Starting over a topic is consumed by the
     # topic's own click handler and does not enter canvas-pan mode. Alternate
@@ -179,9 +303,10 @@ def run_case(
     rss_samples: list[int] = []
     try:
         hwnd = wait_for_editor(process.pid)
-        time.sleep(1.0)
+        wait_for_ready_trace(trace_path, process)
+        time.sleep(0.25)
         rss_samples.append(psutil.Process(process.pid).memory_info().rss)
-        drive_pan_and_zoom(hwnd, frames)
+        drive_pan_and_zoom(hwnd, frames, trace_path, process)
         time.sleep(1.0)
         rss_samples.append(psutil.Process(process.pid).memory_info().rss)
     finally:
@@ -192,7 +317,11 @@ def run_case(
         "xmind": str(xmind),
         "sha256": sha256_file(xmind),
         "trace": str(trace_path),
-        **summarize_trace(trace_path),
+        **summarize_trace(
+            trace_path,
+            required_visible_nodes=requirements.required_visible_nodes,
+        ),
+        "window_foreground_verified": True,
         "rss_start_bytes": rss_samples[0] if rss_samples else None,
         "rss_end_bytes": rss_samples[-1] if rss_samples else None,
         "rss_growth_bytes": (
@@ -215,15 +344,11 @@ def failed_case(
         "xmind": str(xmind),
         "sha256": sha256_file(xmind) if xmind.is_file() else None,
         "trace": str(trace_path),
-        "ready": None,
-        "ready_sample_count": 0,
-        "frame_count": 0,
-        "pan_sample_count": 0,
-        "zoom_sample_count": 0,
-        "pan_p95_ms": None,
-        "zoom_p95_ms": None,
-        "rendered_nodes_peak": 0,
-        "rendered_edges_peak": 0,
+        **summarize_trace(
+            trace_path,
+            required_visible_nodes=requirements.required_visible_nodes,
+        ),
+        "window_foreground_verified": False,
         "rss_start_bytes": None,
         "rss_end_bytes": None,
         "rss_growth_bytes": None,
@@ -287,7 +412,12 @@ def main() -> int:
 
     results: list[dict] = []
     for label, path, target_visible in case_specs:
-        requirements = PerformanceRequirements(required_visible_nodes=target_visible)
+        requirements = PerformanceRequirements(
+            required_visible_nodes=target_visible,
+            expected_fixture_sha256=(
+                CAPABILITY_FIXTURE_SHA256 if label == "capability-3019" else None
+            ),
+        )
         try:
             results.append(
                 run_case(kite_exe, path, output_dir, label, max(30, args.frames), requirements)
@@ -327,6 +457,7 @@ def main() -> int:
             "pan_zoom_2000_visible_p95_ms": VISIBLE_2000_P95_BUDGET_MS,
             "min_pan_samples": MIN_PAN_SAMPLES,
             "min_zoom_samples": MIN_ZOOM_SAMPLES,
+            "supported_min_zoom": SUPPORTED_MIN_ZOOM,
             "required_scenarios": [
                 "500 visible nodes",
                 "2,000 visible nodes when the generated fixture has at least 2,000 nodes",
@@ -336,6 +467,9 @@ def main() -> int:
         "notes": [
             "Frame time is measured from UI invalidation through GPUI's post-render frame callback.",
             "A report passes only when both visible-node tiers pass their explicit pan/zoom p95 budgets.",
+            "Pan/zoom p95 is evaluated only when the case first reaches its required rendered-node peak.",
+            "The driver verifies the editor is foregrounded and that native frame traces report the supported minimum zoom.",
+            "The capability fixture SHA-256 is a hard gate; replacing the fixed fixture fails the case.",
             "The synthetic fixture uses long sibling chains so minimum-zoom panning can expose 2,000 rendered nodes.",
             "Physical Windows baselines must be recorded by running this script on the target machine.",
         ],

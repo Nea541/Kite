@@ -117,10 +117,10 @@
       "input_name_in_title": false,
       "xmind_input_stem_in_title": true,
       "expected_titles": [
-        "Rust GPUI"
+        "Kite"
       ],
       "issue_markers": [
-        "Rust GPUI"
+        "Kite"
       ],
       "minimum_width": 1400,
       "minimum_height": 800,

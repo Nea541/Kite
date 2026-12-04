@@ -31,12 +31,22 @@ pub struct MindmapRenderCounts {
     pub unfolded_nodes: usize,
     pub rendered_nodes: usize,
     pub rendered_edges: usize,
+    pub canvas_width: f32,
+    pub canvas_height: f32,
+    pub layout_width: f32,
+    pub layout_height: f32,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MindmapFrameSample {
     pub interaction: MindmapFrameInteraction,
     pub total_ms: f64,
+    pub input_to_render_start_ms: f64,
+    pub render_build_ms: f64,
+    pub render_cycle_ms: f64,
     pub counts: MindmapRenderCounts,
 }
 
@@ -112,12 +122,18 @@ impl MindmapUiMetrics {
         &mut self,
         interaction: MindmapFrameInteraction,
         total_ms: f64,
+        input_to_render_start_ms: f64,
+        render_build_ms: f64,
+        render_cycle_ms: f64,
         counts: MindmapRenderCounts,
     ) {
         self.last_counts = counts;
         let sample = MindmapFrameSample {
             interaction,
             total_ms: total_ms.max(0.0),
+            input_to_render_start_ms: input_to_render_start_ms.max(0.0),
+            render_build_ms: render_build_ms.max(0.0),
+            render_cycle_ms: render_cycle_ms.max(0.0),
             counts,
         };
         if self.samples.len() == MINDMAP_UI_SAMPLE_LIMIT {
@@ -130,10 +146,20 @@ impl MindmapUiMetrics {
                     "event": "mindmap_frame",
                     "interaction": sample.interaction.as_str(),
                     "total_ms": sample.total_ms,
+                    "input_to_render_start_ms": sample.input_to_render_start_ms,
+                    "render_build_ms": sample.render_build_ms,
+                    "render_cycle_ms": sample.render_cycle_ms,
                     "rendered_nodes": sample.counts.rendered_nodes,
                     "rendered_edges": sample.counts.rendered_edges,
                     "unfolded_nodes": sample.counts.unfolded_nodes,
                     "total_nodes": sample.counts.total_nodes,
+                    "canvas_width": sample.counts.canvas_width,
+                    "canvas_height": sample.counts.canvas_height,
+                    "layout_width": sample.counts.layout_width,
+                    "layout_height": sample.counts.layout_height,
+                    "zoom": sample.counts.zoom,
+                    "pan_x": sample.counts.pan_x,
+                    "pan_y": sample.counts.pan_y,
                 })
             );
         }
@@ -209,6 +235,9 @@ mod tests {
             metrics.record_frame(
                 MindmapFrameInteraction::Pan,
                 3.0,
+                1.0,
+                0.5,
+                2.0,
                 MindmapRenderCounts {
                     rendered_nodes: index,
                     ..MindmapRenderCounts::default()

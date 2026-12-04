@@ -5,6 +5,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "kind",
     "schema_version",
     "evidence_class",
     "evidence_source",
@@ -16,6 +17,9 @@
     "operations"
   ],
   "properties": {
+    "kind": {
+      "const": "native-ui"
+    },
     "schema_version": {
       "const": 1
     },

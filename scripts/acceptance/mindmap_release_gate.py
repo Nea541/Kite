@@ -45,6 +45,7 @@ MACOS_VISION_OCR_SCRIPT = Path("scripts/acceptance/macos_vision_ocr.js")
 XMIND_VERSION = "27.01.05089"
 XMIND_MACOS_BUILD = "2026111606400"
 XMIND_WINDOWS_BUILD = "202611160719"
+XMIND_BUILD = XMIND_WINDOWS_BUILD
 XMIND_DMG_SHA256 = "c0e0b60650659ef5ebee67b9c76e8c7c94a822d730cb69d075f3af40a32a9382"
 XMIND_APP_SHA256 = "104accf266c705cbe99867cac1a61eaa49e52cc7297a1dc22a0186f67f4c5369"
 XMIND_WINDOWS_SHA256 = (
@@ -68,6 +69,10 @@ MACOS_VISUAL_ATTESTATION = (
     "connectors, advanced objects, and unknown fields."
 )
 MACOS_VISUAL_REVIEW_MISSING = "macOS operator visual review attestation"
+XMIND_OVERLAY_ATTESTATION = (
+    "I confirm XMind quick-start, repair, compatibility, and upgrade overlays "
+    "were dismissed before every readback capture."
+)
 REQUIRED_OPERATIONS = (
     "open",
     "search",
@@ -126,6 +131,136 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def windows_file_version(path: Path) -> str | None:
+    if os.name != "nt" or not path.is_file():
+        return None
+    try:
+        import win32api
+
+        translations = win32api.GetFileVersionInfo(
+            str(path), r"\VarFileInfo\Translation"
+        )
+        if translations:
+            language, codepage = translations[0]
+            value = win32api.GetFileVersionInfo(
+                str(path),
+                rf"\StringFileInfo\{language:04x}{codepage:04x}\FileVersion",
+            )
+            if value:
+                return str(value).strip()
+        info = win32api.GetFileVersionInfo(str(path), "\\")
+        file_ms = int(info["FileVersionMS"])
+        file_ls = int(info["FileVersionLS"])
+        return f"{file_ms >> 16}.{file_ms & 0xFFFF}.{file_ls >> 16}.{file_ls & 0xFFFF}"
+    except Exception:
+        return None
+
+
+def cargo_package_version(repo_root: Path = REPO_ROOT) -> str:
+    """Return the root package version from Cargo's metadata."""
+    result = subprocess.run(
+        [
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--locked",
+            "--offline",
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    metadata = json.loads(result.stdout)
+    manifest_path = (repo_root / "Cargo.toml").resolve()
+    packages = metadata.get("packages")
+    if not isinstance(packages, list):
+        raise RuntimeError("Cargo metadata did not contain a packages list")
+    package = next(
+        (
+            row
+            for row in packages
+            if isinstance(row, dict)
+            and row.get("name") == "kite-explorer"
+            and Path(str(row.get("manifest_path", ""))).resolve() == manifest_path
+        ),
+        None,
+    )
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError("Cargo metadata did not contain kite-explorer version")
+    return version.strip()
+
+
+def kite_manifest_version(
+    kite_executable: Path,
+    repo_root: Path = REPO_ROOT,
+) -> str:
+    """Derive the manifest version and fail if a Windows binary disagrees."""
+    cargo_version = cargo_package_version(repo_root)
+    binary_version = windows_file_version(kite_executable)
+    if binary_version:
+        observed = binary_version.strip()
+        if observed not in {cargo_version, f"{cargo_version}.0"}:
+            raise RuntimeError(
+                f"Kite binary version {observed!r} does not match Cargo metadata "
+                f"version {cargo_version!r}"
+            )
+    return cargo_version
+
+
+def normalize_xmind_release(version: str | None) -> str | None:
+    if not version:
+        return None
+    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", version)
+    if not match:
+        return version.strip()
+    major, minor, patch = (int(part) for part in match.groups())
+    return f"{major}.{minor:02d}.{patch:05d}"
+
+
+def normalize_xmind_build(version: str | None) -> str | None:
+    if not version:
+        return None
+    match = re.search(
+        r"(?<!\d)(\d+)\.(\d+)\.(\d+)\.(\d+)(?!\d)",
+        version,
+    )
+    return match.group(4) if match else None
+
+
+def xmind_installer_identity(installer: Path | None) -> dict[str, Any]:
+    if installer is None:
+        return {
+            "filename": None,
+            "sha256": None,
+            "version": None,
+            "normalized_version": None,
+            "build": None,
+            "matches_required": False,
+        }
+    resolved = installer.expanduser().resolve()
+    digest = sha256_file(resolved) if resolved.is_file() else None
+    detected_version = windows_file_version(resolved)
+    normalized_version = normalize_xmind_release(detected_version)
+    detected_build = normalize_xmind_build(detected_version)
+    return {
+        "filename": resolved.name,
+        "sha256": digest,
+        "version": detected_version,
+        "normalized_version": normalized_version,
+        "build": detected_build,
+        "matches_required": bool(
+            resolved.is_file()
+            and digest == XMIND_WINDOWS_INSTALLER_SHA256
+            and normalized_version == XMIND_VERSION
+            and detected_build == XMIND_WINDOWS_BUILD
+        ),
+    }
 
 
 def portable_path(path: Path, root: Path = REPO_ROOT) -> str:
@@ -310,6 +445,8 @@ def command_output(args: list[str], *, check: bool = True) -> str:
     result = subprocess.run(
         args,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
     )
@@ -1778,8 +1915,11 @@ def parse_role_path(value: str) -> tuple[str, Path]:
 def windows_xmind_evidence(
     executable: Path,
     *,
+    installer: Path,
     version: str,
     build: str,
+    overlay_attestation: str,
+    capture_session_restored: bool,
     readbacks: list[dict[str, Any]],
 ) -> dict[str, Any]:
     resolved = executable.expanduser().resolve()
@@ -1796,6 +1936,27 @@ def windows_xmind_evidence(
             "XMind Windows executable SHA-256 mismatch: "
             f"expected {XMIND_WINDOWS_SHA256}, observed {executable_hash}"
         )
+    installer_identity = xmind_installer_identity(installer)
+    if installer_identity["matches_required"] is not True:
+        raise RuntimeError(
+            "XMind Windows installer must match "
+            f"{XMIND_VERSION} build {XMIND_WINDOWS_BUILD} and SHA-256 "
+            f"{XMIND_WINDOWS_INSTALLER_SHA256}"
+        )
+    if overlay_attestation != XMIND_OVERLAY_ATTESTATION:
+        raise RuntimeError("XMind overlay-dismissal attestation is missing or incorrect")
+    if capture_session_restored is not True:
+        raise RuntimeError("XMind temporary readback tabs were not fully restored")
+    readback_roles = {str(row.get("artifact_role")) for row in readbacks}
+    if readback_roles != set(OUTPUT_ROLES):
+        raise RuntimeError(
+            "XMind Windows evidence must contain readbacks for both Kite outputs"
+        )
+    if any(
+        row.get("status") != "passed" or row.get("verified") is not True
+        for row in readbacks
+    ):
+        raise RuntimeError("all XMind Windows readbacks must be verified")
     return {
         "platform": "windows",
         "evidence_available": True,
@@ -1805,7 +1966,10 @@ def windows_xmind_evidence(
             "path": portable_path(resolved),
             "sha256": executable_hash,
         },
+        "installer": installer_identity,
+        "overlay_attestation": overlay_attestation,
         "quick_start_overlay_dismissed": True,
+        "capture_session_restored": True,
         "readbacks": readbacks,
     }
 
@@ -1859,6 +2023,7 @@ def macos_command(args: argparse.Namespace) -> int:
         )
     if not app.is_file():
         raise FileNotFoundError(f"macOS app executable is missing: {app}")
+    kite_version = kite_manifest_version(app)
     core_binary = core_acceptance_binary(build=args.build_core)
     capability_fixture = (REPO_ROOT / CAPABILITY_FIXTURE).resolve()
     advanced_fixture = (REPO_ROOT / ADVANCED_FIXTURE).resolve()
@@ -2119,7 +2284,7 @@ def macos_command(args: argparse.Namespace) -> int:
                 "path": portable_path(app),
                 "sha256": sha256_file(app),
                 "build_profile": "debug",
-                "version": "0.6.98",
+                "version": kite_version,
             },
             "core_acceptance": {
                 "path": portable_path(core_binary),
@@ -2339,6 +2504,68 @@ def infer_artifact_role(name: str) -> str | None:
     return None
 
 
+def normalize_capture_validation(
+    raw: object,
+    *,
+    screenshot_sha256: str,
+    source_artifact_sha256: object,
+) -> dict[str, Any] | None:
+    """Project legacy screenshot validation into the strict release schema."""
+
+    if not isinstance(raw, dict):
+        return None
+    strict_keys = (
+        "status",
+        "passed",
+        "screenshot_sha256",
+        "window",
+        "pixels",
+        "ocr",
+        "source_binding",
+    )
+    if all(key in raw for key in strict_keys):
+        return {key: raw.get(key) for key in strict_keys}
+
+    evidence = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
+    overlays = raw.get("overlays") if isinstance(raw.get("overlays"), dict) else {}
+    passed = raw.get("passed") is True and raw.get("acceptance_passed") is True
+    evidence_passed = (
+        evidence.get("passed") is True
+        and evidence.get("window_title_verified") is True
+        and evidence.get("live_process") is True
+        and evidence.get("failures", []) == []
+    )
+    before = evidence.get("source_fixture_sha256")
+    after = evidence.get("actual_source_fixture_sha256")
+    unchanged = isinstance(before, str) and before == after
+    pixels = raw.get("pixels") if isinstance(raw.get("pixels"), dict) else {"passed": False}
+    ocr = raw.get("ocr") if isinstance(raw.get("ocr"), dict) else {"passed": False}
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "screenshot_sha256": screenshot_sha256,
+        "window": {
+            "passed": passed and evidence_passed,
+            "title": evidence.get("window_title"),
+            "owner_pid": evidence.get("window_owner_pid"),
+            "live_process": evidence.get("live_process"),
+            "dpi": evidence.get("dpi"),
+            "scale": evidence.get("scale"),
+            "evidence": evidence,
+            "overlays": overlays,
+        },
+        "pixels": pixels,
+        "ocr": ocr,
+        "source_binding": {
+            "passed": passed and evidence_passed and unchanged,
+            "unchanged": unchanged,
+            "sha256_before": before,
+            "sha256_after": after,
+            "source_artifact_sha256": source_artifact_sha256,
+        },
+    }
+
+
 def screenshot_captures(
     *,
     screenshots_dir: Path | None,
@@ -2376,23 +2603,103 @@ def screenshot_captures(
         role = str(raw.get("role") or "kite-ui")
         if role not in ("kite-ui", "xmind-readback"):
             role = "kite-ui"
-        records.append(
-            {
-                "id": str(raw.get("id") or f"windows-ui-{index + 1}"),
-                "role": role,
-                "platform": str(raw.get("platform") or "Windows"),
-                "artifact_role": artifact_role,
-                "path": portable_path(destination),
-                "sha256": sha256_file(destination),
-                "width": width,
-                "height": height,
-                "capture_backend": str(raw.get("capture_backend") or "PrintWindow"),
-                "source_artifact_sha256": raw.get("source_artifact_sha256"),
-                "xmind_executable_sha256": raw.get("xmind_executable_sha256"),
-                "xmind_version": raw.get("xmind_version"),
-            }
+        screenshot_sha256 = sha256_file(destination)
+        validation = normalize_capture_validation(
+            raw.get("validation"),
+            screenshot_sha256=screenshot_sha256,
+            source_artifact_sha256=raw.get("source_artifact_sha256"),
         )
+        evidence = (
+            validation.get("window", {}).get("evidence", {})
+            if isinstance(validation, dict)
+            and isinstance(validation.get("window"), dict)
+            else {}
+        )
+        live_process = raw.get("live_process")
+        if live_process is None:
+            live_process = evidence.get("live_process")
+        provenance_verified = raw.get("provenance_verified")
+        if provenance_verified is None:
+            provenance_verified = (
+                evidence.get("window_title_verified") is True
+                and evidence.get("live_process") is True
+            )
+        record = {
+            "id": str(raw.get("id") or f"windows-ui-{index + 1}"),
+            "role": role,
+            "platform": str(raw.get("platform") or "Windows"),
+            "artifact_role": artifact_role,
+            "path": portable_path(destination),
+            "sha256": screenshot_sha256,
+            "width": width,
+            "height": height,
+            "capture_backend": str(raw.get("capture_backend") or "PrintWindow"),
+            "source_artifact_sha256": raw.get("source_artifact_sha256"),
+            "xmind_executable_sha256": raw.get("xmind_executable_sha256"),
+            "xmind_installer_sha256": raw.get("xmind_installer_sha256"),
+            "xmind_version": raw.get("xmind_version"),
+            "xmind_build": raw.get("xmind_build"),
+            "window_title": raw.get("window_title", evidence.get("window_title")),
+            "window_owner_pid": raw.get("window_owner_pid", evidence.get("window_owner_pid")),
+            "live_process": live_process,
+            "provenance_verified": provenance_verified,
+            "dpi": raw.get("dpi", evidence.get("dpi")),
+            "scale": raw.get("scale", evidence.get("scale")),
+            "capture_class": raw.get("capture_class"),
+            "validation_class": raw.get("validation_class"),
+            "validation": validation,
+        }
+        session = raw.get("xmind_session")
+        if isinstance(session, dict):
+            record["xmind_session"] = {
+                key: session.get(key)
+                for key in (
+                    "mode",
+                    "original_window_title",
+                    "target_window_title",
+                    "restored",
+                    "restored_window_title",
+                )
+            }
+        records.append(record)
     return records
+
+
+def xmind_capture_provenance_passed(capture: dict[str, Any]) -> bool:
+    validation = capture.get("validation")
+    if not isinstance(validation, dict):
+        return False
+    if validation.get("status") != "passed" or validation.get("passed") is not True:
+        return False
+    if validation.get("screenshot_sha256") != capture.get("sha256"):
+        return False
+    overlays = validation.get("overlays")
+    if not isinstance(overlays, dict):
+        window = validation.get("window")
+        overlays = window.get("overlays") if isinstance(window, dict) else None
+    if not isinstance(overlays, dict) or overlays.get("passed") is not True:
+        return False
+    if overlays.get("operator_attested") is not True:
+        return False
+    if overlays.get("found_terms") not in (None, []):
+        return False
+    if overlays.get("attestation") != XMIND_OVERLAY_ATTESTATION:
+        return False
+    session = capture.get("xmind_session")
+    if not isinstance(session, dict) or session.get("restored") is not True:
+        return False
+    if session.get("mode") not in ("existing-window-tab", "new-window"):
+        return False
+    if session.get("mode") == "existing-window-tab" and not session.get(
+        "original_window_title"
+    ):
+        return False
+    if "xmind-readback-" not in str(session.get("target_window_title", "")):
+        return False
+    return (
+        capture.get("capture_class") == "physical"
+        and capture.get("validation_class") == "acceptance"
+    )
 
 
 def windows_command(args: argparse.Namespace) -> int:
@@ -2411,6 +2718,7 @@ def windows_command(args: argparse.Namespace) -> int:
     kite_exe = (REPO_ROOT / args.kite_exe).resolve()
     if not kite_exe.is_file():
         raise FileNotFoundError(kite_exe)
+    kite_version = kite_manifest_version(kite_exe)
     core_binary = core_acceptance_binary(build=args.build_core)
     capability_fixture = (REPO_ROOT / CAPABILITY_FIXTURE).resolve()
     advanced_fixture = (REPO_ROOT / ADVANCED_FIXTURE).resolve()
@@ -2458,17 +2766,31 @@ def windows_command(args: argparse.Namespace) -> int:
     )
     outputs = [capability_output, advanced_output]
     output_by_role = {output["role"]: output for output in outputs}
+    screenshots_manifest_path = (
+        Path(args.screenshots_manifest).expanduser().resolve()
+        if args.screenshots_manifest
+        else None
+    )
+    screenshots_context = (
+        read_json(screenshots_manifest_path)
+        if screenshots_manifest_path is not None
+        else {}
+    )
+    screenshot_manifest_accepted = bool(
+        screenshots_manifest_path is not None
+        and screenshots_context.get("acceptance_validated") is True
+        and screenshots_context.get("validation", {}).get("accepted") is True
+    )
     captures = screenshot_captures(
         screenshots_dir=Path(args.screenshots_dir).expanduser()
         if args.screenshots_dir
         else None,
-        screenshots_manifest=Path(args.screenshots_manifest).expanduser()
-        if args.screenshots_manifest
-        else None,
+        screenshots_manifest=screenshots_manifest_path,
         output_dir=output_dir,
     )
     readbacks: list[dict[str, Any]] = []
     readback_roles: set[str] = set()
+    capture_session_restored = True
     for capture in captures:
         role = capture.get("artifact_role")
         if capture.get("role") != "xmind-readback" or role not in OUTPUT_ROLES:
@@ -2476,14 +2798,18 @@ def windows_command(args: argparse.Namespace) -> int:
         output = output_by_role[str(role)]
         if capture.get("source_artifact_sha256") != output["sha256"]:
             raise RuntimeError(f"XMind screenshot {capture['id']} references the wrong output")
+        verified = screenshot_manifest_accepted and xmind_capture_provenance_passed(capture)
+        session = capture.get("xmind_session")
+        if not isinstance(session, dict) or session.get("restored") is not True:
+            capture_session_restored = False
         if str(role) not in readback_roles:
             readbacks.append(
                 {
                     "capture_id": capture["id"],
                     "artifact_role": role,
                     "source_artifact_sha256": output["sha256"],
-                    "status": "passed",
-                    "verified": True,
+                    "status": "passed" if verified else "blocked",
+                    "verified": verified,
                 }
             )
             readback_roles.add(str(role))
@@ -2506,17 +2832,37 @@ def windows_command(args: argparse.Namespace) -> int:
             capture_backend="PrintWindow",
             platform_name="Windows",
         )
+        readback["status"] = "blocked"
+        readback["verified"] = False
         captures.append(capture)
         readbacks.append(readback)
         readback_roles.add(artifact_role)
+        capture_session_restored = False
 
     xmind: dict[str, Any]
     xmind_missing: list[str] = []
-    if args.xmind_exe and args.xmind_version and args.xmind_build:
+    verified_readback_roles = {
+        str(row.get("artifact_role"))
+        for row in readbacks
+        if row.get("status") == "passed" and row.get("verified") is True
+    }
+    if (
+        args.xmind_exe
+        and args.xmind_installer
+        and args.xmind_version
+        and args.xmind_build
+        and args.xmind_overlay_attestation
+        and verified_readback_roles == set(OUTPUT_ROLES)
+        and capture_session_restored
+        and screenshot_manifest_accepted
+    ):
         xmind = windows_xmind_evidence(
             Path(args.xmind_exe),
+            installer=Path(args.xmind_installer),
             version=args.xmind_version,
             build=args.xmind_build,
+            overlay_attestation=args.xmind_overlay_attestation,
+            capture_session_restored=capture_session_restored,
             readbacks=readbacks,
         )
     else:
@@ -2526,15 +2872,25 @@ def windows_command(args: argparse.Namespace) -> int:
             "version": args.xmind_version or None,
             "build": args.xmind_build or None,
             "executable": None,
-            "quick_start_overlay_dismissed": bool(readbacks),
+            "installer": xmind_installer_identity(
+                Path(args.xmind_installer) if args.xmind_installer else None
+            ),
+            "overlay_attestation": args.xmind_overlay_attestation or None,
+            "quick_start_overlay_dismissed": False,
+            "capture_session_restored": False,
             "readbacks": readbacks,
         }
-        xmind_missing.append("Windows XMind executable/hash/version evidence")
+        xmind_missing.append(
+            "Windows XMind executable/installer/version/overlay/session evidence"
+        )
     xmind_executable_hash = (xmind.get("executable") or {}).get("sha256")
+    xmind_installer_hash = (xmind.get("installer") or {}).get("sha256")
     for capture in captures:
         if capture.get("role") == "xmind-readback":
             capture["xmind_executable_sha256"] = xmind_executable_hash
+            capture["xmind_installer_sha256"] = xmind_installer_hash
             capture["xmind_version"] = xmind.get("version")
+            capture["xmind_build"] = xmind.get("build")
 
     advanced_counts = advanced_core["advanced_objects"]
     all_advanced = advanced_objects_passed(advanced_counts)
@@ -2569,8 +2925,12 @@ def windows_command(args: argparse.Namespace) -> int:
             missing.append(f"native Windows UI screenshot for {role}")
     if native_ui_evidence.get("status") != "passed":
         missing.append("explicit native Windows UI interaction evidence")
+    if not screenshot_manifest_accepted:
+        missing.append("accepted Windows screenshot manifest")
     if not xmind["evidence_available"]:
         missing.extend(xmind_missing)
+    if xmind.get("capture_session_restored") is not True:
+        missing.append("XMind temporary readback tab restoration evidence")
     for role in OUTPUT_ROLES:
         if not any(readback["artifact_role"] == role for readback in readbacks):
             missing.append(f"XMind 27.01 Windows readback for {role}")
@@ -2601,7 +2961,7 @@ def windows_command(args: argparse.Namespace) -> int:
                 "path": portable_path(kite_exe),
                 "sha256": kite_sha256,
                 "build_profile": args.build_profile,
-                "version": "0.6.98",
+                "version": kite_version,
             },
             "core_acceptance": {
                 "path": portable_path(core_binary),
@@ -3001,6 +3361,24 @@ def validate_manifest(
                 and executable.get("sha256") != XMIND_WINDOWS_SHA256
             ):
                 failures.append("XMind Windows executable SHA-256 mismatch")
+            installer = xmind.get("installer")
+            if not isinstance(installer, dict):
+                failures.append("XMind Windows installer identity is missing")
+            else:
+                if installer.get("sha256") != XMIND_WINDOWS_INSTALLER_SHA256:
+                    failures.append("XMind Windows installer SHA-256 mismatch")
+                if installer.get("normalized_version") != XMIND_VERSION:
+                    failures.append("XMind Windows installer version mismatch")
+                if installer.get("build") != XMIND_WINDOWS_BUILD:
+                    failures.append("XMind Windows installer build mismatch")
+                if installer.get("matches_required") is not True:
+                    failures.append("XMind Windows installer identity is not pinned")
+            if xmind.get("overlay_attestation") != XMIND_OVERLAY_ATTESTATION:
+                failures.append("XMind Windows overlay attestation is missing or wrong")
+            if xmind.get("quick_start_overlay_dismissed") is not True:
+                failures.append("XMind Windows overlay was not dismissed")
+            if xmind.get("capture_session_restored") is not True:
+                failures.append("XMind Windows temporary readback tab was not restored")
         else:
             if xmind.get("dmg_sha256") != XMIND_DMG_SHA256:
                 failures.append("XMind DMG hash mismatch")
@@ -3034,6 +3412,20 @@ def validate_manifest(
                 failures.append(
                     f"XMind capture {capture.get('id')} has the wrong XMind version"
                 )
+            if capture.get("xmind_build") != xmind.get("build"):
+                failures.append(
+                    f"XMind capture {capture.get('id')} has the wrong XMind build"
+                )
+            if xmind_platform == "windows":
+                installer = xmind.get("installer", {})
+                if capture.get("xmind_installer_sha256") != installer.get("sha256"):
+                    failures.append(
+                        f"XMind capture {capture.get('id')} is not tied to the pinned installer"
+                    )
+                if not xmind_capture_provenance_passed(capture):
+                    failures.append(
+                        f"XMind capture {capture.get('id')} lacks verified overlay/session provenance"
+                    )
     for index, readback in enumerate(readbacks):
         if not isinstance(readback, dict):
             failures.append(f"xmind.readbacks[{index}] must be an object")
@@ -3343,8 +3735,10 @@ def build_parser() -> argparse.ArgumentParser:
     windows.add_argument("--screenshots-manifest")
     windows.add_argument("--native-ui-evidence")
     windows.add_argument("--xmind-exe")
+    windows.add_argument("--xmind-installer")
     windows.add_argument("--xmind-version")
     windows.add_argument("--xmind-build")
+    windows.add_argument("--xmind-overlay-attestation")
     windows.add_argument(
         "--xmind-readback",
         action="append",

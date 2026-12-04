@@ -249,9 +249,11 @@
         "declared_build",
         "detected_version_matches_required",
         "detected_build_matches_required",
-        "executable_pin_status",
-        "pinned_sha256",
-        "pinned_sha256_matches"
+        "installer",
+        "installer_pin_status",
+        "overlay_attestation",
+        "quick_start_overlay_dismissed",
+        "capture_session_restored"
       ],
       "properties": {
         "path": {
@@ -332,7 +334,10 @@
           "type": "boolean"
         },
         "executable_pin_status": {
-          "const": "pinned"
+          "enum": [
+            "pinned",
+            "unpinned"
+          ]
         },
         "pinned_sha256": {
           "const": "f7ce67bbfbcaf3552197a1a1efd8671b66892b488056bb3e5fe766b3f72926e5"
@@ -342,6 +347,117 @@
             "boolean",
             "null"
           ]
+        },
+        "installer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "filename",
+            "sha256",
+            "version",
+            "normalized_version",
+            "build",
+            "required_sha256",
+            "sha256_matches_required",
+            "version_matches_required",
+            "build_matches_required",
+            "matches_required"
+          ],
+          "properties": {
+            "filename": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "normalized_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required_sha256": {
+              "const": "4aa219de610ba2040ff9f634afa8ec5b34dceecc8a728722f1409b2a1b21050c"
+            },
+            "sha256_matches_required": {
+              "type": "boolean"
+            },
+            "version_matches_required": {
+              "type": "boolean"
+            },
+            "build_matches_required": {
+              "type": "boolean"
+            },
+            "matches_required": {
+              "type": "boolean"
+            }
+          }
+        },
+        "installer_pin_status": {
+          "enum": [
+            "pinned",
+            "unpinned"
+          ]
+        },
+        "overlay_attestation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quick_start_overlay_dismissed": {
+          "type": "boolean"
+        },
+        "capture_session_restored": {
+          "type": "boolean"
+        },
+        "profile_session_state_prepared": {
+          "type": "boolean"
+        },
+        "launch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "package_argument",
+            "user_data_dir",
+            "user_data_dir_switch"
+          ],
+          "properties": {
+            "package_argument": {
+              "const": "positional"
+            },
+            "user_data_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "user_data_dir_switch": {
+              "enum": [
+                "--user-data-dir",
+                null
+              ]
+            }
+          }
         }
       }
     },
@@ -720,6 +836,12 @@
                       "type": "string"
                     }
                   },
+                  "fuzzy_matched_terms": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "missing_terms": {
                     "type": "array",
                     "items": {
@@ -785,12 +907,102 @@
                     "minimum": 0
                   }
                 }
+              },
+              "overlays": {
+                "type": "object",
+                "additionalProperties": true
               }
             }
           },
           "fixture_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_installer_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_session": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "original_window_title",
+              "target_window_title",
+              "restored",
+              "restored_window_title"
+            ],
+            "properties": {
+              "mode": {
+                "enum": [
+                  "existing-window-tab",
+                  "new-window"
+                ]
+              },
+              "original_window_title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target_window_title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "process": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "pid",
+                  "executable",
+                  "executable_sha256",
+                  "user_data_dir",
+                  "user_data_dir_verified"
+                ],
+                "properties": {
+                  "pid": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "executable": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "executable_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "user_data_dir": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "user_data_dir_verified": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "profile_session_state_prepared": {
+                "type": "boolean"
+              },
+              "view_preparation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "restored": {
+                "type": "boolean"
+              },
+              "restored_window_title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       }

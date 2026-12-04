@@ -541,6 +541,19 @@
               "null"
             ]
           },
+          "xmind_installer_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "xmind_build": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "window_owner_pid": {
             "type": [
               "integer",
@@ -567,6 +580,57 @@
           },
           "validation": {
             "$ref": "#/$defs/captureValidation"
+          },
+          "xmind_session": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "original_window_title",
+              "target_window_title",
+              "restored",
+              "restored_window_title"
+            ],
+            "properties": {
+              "mode": {
+                "enum": [
+                  "existing-window-tab",
+                  "new-window"
+                ]
+              },
+              "original_window_title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target_window_title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "restored": {
+                "type": "boolean"
+              },
+              "restored_window_title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "capture_class": {
+            "enum": [
+              "ci",
+              "hosted",
+              "physical"
+            ]
+          },
+          "validation_class": {
+            "enum": [
+              "diagnostic",
+              "acceptance"
+            ]
           }
         }
       }
@@ -1010,7 +1074,10 @@
             "build",
             "executable",
             "quick_start_overlay_dismissed",
-            "readbacks"
+            "readbacks",
+            "installer",
+            "overlay_attestation",
+            "capture_session_restored"
           ],
           "properties": {
             "platform": {
@@ -1063,6 +1130,63 @@
               "items": {
                 "$ref": "#/$defs/readback"
               }
+            },
+            "installer": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "filename",
+                "sha256",
+                "version",
+                "normalized_version",
+                "build",
+                "matches_required"
+              ],
+              "properties": {
+                "filename": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "normalized_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "build": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "matches_required": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "overlay_attestation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "capture_session_restored": {
+              "type": "boolean"
             }
           }
         },

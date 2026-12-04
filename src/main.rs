@@ -6,6 +6,8 @@ mod actions;
 #[cfg(windows)]
 mod agent_review_window;
 #[cfg(windows)]
+mod mindmap_acceptance_trace;
+#[cfg(windows)]
 mod mindmap_actions;
 
 #[cfg(windows)]

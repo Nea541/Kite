@@ -49,6 +49,72 @@ def write_zip(path: Path) -> None:
 
 
 class ReleaseGateRegressionTests(unittest.TestCase):
+    def test_screenshot_captures_omit_null_sessions_and_trim_xmind_session(self) -> None:
+        manifest = self.files / "screenshot-manifest.json"
+        manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "captures": [
+                        {
+                            "id": "windows-capability-editor",
+                            "role": "kite-ui",
+                            "artifact_role": "kite-capability-output",
+                            "path": self.cap_capture.name,
+                            "xmind_session": None,
+                        },
+                        {
+                            "id": "windows-xmind-capability",
+                            "role": "xmind-readback",
+                            "artifact_role": "kite-capability-output",
+                            "path": self.xmind_cap_capture.name,
+                            "xmind_session": {
+                                "mode": "new-window",
+                                "original_window_title": None,
+                                "target_window_title": "Kite",
+                                "restored": True,
+                                "restored_window_title": None,
+                                "process": {"pid": 1},
+                            },
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        output = self.root / "release"
+        output.mkdir()
+        records = GATE.screenshot_captures(
+            screenshots_dir=None,
+            screenshots_manifest=manifest,
+            output_dir=output,
+        )
+        self.assertNotIn("xmind_session", records[0])
+        self.assertEqual(
+            records[1]["xmind_session"],
+            {
+                "mode": "new-window",
+                "original_window_title": None,
+                "target_window_title": "Kite",
+                "restored": True,
+                "restored_window_title": None,
+            },
+        )
+
+    def test_native_ui_schema_requires_native_ui_kind(self) -> None:
+        schema = GATE.read_json(GATE.REPO_ROOT / GATE.NATIVE_UI_SCHEMA)
+        self.assertIn("kind", schema["required"])
+        self.assertEqual(schema["properties"]["kind"]["const"], "native-ui")
+
+    def test_command_output_decodes_utf8_with_replacement(self) -> None:
+        completed = GATE.subprocess.CompletedProcess(
+            ["tool"], 0, stdout="Kite ✓\n", stderr=""
+        )
+        with mock.patch.object(GATE.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(GATE.command_output(["tool"]), "Kite ✓")
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(run.call_args.kwargs["errors"], "replace")
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(dir=REPO_ROOT)
         self.root = Path(self.temp.name)
@@ -76,6 +142,8 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         schema_patch = mock.patch.object(GATE, "MANIFEST_SCHEMA", test_schema)
         schema_patch.start()
         self.addCleanup(schema_patch.stop)
+        self.xmind_installer = self.files / "Xmind-27.01.05089-202611160719.exe"
+        self.xmind_installer.write_bytes(b"xmind installer")
         self.fixture_capability = self.files / "capability.xmind"
         self.fixture_advanced = self.files / "advanced.xmind"
         write_zip(self.fixture_capability)
@@ -104,6 +172,71 @@ class ReleaseGateRegressionTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_kite_manifest_version_is_derived_from_cargo_metadata(self) -> None:
+        cargo_version = "7.8.9"
+        cargo_metadata = mock.Mock(
+            stdout=json.dumps(
+                {
+                    "packages": [
+                        {
+                            "name": "kite-explorer",
+                            "version": cargo_version,
+                            "manifest_path": str(
+                                (self.root / "Cargo.toml").resolve()
+                            ),
+                        }
+                    ]
+                }
+            )
+        )
+        with mock.patch.object(
+            GATE.subprocess, "run", return_value=cargo_metadata
+        ) as cargo_run, mock.patch.object(
+            GATE, "windows_file_version", return_value=f"{cargo_version}.0"
+        ):
+            self.assertEqual(
+                GATE.kite_manifest_version(self.kite, self.root),
+                cargo_version,
+            )
+        self.assertEqual(
+            cargo_run.call_args.args[0],
+            [
+                "cargo",
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--locked",
+                "--offline",
+            ],
+        )
+        self.assertEqual(cargo_run.call_args.kwargs["cwd"], self.root)
+
+    def test_kite_manifest_version_rejects_binary_cargo_mismatch(self) -> None:
+        cargo_version = "7.8.9"
+        cargo_metadata = mock.Mock(
+            stdout=json.dumps(
+                {
+                    "packages": [
+                        {
+                            "name": "kite-explorer",
+                            "version": cargo_version,
+                            "manifest_path": str(
+                                (self.root / "Cargo.toml").resolve()
+                            ),
+                        }
+                    ]
+                }
+            )
+        )
+        with mock.patch.object(
+            GATE.subprocess, "run", return_value=cargo_metadata
+        ), mock.patch.object(
+            GATE, "windows_file_version", return_value="7.8.8"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                GATE.kite_manifest_version(self.kite, self.root)
+
     def make_native_evidence(self) -> dict:
         operations = {
             operation: {
@@ -127,6 +260,7 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         }
         return {
             "schema_version": 1,
+            "kind": "native-ui",
             "evidence_class": "physical-windows",
             "evidence_source": "windows-gpui",
             "status": "passed",
@@ -176,7 +310,40 @@ class ReleaseGateRegressionTests(unittest.TestCase):
                 "capture_backend": "PrintWindow",
                 "source_artifact_sha256": sha(self.output_capability),
                 "xmind_executable_sha256": sha(self.xmind_exe),
+                "xmind_installer_sha256": sha(self.xmind_installer),
                 "xmind_version": GATE.XMIND_VERSION,
+                "xmind_build": GATE.XMIND_WINDOWS_BUILD,
+                "capture_class": "physical",
+                "validation_class": "acceptance",
+                "validation": {
+                    "status": "passed",
+                    "passed": True,
+                    "screenshot_sha256": sha(self.xmind_cap_capture),
+                    "window": {
+                        "passed": True,
+                        "overlays": {
+                            "passed": True,
+                            "operator_attested": True,
+                            "found_terms": [],
+                            "attestation": GATE.XMIND_OVERLAY_ATTESTATION,
+                        },
+                    },
+                    "pixels": {"passed": True},
+                    "ocr": {"passed": True},
+                    "source_binding": {
+                        "passed": True,
+                        "unchanged": True,
+                        "sha256_before": sha(self.output_capability),
+                        "sha256_after": sha(self.output_capability),
+                    },
+                },
+                "xmind_session": {
+                    "mode": "existing-window-tab",
+                    "original_window_title": "Original User Document - XMind",
+                    "target_window_title": "xmind-readback-deadbeef.xmind - XMind",
+                    "restored": True,
+                    "restored_window_title": "Original User Document - XMind",
+                },
             },
             {
                 "id": "xmind-advanced",
@@ -190,7 +357,40 @@ class ReleaseGateRegressionTests(unittest.TestCase):
                 "capture_backend": "PrintWindow",
                 "source_artifact_sha256": sha(self.output_advanced),
                 "xmind_executable_sha256": sha(self.xmind_exe),
+                "xmind_installer_sha256": sha(self.xmind_installer),
                 "xmind_version": GATE.XMIND_VERSION,
+                "xmind_build": GATE.XMIND_WINDOWS_BUILD,
+                "capture_class": "physical",
+                "validation_class": "acceptance",
+                "validation": {
+                    "status": "passed",
+                    "passed": True,
+                    "screenshot_sha256": sha(self.xmind_advanced_capture),
+                    "window": {
+                        "passed": True,
+                        "overlays": {
+                            "passed": True,
+                            "operator_attested": True,
+                            "found_terms": [],
+                            "attestation": GATE.XMIND_OVERLAY_ATTESTATION,
+                        },
+                    },
+                    "pixels": {"passed": True},
+                    "ocr": {"passed": True},
+                    "source_binding": {
+                        "passed": True,
+                        "unchanged": True,
+                        "sha256_before": sha(self.output_advanced),
+                        "sha256_after": sha(self.output_advanced),
+                    },
+                },
+                "xmind_session": {
+                    "mode": "existing-window-tab",
+                    "original_window_title": "Original User Document - XMind",
+                    "target_window_title": "xmind-readback-deadbeef.xmind - XMind",
+                    "restored": True,
+                    "restored_window_title": "Original User Document - XMind",
+                },
             },
         ]
         baseline = json.loads((REPO_ROOT / GATE.CANONICAL_BASELINE).read_text())
@@ -320,7 +520,17 @@ class ReleaseGateRegressionTests(unittest.TestCase):
                     "path": str(self.xmind_exe),
                     "sha256": sha(self.xmind_exe),
                 },
+                "installer": {
+                    "filename": self.xmind_installer.name,
+                    "sha256": sha(self.xmind_installer),
+                    "version": "27.1.5089.202611160719",
+                    "normalized_version": GATE.XMIND_VERSION,
+                    "build": GATE.XMIND_WINDOWS_BUILD,
+                    "matches_required": True,
+                },
+                "overlay_attestation": GATE.XMIND_OVERLAY_ATTESTATION,
                 "quick_start_overlay_dismissed": True,
+                "capture_session_restored": True,
                 "readbacks": [
                     {
                         "capture_id": "xmind-capability",
@@ -350,7 +560,29 @@ class ReleaseGateRegressionTests(unittest.TestCase):
 
     def failures(self) -> list[str]:
         self.write_manifest()
-        return GATE.validate_manifest(self.manifest_path, "physical-windows")["failures"]
+        with mock.patch.object(
+            GATE,
+            "XMIND_WINDOWS_INSTALLER_SHA256",
+            sha(self.xmind_installer),
+        ):
+            return GATE.validate_manifest(
+                self.manifest_path, "physical-windows"
+            )["failures"]
+
+    def test_windows_manifest_template_matches_release_schema(self) -> None:
+        template = json.loads(
+            (
+                REPO_ROOT
+                / "docs/acceptance/mindmap/windows-physical/manifest.template.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            GATE.validate_schema_file(
+                template,
+                REPO_ROOT / "docs/acceptance/mindmap/release-manifest.schema.json",
+            ),
+            [],
+        )
 
     def test_valid_manifest_passes(self) -> None:
         self.assertEqual(self.failures(), [])
@@ -374,31 +606,58 @@ class ReleaseGateRegressionTests(unittest.TestCase):
 
     def test_windows_xmind_identity_uses_windows_build_and_pinned_hash(self) -> None:
         expected_hash = sha(self.xmind_exe)
-        with mock.patch.object(GATE, "XMIND_WINDOWS_SHA256", expected_hash):
+        installer_identity = {
+            "filename": self.xmind_installer.name,
+            "sha256": sha(self.xmind_installer),
+            "version": "27.1.5089.202611160719",
+            "normalized_version": GATE.XMIND_VERSION,
+            "build": GATE.XMIND_WINDOWS_BUILD,
+            "matches_required": True,
+        }
+        readbacks = [
+            {"artifact_role": role, "status": "passed", "verified": True}
+            for role in GATE.OUTPUT_ROLES
+        ]
+        kwargs = {
+            "installer": self.xmind_installer,
+            "overlay_attestation": GATE.XMIND_OVERLAY_ATTESTATION,
+            "capture_session_restored": True,
+            "readbacks": readbacks,
+        }
+        with mock.patch.object(
+            GATE, "XMIND_WINDOWS_SHA256", expected_hash
+        ), mock.patch.object(
+            GATE, "xmind_installer_identity", return_value=installer_identity
+        ):
             evidence = GATE.windows_xmind_evidence(
                 self.xmind_exe,
                 version=GATE.XMIND_VERSION,
                 build=GATE.XMIND_WINDOWS_BUILD,
-                readbacks=[],
+                **kwargs,
             )
         self.assertEqual(evidence["build"], "202611160719")
         self.assertEqual(evidence["executable"]["sha256"], expected_hash)
         self.assertEqual(GATE.XMIND_MACOS_BUILD, "2026111606400")
-        with self.assertRaisesRegex(RuntimeError, "version/build"):
+        with mock.patch.object(
+            GATE, "xmind_installer_identity", return_value=installer_identity
+        ), self.assertRaisesRegex(RuntimeError, "version/build"):
             GATE.windows_xmind_evidence(
                 self.xmind_exe,
                 version=GATE.XMIND_VERSION,
                 build=GATE.XMIND_MACOS_BUILD,
-                readbacks=[],
+                **kwargs,
             )
-        with mock.patch.object(GATE, "XMIND_WINDOWS_SHA256", "0" * 64):
-            with self.assertRaisesRegex(RuntimeError, "executable SHA-256 mismatch"):
-                GATE.windows_xmind_evidence(
-                    self.xmind_exe,
-                    version=GATE.XMIND_VERSION,
-                    build=GATE.XMIND_WINDOWS_BUILD,
-                    readbacks=[],
-                )
+        with mock.patch.object(
+            GATE, "XMIND_WINDOWS_SHA256", "0" * 64
+        ), mock.patch.object(
+            GATE, "xmind_installer_identity", return_value=installer_identity
+        ), self.assertRaisesRegex(RuntimeError, "executable SHA-256 mismatch"):
+            GATE.windows_xmind_evidence(
+                self.xmind_exe,
+                version=GATE.XMIND_VERSION,
+                build=GATE.XMIND_WINDOWS_BUILD,
+                **kwargs,
+            )
 
     def test_failed_advanced_objects_fails_even_if_marked_eligible(self) -> None:
         self.manifest["core_evidence"]["advanced_objects"]["status"] = "failed"
@@ -662,6 +921,9 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             capture["scale"] = 2.0
             if capture["role"] == "xmind-readback":
                 capture["xmind_executable_sha256"] = GATE.XMIND_APP_SHA256
+                capture["xmind_installer_sha256"] = None
+                capture["xmind_build"] = GATE.XMIND_MACOS_BUILD
+                capture.pop("xmind_session", None)
                 output_hash = output_hashes[capture["artifact_role"]]
                 capture["validation"] = {
                     "status": "passed",
@@ -795,7 +1057,11 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         self.assertEqual(finalized["missing"], [])
         self.assertEqual(finalized["visual_review"]["status"], "passed")
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), mock.patch.object(
+            GATE,
+            "XMIND_WINDOWS_INSTALLER_SHA256",
+            sha(self.xmind_installer),
+        ):
             code = GATE.validate_command(
                 GATE.argparse.Namespace(
                     macos_manifest=str(mac_manifest_path),
@@ -832,16 +1098,61 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             any("native UI operation advanced_objects did not pass" in failure for failure in failures)
         )
 
+    def test_windows_xmind_installer_hash_mismatch_fails(self) -> None:
+        self.manifest["xmind"]["installer"]["sha256"] = "f" * 64
+        failures = self.failures()
+        self.assertTrue(
+            any("installer SHA-256 mismatch" in failure for failure in failures)
+        )
+
+    def test_windows_xmind_overlay_and_tab_restore_must_be_verified(self) -> None:
+        self.manifest["xmind"]["quick_start_overlay_dismissed"] = False
+        self.manifest["xmind"]["capture_session_restored"] = False
+        for capture in self.manifest["captures"]:
+            if capture["role"] == "xmind-readback":
+                capture["xmind_session"]["restored"] = False
+                capture["validation"]["window"]["overlays"]["passed"] = False
+        failures = self.failures()
+        joined = "\n".join(failures)
+        self.assertIn("overlay was not dismissed", joined)
+        self.assertIn("temporary readback tab was not restored", joined)
+        self.assertIn("lacks verified overlay/session provenance", joined)
+
+    def test_windows_xmind_build_is_not_the_macos_build(self) -> None:
+        self.manifest["xmind"]["build"] = GATE.XMIND_MACOS_BUILD
+        for capture in self.manifest["captures"]:
+            if capture["role"] == "xmind-readback":
+                capture["xmind_build"] = GATE.XMIND_MACOS_BUILD
+        failures = self.failures()
+        self.assertTrue(any("XMind version/build mismatch" in f for f in failures))
+
+    def test_xmind_readback_cannot_satisfy_native_ui_evidence(self) -> None:
+        self.manifest["native_ui_evidence"]["operations"]["open"]["capture_ids"] = [
+            "xmind-capability"
+        ]
+        failures = self.failures()
+        self.assertTrue(any("references non-UI capture" in f for f in failures))
+
     def test_release_manifest_is_audited_and_tampering_fails(self) -> None:
         evidence_root = self.root / "docs/acceptance/mindmap/windows-physical"
         evidence_root.mkdir(parents=True)
         audited_path = evidence_root / "release-manifest.json"
         audited_path.write_text(json.dumps(self.manifest), encoding="utf-8")
         self.assertIn(audited_path, GATE.evidence_manifest_paths(self.root))
-        row, failures = GATE.audit_evidence_manifest(audited_path)
+        with mock.patch.object(
+            GATE,
+            "XMIND_WINDOWS_INSTALLER_SHA256",
+            sha(self.xmind_installer),
+        ):
+            row, failures = GATE.audit_evidence_manifest(audited_path)
         self.assertTrue(row["passed"], failures)
         self.output_capability.write_bytes(b"tampered")
-        row, failures = GATE.audit_evidence_manifest(audited_path)
+        with mock.patch.object(
+            GATE,
+            "XMIND_WINDOWS_INSTALLER_SHA256",
+            sha(self.xmind_installer),
+        ):
+            row, failures = GATE.audit_evidence_manifest(audited_path)
         self.assertFalse(row["passed"])
         self.assertTrue(any("sha256 mismatch" in failure for failure in failures))
 

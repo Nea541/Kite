@@ -138,7 +138,9 @@ The PowerShell wrapper:
 2. Requests explicit physical-machine attestation.
 3. Runs Rust Core to produce two Kite-written `.xmind` outputs.
 4. Opens those Kite-written outputs, not repository fixtures, for Kite and
-   XMind screenshots.
+   XMind screenshots. If XMind is already running as one window, the temporary
+   readback file is opened as a tab, captured only after its title binds to the
+   temporary stem, then closed and the original tab title is verified restored.
 5. Keeps Rust Core evidence separate from native GPUI evidence. Core output can
    never stand in for a native keyboard, canvas or Inspector interaction.
 6. Requires screenshot IDs, output-artifact hashes and the exact Kite executable
@@ -160,7 +162,10 @@ python scripts/acceptance/mindmap_screenshots.py `
   --capability-fixture target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --advanced-fixture target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-installer target\downloads\xmind\Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe `
   --xmind-version 27.01.05089 `
+  --xmind-build 202611160719 `
+  --xmind-overlay-attestation "I confirm XMind quick-start, repair, compatibility, and upgrade overlays were dismissed before every readback capture." `
   --xmind-capability-input target\mindmap-acceptance\windows-release\kite-capability-output.xmind `
   --xmind-advanced-input target\mindmap-acceptance\windows-release\kite-advanced-objects-output.xmind `
   --capture-mode acceptance `
@@ -177,10 +182,12 @@ python scripts/acceptance/mindmap_release_gate.py windows `
   --screenshots-manifest target\mindmap-acceptance\windows-release\screenshots\manifest.json `
   --native-ui-evidence C:\evidence\native-ui-windows.json `
   --xmind-exe "$env:LOCALAPPDATA\Programs\Xmind\Xmind.exe" `
+  --xmind-installer target\downloads\xmind\Xmind-for-Windows-x64bit-27.01.05089-202611160719.exe `
   --xmind-version 27.01.05089 `
   --xmind-build 202611160719 `
   --xmind-readback "kite-capability-output=C:\evidence\xmind27-capability.png" `
   --xmind-readback "kite-advanced-objects-output=C:\evidence\xmind27-advanced-objects.png" `
+  --xmind-overlay-attestation "I confirm XMind quick-start, repair, compatibility, and upgrade overlays were dismissed before every readback capture." `
   --physical-attestation "I confirm this is physical hardware, not a VM or hosted runner."
 ```
 
@@ -209,8 +216,9 @@ As of the hardened evidence audit:
 
 - The required Windows XMind package is now available as version
   `27.01.05089`, build `202611160719`, and its executable SHA-256 is pinned in
-  both the screenshot collector and release-gate collector. The older local
-  `27.01.05088` package remains diagnostic-only and cannot pass the gate.
+  both the screenshot collector and release-gate collector. The official
+  installer/build and SHA-256 are also pinned. The older local `27.01.05088`
+  package remains diagnostic-only and cannot pass the gate.
 - A hosted Windows diagnostic manifest using the pinned build/executable now
   records `executable_pin_status: pinned` and a matching executable hash. That
   is still not physical or XMind release acceptance and leaves
@@ -236,8 +244,8 @@ Do not close #299 or re-label Mindmap as XMind 1:1 complete until:
 3. Physical Windows collector produces `release_gate_eligible: true`.
 4. Both physical collectors use exactly XMind `27.01.05089`; macOS uses build
    `2026111606400` and Windows uses build `202611160719`. Each manifest records
-   the platform-specific executable hash plus clean readbacks for both
-   Kite-written outputs.
+   the platform-specific executable hash, pinned Windows installer identity, and
+   clean readbacks for both Kite-written outputs.
 5. Every screenshot passes OCR title/marker, structure, pixel, uniqueness,
    manifest-hash, DPI and provenance assertions.
 6. `validate` reports `status: passed`.

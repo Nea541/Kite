@@ -49,6 +49,28 @@ use crate::mindmap_ui_model::{
     topic_json,
 };
 
+const MINDMAP_MIN_ZOOM: f32 = 0.05;
+const MINDMAP_EXTREME_OVERVIEW_ZOOM: f32 = 0.08;
+const MINDMAP_OVERVIEW_MARKER_CELL_PX: f32 = 3.0;
+const MINDMAP_DENSE_CANVAS_ZOOM: f32 = 0.12;
+const MINDMAP_DENSE_CANVAS_NODES: usize = 160;
+
+fn clamp_mindmap_zoom(zoom: f32, max_zoom: f32) -> f32 {
+    zoom.clamp(MINDMAP_MIN_ZOOM, max_zoom)
+}
+
+fn should_use_dense_canvas(zoom: f32, visible_nodes: usize) -> bool {
+    zoom <= MINDMAP_DENSE_CANVAS_ZOOM || visible_nodes > MINDMAP_DENSE_CANVAS_NODES
+}
+
+fn use_clustered_dense_markers(zoom: f32) -> bool {
+    zoom <= MINDMAP_EXTREME_OVERVIEW_ZOOM
+}
+
+fn should_paint_dense_edges(zoom: f32) -> bool {
+    !use_clustered_dense_markers(zoom)
+}
+
 #[derive(Clone, Debug)]
 struct MindmapSnapshot {
     content_json: String,
@@ -97,6 +119,24 @@ struct GraphDraft {
     width: String,
     color: String,
     pattern: String,
+}
+
+fn input_event_kind(event: &InputEvent) -> &'static str {
+    match event {
+        InputEvent::Change => "change",
+        InputEvent::PressEnter { .. } => "press_enter",
+        InputEvent::Focus => "focus",
+        InputEvent::Blur => "blur",
+    }
+}
+
+fn navigation_direction_kind(direction: MindmapNavigationDirection) -> &'static str {
+    match direction {
+        MindmapNavigationDirection::Up => "up",
+        MindmapNavigationDirection::Down => "down",
+        MindmapNavigationDirection::Left => "left",
+        MindmapNavigationDirection::Right => "right",
+    }
 }
 
 impl Default for GraphDraft {
@@ -148,6 +188,148 @@ struct EdgePaintStyle {
     connector: MindmapConnectorKindDto,
     corner_radius: f32,
     pattern: String,
+}
+
+#[derive(Clone, Debug)]
+struct DenseNodeRender {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DenseMarkerCell {
+    column: i32,
+    row: i32,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DenseMarkerPlan {
+    node_count: usize,
+    cells: Vec<DenseMarkerCell>,
+    selected: Vec<usize>,
+}
+
+fn plan_dense_markers(nodes: &[DenseNodeRender]) -> DenseMarkerPlan {
+    let mut cells = BTreeSet::new();
+    let mut selected = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if node.selected {
+            selected.push(index);
+            continue;
+        }
+        let center_x = node.left + node.width / 2.0;
+        let center_y = node.top + node.height / 2.0;
+        cells.insert(DenseMarkerCell {
+            column: (center_x / MINDMAP_OVERVIEW_MARKER_CELL_PX).floor() as i32,
+            row: (center_y / MINDMAP_OVERVIEW_MARKER_CELL_PX).floor() as i32,
+        });
+    }
+    DenseMarkerPlan {
+        node_count: nodes.len(),
+        cells: cells.into_iter().collect(),
+        selected,
+    }
+}
+
+#[cfg(test)]
+impl DenseMarkerPlan {
+    fn marker_component_count(&self) -> usize {
+        self.cells.len() + self.selected.len()
+    }
+
+    fn scene_primitive_count(&self) -> usize {
+        usize::from(!self.cells.is_empty()) + self.selected.len()
+    }
+}
+
+fn dense_marker_cell_bounds(origin: Point<Pixels>, cell: DenseMarkerCell) -> Bounds<Pixels> {
+    Bounds {
+        origin: point(
+            px(origin.x.as_f32() + cell.column as f32 * MINDMAP_OVERVIEW_MARKER_CELL_PX),
+            px(origin.y.as_f32() + cell.row as f32 * MINDMAP_OVERVIEW_MARKER_CELL_PX),
+        ),
+        size: size(
+            px(MINDMAP_OVERVIEW_MARKER_CELL_PX),
+            px(MINDMAP_OVERVIEW_MARKER_CELL_PX),
+        ),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DenseNodePaintLayer {
+    Fill,
+    Selection,
+}
+
+fn dense_node_paint_layer(selected: bool) -> DenseNodePaintLayer {
+    if selected {
+        DenseNodePaintLayer::Selection
+    } else {
+        DenseNodePaintLayer::Fill
+    }
+}
+
+fn push_rect_path(builder: &mut PathBuilder, rect: Bounds<Pixels>) {
+    let right = rect.origin + point(rect.size.width, px(0.0));
+    let bottom_left = rect.origin + point(px(0.0), rect.size.height);
+    let bottom_right = rect.origin + rect.size.into();
+    builder.move_to(rect.origin);
+    builder.line_to(right);
+    builder.line_to(bottom_right);
+    builder.line_to(bottom_left);
+    builder.close();
+}
+
+fn clip_segment_to_bounds(
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let dx = end_x - start_x;
+    let dy = end_y - start_y;
+    let p = [-dx, dx, -dy, dy];
+    let q = [
+        start_x - min_x,
+        max_x - start_x,
+        start_y - min_y,
+        max_y - start_y,
+    ];
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for index in 0..4 {
+        if p[index].abs() <= f32::EPSILON {
+            if q[index] < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let ratio = q[index] / p[index];
+        if p[index] < 0.0 {
+            if ratio > t1 {
+                return None;
+            }
+            t0 = t0.max(ratio);
+        } else {
+            if ratio < t0 {
+                return None;
+            }
+            t1 = t1.min(ratio);
+        }
+    }
+    Some((
+        start_x + t0 * dx,
+        start_y + t0 * dy,
+        start_x + t1 * dx,
+        start_y + t1 * dy,
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +442,9 @@ pub struct MindmapWindow {
     focus_handle: FocusHandle,
     _search_subscription: Subscription,
     _inline_subscription: Subscription,
+    _note_plain_subscription: Subscription,
+    _date_subscription: Subscription,
+    _time_subscription: Subscription,
 }
 
 #[derive(Clone, Debug)]
@@ -407,21 +592,70 @@ impl MindmapWindow {
                     this.refresh_outline(cx);
                     cx.notify();
                 }
+                this.trace_acceptance(cx, "input_event", || {
+                    serde_json::json!({
+                        "input": "search",
+                        "event": input_event_kind(event),
+                        "value": this.search_input.read(cx).value().to_string(),
+                    })
+                });
             },
         );
         let inline_subscription = cx.subscribe_in(
             &inline_input,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => {
-                    this.commit_inline_edit(window, cx);
+            |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        this.commit_inline_edit(window, cx);
+                    }
+                    InputEvent::Blur if this.editing_id.is_some() => {
+                        this.commit_inline_edit(window, cx);
+                    }
+                    _ => {}
                 }
-                InputEvent::Blur if this.editing_id.is_some() => {
-                    this.commit_inline_edit(window, cx);
-                }
-                _ => {}
+                this.trace_acceptance(cx, "input_event", || {
+                    serde_json::json!({
+                        "input": "inline",
+                        "event": input_event_kind(event),
+                        "value": this.inline_input.read(cx).value().to_string(),
+                    })
+                });
             },
         );
+        let note_plain_subscription = cx.subscribe_in(
+            &note_plain_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                this.trace_acceptance(cx, "input_event", || {
+                    serde_json::json!({
+                        "input": "note_plain",
+                        "event": input_event_kind(event),
+                        "value": this.note_plain_input.read(cx).value().to_string(),
+                    })
+                });
+            },
+        );
+        let date_subscription =
+            cx.subscribe_in(&date_input, window, |this, _, event: &InputEvent, _, cx| {
+                this.trace_acceptance(cx, "input_event", || {
+                    serde_json::json!({
+                        "input": "date",
+                        "event": input_event_kind(event),
+                        "value": this.date_input.read(cx).value().to_string(),
+                    })
+                });
+            });
+        let time_subscription =
+            cx.subscribe_in(&time_input, window, |this, _, event: &InputEvent, _, cx| {
+                this.trace_acceptance(cx, "input_event", || {
+                    serde_json::json!({
+                        "input": "time",
+                        "event": input_event_kind(event),
+                        "value": this.time_input.read(cx).value().to_string(),
+                    })
+                });
+            });
         let recovery_path = recovery_journal_path(&path);
         let mut this = Self {
             path: path.clone(),
@@ -509,6 +743,9 @@ impl MindmapWindow {
             focus_handle: cx.focus_handle(),
             _search_subscription: search_subscription,
             _inline_subscription: inline_subscription,
+            _note_plain_subscription: note_plain_subscription,
+            _date_subscription: date_subscription,
+            _time_subscription: time_subscription,
         };
         this.reload(cx);
         this.sync_advanced_inputs(window, cx);
@@ -661,6 +898,7 @@ impl MindmapWindow {
         self.sync_advanced_inputs(window, cx);
         self.load_inspector(cx);
         self.sync_content_inputs(window, cx);
+        self.trace_acceptance(cx, "selection_changed", || serde_json::json!({}));
         cx.notify();
     }
 
@@ -683,15 +921,32 @@ impl MindmapWindow {
         let Some(topic_id) = self.primary_id() else {
             return;
         };
+        let direction_kind = navigation_direction_kind(direction);
         let Some(target_id) = self
             .tree
             .navigation_target(&topic_id, direction, &self.collapsed)
         else {
+            self.trace_acceptance(cx, "navigation", || {
+                serde_json::json!({
+                    "direction": direction_kind,
+                    "from": topic_id,
+                    "to": null,
+                    "changed": false,
+                })
+            });
             self.focus_canvas(window, cx);
             return;
         };
         self.select(Some(target_id.clone()), window, cx);
         self.ensure_topic_visible(&target_id, window);
+        self.trace_acceptance(cx, "navigation", || {
+            serde_json::json!({
+                "direction": direction_kind,
+                "from": topic_id,
+                "to": target_id,
+                "changed": true,
+            })
+        });
         self.focus_canvas(window, cx);
         cx.notify();
     }
@@ -1201,6 +1456,8 @@ impl MindmapWindow {
 
     fn run_edit(&mut self, edit: MindmapEditDto, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.document.clone();
+        #[cfg(feature = "mindmap-acceptance")]
+        let edit_for_trace = format!("{edit:?}");
         let next_content = match mindmap_ffi::apply_mindmap_edit_content(
             previous.content_json.clone(),
             self.sheet_index as u32,
@@ -1216,6 +1473,12 @@ impl MindmapWindow {
         if self.apply_local_content(previous, next_content, "有未保存改动", window, cx) {
             self.pending_recovery = None;
             self.focus_canvas(window, cx);
+            #[cfg(feature = "mindmap-acceptance")]
+            self.trace_acceptance(
+                cx,
+                "edit_committed",
+                || serde_json::json!({"edit": edit_for_trace}),
+            );
         }
         cx.notify();
     }
@@ -2061,8 +2324,55 @@ impl MindmapWindow {
         succeeded
     }
 
+    fn trace_acceptance<F>(&self, cx: &gpui_kit::App, kind: &str, details: F)
+    where
+        F: FnOnce() -> Value,
+    {
+        #[cfg(feature = "mindmap-acceptance")]
+        {
+            if !crate::mindmap_acceptance_trace::enabled() {
+                return;
+            }
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "kind": kind,
+                "path": self.path.display().to_string(),
+                "sheet_index": self.sheet_index,
+                "topic_count": self.tree.topics.len(),
+                "selected_ids": self.selection.ordered_ids(&self.tree),
+                "primary_id": self.primary_id(),
+                "preorder": self.tree.preorder_topic_ids(),
+                "editing_id": self.editing_id,
+                "dirty": self.dirty,
+                "status": self.status.to_string(),
+                "search_value": self.search_input.read(cx).value().to_string(),
+                "inline_value": self.inline_input.read(cx).value().to_string(),
+                "date_value": self.date_input.read(cx).value().to_string(),
+                "time_value": self.time_input.read(cx).value().to_string(),
+                "inspector_visible": self.show_inspector,
+                "details": details(),
+            });
+            crate::mindmap_acceptance_trace::record(payload);
+        }
+        #[cfg(not(feature = "mindmap-acceptance"))]
+        {
+            let _ = (cx, kind, details);
+        }
+    }
+
+    fn toggle_inspector_visibility(&mut self, cx: &mut Context<Self>) {
+        self.show_inspector = !self.show_inspector;
+        self.trace_acceptance(
+            cx,
+            "inspector_visibility",
+            || serde_json::json!({ "visible": self.show_inspector }),
+        );
+        cx.notify();
+    }
+
     fn focus_canvas(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.trace_acceptance(cx, "canvas_focus", || serde_json::json!({}));
     }
 
     fn select_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2083,15 +2393,19 @@ impl MindmapWindow {
             let scale = ((self.canvas_size.0 - 160.0) / self.layout.width)
                 .min((self.canvas_size.1 - 120.0) / self.layout.height)
                 .clamp(0.35, 1.6);
-            self.set_zoom_reusing_layout((self.zoom * scale).clamp(0.25, 2.2));
+            self.set_zoom_reusing_layout(clamp_mindmap_zoom(self.zoom * scale, 2.2));
             self.pan = point(px(0.), px(0.));
         }
         cx.notify();
     }
 
     fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let next_zoom = clamp_mindmap_zoom(self.zoom * factor, 2.5);
+        if !next_zoom.is_finite() || (next_zoom - self.zoom).abs() <= f32::EPSILON {
+            return;
+        }
         self.mark_interaction(MindmapFrameInteraction::Zoom);
-        self.set_zoom_reusing_layout((self.zoom * factor).clamp(0.25, 2.5));
+        self.set_zoom_reusing_layout(next_zoom);
         cx.notify();
     }
 
@@ -2135,6 +2449,8 @@ impl MindmapWindow {
             return;
         };
         let title = topic.title.clone();
+        let trace_topic_id = id.clone();
+        let trace_title = title.clone();
         self.selection.replace(&self.tree, &id);
         self.sync_advanced_inputs(window, cx);
         self.editing_id = Some(id);
@@ -2144,6 +2460,11 @@ impl MindmapWindow {
         });
         self.load_inspector(cx);
         self.sync_content_inputs(window, cx);
+        self.trace_acceptance(
+            cx,
+            "inline_edit_begin",
+            || serde_json::json!({"topic_id": trace_topic_id, "value": trace_title}),
+        );
         cx.notify();
     }
 
@@ -2154,6 +2475,9 @@ impl MindmapWindow {
         let title = self.inline_input.read(cx).value().trim().to_string();
         let current = self.tree.topics.get(&id).map(|topic| topic.title.clone());
         if !title.is_empty() && current.as_deref() != Some(title.as_str()) {
+            self.trace_acceptance(cx, "inline_edit_commit", || {
+                serde_json::json!({"topic_id": id.clone(), "title": title.clone(), "changed": true})
+            });
             self.run_edit(
                 MindmapEditDto::Rename {
                     topic_id: id,
@@ -2163,6 +2487,9 @@ impl MindmapWindow {
                 cx,
             );
         } else {
+            self.trace_acceptance(cx, "inline_edit_commit", || {
+                serde_json::json!({"topic_id": id.clone(), "title": title.clone(), "changed": false})
+            });
             self.focus_canvas(window, cx);
             cx.notify();
         }
@@ -2812,6 +3139,11 @@ impl MindmapWindow {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled.xmind".to_string());
         let directory = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        self.trace_acceptance(
+            cx,
+            "dialog_requested",
+            || serde_json::json!({"dialog": "save_as", "file_name": file_name.clone()}),
+        );
         let receiver = cx.prompt_for_new_path(&directory, Some(&file_name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else {
@@ -3027,6 +3359,11 @@ impl MindmapWindow {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
+        self.trace_acceptance(
+            cx,
+            "dialog_requested",
+            || serde_json::json!({"dialog": "new", "file_name": "Untitled.xmind"}),
+        );
         let receiver = cx.prompt_for_new_path(&directory, Some("Untitled.xmind"));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else {
@@ -3066,6 +3403,11 @@ impl MindmapWindow {
     }
 
     fn choose_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.trace_acceptance(
+            cx,
+            "dialog_requested",
+            || serde_json::json!({"dialog": "open", "prompt": "打开 XMind 文件"}),
+        );
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -3292,8 +3634,7 @@ impl MindmapWindow {
                     .tooltip("显示或隐藏检查器 Ctrl+Alt+F")
                     .selected(self.show_inspector)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.show_inspector = !this.show_inspector;
-                        cx.notify();
+                        this.toggle_inspector_visibility(cx)
                     })),
             )
             .into_any_element()
@@ -3620,6 +3961,10 @@ impl MindmapWindow {
 
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let interaction = self.pending_interaction.take();
+        let render_started_at = Instant::now();
+        let input_to_render_start_ms = interaction
+            .map(|(_, started)| started.elapsed().as_secs_f64() * 1_000.0)
+            .unwrap_or(0.0);
         self.update_canvas_size(window);
         let zoom = self.zoom;
         let viewport_rect = MindmapViewport::from_canvas(
@@ -3646,8 +3991,23 @@ impl MindmapWindow {
         let edges = self.render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
         let advanced = self.render_advanced_overlays(origin_x, origin_y);
 
+        let visible_nodes = self
+            .layout
+            .nodes
+            .iter()
+            .filter(|node| {
+                viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+            })
+            .count();
+        let dense_canvas = should_use_dense_canvas(zoom, visible_nodes);
+        let paint_dense_edges = should_paint_dense_edges(zoom);
+        let paint_clustered_markers = use_clustered_dense_markers(zoom);
+        let dense_edge_color =
+            parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
+        let dense_selection_color = cx.theme().primary;
         let mut rendered_nodes = 0usize;
         let mut nodes = Vec::new();
+        let mut dense_nodes = Vec::new();
         for node in &self.layout.nodes {
             if !viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
             {
@@ -3656,15 +4016,41 @@ impl MindmapWindow {
             let Some(topic) = self.tree.topics.get(&node.id) else {
                 continue;
             };
-            nodes.push(self.render_node(node, origin_x, origin_y, topic, cx));
             rendered_nodes += 1;
+            if dense_canvas {
+                dense_nodes.push(DenseNodeRender {
+                    left: node.center_x + origin_x - node.width / 2.0,
+                    top: node.center_y + origin_y - node.height / 2.0,
+                    width: node.width,
+                    height: node.height,
+                    selected: self.selection.contains(&node.id),
+                });
+            } else {
+                nodes.push(self.render_node(node, origin_x, origin_y, topic, cx));
+            }
         }
+        let dense_marker_plan = paint_clustered_markers.then(|| plan_dense_markers(&dense_nodes));
+        debug_assert_eq!(
+            dense_marker_plan
+                .as_ref()
+                .map_or(rendered_nodes, |plan| plan.node_count),
+            rendered_nodes,
+            "marker clustering must not reduce the culled topic count"
+        );
         let counts = MindmapRenderCounts {
             total_nodes: self.tree.topics.len(),
             unfolded_nodes: self.layout.nodes.len(),
             rendered_nodes,
             rendered_edges: edges.len(),
+            canvas_width: self.canvas_size.0,
+            canvas_height: self.canvas_size.1,
+            layout_width: self.layout.width,
+            layout_height: self.layout.height,
+            zoom: self.zoom,
+            pan_x: self.pan.x.as_f32(),
+            pan_y: self.pan.y.as_f32(),
         };
+        let render_build_ms = render_started_at.elapsed().as_secs_f64() * 1_000.0;
         let shared_metrics = self.metrics.clone();
         {
             let mut metrics = shared_metrics.borrow_mut();
@@ -3684,9 +4070,13 @@ impl MindmapWindow {
         if let Some((interaction, started)) = interaction {
             let frame_metrics = shared_metrics.clone();
             window.on_next_frame(move |_, _| {
+                let render_cycle_ms = render_started_at.elapsed().as_secs_f64() * 1_000.0;
                 frame_metrics.borrow_mut().record_frame(
                     interaction,
                     started.elapsed().as_secs_f64() * 1_000.0,
+                    input_to_render_start_ms,
+                    render_build_ms,
+                    render_cycle_ms,
                     counts,
                 );
             });
@@ -3859,7 +4249,6 @@ impl MindmapWindow {
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
                 if event.modifiers.secondary() {
-                    this.mark_interaction(MindmapFrameInteraction::Zoom);
                     this.zoom_by(if delta.y.as_f32() > 0.0 { 1.08 } else { 0.92 }, cx);
                 } else {
                     this.pan.x -= delta.x;
@@ -3874,72 +4263,71 @@ impl MindmapWindow {
                 canvas(
                     move |_, _, _| (),
                     move |bounds, _, window, _| {
-                        for edge in &edges {
-                            let mut builder = PathBuilder::stroke(px(paint_style.width));
-                            if let Some(dash_array) =
-                                connector_dash_array(&paint_style.pattern, paint_style.width)
-                            {
-                                builder = builder.dash_array(&dash_array);
+                        if dense_canvas {
+                            // At the extreme overview zoom, node markers carry the
+                            // spatial structure. A full anti-aliased stroke mesh for
+                            // every visible edge is the dominant raster cost while
+                            // individual connectors are sub-pixel and unreadable.
+                            if paint_dense_edges {
+                                let stroke_width = (paint_style.width * 0.7).max(0.75);
+                                let clip_padding = stroke_width.max(1.0);
+                                let canvas_width = bounds.size.width.as_f32();
+                                let canvas_height = bounds.size.height.as_f32();
+                                let mut builder = PathBuilder::stroke(px(stroke_width));
+                                for edge in &edges {
+                                    let Some((from_x, from_y, to_x, to_y)) = clip_segment_to_bounds(
+                                        edge.from_x,
+                                        edge.from_y,
+                                        edge.to_x,
+                                        edge.to_y,
+                                        -clip_padding,
+                                        -clip_padding,
+                                        canvas_width + clip_padding,
+                                        canvas_height + clip_padding,
+                                    ) else {
+                                        continue;
+                                    };
+                                    builder.move_to(point(
+                                        px(bounds.origin.x.as_f32() + from_x),
+                                        px(bounds.origin.y.as_f32() + from_y),
+                                    ));
+                                    builder.line_to(point(
+                                        px(bounds.origin.x.as_f32() + to_x),
+                                        px(bounds.origin.y.as_f32() + to_y),
+                                    ));
+                                }
+                                if let Ok(path) = builder.build() {
+                                    window.paint_path(path, dense_edge_color.opacity(0.55));
+                                }
                             }
-                            let start = point(
-                                px(bounds.origin.x.as_f32() + edge.from_x),
-                                px(bounds.origin.y.as_f32() + edge.from_y),
-                            );
-                            let end = point(
-                                px(bounds.origin.x.as_f32() + edge.to_x),
-                                px(bounds.origin.y.as_f32() + edge.to_y),
-                            );
-                            builder.move_to(start);
-                            match paint_style.connector {
-                                MindmapConnectorKindDto::Straight => builder.line_to(end),
-                                MindmapConnectorKindDto::Curved => {
-                                    let control = point(
-                                        px((start.x.as_f32() + end.x.as_f32()) / 2.0),
-                                        px(start.y.as_f32()),
-                                    );
-                                    builder.curve_to(end, control);
+                        } else {
+                            for edge in &edges {
+                                let mut builder = PathBuilder::stroke(px(paint_style.width));
+                                if let Some(dash_array) =
+                                    connector_dash_array(&paint_style.pattern, paint_style.width)
+                                {
+                                    builder = builder.dash_array(&dash_array);
                                 }
-                                MindmapConnectorKindDto::Elbow => {
-                                    let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
-                                    builder.line_to(point(
-                                        px(bounds.origin.x.as_f32() + mid_x),
-                                        start.y,
-                                    ));
-                                    builder.line_to(point(
-                                        px(bounds.origin.x.as_f32() + mid_x),
-                                        end.y,
-                                    ));
-                                    builder.line_to(end);
-                                }
-                                MindmapConnectorKindDto::RoundedElbow
-                                | MindmapConnectorKindDto::Unknown => {
-                                    let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
-                                    let r = paint_style
-                                        .corner_radius
-                                        .min((end.x.as_f32() - start.x.as_f32()).abs() / 2.0)
-                                        .max(0.0);
-                                    if r > 0.5 {
-                                        builder.line_to(point(
-                                            px(bounds.origin.x.as_f32() + mid_x - r),
-                                            start.y,
-                                        ));
-                                        builder.curve_to(
-                                            point(
-                                                px(bounds.origin.x.as_f32() + mid_x),
-                                                px(start.y.as_f32() + r),
-                                            ),
-                                            point(px(bounds.origin.x.as_f32() + mid_x), start.y),
+                                let start = point(
+                                    px(bounds.origin.x.as_f32() + edge.from_x),
+                                    px(bounds.origin.y.as_f32() + edge.from_y),
+                                );
+                                let end = point(
+                                    px(bounds.origin.x.as_f32() + edge.to_x),
+                                    px(bounds.origin.y.as_f32() + edge.to_y),
+                                );
+                                builder.move_to(start);
+                                match paint_style.connector {
+                                    MindmapConnectorKindDto::Straight => builder.line_to(end),
+                                    MindmapConnectorKindDto::Curved => {
+                                        let control = point(
+                                            px((start.x.as_f32() + end.x.as_f32()) / 2.0),
+                                            px(start.y.as_f32()),
                                         );
-                                        builder.line_to(point(
-                                            px(bounds.origin.x.as_f32() + mid_x),
-                                            px(end.y.as_f32() - r),
-                                        ));
-                                        builder.curve_to(
-                                            point(px(bounds.origin.x.as_f32() + mid_x + r), end.y),
-                                            point(px(bounds.origin.x.as_f32() + mid_x), end.y),
-                                        );
-                                        builder.line_to(end);
-                                    } else {
+                                        builder.curve_to(end, control);
+                                    }
+                                    MindmapConnectorKindDto::Elbow => {
+                                        let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
                                         builder.line_to(point(
                                             px(bounds.origin.x.as_f32() + mid_x),
                                             start.y,
@@ -3950,10 +4338,113 @@ impl MindmapWindow {
                                         ));
                                         builder.line_to(end);
                                     }
+                                    MindmapConnectorKindDto::RoundedElbow
+                                    | MindmapConnectorKindDto::Unknown => {
+                                        let mid_x = (start.x.as_f32() + end.x.as_f32()) / 2.0;
+                                        let r = paint_style
+                                            .corner_radius
+                                            .min((end.x.as_f32() - start.x.as_f32()).abs() / 2.0)
+                                            .max(0.0);
+                                        if r > 0.5 {
+                                            builder.line_to(point(
+                                                px(bounds.origin.x.as_f32() + mid_x - r),
+                                                start.y,
+                                            ));
+                                            builder.curve_to(
+                                                point(
+                                                    px(bounds.origin.x.as_f32() + mid_x),
+                                                    px(start.y.as_f32() + r),
+                                                ),
+                                                point(
+                                                    px(bounds.origin.x.as_f32() + mid_x),
+                                                    start.y,
+                                                ),
+                                            );
+                                            builder.line_to(point(
+                                                px(bounds.origin.x.as_f32() + mid_x),
+                                                px(end.y.as_f32() - r),
+                                            ));
+                                            builder.curve_to(
+                                                point(
+                                                    px(bounds.origin.x.as_f32() + mid_x + r),
+                                                    end.y,
+                                                ),
+                                                point(px(bounds.origin.x.as_f32() + mid_x), end.y),
+                                            );
+                                            builder.line_to(end);
+                                        } else {
+                                            builder.line_to(point(
+                                                px(bounds.origin.x.as_f32() + mid_x),
+                                                start.y,
+                                            ));
+                                            builder.line_to(point(
+                                                px(bounds.origin.x.as_f32() + mid_x),
+                                                end.y,
+                                            ));
+                                            builder.line_to(end);
+                                        }
+                                    }
+                                }
+                                if let Ok(path) = builder.build() {
+                                    window.paint_path(path, edge.color);
                                 }
                             }
-                            if let Ok(path) = builder.build() {
-                                window.paint_path(path, edge.color);
+                        }
+                        if dense_canvas {
+                            let mut selected_nodes = Vec::new();
+                            if let Some(plan) = &dense_marker_plan {
+                                let mut marker_builder = PathBuilder::fill();
+                                for cell in &plan.cells {
+                                    push_rect_path(
+                                        &mut marker_builder,
+                                        dense_marker_cell_bounds(bounds.origin, *cell),
+                                    );
+                                }
+                                if let Ok(path) = marker_builder.build() {
+                                    window.paint_path(path, rgb(0x202328));
+                                }
+                                selected_nodes.extend(plan.selected.iter().map(|index| {
+                                    let node = &dense_nodes[*index];
+                                    Bounds {
+                                        origin: point(
+                                            px(bounds.origin.x.as_f32() + node.left),
+                                            px(bounds.origin.y.as_f32() + node.top),
+                                        ),
+                                        size: size(px(node.width), px(node.height)),
+                                    }
+                                }));
+                            } else {
+                                let mut fill_builder = PathBuilder::fill();
+                                for node in &dense_nodes {
+                                    let node_bounds = Bounds {
+                                        origin: point(
+                                            px(bounds.origin.x.as_f32() + node.left),
+                                            px(bounds.origin.y.as_f32() + node.top),
+                                        ),
+                                        size: size(px(node.width), px(node.height)),
+                                    };
+                                    match dense_node_paint_layer(node.selected) {
+                                        DenseNodePaintLayer::Fill => {
+                                            push_rect_path(&mut fill_builder, node_bounds)
+                                        }
+                                        DenseNodePaintLayer::Selection => {
+                                            selected_nodes.push(node_bounds)
+                                        }
+                                    }
+                                }
+                                if let Ok(path) = fill_builder.build() {
+                                    window.paint_path(path, rgb(0x202328));
+                                }
+                            }
+                            for node_bounds in selected_nodes {
+                                window.paint_quad(quad(
+                                    node_bounds,
+                                    px(2.0),
+                                    rgb(0x2C3138),
+                                    Edges::all(px(1.0)),
+                                    dense_selection_color,
+                                    BorderStyle::default(),
+                                ));
                             }
                         }
                         for relationship in &advanced.relationships {
@@ -4094,6 +4585,7 @@ impl MindmapWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = node.id.clone();
+        let debug_id = id.clone();
         let x = node.center_x + origin_x;
         let y = node.center_y + origin_y;
         let width = node.width;
@@ -4144,8 +4636,10 @@ impl MindmapWindow {
         let left = x - width / 2.0;
         let top = y - height / 2.0;
         let checkbox_id = id.clone();
+        let checkbox_debug_id = checkbox_id.clone();
         let checkbox = div()
             .id(SharedString::from(format!("mindmap-todo-{id}")))
+            .debug_selector(move || format!("mindmap-todo-{checkbox_debug_id}"))
             .flex_shrink_0()
             .size(px(15.))
             .rounded_sm()
@@ -4232,6 +4726,7 @@ impl MindmapWindow {
 
         div()
             .id(SharedString::from(format!("mindmap-node-{id}")))
+            .debug_selector(move || format!("mindmap-node-{debug_id}"))
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -4647,8 +5142,7 @@ impl Render for MindmapWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &MindmapToggleInspector, _, cx| {
-                this.show_inspector = !this.show_inspector;
-                cx.notify();
+                this.toggle_inspector_visibility(cx)
             }))
             .on_action(cx.listener(|this, _: &MindmapFindTopic, window, cx| {
                 this.search_input
@@ -5342,12 +5836,20 @@ fn advanced_object_controls(
                 .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
                 .child({
                     let relationship_id = relationship.id.clone();
+                    let debug_id = relationship.id.clone();
                     Button::new(SharedString::from(format!(
                         "relationship-delete-{}",
                         relationship.id
                     )))
                     .ghost()
                     .compact()
+                    .debug_selector(move || {
+                        if selected {
+                            "relationship-delete-active".to_string()
+                        } else {
+                            format!("relationship-delete-{debug_id}")
+                        }
+                    })
                     .label("删除")
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
@@ -5385,12 +5887,20 @@ fn advanced_object_controls(
                 .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
                 .child({
                     let boundary_id = boundary.id.clone();
+                    let debug_id = boundary.id.clone();
                     Button::new(SharedString::from(format!(
                         "boundary-delete-{}",
                         boundary.id
                     )))
                     .ghost()
                     .compact()
+                    .debug_selector(move || {
+                        if selected {
+                            "boundary-delete-active".to_string()
+                        } else {
+                            format!("boundary-delete-{debug_id}")
+                        }
+                    })
                     .label("删除")
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
@@ -5433,9 +5943,17 @@ fn advanced_object_controls(
                 .child(div().flex_1().min_w_0().truncate().text_xs().child(label))
                 .child({
                     let summary_id = summary.id.clone();
+                    let debug_id = summary.id.clone();
                     Button::new(SharedString::from(format!("summary-delete-{}", summary.id)))
                         .ghost()
                         .compact()
+                        .debug_selector(move || {
+                            if selected {
+                                "summary-delete-active".to_string()
+                            } else {
+                                format!("summary-delete-{debug_id}")
+                            }
+                        })
                         .label("删除")
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.delete_summary(summary_id.clone(), window, cx)
@@ -5477,6 +5995,7 @@ fn advanced_object_controls(
                             Button::new("relationship-add")
                                 .small()
                                 .outline()
+                                .debug_selector(|| "relationship-add".to_string())
                                 .label("添加关系")
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.add_relationship_from_inputs(window, cx);
@@ -5486,6 +6005,7 @@ fn advanced_object_controls(
                             Button::new("relationship-update")
                                 .small()
                                 .outline()
+                                .debug_selector(|| "relationship-update".to_string())
                                 .disabled(view.active_relationship_id.is_none())
                                 .label("更新端点")
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -5531,6 +6051,7 @@ fn advanced_object_controls(
                             Button::new("boundary-update")
                                 .small()
                                 .outline()
+                                .debug_selector(|| "boundary-update".to_string())
                                 .disabled(view.active_boundary_id.is_none())
                                 .label("更新范围")
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -5577,6 +6098,7 @@ fn advanced_object_controls(
                             Button::new("summary-update")
                                 .small()
                                 .outline()
+                                .debug_selector(|| "summary-update".to_string())
                                 .disabled(view.active_summary_id.is_none())
                                 .label("更新")
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -6652,6 +7174,95 @@ mod save_as_and_viewport_tests {
     }
 
     #[test]
+    fn overview_zoom_and_dense_canvas_thresholds_are_contractual() {
+        assert_eq!(MINDMAP_MIN_ZOOM, 0.05);
+        assert_eq!(clamp_mindmap_zoom(0.01, 2.5), 0.05);
+        assert_eq!(clamp_mindmap_zoom(3.0, 2.5), 2.5);
+        assert!(should_use_dense_canvas(MINDMAP_DENSE_CANVAS_ZOOM, 0));
+        assert!(!should_use_dense_canvas(
+            MINDMAP_DENSE_CANVAS_ZOOM + 0.001,
+            MINDMAP_DENSE_CANVAS_NODES
+        ));
+        assert!(should_use_dense_canvas(1.0, MINDMAP_DENSE_CANVAS_NODES + 1));
+    }
+
+    #[test]
+    fn dense_overview_paints_each_node_with_one_path_layer() {
+        assert_eq!(
+            dense_node_paint_layer(false),
+            DenseNodePaintLayer::Fill,
+            "unselected overview nodes must not add a second stroke pass"
+        );
+        assert_eq!(
+            dense_node_paint_layer(true),
+            DenseNodePaintLayer::Selection,
+            "selection emphasis is emitted as a separate quad only for selected nodes"
+        );
+    }
+
+    #[test]
+    fn extreme_overview_keeps_nodes_but_omits_edge_stroke() {
+        assert!(should_use_dense_canvas(MINDMAP_MIN_ZOOM, 500));
+        assert!(use_clustered_dense_markers(MINDMAP_MIN_ZOOM));
+        assert!(use_clustered_dense_markers(MINDMAP_EXTREME_OVERVIEW_ZOOM));
+        assert!(!use_clustered_dense_markers(
+            MINDMAP_EXTREME_OVERVIEW_ZOOM + 0.001
+        ));
+        assert!(!should_paint_dense_edges(MINDMAP_MIN_ZOOM));
+        assert!(!should_paint_dense_edges(MINDMAP_EXTREME_OVERVIEW_ZOOM));
+        assert!(should_paint_dense_edges(
+            MINDMAP_EXTREME_OVERVIEW_ZOOM + 0.001
+        ));
+    }
+
+    #[test]
+    fn dense_marker_clustering_reduces_primitives_without_reducing_topics() {
+        let node = |left: f32, top: f32, selected: bool| DenseNodeRender {
+            left,
+            top,
+            width: 1.0,
+            height: 1.0,
+            selected,
+        };
+        let nodes = vec![
+            node(0.1, 0.1, false),
+            node(1.0, 0.2, false),
+            node(1.9, 0.3, false),
+            node(100.1, 100.1, false),
+            node(101.0, 100.2, false),
+            node(200.1, 200.1, false),
+            node(0.2, 0.2, true),
+        ];
+        let plan = plan_dense_markers(&nodes);
+        assert_eq!(plan.node_count, nodes.len());
+        assert_eq!(plan.cells.len(), 3);
+        assert_eq!(plan.selected, vec![6]);
+        assert_eq!(plan.marker_component_count(), 4);
+        assert_eq!(
+            plan.scene_primitive_count(),
+            2,
+            "all clustered cells must share one fill path; only selected nodes add quads"
+        );
+        assert!(plan.marker_component_count() < plan.node_count);
+    }
+
+    #[test]
+    fn dense_overview_clips_edges_to_canvas_bounds() {
+        assert_eq!(
+            clip_segment_to_bounds(-100.0, 50.0, 200.0, 50.0, 0.0, 0.0, 100.0, 100.0),
+            Some((0.0, 50.0, 100.0, 50.0))
+        );
+        assert_eq!(
+            clip_segment_to_bounds(-100.0, -100.0, 200.0, 200.0, 0.0, 0.0, 100.0, 100.0),
+            Some((0.0, 0.0, 100.0, 100.0))
+        );
+        assert_eq!(
+            clip_segment_to_bounds(0.0, -100.0, 0.0, -1.0, 0.0, 0.0, 100.0, 100.0),
+            None
+        );
+    }
+
+    #[test]
     fn zen_mode_culling_uses_only_visible_chrome() {
         assert_eq!(canvas_chrome_insets(false, true), (286.0, 310.0, 112.0));
         assert_eq!(canvas_chrome_insets(false, false), (286.0, 0.0, 112.0));
@@ -6958,6 +7569,462 @@ mod keyboard_tests {
         )
         .expect("content snapshot")
     }
+    fn advanced_interaction_content() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "id": "sheet-main",
+                "title": "Main",
+                "relationships": [],
+                "rootTopic": {
+                    "id": "root",
+                    "title": "Root",
+                    "children": {
+                        "attached": [
+                            {"id": "a", "title": "A"},
+                            {"id": "b", "title": "B"},
+                            {"id": "c", "title": "C"},
+                            {"id": "d", "title": "D"}
+                        ]
+                    }
+                }
+            },
+            {
+                "id": "sheet-other",
+                "title": "Other",
+                "rootTopic": {
+                    "id": "root-other",
+                    "title": "Other Root",
+                    "children": {"attached": [{"id": "other-a", "title": "Other A"}]}
+                }
+            }
+        ])
+    }
+
+    fn advanced_overlay_content() -> serde_json::Value {
+        let content = serde_json::to_string(&advanced_interaction_content()).unwrap();
+        let content = mindmap_ffi::apply_mindmap_sheet_edit_content(
+            content,
+            0,
+            MindmapSheetEditDto::Relationship {
+                edit: MindmapRelationshipEditDto::Add {
+                    relationship_id: "rel-state".to_string(),
+                    end1_topic_id: "a".to_string(),
+                    end2_topic_id: "d".to_string(),
+                    fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add relationship overlay");
+        let content = mindmap_ffi::apply_mindmap_sheet_edit_content(
+            content,
+            0,
+            MindmapSheetEditDto::Boundary {
+                edit: MindmapBoundaryEditDto::Add {
+                    owner_topic_id: "root".to_string(),
+                    boundary_id: "boundary-state".to_string(),
+                    range: "(0,2)".to_string(),
+                    fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add boundary overlay");
+        let content = mindmap_ffi::apply_mindmap_sheet_edit_content(
+            content,
+            0,
+            MindmapSheetEditDto::Summary {
+                edit: MindmapSummaryEditDto::Add {
+                    owner_topic_id: "root".to_string(),
+                    summary_id: "summary-state".to_string(),
+                    topic_id: "summary-topic-state".to_string(),
+                    range: "(0,2)".to_string(),
+                    title: "State summary".to_string(),
+                    summary_fields: Vec::new(),
+                    topic_fields: Vec::new(),
+                },
+            },
+        )
+        .expect("add summary overlay");
+        serde_json::from_str(&content).expect("parse advanced overlay fixture")
+    }
+
+    fn click_debug_selector(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+        modifiers: Modifiers,
+    ) {
+        draw(cx);
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug selector {selector}"));
+        cx.simulate_click(bounds.center(), modifiers);
+        draw(cx);
+        cx.run_until_parked();
+    }
+
+    fn value_contains_id(value: &serde_json::Value, id: &str) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                object.get("id").and_then(serde_json::Value::as_str) == Some(id)
+                    || object.values().any(|value| value_contains_id(value, id))
+            }
+            serde_json::Value::Array(values) => {
+                values.iter().any(|value| value_contains_id(value, id))
+            }
+            _ => false,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn advanced_object_canvas_workflow_is_multiselect_aware_and_atomic(cx: &mut TestAppContext) {
+        let fixture =
+            FixtureCopy::from_content("advanced-workflow", advanced_interaction_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+
+        click_debug_selector(cx, "mindmap-node-a", Modifiers::default());
+        click_debug_selector(
+            cx,
+            "mindmap-node-c",
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.selection.ordered_ids(&view.tree), vec!["a", "c"]);
+            assert_eq!(view.selection.primary(), Some("c"));
+            assert_eq!(view.relationship_end1_input.read(cx).value().as_ref(), "c");
+            assert_eq!(view.relationship_end2_input.read(cx).value().as_ref(), "a");
+            assert_eq!(view.boundary_owner_input.read(cx).value().as_ref(), "root");
+            assert_eq!(view.boundary_range_input.read(cx).value().as_ref(), "(0,2)");
+        });
+
+        let before_failed_edit = view.read_with(cx, |view, cx| {
+            (
+                view.document.content_json.clone(),
+                view.dirty,
+                view.undo_stack.len(),
+                view.recovery_path.exists(),
+                view.error.clone(),
+            )
+        });
+        let invalid_end2 = view.read_with(cx, |view, _| view.relationship_end2_input.clone());
+        cx.update(|window, cx| {
+            invalid_end2.update(cx, |input, cx| {
+                input.set_value("missing".to_string(), window, cx)
+            });
+        });
+        cx.simulate_keystrokes("ctrl-l");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.error
+                    .as_ref()
+                    .is_some_and(|error| error.to_string().contains("找不到主题 missing"))
+            );
+            assert_eq!(view.document.content_json, before_failed_edit.0);
+            assert_eq!(view.dirty, before_failed_edit.1);
+            assert_eq!(view.undo_stack.len(), before_failed_edit.2);
+            assert_eq!(view.recovery_path.exists(), before_failed_edit.3);
+            assert!(view.tree.advanced.relationships.is_empty());
+        });
+
+        let valid_end2 = view.read_with(cx, |view, _| view.relationship_end2_input.clone());
+        cx.update(|window, cx| {
+            valid_end2.update(cx, |input, cx| input.set_value("a".to_string(), window, cx));
+        });
+        cx.simulate_keystrokes("ctrl-l");
+        cx.run_until_parked();
+        let relationship_id = view.read_with(cx, |view, _| {
+            let relationship = view
+                .tree
+                .advanced
+                .relationships
+                .last()
+                .expect("relationship created through GPUI shortcut");
+            assert_eq!(relationship.end1_id, "c");
+            assert_eq!(relationship.end2_id, "a");
+            assert_eq!(
+                view.active_relationship_id.as_deref(),
+                Some(relationship.id.as_str())
+            );
+            assert_eq!(
+                view.render_advanced_overlays(0.0, 0.0).relationships.len(),
+                1
+            );
+            relationship.id.clone()
+        });
+
+        let (end1, end2) = view.read_with(cx, |view, _| {
+            (
+                view.relationship_end1_input.clone(),
+                view.relationship_end2_input.clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            end1.update(cx, |input, cx| input.set_value("b".to_string(), window, cx));
+            end2.update(cx, |input, cx| input.set_value("d".to_string(), window, cx));
+        });
+        click_debug_selector(cx, "relationship-update", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            let relationship = view
+                .tree
+                .advanced
+                .relationships
+                .iter()
+                .find(|relationship| relationship.id == relationship_id)
+                .expect("updated relationship");
+            assert_eq!(relationship.end1_id, "b");
+            assert_eq!(relationship.end2_id, "d");
+        });
+
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        let boundary_id = view.read_with(cx, |view, _| {
+            let boundary = view
+                .tree
+                .advanced
+                .boundaries
+                .last()
+                .expect("boundary created through GPUI shortcut");
+            assert_eq!(boundary.owner_id, "root");
+            assert_eq!(boundary.range, "(0,2)");
+            assert_eq!(
+                view.active_boundary_id.as_deref(),
+                Some(boundary.id.as_str())
+            );
+            boundary.id.clone()
+        });
+        let boundary_range = view.read_with(cx, |view, _| view.boundary_range_input.clone());
+        cx.update(|window, cx| {
+            boundary_range.update(cx, |input, cx| {
+                input.set_value("(1,2)".to_string(), window, cx)
+            });
+        });
+        click_debug_selector(cx, "boundary-update", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            let boundary = view
+                .tree
+                .advanced
+                .boundaries
+                .iter()
+                .find(|boundary| boundary.id == boundary_id)
+                .expect("updated boundary");
+            assert_eq!(boundary.range, "(1,2)");
+            assert_eq!(view.render_advanced_overlays(0.0, 0.0).boundaries.len(), 1);
+        });
+
+        cx.simulate_keystrokes("ctrl-]");
+        cx.run_until_parked();
+        let (summary_id, summary_topic_id) = view.read_with(cx, |view, _| {
+            let summary = view
+                .tree
+                .advanced
+                .summaries
+                .last()
+                .expect("summary created through GPUI shortcut");
+            assert_eq!(summary.owner_id, "root");
+            assert_eq!(summary.range, "(0,2)");
+            assert_eq!(view.active_summary_id.as_deref(), Some(summary.id.as_str()));
+            (summary.id.clone(), summary.topic_id.clone())
+        });
+        let (summary_range, summary_title) = view.read_with(cx, |view, _| {
+            (
+                view.summary_range_input.clone(),
+                view.summary_title_input.clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            summary_range.update(cx, |input, cx| {
+                input.set_value("(1,2)".to_string(), window, cx)
+            });
+            summary_title.update(cx, |input, cx| {
+                input.set_value("交互概要".to_string(), window, cx)
+            });
+        });
+        click_debug_selector(cx, "summary-update", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            let summary = view
+                .tree
+                .advanced
+                .summaries
+                .iter()
+                .find(|summary| summary.id == summary_id)
+                .expect("updated summary");
+            assert_eq!(summary.range, "(1,2)");
+            assert_eq!(summary.title, "交互概要");
+            assert_eq!(view.render_advanced_overlays(0.0, 0.0).summaries.len(), 1);
+        });
+
+        assert!(view.update(cx, |view, cx| view.flush_dirty(cx)));
+        view.update(cx, |view, cx| view.reload(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.advanced.relationships.len(), 1);
+            assert_eq!(view.tree.advanced.boundaries.len(), 1);
+            assert_eq!(view.tree.advanced.summaries.len(), 1);
+            assert_eq!(view.tree.advanced.summaries[0].title, "交互概要");
+            assert_eq!(view.tree.advanced.boundaries[0].range, "(1,2)");
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.activate_summary_by_id(summary_id.clone(), window, cx)
+            });
+        });
+        click_debug_selector(cx, "summary-delete-active", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            let content: serde_json::Value =
+                serde_json::from_str(&view.document.content_json).unwrap();
+            assert!(view.tree.advanced.summaries.is_empty());
+            assert!(!value_contains_id(&content, &summary_id));
+            assert!(!value_contains_id(&content, &summary_topic_id));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.advanced.summaries.len(), 1);
+            let content: serde_json::Value =
+                serde_json::from_str(&view.document.content_json).unwrap();
+            assert!(value_contains_id(&content, &summary_id));
+            assert!(value_contains_id(&content, &summary_topic_id));
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.activate_boundary_by_id(boundary_id.clone(), window, cx)
+            });
+        });
+        click_debug_selector(cx, "boundary-delete-active", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.tree.advanced.boundaries.is_empty())
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.advanced.boundaries.len(), 1)
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.activate_relationship_by_id(relationship_id.clone(), window, cx)
+            });
+        });
+        click_debug_selector(cx, "relationship-delete-active", Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.tree.advanced.relationships.is_empty())
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.tree.advanced.relationships.len(), 1)
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.switch_sheet(1, window, cx));
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.sheet_index, 1);
+            assert!(view.tree.advanced.relationships.is_empty());
+            assert!(view.tree.advanced.boundaries.is_empty());
+            assert!(view.tree.advanced.summaries.is_empty());
+            assert!(view.active_relationship_id.is_none());
+            assert!(view.active_boundary_id.is_none());
+            assert!(view.active_summary_id.is_none());
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert!(overlays.relationships.is_empty());
+            assert!(overlays.boundaries.is_empty());
+            assert!(overlays.summaries.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn advanced_overlays_track_zoom_collapse_search_todo_and_sheet_switch(cx: &mut TestAppContext) {
+        let fixture =
+            FixtureCopy::from_content("advanced-overlay-state", advanced_overlay_content());
+        let (view, cx) = open_fixture(cx, &fixture);
+
+        let base_geometry = view.read_with(cx, |view, _| {
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert_eq!(overlays.relationships.len(), 1);
+            assert_eq!(overlays.boundaries.len(), 1);
+            assert_eq!(overlays.summaries.len(), 1);
+            overlays.boundaries[0].rect.width
+        });
+        view.update(cx, |view, cx| view.zoom_by(1.5, cx));
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert_eq!(overlays.relationships.len(), 1);
+            assert_eq!(overlays.boundaries.len(), 1);
+            assert_eq!(overlays.summaries.len(), 1);
+            assert!(overlays.boundaries[0].rect.width > base_geometry);
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.select(Some("root".to_string()), window, cx);
+                view.toggle_branch(false, cx);
+            });
+        });
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert!(overlays.relationships.is_empty());
+            assert!(overlays.boundaries.is_empty());
+            assert!(overlays.summaries.is_empty());
+        });
+        cx.simulate_keystrokes("/");
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert_eq!(overlays.relationships.len(), 1);
+            assert_eq!(overlays.boundaries.len(), 1);
+            assert_eq!(overlays.summaries.len(), 1);
+        });
+
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("b");
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.search_input.read(cx).value().as_ref(), "b");
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert_eq!(overlays.relationships.len(), 1);
+            assert_eq!(overlays.boundaries.len(), 1);
+            assert_eq!(overlays.summaries.len(), 1);
+        });
+
+        for node in ["a", "b", "c"] {
+            let selector = match node {
+                "a" => "mindmap-todo-a",
+                "b" => "mindmap-todo-b",
+                "c" => "mindmap-todo-c",
+                _ => unreachable!(),
+            };
+            click_debug_selector(cx, selector, Modifiers::default());
+        }
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert!(overlays.boundaries[0].complete);
+            assert!(overlays.summaries[0].complete);
+            assert!(overlays.relationships[0].complete);
+        });
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.switch_sheet(1, window, cx));
+        });
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.sheet_index, 1);
+            let overlays = view.render_advanced_overlays(0.0, 0.0);
+            assert!(overlays.relationships.is_empty());
+            assert!(overlays.boundaries.is_empty());
+            assert!(overlays.summaries.is_empty());
+        });
+    }
+
     #[gpui_kit::test]
     fn loaded_window_focuses_canvas_and_arrow_navigation_matches_macos(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("arrows");
@@ -7080,6 +8147,24 @@ mod keyboard_tests {
             "clicking the canvas or a node must restore KiteMindmap focus"
         );
     }
+    #[gpui_kit::test]
+    fn inspector_and_note_shortcuts_reach_the_keyboard_route(cx: &mut TestAppContext) {
+        let fixture = FixtureCopy::new("inspector-note-shortcuts");
+        let (view, cx) = open_fixture(cx, &fixture);
+        assert!(view.read_with(cx, |view, _| view.show_inspector));
+
+        cx.simulate_keystrokes("ctrl-alt-f");
+        draw(cx);
+        assert!(!view.read_with(cx, |view, _| view.show_inspector));
+        cx.simulate_keystrokes("ctrl-alt-f");
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.show_inspector));
+
+        cx.simulate_keystrokes("ctrl-shift-n");
+        let note_focus = view.read_with(cx, |view, cx| view.note_plain_input.focus_handle(cx));
+        assert!(focus_is(cx, &note_focus));
+    }
+
     #[gpui_kit::test]
     fn keyboard_chain_creates_edits_navigates_and_reorders_topics(cx: &mut TestAppContext) {
         let fixture = FixtureCopy::new("chain");
