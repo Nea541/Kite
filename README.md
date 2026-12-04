@@ -152,6 +152,14 @@ macOS 可与 Finder 共享文件剪贴板。
 - 预览信息支持选择和复制。
 - 文本编辑器支持未保存状态保护和外部修改冲突检测。
 
+### 截图、OCR 与轻量录屏
+
+- Windows 支持系统级冻结帧截图遮罩，可选择区域、窗口或显示器，并在独立编辑器中完成裁剪、图形、文字、马赛克、模糊和撤销/重做。
+- 截图、标注、本地 OCR、长截图、GIF、剪贴板/保存/分享与独立 Preview/Edit 均进入同一 Core API；CLI、MCP 和双端 UI 使用同一 capability id。
+- Windows headless 截图、本地 OCR、负坐标虚拟桌面和长驻 MCP 进程内的实时 GIF 已在本轮验收；Windows 桌面交互和全局 DPI 矩阵仍需发布前手测。
+- OCR 使用 Windows.Media.Ocr 或 macOS Vision 本地能力，不上传图片，也不提供翻译。
+- macOS ScreenCaptureKit、菜单栏、Carbon 快捷键和截图编辑器源码已合入，但尚未完成 Xcode、TCC 和 macOS 实机验收。
+
 ### 开发者工作流
 
 - 显示 Git 和 SVN 文件状态。
@@ -230,6 +238,11 @@ macOS 可与 Finder 共享文件剪贴板。
 | 自定义详细信息列 | 已支持 | 已支持 |
 | 列宽预设与布局恢复 | 已支持 | 已支持 |
 | 文件预览 | 内置预览 | 系统快速预览 |
+| 独立图片/文本/代码/Markdown Preview/Edit | Core 与 Windows 源码已接入；桌面交互待手测 | 源码已合入，待 Xcode 与实机验证 |
+| 系统截图与截图编辑 | Headless 捕获/负坐标/窗口截图通过；遮罩与编辑器待桌面手测 | 源码已合入，待 Xcode/TCC/实机验证 |
+| 长截图 | Core、CLI fixture、取消与恢复测试通过；实机滚动待手测 | 源码已合入，待 macOS runtime |
+| GIF 录屏 | Core 与长驻 MCP 实时 WGC 录制通过；UI 控制待手测 | 源码已合入，待 ScreenCaptureKit runtime |
+| 本地 OCR | Windows 本地引擎已实测；桌面交互待手测 | 源码已合入，待 Vision runtime |
 | 预览 Git 状态 | 已支持 | 已支持 |
 | Agent 栏/窗口上下文准备 | 已支持 | 已支持 |
 | Git 分支与标签 | 已支持 | 已支持 |
@@ -287,10 +300,12 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - v0.6.99 的 capability release gate 仍被高级 Git、Agent session/settings/review、Mindmap provider 和 context-menu/tool catalog 业务债阻断；详见 [v0.6.99 release notes](docs/RELEASE_NOTES_v0.6.99.md)。
-- UI boundary 当前为 403 个 fingerprint / 554 次调用，其中 325 个 fingerprint / 443 次调用是 release-blocking business debt。
+- UI boundary 当前为 319 个 fingerprint / 418 次调用，其中 244 个 fingerprint / 314 次调用是 release-blocking business debt。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
 - Workbench 的 Windows 路径已通过自动化、交叉编译和 CI 构建；Windows 真机交互/截图与最终双平台发布签收仍按 #252 记录。macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。
+- Windows 截图的 headless 捕获、负坐标区域和长驻 MCP GIF 已验证；遮罩鼠标/键盘/焦点、托盘、全局热键、100/150/200% 混合 DPI、受保护窗口和长截图自动滚动仍需桌面手测。
+- macOS ScreenCaptureKit、Vision OCR、NSSharingServicePicker、Carbon 热键、Accessibility 长截图和独立 Preview/Edit 尚无本轮 Xcode/TCC/实机证据。
 - Workbench 中 DOCX/XLSX 与未知格式按 ExternalOpen 交给系统程序；Markdown/文本与 XMind 使用 1.25 秒外部变更轮询，保存时再校验内容哈希。
 - 分栏视图支持批量选择。列表视图仍只保留一个当前行。
 - 文件名搜索最多显示 1000 个结果。
@@ -454,6 +469,10 @@ Rust domain modules
 - [Mindmap 文档转换语料](docs/architecture/mindmap-import-corpus.md)
 - [发布对齐检查](docs/architecture/release-parity.md)
 - [性能基线与比较方法](docs/performance/README.md)
+- [Capture / Preview Core Contract](docs/architecture/capture-core.md)
+- [Capture / Preview 双平台验收](docs/architecture/capture-acceptance.md)
+- [macOS Capture Slice](docs/architecture/macos-capture.md)
+- [长截图架构](docs/architecture/long-capture.md)
 - [截图隐私规则](docs/SCREENSHOT_POLICY.md)
 
 ## 参与贡献

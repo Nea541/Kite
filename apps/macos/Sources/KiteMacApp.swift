@@ -132,12 +132,18 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        (KiteMindmapWindowController.confirmTermination()
-            && KiteWorkbenchCommandRouter.shared.confirmApplicationTermination()
-            && KiteMindmapWindowController.closeSessionsForTermination())
-            ? .terminateNow
-            : .terminateCancel
+        guard KiteMindmapWindowController.confirmTermination() else {
+            return .terminateCancel
+        }
+        guard KiteWorkbenchCommandRouter.shared.confirmApplicationTermination() else {
+            return .terminateCancel
+        }
+        guard KiteMindmapWindowController.closeSessionsForTermination() else {
+            return .terminateCancel
+        }
+        return KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel
     }
+
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         !sender.windows.contains { $0.isVisible }
     }
@@ -154,6 +160,7 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        KiteGlobalCaptureHotkey.shared.unregister()
         KiteMindmapWindowController.prepareForTermination()
     }
 }
@@ -184,6 +191,9 @@ struct KiteMacApp: App {
                 .onAppear {
                     model.openExternalFolders(KiteOpenRequestRouter.shared.drainFolders())
                     model.revealExternalItems(KiteOpenRequestRouter.shared.drainRevealItems())
+                    KiteGlobalCaptureHotkey.shared.register {
+                        model.beginCapture()
+                    }
                     let environment = ProcessInfo.processInfo.environment
                     let arguments = ProcessInfo.processInfo.arguments
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
@@ -280,7 +290,7 @@ struct KiteMacApp: App {
                     if KiteMindmapWindowController.isKeyWindowMindmap {
                         KiteMindmapWindowController.saveKeyWindow()
                     } else {
-                        TextEditorWindowController.saveKeyWindow()
+                        KitePreviewWindowController.saveKeyWindow()
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.command])
@@ -300,7 +310,7 @@ struct KiteMacApp: App {
                     if KiteWorkbenchCommandRouter.shared.showFind(replace: false) {
                         return
                     }
-                    TextEditorWindowController.showFindInKeyWindow(replace: false)
+                    KitePreviewWindowController.showFindInKeyWindow(replace: false)
                 }
                 .keyboardShortcut("f", modifiers: [.command])
 
@@ -308,7 +318,7 @@ struct KiteMacApp: App {
                     if KiteWorkbenchCommandRouter.shared.showFind(replace: true) {
                         return
                     }
-                    TextEditorWindowController.showFindInKeyWindow(replace: true)
+                    KitePreviewWindowController.showFindInKeyWindow(replace: true)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
             }
@@ -360,6 +370,22 @@ struct KiteMacApp: App {
 
                 Button("打开示例") {
                     KiteMindmapWindowController.openSample()
+                }
+            }
+            CommandMenu("截图") {
+                Button("区域截图…") {
+                    model.beginCapture()
+                }
+                .keyboardShortcut("4", modifiers: [.command, .shift, .control])
+
+                Button("全屏截图…") {
+                    model.beginCapture()
+                }
+
+                Divider()
+
+                Button("屏幕录制权限…") {
+                    KiteCapturePermissionPrompt.openSettings()
                 }
             }
             CommandMenu("Agent") {
@@ -462,7 +488,7 @@ struct KiteMacApp: App {
                     }
                 }
             }
-            CommandMenu("页签") {
+            CommandMenu("文件与页签") {
                 Button("Files") {
                     _ = KiteWorkbenchCommandRouter.shared.switchMode(.files)
                 }
@@ -525,8 +551,9 @@ struct KiteMacApp: App {
                     }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
-            }
-            CommandMenu("文件与选择") {
+
+                Divider()
+
                 Button("新建文件夹…") {
                     model.createFolder(in: model.currentPath)
                 }
@@ -557,6 +584,29 @@ struct KiteMacApp: App {
                 Button("恢复 Finder 为默认…") {
                     model.restoreFinderAsDefaultFileViewer()
                 }
+            }
+        }
+
+        MenuBarExtra("Kite 截图", systemImage: "camera.viewfinder") {
+            Button("区域截图…") {
+                model.beginCapture()
+            }
+            .keyboardShortcut("4", modifiers: [.command, .shift, .control])
+
+            Button("全屏截图…") {
+                model.beginCapture()
+            }
+
+            Divider()
+
+            Button("屏幕录制权限…") {
+                KiteCapturePermissionPrompt.openSettings()
+            }
+
+            if let status = KiteGlobalCaptureHotkey.shared.registrationStatus,
+               status != 0 {
+                Divider()
+                Text("全局快捷键注册失败：\(status)")
             }
         }
 

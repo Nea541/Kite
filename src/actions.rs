@@ -18,6 +18,7 @@ actions!(
         FocusAddress,
         FocusSearch,
         OpenGlobalSearch,
+        OpenCapture,
         OpenGitClient,
         SetGlobalSearchScopeCurrentFolder,
         SetGlobalSearchScopeFavorites,
