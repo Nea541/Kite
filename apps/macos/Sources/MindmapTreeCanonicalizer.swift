@@ -252,6 +252,7 @@ enum MindmapTreeCanonicalizer {
         var summaryCount = 0
         var boundaries: [MindmapBoundaryVisual] = []
         var summaries: [MindmapSummaryVisual] = []
+        var detachedRoots: [(object: [String: Any], path: String)] = []
 
         func walk(_ object: [String: Any], parentID: String?, depth: Int, path: String) throws {
             guard let id = object["id"] as? String, !id.isEmpty else {
@@ -260,7 +261,7 @@ enum MindmapTreeCanonicalizer {
             guard seenIDs.insert(id).inserted else {
                 throw MindmapTreeCanonicalizationError.duplicateTopicID(id)
             }
-            if depth == 0 { rootID = id }
+            if rootID == nil { rootID = id }
 
             let titleValue = object["title"] as? String
             let title = titleValue.flatMap {
@@ -325,11 +326,18 @@ enum MindmapTreeCanonicalizer {
             }
             for (childID, child, childPath) in detached {
                 detachedRootIDs.append(childID)
-                try walk(child, parentID: id, depth: depth + 1, path: childPath)
+                detachedRoots.append((object: child, path: childPath))
             }
+
         }
 
         try walk(rootTopic, parentID: nil, depth: 0, path: "rootTopic")
+        var detachedIndex = 0
+        while detachedIndex < detachedRoots.count {
+            let detached = detachedRoots[detachedIndex]
+            detachedIndex += 1
+            try walk(detached.object, parentID: nil, depth: 1, path: detached.path)
+        }
         let structureClass = rootTopic["structureClass"] as? String
         let sheetTitles = normalizedTitles(sheets)
         return MindmapTreeParseResult(
@@ -864,9 +872,10 @@ extension MindmapCoreSceneLayout {
         var visible = Set<String>()
         var pending = tree.detachedRootIDs + [root]
         while let id = pending.popLast() {
+            let isDetachedRoot = detached.contains(id)
             guard visible.insert(id).inserted, let topic = tree.topics[id],
-                  let node = nodeMap[id], node.parentID == topic.parentID,
-                  node.depth == topic.depth, node.detached == detached.contains(id),
+                  let node = nodeMap[id], isDetachedRoot || node.parentID == topic.parentID,
+                  node.depth == topic.depth, node.detached == isDetachedRoot,
                   node.collapsed == collapsed.contains(id) else {
                 throw ProjectionError.invalid("Core scene 与主题层级或折叠状态不一致：\(id)")
             }

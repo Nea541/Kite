@@ -90,6 +90,8 @@ ALLOWED_IMAGES = {
     "docs/images/acceptance/workbench-macos-20261201-r2/git-popout.jpg",
     "docs/images/acceptance/workbench-macos-20261201-r2/xmind-external.jpg",
     "docs/images/acceptance/workbench-macos-20261202-readonly/read-only.jpg",
+    "prototypes/rust-glass-unified-shell/demo-preview-final.png",
+    "prototypes/rust-glass-unified-shell/demo-preview-light-windows.png",
 }
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 ALLOWED_WINDOWS_USERS = {"Example", "Kite", "Public", "runner", "runneradmin", "<name>"}

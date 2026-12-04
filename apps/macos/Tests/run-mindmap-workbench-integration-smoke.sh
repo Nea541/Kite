@@ -49,18 +49,18 @@ fi
 
 # Compile the real app models, with the smoke executable replacing only the app entry point.
 sources=()
-for source in "$ROOT"/apps/macos/Sources/*.swift; do
+while IFS= read -r -d '' source; do
     if [[ "$(basename "$source")" == KiteMacApp.swift ]]; then
         sed '/^@main$/d' "$source" > "$WORK/KiteMacApp.swift"
         sources+=("$WORK/KiteMacApp.swift")
     else
         sources+=("$source")
     fi
-done
+done < <(find "$ROOT/apps/macos/Sources" -name '*.swift' ! -path '*/CaptureBackend/*' -print0)
 xcrun swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macos13.0 \
     -I "$GEN" -Xcc -fmodule-map-file="$GEN/kite_coreFFI.modulemap" -Xcc -I"$GEN" \
     -L "$CORE" -lkite_core -Xlinker -rpath -Xlinker "$CORE" \
-    -framework AppKit -framework CryptoKit -framework QuickLookUI -framework WebKit \
+    -framework AppKit -framework CryptoKit -framework QuickLookUI -framework WebKit -framework Carbon \
     "${sources[@]}" "$GEN/kite_core.swift" "$ROOT/apps/macos/Tests/MindmapWorkbenchIntegrationSmoke.swift" \
     -o "$WORK/smoke"
 

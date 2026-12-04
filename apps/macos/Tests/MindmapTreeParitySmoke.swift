@@ -90,7 +90,20 @@ struct MindmapTreeParitySmoke {
         [{
           "id": "sheet-a",
           "title": "Overview",
-          "rootTopic": {"id": "root-a", "title": "A"}
+          "rootTopic": {
+            "id": "root-a",
+            "title": "A",
+            "children": {
+              "attached": [{"id": "attached-a", "title": "Attached A"}],
+              "detached": [{
+                "id": "detached-a",
+                "title": "Detached A",
+                "children": {"attached": [
+                  {"id": "detached-child-a", "title": "Detached Child A"}
+                ]}
+              }]
+            }
+          }
         }, {
           "id": "sheet-b",
           "title": "Delivery",
@@ -115,6 +128,13 @@ struct MindmapTreeParitySmoke {
         """
         guard MindmapTreeCanonicalizer.sheetTitles(contentJSON: multiSheet) == ["Overview", "Delivery"] else {
             fail("multi-sheet title inventory drifted")
+        }
+        let firstSheet = try MindmapTreeCanonicalizer.parse(contentJSON: multiSheet, sheetIndex: 0)
+        guard firstSheet.topics["detached-a"]?.parentID == nil,
+              firstSheet.topics["detached-a"]?.childIDs == ["detached-child-a"],
+              firstSheet.topics["detached-child-a"]?.parentID == "detached-a",
+              firstSheet.rootID == "root-a" else {
+            fail("detached roots were not parsed as independent selectable topics")
         }
         let secondSheet = try MindmapTreeCanonicalizer.parse(contentJSON: multiSheet, sheetIndex: 1)
         guard secondSheet.sheetIndex == 1,

@@ -14,7 +14,7 @@
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/tabs-3.report.json",
-        "sha256": "926c44b577f3646888cde44bf8e417c15b0125caec63ade59f6c2b36ed9a935b",
+        "sha256": "1fb98bfc9b0cb6535239a1deeee38de5d9771670a3ee62743931e78388ec6eae",
         "status": "passed"
       },
       "sha256": "96c9c48d697dcb447c69cd4a4c6414a21cdcdbf587b3d2f4265974dd08747e97",
@@ -33,14 +33,13 @@
       },
       "report": {
         "path": "docs/acceptance/mindmap/physical-mac/issue-295/restore.report.json",
-        "sha256": "552e30c7d0a262d802cad8c7490b6a81fcb28c738f7d3b4d28b265125ce8bdb8",
+        "sha256": "8c1f3a470e35b62c0178f6472785ed7a5db1b278561a010f26768d2ba993b296",
         "status": "passed"
       },
       "sha256": "44e3836bf2144e34ccf39395a66af7efe27b6263ef6a83a0014e78eff269e4b6",
       "width": 2000
     }
   ],
-  "evidence_class": "physical-macos",
   "host": {
     "chip": "Apple M1 Max",
     "hypervisor_present": 0,
