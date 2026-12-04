@@ -2,14 +2,16 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 use crate::actions::{NewDocument, OpenWorkbenchDocument, SaveEditorAs};
-use crate::document::{EditorRegistry, PROVIDER_XMIND};
-use crate::fs::{EntryKind, FileEntry};
 use crate::mindmap_window::{
     MindmapDocumentEvent, MindmapWindow, create_new_mindmap_file, ensure_xmind_extension,
 };
 use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
 use crate::windows_capability_ui as session;
-use crate::workbench::{DocumentTab, WorkbenchTab, document_paths_equal};
+use crate::windows_capability_ui::{DocumentTab, WorkbenchTab, document_paths_equal};
+use crate::windows_capability_ui::{
+    EditorRegistry, EntryKind, FileEntry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT,
+    PROVIDER_XMIND,
+};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -202,10 +204,7 @@ impl DocumentsWorkspace {
                 entries
                     .iter()
                     .find(|entry| {
-                        crate::document::paths_equal(
-                            Path::new(&entry.document.path),
-                            Path::new(&path),
-                        )
+                        document_paths_equal(Path::new(&entry.document.path), Path::new(&path))
                     })
                     .map(|entry| entry.document.document_id.clone())
             })
@@ -256,20 +255,18 @@ impl DocumentsWorkspace {
             svn_status: None,
         };
         match document.provider_id.as_str() {
-            crate::document::PROVIDER_MARKDOWN
-            | crate::document::PROVIDER_TEXT
-            | crate::document::PROVIDER_IMAGE => Some(DocumentView::Preview(cx.new(|cx| {
-                PreviewWindow::new_embedded(
-                    PreviewOpenTarget::new(entry.path, entry.name),
-                    window,
-                    cx,
-                )
-            }))),
-            crate::document::PROVIDER_XMIND => {
-                Some(DocumentView::Mindmap(cx.new(|cx| {
-                    MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
+            PROVIDER_MARKDOWN | PROVIDER_TEXT | PROVIDER_IMAGE => {
+                Some(DocumentView::Preview(cx.new(|cx| {
+                    PreviewWindow::new_embedded(
+                        PreviewOpenTarget::new(entry.path, entry.name),
+                        window,
+                        cx,
+                    )
                 })))
             }
+            PROVIDER_XMIND => Some(DocumentView::Mindmap(cx.new(|cx| {
+                MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
+            }))),
             _ => {
                 let _ = registry;
                 None
@@ -601,9 +598,7 @@ impl DocumentsWorkspace {
         };
         if !matches!(
             entry.document.provider_id.as_str(),
-            crate::document::PROVIDER_MARKDOWN
-                | crate::document::PROVIDER_TEXT
-                | crate::document::PROVIDER_XMIND
+            PROVIDER_MARKDOWN | PROVIDER_TEXT | PROVIDER_XMIND
         ) {
             self.error = Some("当前 Provider 不支持另存为".into());
             cx.notify();
@@ -1430,17 +1425,12 @@ impl EventEmitter<DocumentsWorkspaceEvent> for DocumentsWorkspace {}
 #[cfg(test)]
 mod tests {
     use super::{normalize_new_document_path, normalize_save_as_path};
-    use crate::document::{PROVIDER_EXTERNAL, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
+    use crate::windows_capability_ui::{PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
     use std::path::{Path, PathBuf};
 
     #[test]
     fn provider_ids_are_stable_document_view_routes() {
-        let providers = [
-            PROVIDER_MARKDOWN,
-            PROVIDER_TEXT,
-            PROVIDER_XMIND,
-            PROVIDER_EXTERNAL,
-        ];
+        let providers = [PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND, "external"];
         assert_eq!(providers, ["markdown", "text", "xmind", "external"]);
     }
 
@@ -1497,7 +1487,7 @@ mod tests {
 #[cfg(all(test, target_os = "windows"))]
 mod controller_tests {
     use super::*;
-    use crate::workbench::WorkbenchTabKind;
+    use crate::windows_capability_ui::WorkbenchTabKind;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::fs;
@@ -1713,10 +1703,7 @@ mod controller_tests {
 
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.entries.len(), 1);
-            assert_eq!(
-                workspace.entries[0].document.provider_id,
-                crate::document::PROVIDER_MARKDOWN
-            );
+            assert_eq!(workspace.entries[0].document.provider_id, PROVIDER_MARKDOWN);
         });
     }
 
@@ -2212,7 +2199,7 @@ mod controller_tests {
 #[cfg(all(test, target_os = "windows"))]
 mod controller_tests {
     use super::*;
-    use crate::workbench::WorkbenchTabKind;
+    use crate::windows_capability_ui::WorkbenchTabKind;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use std::fs;

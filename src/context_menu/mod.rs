@@ -14,9 +14,10 @@ use kite_core::context_menu_model::{
 };
 
 use crate::actions::{ContextMenuAction, ContextMenuActionPayload, ContextMenuCommand};
-use crate::archive;
-use crate::platform::HostPlatform;
-use kite_core::vcs_menu::load_vcs_menu_snapshot;
+use crate::windows_capability_ui::{
+    self as ui_preferences, HostPlatform, ToolCatalog, VcsMenuSnapshot, host_platform,
+    load_vcs_menu_snapshot,
+};
 
 #[cfg(target_os = "windows")]
 pub(crate) mod open_with_windows;
@@ -39,7 +40,7 @@ pub(crate) struct ContextMenuPolicy {
 
 impl ContextMenuPolicy {
     pub(crate) const fn current() -> Self {
-        Self::for_platform(crate::platform::host_platform())
+        Self::for_platform(host_platform())
     }
 
     pub(crate) const fn for_platform(platform: HostPlatform) -> Self {
@@ -338,12 +339,12 @@ impl ContextMenuTarget {
             OpenWithCatalog::default()
         };
         let tool_catalog = if self.is_shell_namespace {
-            kite_core::tool_registry::ToolCatalog::default()
+            ToolCatalog::default()
         } else {
             tool_registry_windows::catalog(self)
         };
         let vcs_menu = if self.is_shell_namespace {
-            kite_core::vcs_menu::VcsMenuSnapshot::default()
+            VcsMenuSnapshot::default()
         } else {
             let vcs_paths = if paths.is_empty() {
                 vec![self.working_directory.clone()]
@@ -406,7 +407,7 @@ impl ContextMenuTarget {
             } else {
                 TargetKind::DeviceItem
             }
-        } else if archive::is_supported_archive(path) {
+        } else if ui_preferences::archive_supported_path(path) {
             TargetKind::Archive
         } else if path.is_dir() || (path == self.path && self.is_dir) {
             TargetKind::Directory
@@ -447,7 +448,7 @@ fn is_xmind_path(path: &Path) -> bool {
 }
 
 fn is_supported_mindmap_import_path(path: &Path) -> bool {
-    kite_core::mindmap_import::detect_source(path).is_some_and(|source| source.format.supported)
+    ui_preferences::mindmap_import_supported_path(path)
 }
 
 fn build_plan(target: &ContextMenuTarget, policy: ContextMenuPolicy) -> MenuPlan {

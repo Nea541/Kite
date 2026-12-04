@@ -204,7 +204,7 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
 | 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
 | Git/SVN 已支持路径 | status/diff/history/stage/unstage/commit/fetch/pull/push/clean、SVN 写操作与 operation 已进入双平台 | 保持同一 capability id 和失败语义 |
-| Git 高级路径 | Windows 高级窗口的 branch/tag/worktree、commit details/tree、stash/reset/revert/cherry-pick、rebase 与 structured diff 已进入 canonical `git_*`；macOS 高级 Git/SVN UI、`app.rs` 最终收口、line selection 与 VCS menu 仍为业务债 | 分阶段统一 UI 入口并删除剩余 release-blocking fingerprint |
+| Git 高级路径 | Windows 高级窗口的 branch/tag/worktree、commit details/tree、stash/reset/revert/cherry-pick、rebase 与 structured diff 已进入 canonical `git_*`；#344 将 VCS menu snapshot/revalidation/control 与 `app.rs` 已支持路径接入 capability；clone/remote 管理、push preview、line selection 与 macOS 高级 Git/SVN UI 仍为业务债 | 补缺失高级契约并删除剩余 release-blocking fingerprint |
 | 设置/会话/导航 | `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` 已进入双平台 | 保持 revision/冲突/恢复 fixture |
 | 压缩/解压 | `archive_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 operation/cancel fixture |
 | 截图/标注/OCR/长任务 | `capture.*`、`annotation.*`、`ocr.*`、`recording.gif`、`output.*`、Pin 与 CaptureHistory 已进入 Core API、CLI 和 MCP；Windows headless 已实测，双端桌面与 macOS runtime 待验收；见 [Capture / Preview 验收](capture-acceptance.md) | 完成 Windows 桌面矩阵与 macOS Xcode/TCC/runtime 验收后再关闭 #272 |
@@ -213,13 +213,20 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
 | Agent review 写入 | save-as 走 document capability；原子多文件 apply/parse/reconfirm/permission/audit 仍直连 | #276 建立缺失能力或保持 release blocker |
 | Mindmap provider | macOS 静态直连清零；Windows 仍保留 5 条 #251 规则 | Windows 完成迁移并删除 release-blocking fingerprint 后，再评估全局发布门禁 |
-| 右键菜单/tool catalog | 菜单渲染保持 UI-only；tool definitions/catalog/invoke 已进入 canonical capability，Windows Shell handler 枚举为 system-native；VCS snapshot/revalidation/control 仍为业务债 | #336 完成工具查询/执行；VCS 菜单由 #319 后续收口 |
+| 右键菜单/tool catalog | 菜单渲染保持 UI-only；tool definitions/catalog/invoke 已进入 canonical capability；Windows Shell handler 与 native menu 保持 system-native；VCS snapshot/revalidation/control 已由 `vcs_menu_*` 接管 | 保持 stale-revision、confirmation、native menu 和 Shell handler 验收 |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
-| UI 边界门禁 | 319 keys / 418 calls；66 条机器可读规则；244 keys / 314 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
+| UI 边界门禁 | 259 keys / 338 calls；38 条机器可读规则；199 keys / 257 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。
+
+#### Windows VCS menu（Core API v16）
+
+- `vcs_menu_snapshot` 返回目标路径、repository、head/change/operation 与精确 `state_revision`；调用方不得从 UI 重新推导 VCS 状态。
+- `vcs_menu_revalidate` 只读校验 action 产生时的 revision；仓库状态变化返回 `vcs_state_stale` 和 expected/actual revision。
+- `vcs_menu_control` 仅支持 Git recovery 的 `continue` / `skip` / `abort`，派发前重新校验 revision，并要求 destructive confirmation；stale 请求不会启动命令。
+- `core_api_vcs` 的临时 Git fixture 覆盖 fresh、stale、未确认和 stale-control fail-closed。Windows context menu 与 app 只消费 adapter 投影，不再直接调用 VCS menu 领域函数。
 
 ## 强制执行
 

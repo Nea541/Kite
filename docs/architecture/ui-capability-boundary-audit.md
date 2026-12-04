@@ -4,7 +4,7 @@
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：#340 Windows 高级 Git（540 → 424）；P4.8 Windows Agent/设置/文件 Shell/工具（424 → 300）；#251 macOS Mindmap（300 → 279）
+- 最近收缩：#340 Windows 高级 Git（540 → 424）；P4.8 Windows Agent/设置/文件 Shell/工具（424 → 300）；#251 macOS Mindmap（300 → 279）；#344 Windows app/context-menu/main 最终集成（含 capture main 基线 321 → 259）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -15,15 +15,15 @@
 
 Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 macOS 的高频域已进入共享 Core API。macOS 现有 `KiteCapabilityClient` 是协议形状 facade：Swift 提交 capability id + JSON arguments，解析统一 `CoreResult`，并保留同一个 `CoreClient` 的 operation、搜索和幂等状态。UI 页面只保留展示 DTO 和 AppKit/SwiftUI 交互状态。
 
-- Windows 有 31 个被审计的 UI 入口文件。
-  其中 22 个仍直接依赖至少一个 Rust 领域模块。
+- Windows 有 32 个被审计的 UI 入口文件。
+  其中 20 个仍直接依赖至少一个 Rust 领域模块。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 不再导入 `agent` 领域模块；profile、conversation、diagnostics 与 working-directory resolution 都经 `windows_capability_ui` 的 `agent_*` capability adapter。
-- macOS 有 59 个被审计的 Swift 文件；#251 的 Mindmap、导入窗口和平台路由已无直接领域依赖。
+- macOS 有 79 个被审计的 Swift 文件；#251 的 Mindmap、导入窗口和平台路由已无直接领域依赖。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 319 个直接依赖指纹、418 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 259 个直接依赖指纹、338 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用；#344 在 capture main 基线上删除 62 个指纹键、82 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -36,9 +36,9 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 
 | 分类 | Fingerprint keys | 直接调用 | 是否允许发布 |
 | --- | ---: | ---: | --- |
-| `ui-only` | 42 | 61 | 允许 |
-| `system-native` | 33 | 43 | 允许，需平台 shell 验收 |
-| `business-debt` | 244 | 314 | 阻止发布 |
+| `ui-only` | 40 | 57 | 允许 |
+| `system-native` | 20 | 24 | 允许，需平台 shell 验收 |
+| `business-debt` | 199 | 257 | 阻止发布 |
 
 `python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
 
@@ -48,6 +48,31 @@ python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-pa
 
 该模式在仍有 release-blocking fingerprint 或 open `parity:required` PR 时失败。不能通过把业务债改为 `ui-only`、把规则合并成一条大规则、删除 registry 校验或跳过 release gate 来获得绿色结果。
 
+
+## P4.9 Windows app/context-menu/main 最终集成
+
+#344 在不重写 Git v10、Agent/Files/Tools 和 Mindmap v11 的前提下完成 Windows 最后一层路由收口。
+
+- `src/app.rs` 的设备发现、VCS status/head/path summary、自动 fetch 和 VCS menu action revalidation/control 改由 `windows_capability_ui` 的 capability adapter 调用；高级 clone、remote 管理、push preview、partial-clone 清理仍保留为 #275 的明确业务债，没有用错误能力别名伪装。
+- 新增 canonical `vcs_menu_snapshot`、`vcs_menu_revalidate`、`vcs_menu_control`。snapshot 返回 repository/action 的精确 `state_revision`；revalidation 在 revision 变化时返回 `vcs_state_stale`；control 在派发 Git recovery 命令前再次校验 revision，并要求显式 confirmation。`core_api_vcs` 覆盖 fresh、stale、未确认和 stale-control fail-closed 路径。
+- `src/context_menu/mod.rs` 的 VCS snapshot、Tool catalog、Mindmap import detection、archive detection 和 platform policy 均经 adapter/Core capability，不再直接依赖领域模块。
+- `src/main.rs` 删除 16 个领域兼容 re-export，仅保留 `mindmap_ui_model` 供 #337 尚未接管的 Windows Mindmap 文件使用。`documents_workspace`、`preview_window` 与 `shell_fs` 改用 adapter 展示类型或显式 Core import。
+- `windows_capability_ui` 将已迁移的 VCS/文件路由投影为 capability 结果；高级 clone/remote 管理仍为显式 #275 债务。VCS menu DTO 的序列化/反序列化契约由 `vcs_menu` 的 serde 类型承载。
+
+P4.9 结果：
+
+- UI boundary：main 合并 capture 后 `321 keys / 420 calls`，本 PR `259 keys / 338 calls`；删除 `62 keys / 82 calls`，无新增或计数增加。
+- Exception registry：`68 → 38` 条规则；删除本切片完成迁移的 app/main/context-menu/VCS/table 孤儿规则。
+- Core API contract：`CORE_API_CONTRACT_VERSION=16`；contract snapshot 增加 3 个 `vcs_menu_*` 工具。
+
+保留的 Windows system-native 例外及验收：
+
+| 边界 | 原因 | 验收 |
+| --- | --- | --- |
+| `src/shell_fs.rs` 的 `kite_core::fs` Shell 类型/排序依赖 | WPD/MTP、`IShellItem`、`IFileOperation` 和 Shell namespace 不能伪装成普通 `files_*` 语义 | Windows `ci:full` 覆盖设备枚举、list/copy/move/delete/rename gating、progress/cancel、stale device 与 unsupported-volume 错误 |
+| `src/shell_fs.rs` 的 `kite_core::platform::paths_equal` | Shell namespace、UNC、大小写不敏感路径身份依赖 Windows 原生语义 | Windows `ci:full` 覆盖 UNC、大小写、namespace root 与 parent navigation |
+| `src/context_menu/open_with_windows.rs` 的 Shell handler 枚举 | `SHAssocEnumHandlers` / `IAssocHandler` / 默认应用 handoff 是 OS 原生 discovery/launch | Windows `ci:full` 覆盖 handler 枚举、选择/默认应用启动、stale handler 拒绝；最近应用只经 `settings_*` |
+| `src/context_menu/windows.rs` 原生菜单 | `IContextMenu(2/3)`、`TrackPopupMenuEx`、owner-draw 和 Win32 消息循环由 Shell 提供，无法表达为 portable capability | Windows `ci:full` 及 ignored native-menu smoke 覆盖 menu placement、submenu/owner-draw、command dispatch 与窗口生命周期 |
 
 ## P4.8 Windows Agent、设置、文件 Shell 与工具收口
 

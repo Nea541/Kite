@@ -833,6 +833,201 @@ impl VcsOperationRegistry {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VcsMenuSnapshotRequest {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    target_paths: Vec<String>,
+    working_directory: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VcsMenuRevalidateRequest {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    path: String,
+    tool: String,
+    expected_state_revision: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VcsMenuControlRequest {
+    #[serde(default)]
+    schema_version: Option<u64>,
+    path: String,
+    tool: String,
+    control: String,
+    expected_state_revision: String,
+}
+
+pub fn vcs_menu_snapshot(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    validate_allowed_keys(
+        arguments,
+        &["schema_version", "target_paths", "working_directory"],
+    )?;
+    let request: VcsMenuSnapshotRequest = parse_value(Value::Object(arguments.clone()))?;
+    validate_schema_version(request.schema_version)?;
+    if request.target_paths.is_empty() {
+        return Err(CoreError::invalid_args(
+            "target_paths must contain at least one path",
+        ));
+    }
+    let target_paths = request
+        .target_paths
+        .into_iter()
+        .map(|path| required_nonempty(&path, "target_paths[]").map(PathBuf::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    let working_directory = PathBuf::from(required_nonempty(
+        &request.working_directory,
+        "working_directory",
+    )?);
+    let snapshot = crate::vcs_menu::load_vcs_menu_snapshot(&target_paths, &working_directory);
+    serde_json::to_value(snapshot)
+        .map_err(|error| vcs_internal(format!("serialize VCS menu snapshot: {error}")))
+}
+
+pub fn vcs_menu_revalidate(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    validate_allowed_keys(
+        arguments,
+        &["schema_version", "path", "tool", "expected_state_revision"],
+    )?;
+    let request: VcsMenuRevalidateRequest = parse_value(Value::Object(arguments.clone()))?;
+    validate_schema_version(request.schema_version)?;
+    let tool = parse_vcs_menu_tool(&request.tool)?;
+    let repository = revalidate_vcs_menu_repository(
+        Path::new(required_nonempty(&request.path, "path")?),
+        tool,
+        required_nonempty(&request.expected_state_revision, "expected_state_revision")?,
+    )?;
+    Ok(json!({
+        "valid": true,
+        "repository_id": repository.id,
+        "tool": tool,
+        "state_revision": repository.state_revision,
+    }))
+}
+
+pub fn vcs_menu_control(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    validate_allowed_keys(
+        arguments,
+        &[
+            "schema_version",
+            "path",
+            "tool",
+            "control",
+            "expected_state_revision",
+        ],
+    )?;
+    let request: VcsMenuControlRequest = parse_value(Value::Object(arguments.clone()))?;
+    validate_schema_version(request.schema_version)?;
+    let tool = parse_vcs_menu_tool(&request.tool)?;
+    let path = PathBuf::from(required_nonempty(&request.path, "path")?);
+    let expected_revision =
+        required_nonempty(&request.expected_state_revision, "expected_state_revision")?;
+    let control = parse_vcs_menu_control(&request.control)?;
+    if tool != crate::vcs_menu::VcsMenuTool::Git {
+        return Err(vcs_error(
+            "vcs_menu_control_unsupported",
+            CoreErrorKind::InvalidInput,
+            "VCS menu execution controls are currently defined for Git only",
+            false,
+            "Use the dedicated SVN capability for SVN working-copy operations.",
+            json!({"tool": tool}),
+        ));
+    }
+    // Revalidation must happen before any control command can mutate the
+    // repository. A changed index/worktree revision returns vcs_state_stale
+    // with no command dispatched.
+    let repository = revalidate_vcs_menu_repository(&path, tool, expected_revision)?;
+    let message = crate::vcs_menu::run_git_menu_control(&path, control).map_err(|message| {
+        vcs_error(
+            "vcs_menu_control_failed",
+            CoreErrorKind::External,
+            message.clone(),
+            true,
+            "Refresh the VCS menu, inspect the repository state, then retry.",
+            json!({"repository_id": repository.id, "control": request.control}),
+        )
+    })?;
+    let refreshed = crate::vcs_menu::load_vcs_menu_snapshot(
+        std::slice::from_ref(&path),
+        path.parent().unwrap_or(&path),
+    );
+    Ok(json!({
+        "message": message,
+        "repository_id": repository.id,
+        "tool": tool,
+        "control": request.control,
+        "state_revision": refreshed.state_revision,
+        "repository_state_revision": refreshed
+            .repository(&repository.id)
+            .map(|repository| repository.state_revision.clone()),
+    }))
+}
+
+fn parse_vcs_menu_tool(value: &str) -> Result<crate::vcs_menu::VcsMenuTool, CoreError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "git" => Ok(crate::vcs_menu::VcsMenuTool::Git),
+        "svn" => Ok(crate::vcs_menu::VcsMenuTool::Svn),
+        _ => Err(CoreError::invalid_args("tool must be git or svn")),
+    }
+}
+
+fn parse_vcs_menu_control(value: &str) -> Result<crate::vcs_menu::VcsOperationControl, CoreError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "continue" => Ok(crate::vcs_menu::VcsOperationControl::Continue),
+        "skip" => Ok(crate::vcs_menu::VcsOperationControl::Skip),
+        "abort" => Ok(crate::vcs_menu::VcsOperationControl::Abort),
+        _ => Err(CoreError::invalid_args(
+            "control must be continue, skip, or abort",
+        )),
+    }
+}
+
+fn revalidate_vcs_menu_repository(
+    path: &Path,
+    tool: crate::vcs_menu::VcsMenuTool,
+    expected_revision: &str,
+) -> Result<crate::vcs_menu::VcsMenuRepository, CoreError> {
+    let snapshot = crate::vcs_menu::load_vcs_menu_snapshot(
+        &[path.to_path_buf()],
+        path.parent().unwrap_or(path),
+    );
+    let repository = snapshot
+        .repositories
+        .iter()
+        .find(|repository| repository.tool == tool)
+        .cloned()
+        .ok_or_else(|| {
+            vcs_error(
+                "vcs_menu_target_not_versioned",
+                CoreErrorKind::NotFound,
+                "the selected path has no matching VCS repository state",
+                false,
+                "Refresh the menu and select a path inside a Git work tree.",
+                json!({"path": display_path(path), "tool": tool}),
+            )
+        })?;
+    if repository.state_revision != expected_revision {
+        return Err(vcs_error(
+            "vcs_state_stale",
+            CoreErrorKind::Conflict,
+            "the repository changed after this menu snapshot was created",
+            true,
+            "Refresh the VCS menu and retry the action against the current revision.",
+            json!({
+                "expected_state_revision": expected_revision,
+                "actual_state_revision": repository.state_revision,
+                "repository_id": repository.id,
+            }),
+        ));
+    }
+    Ok(repository)
+}
+
 fn lock_registry(
     state: &Mutex<RegistryState>,
 ) -> Result<std::sync::MutexGuard<'_, RegistryState>, CoreError> {

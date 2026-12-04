@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 15,
+  "schemaVersion": 16,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -9976,6 +9976,205 @@
       "effects": {
         "readOnly": false,
         "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "vcs_menu_snapshot",
+      "capability": "vcs_menu_snapshot",
+      "schemaVersion": 1,
+      "description": "Read the canonical context-menu VCS snapshot for one target set and working directory.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "target_paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "working_directory": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "target_paths",
+          "working_directory"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "vcs_menu_snapshot",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "vcs_menu_revalidate",
+      "capability": "vcs_menu_revalidate",
+      "schemaVersion": 1,
+      "description": "Validate that a VCS menu action still targets the repository revision that produced it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "git",
+              "svn"
+            ]
+          },
+          "expected_state_revision": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "path",
+          "tool",
+          "expected_state_revision"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "vcs_menu_revalidate",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "effects": {
+        "readOnly": true,
+        "destructive": false,
+        "idempotent": true,
+        "cancellable": false
+      },
+      "errors": [],
+      "execution": {
+        "timeoutMs": 120000,
+        "trace": true,
+        "recoveryPoint": null
+      },
+      "platformNotes": []
+    },
+    {
+      "name": "vcs_menu_control",
+      "capability": "vcs_menu_control",
+      "schemaVersion": 1,
+      "description": "Continue, skip, or abort a Git recovery operation after validating the menu snapshot revision and explicit confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "git"
+            ]
+          },
+          "control": {
+            "type": "string",
+            "enum": [
+              "continue",
+              "skip",
+              "abort"
+            ]
+          },
+          "expected_state_revision": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "path",
+          "tool",
+          "control",
+          "expected_state_revision"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "vcs_menu_control",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "effects": {
+        "readOnly": false,
+        "destructive": true,
         "idempotent": true,
         "cancellable": false
       },

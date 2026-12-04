@@ -11,6 +11,7 @@ use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use roxmltree::Document;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::git::{
@@ -22,7 +23,8 @@ use crate::vcs::configured_command;
 
 pub const VCS_MENU_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VcsMenuTool {
     Git,
     Svn,
@@ -44,7 +46,10 @@ impl VcsMenuTool {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum VcsHeadKind {
     #[default]
     None,
@@ -64,7 +69,7 @@ impl VcsHeadKind {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsHeadState {
     pub kind: VcsHeadKind,
     pub name: Option<String>,
@@ -98,7 +103,7 @@ impl From<Option<GitHead>> for VcsHeadState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsChangeSummary {
     /// `None` means the VCS has no index concept (for example SVN). Callers
     /// must not imply staged content when this is absent.
@@ -109,7 +114,8 @@ pub struct VcsChangeSummary {
     pub conflicted: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VcsOperationKind {
     #[default]
     Busy,
@@ -147,7 +153,7 @@ impl VcsOperationKind {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsOperationMenuState {
     pub kind: VcsOperationKind,
     pub label: String,
@@ -233,7 +239,7 @@ impl VcsOperationMenuState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SvnWorkingCopyMenuState {
     pub wc_root: String,
     pub url: Option<String>,
@@ -246,7 +252,7 @@ pub struct SvnWorkingCopyMenuState {
     pub cleanup_required: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsMenuRepository {
     pub id: String,
     pub tool: VcsMenuTool,
@@ -296,7 +302,8 @@ impl VcsMenuRepository {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VcsTargetRelation {
     Outside,
     Root,
@@ -325,7 +332,7 @@ impl VcsTargetRelation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsTargetLink {
     pub repository_id: String,
     pub tool: VcsMenuTool,
@@ -339,13 +346,13 @@ pub struct VcsTargetLink {
     pub missing: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsTargetMenuState {
     pub path: String,
     pub links: Vec<VcsTargetLink>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VcsMenuSnapshot {
     pub schema_version: u32,
     pub observed_at_unix_ms: i64,

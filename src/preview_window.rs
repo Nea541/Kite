@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use crate::actions::{CloseTab, SaveEditor};
 use crate::app::KiteApp;
-use crate::fs::{self, FileEntry};
-use crate::text_editor;
-use crate::windows_capability_ui::{self, PreviewUiImage};
+use crate::windows_capability_ui::{self, EntryKind, FileEntry, PreviewUiImage, text_editor};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -58,7 +56,7 @@ impl PreviewOpenTarget {
         FileEntry {
             path: self.path,
             name: self.display_name,
-            kind: fs::EntryKind::File,
+            kind: EntryKind::File,
             size: metadata.as_ref().map_or(0, std::fs::Metadata::len),
             modified: metadata.and_then(|metadata| metadata.modified().ok()),
             extension,
@@ -244,7 +242,7 @@ impl PreviewTab {
             &FileEntry {
                 path,
                 name,
-                kind: fs::EntryKind::File,
+                kind: EntryKind::File,
                 size: 0,
                 modified: None,
                 extension: String::new(),
@@ -2486,7 +2484,7 @@ mod tests {
         ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language,
         should_open_in_preview_window,
     };
-    use crate::fs::{EntryKind, FileEntry};
+    use crate::windows_capability_ui::{EntryKind, FileEntry};
 
     fn entry(path: &str, extension: &str, size: u64) -> FileEntry {
         FileEntry {
