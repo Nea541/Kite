@@ -1,5 +1,5 @@
 {
-  "active_path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
+  "active_path" : "/Users/Example/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
   "captured_at" : "2026-12-03T09:34:12Z",
   "checks" : {
     "active_tab_restored" : true,
@@ -13,21 +13,21 @@
   ],
   "issue" : 295,
   "missing_paths" : [
-    "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/kite-mindmap-missing-71326.xmind"
+    "/Users/Example/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/kite-mindmap-missing-71326.xmind"
   ],
   "platform" : "macos",
   "primary_sheet_index" : 1,
   "restored_tabs" : [
     {
-      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-primary.xmind",
+      "path" : "/Users/Example/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-primary.xmind",
       "sheet_index" : 1
     },
     {
-      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
+      "path" : "/Users/Example/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-secondary.xmind",
       "sheet_index" : 0
     },
     {
-      "path" : "/Users/wyz/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-tertiary.xmind",
+      "path" : "/Users/Example/.paseo/worktrees/2nls14eu/mindmap-295-macos-multitab/target/mindmap-acceptance/macos/issue-295-tertiary.xmind",
       "sheet_index" : 0
     }
   ],

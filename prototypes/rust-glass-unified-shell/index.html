@@ -127,7 +127,7 @@ const icon=(name,cls='')=>`<svg class="icon ${cls}" aria-hidden="true"><use href
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const base=p=>p==='~'?'Home':p.split('/').filter(Boolean).pop()||p;
 const parent=p=>{if(!p||p==='~')return'~';const a=p.split('/').filter(Boolean);return a.length<=1?'~':a.slice(0,-1).join('/');};
-const platformHome=()=>state.platform==='windows'?'C:\\Users\\lin':'/Users/lin';
+const platformHome=()=>state.platform==='windows'?'C:\\Users\\Example':'/Users/Example';
 function displayPath(p){let v=p==='~'?platformHome():p.replace(/^~/,platformHome());return state.platform==='windows'?v.replaceAll('/','\\'):v;}
 function fmt(bytes){if(!bytes)return'—';const u=['B','KB','MB','GB'];let n=bytes,i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return`${n>=10||i===0?Math.round(n):n.toFixed(1)} ${u[i]}`;}
 function type(e){if(e.kind==='folder')return'folder';const x=(e.ext||'').toLowerCase();if(['rs','swift','ts','tsx','js','json','toml','html','css'].includes(x))return'code';if(x==='md')return'markdown';if(['png','jpg','jpeg','gif','webp','svg'].includes(x))return'image';if(['zip','tar','gz','tgz'].includes(x))return'archive';return'text';}
