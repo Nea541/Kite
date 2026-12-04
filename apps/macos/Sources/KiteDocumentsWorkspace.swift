@@ -227,7 +227,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         }
 
         if let existing = tabs.first(where: {
-            KiteWorkbenchPathPolicy.canonicalPath($0.path) == canonicalPath
+            KiteWorkbenchPathPolicy.sameFile($0.path, canonicalPath)
         }) {
             activeTabID = existing.id
             if synchronizeSession {
@@ -393,24 +393,26 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = activeTab.title
         guard panel.runModal() == .OK, let url = panel.url else { return false }
+        return saveAsActive(to: url)
+    }
 
+    @discardableResult
+    func saveAsActive(to url: URL) -> Bool {
+        guard let activeTab, activeTab.canSaveAs else { return false }
         let destination = KiteWorkbenchPathPolicy.canonicalPath(url.path)
-        let otherPaths = tabs
-            .filter { $0.id != activeTab.id }
-            .map(\.path)
-        if KiteWorkbenchPathPolicy.conflictingPath(
-            for: destination,
-            among: otherPaths
-        ) != nil {
+        if let existing = tabs.first(where: {
+            $0.id != activeTab.id && KiteWorkbenchPathPolicy.sameFile($0.path, destination)
+        }) {
+            activeTabID = existing.id
+            syncSession()
             presentFailure(
                 "另存为失败",
-                "目标文档已在当前 Workbench 中打开：\(destination)。请先关闭或切换该文档。"
+                "目标文档已在当前 Workbench 中打开，已切换到现有 Tab：\(destination)。"
             )
             return false
         }
 
-        let activePath = KiteWorkbenchPathPolicy.canonicalPath(activeTab.path)
-        if destination == activePath {
+        if KiteWorkbenchPathPolicy.sameFile(destination, activeTab.path) {
             // Save As to the original path must still use the external-change
             // guarded save path instead of TextEditorDocumentModel.saveAs.
             guard activeTab.save() else {
@@ -564,8 +566,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         }
         if let activePath,
            let tab = tabs.first(where: {
-               KiteWorkbenchPathPolicy.canonicalPath($0.path)
-                   == KiteWorkbenchPathPolicy.canonicalPath(activePath)
+               KiteWorkbenchPathPolicy.sameFile($0.path, activePath)
            }) {
             activeTabID = tab.id
         } else {

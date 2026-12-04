@@ -9,11 +9,13 @@
 | Capability | Status | Evidence / boundary |
 |---|---|---|
 | Independent editor window | Implemented | Each document has an `NSWindowController`; all controllers share one Kite Mindmap window tab group. |
-| Multiple document tabs | Implemented | Native macOS window tabs use `NSWindow.addTabbedWindow`, with an always-visible industrial tab strip; opening an already-open path activates its existing tab. |
+| Multiple document tabs | Implemented | Native macOS window tabs use `NSWindow.addTabbedWindow`, with an always-visible industrial tab strip. Duplicate opens match by canonical path plus device/inode identity, so symlink and hardlink aliases activate the existing tab instead of creating another document. |
 | New document | Implemented | A save panel creates a new `.xmind` through the existing Rust Markdown conversion contract. |
 | Open / Save / Save As | Implemented | Open uses `.xmind`; every structural edit auto-saves through Rust; Save As uses an atomic package copy and switches the tab to the new path. |
 | External modification handling | Implemented | A 1.25 s monitor compares file size, modification date, and SHA-256. A banner blocks save/structural edit until Reload. |
-| Recovery and window restoration | Partial | Every edit is atomically auto-saved, and open document paths plus window frame are restored. Hard-kill recovery remains part of the Core/P0 gate. |
+| Recovery and window restoration | Partial | Every edit is atomically auto-saved, and the open tab set, per-tab sheet index, active tab, and window frame are restored. Restore canonicalizes paths, collapses aliases, removes missing paths, and surfaces the invalid paths in an explicit warning. Hard-kill recovery remains part of the Core/P0 gate. |
+| Dirty scene projection | Implemented | Layout and document-level graph style project the in-memory `content_json`; projection failure is surfaced and the previous stable layout is retained. Detached roots, sheet state, anchors, and collapse state come from the same Core scene contract. |
+| Undo / redo presentation | Implemented | A snapshot is validated as a complete document + scene before commit, then topics, styles, markers, TODO, dates, advanced objects, graph draft, Inspector, and layout are rebuilt from the restored content. Undo/redo no longer reloads the on-disk package. |
 | Keyboard add/rename/delete/collapse/navigate | Implemented | Existing shortcut action table remains active, including native multi-line commit/cancel behavior. |
 | Selection and search | Implemented | Canvas hit testing and outline search/selection are synchronized. |
 | Drag to reparent | Implemented | Outline rows are draggable/droppable; the UI calls the stable-ID Core `ReparentTopic` command, which rejects cycles and validates the complete document before saving. |
@@ -41,7 +43,7 @@
 
 1. Per-run rich text: a typed rich-text run model plus a `SetTopicRichText` edit that preserves unsupported runs verbatim.
 2. Binary resource management: copy/open image and attachment bytes into `resources/` and verify XMind resource hashes.
-4. Hard-kill/restart UI proof on top of the Core recovery journal.
+4. Hard-kill/restart UI proof on top of the Core recovery journal; in-memory undo now writes the recovery journal, but process-death restoration still needs physical verification.
 5. Full XMind 27.01 bidirectional visual matrix and Windows real-machine parity.
 
 ## Programmatic physical-Mac captures
@@ -55,3 +57,23 @@
 - Existing conversion preview and low-confidence TXT preview captures.
 
 These captures are UI evidence only. They do not substitute for XMind 27.01 readback, hard-kill recovery, or the Core/P0 gates.
+
+## Issue #295 tab acceptance
+
+`scripts/acceptance/mindmap_screenshots_macos.sh` additionally runs the
+issue-specific acceptance modes when the debug app is available:
+
+- `editor-tabs-3` opens three distinct `.xmind` documents in one native tab
+  group, mutates dirty, undo, Inspector, and sheet state through each tab's
+  model, then verifies the state stayed isolated. The same run opens a symlink
+  and a hardlink to an existing document and requires both to activate the
+  existing tab, and checks Save As conflict routing for symlink, hardlink,
+  current-document, and fresh destinations.
+- `editor-restore` replays the persisted-session restore plan with three valid
+  paths and one missing path, checks per-tab sheet and active-tab restoration,
+  and records the missing path for the warning surface.
+
+Both modes emit a JSON report next to the screenshot. The capture script also
+requires `tabbedWindowCount == 3` and checks that every reported assertion
+passed. These are macOS tab-lifecycle evidence; they do not close the remaining
+Windows or physical release gates.

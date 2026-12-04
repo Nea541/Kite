@@ -160,7 +160,8 @@ impl WorkbenchTab {
         } else {
             self.title.trim().to_string()
         };
-        let mut documents = Vec::new();
+        let mut documents: Vec<DocumentTab> = Vec::new();
+        let mut active_document_tab = None;
         let mut dropped_documents = Vec::new();
         if self.kind == WorkbenchTabKind::Documents {
             for document in &self.documents {
@@ -171,29 +172,30 @@ impl WorkbenchTab {
                     }
                     continue;
                 };
-                if documents.iter().any(|existing: &DocumentTab| {
+                // An active alias may be removed by canonicalization or same-file
+                // deduplication before the native UI sees the restored session.
+                let retained_id = if let Some(existing) = documents.iter().find(|existing| {
                     existing.document_id == normalized.document_id
                         || existing.same_path(&normalized)
                 }) {
-                    continue;
+                    existing.document_id.clone()
+                } else {
+                    let id = normalized.document_id.clone();
+                    documents.push(normalized);
+                    id
+                };
+                if active_document_tab.is_none()
+                    && self.active_document_tab.as_deref() == Some(document.document_id.as_str())
+                {
+                    active_document_tab = Some(retained_id);
                 }
-                documents.push(normalized);
             }
         }
-        let active_document_tab = self
-            .active_document_tab
-            .as_ref()
-            .filter(|id| {
-                documents
-                    .iter()
-                    .any(|document| document.document_id == **id)
-            })
-            .cloned()
-            .or_else(|| {
-                documents
-                    .first()
-                    .map(|document| document.document_id.clone())
-            });
+        let active_document_tab = active_document_tab.or_else(|| {
+            documents
+                .first()
+                .map(|document| document.document_id.clone())
+        });
         (
             Self {
                 id,
@@ -443,6 +445,34 @@ mod tests {
         assert_eq!(tab.documents.len(), 1, "hard links are the same document");
         assert_eq!(tab.active_document_tab.as_deref(), Some(first_id.as_str()));
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn restoring_an_active_hard_link_selects_the_retained_tab() {
+        let path = temp_file("source.xmind", "xmind");
+        let directory = path.parent().expect("parent");
+        let (other, alias) = (directory.join("other.xmind"), directory.join("alias.xmind"));
+        fs::write(&other, "xmind").expect("write unrelated file");
+        fs::hard_link(&path, &alias).expect("create hard link");
+        let registry = EditorRegistry::builtin();
+        let mut tab = WorkbenchTab::new(WorkbenchTabKind::Documents);
+        tab.open_document_path(&other, &registry)
+            .expect("open other");
+        tab.open_document_path(&path, &registry)
+            .expect("open source");
+        let source_id = tab.documents[1].document_id.clone();
+        let mut active_alias = DocumentTab::from_path(&alias, &registry).expect("alias tab");
+        active_alias.document_id = "saved-active-alias".to_string();
+        tab.active_document_tab = Some(active_alias.document_id.clone());
+        tab.documents.push(active_alias);
+
+        let restored = tab.normalized(&registry);
+        assert_eq!(restored.documents.len(), 2);
+        assert_eq!(
+            restored.active_document_tab.as_deref(),
+            Some(source_id.as_str())
+        );
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[cfg(windows)]

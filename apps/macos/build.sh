@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_DIR="$ROOT/apps/macos/build/Kite.app"
 CONTENTS="$APP_DIR/Contents"
 GEN_DIR="$ROOT/apps/macos/Generated"
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 PROFILE="${KITE_BUILD_PROFILE:-release}"
 APP_EXECUTABLE="Kite"
 MACOS_ARCH="${KITE_MACOS_ARCH:-$(uname -m)}"
@@ -79,6 +80,7 @@ xcrun swiftc \
     -O \
     -target "$SWIFT_TARGET" \
     -parse-as-library \
+    -sdk "$SDK_PATH" \
     -I "$GEN_DIR" \
     -Xcc -fmodule-map-file="$GEN_DIR/kite_coreFFI.modulemap" \
     -Xcc -I"$GEN_DIR" \

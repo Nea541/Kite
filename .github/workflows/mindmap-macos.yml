@@ -111,6 +111,9 @@ jobs:
       - name: Test Mindmap performance acceptance contract
         run: python3 tests/mindmap_ui_perf_contract_test.py
 
+      - name: Test macOS Mindmap input driver
+        run: bash scripts/performance/test_mindmap_macos_input_driver.sh
+
       - name: Run Mindmap import and format tests
         shell: bash
         run: |
@@ -144,10 +147,38 @@ jobs:
           python3 -m unittest tests/test_mindmap_release_gate.py -v
           python3 scripts/acceptance/mindmap_release_gate.py audit
 
+      - name: Validate macOS release evidence helpers
+        run: |
+          xcrun swiftc -module-cache-path "$RUNNER_TEMP/swift-window-module-cache" \
+            -o "$RUNNER_TEMP/macos-window-info" scripts/acceptance/macos_window_info.swift
+          "$RUNNER_TEMP/macos-window-info" $$ > "$RUNNER_TEMP/macos-window-info.json"
+          python3 - "$RUNNER_TEMP/macos-window-info.json" <<'PY'
+          import json
+          import sys
+          payload = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert isinstance(payload, list), payload
+          PY
+          osacompile -l JavaScript -o "$RUNNER_TEMP/macos-vision-ocr.scpt" scripts/acceptance/macos_vision_ocr.js
+          osascript -l JavaScript scripts/acceptance/macos_vision_ocr.js \
+            docs/acceptance/mindmap/physical-mac/release-gate/xmind27-capability-readback.png \
+            > "$RUNNER_TEMP/macos-vision-ocr.json"
+          python3 - "$RUNNER_TEMP/macos-vision-ocr.json" <<'PY'
+          import json
+          import sys
+
+          payload = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert payload["passed"] is True, payload
+          assert payload["engine"] == "apple-vision", payload
+          assert payload["text"].strip(), payload
+          PY
+
       - name: Build macOS app for screenshot acceptance
         env:
           KITE_BUILD_PROFILE: debug
         run: bash apps/macos/build.sh
+
+      - name: Run macOS editor Undo/Redo controller smoke
+        run: bash apps/macos/Tests/run-mindmap-history-smoke.sh
 
       - name: Capture Mindmap UI screenshots
         run: bash scripts/acceptance/mindmap_screenshots_macos.sh

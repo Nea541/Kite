@@ -144,14 +144,27 @@ enum KiteAcceptanceCapture {
             "windowNumber": window.windowNumber,
             "windowTitle": window.title,
             "tabbedWindowCount": window.tabbedWindows?.count ?? 1,
+            "tabbedWindowTitles": window.tabbedWindows?.map(\.title) ?? [window.title],
             "screenshotFile": screenshotFile ?? "",
             "screenshotExists": screenshotFile.map {
+                FileManager.default.fileExists(atPath: $0)
+            } ?? false,
+            "reportFile": reportFile ?? "",
+            "reportExists": reportFile.map {
                 FileManager.default.fileExists(atPath: $0)
             } ?? false,
         ]
         do {
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
             try data.write(to: URL(fileURLWithPath: readyFile), options: .atomic)
+            if ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_EXPAND_AFTER_READY"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    NotificationCenter.default.post(
+                        name: .kiteMindmapPerformanceExpandAll,
+                        object: nil
+                    )
+                }
+            }
         } catch {
             fail("could not write ready file: \(error.localizedDescription)")
         }

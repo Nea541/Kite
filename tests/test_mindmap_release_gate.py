@@ -7,13 +7,16 @@ import importlib.util
 import json
 import contextlib
 import io
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPO_ROOT / "scripts/acceptance/mindmap_release_gate.py"
@@ -198,6 +201,11 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             "evidence_class": "physical-windows",
             "release_gate_eligible": True,
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            "git": {
+                "commit": "a" * 40,
+                "branch": "physical-acceptance",
+                "working_tree": False,
+            },
             "environment": {
                 "os": "Windows",
                 "os_version": "Windows 11 Pro",
@@ -409,6 +417,183 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         failures = self.failures()
         self.assertTrue(any("capture screenshot reused" in failure for failure in failures))
 
+    def test_macos_environment_uses_release_attestation(self) -> None:
+        values = {
+            "kern.hv_vmm_present": "0",
+            "hw.model": "Mac16,6",
+            "machdep.cpu.brand_string": "Apple M4 Max",
+            "hw.logicalcpu": "16",
+            "hw.memsize": str(128 * 1024 * 1024 * 1024),
+        }
+
+        def command(args: list[str], *, check: bool = True) -> str:
+            del check
+            if args[0] == "sw_vers":
+                return "26A434"
+            return values[args[-1]]
+
+        with mock.patch.object(GATE.platform, "system", return_value="Darwin"), mock.patch.object(
+            GATE.platform, "mac_ver", return_value=("27.0.1", ("", "", ""), "")
+        ), mock.patch.object(GATE.platform, "machine", return_value="arm64"), mock.patch.object(
+            GATE, "command_output", side_effect=command
+        ):
+            environment = GATE.macos_environment()
+        self.assertEqual(environment["physical_attestation"], GATE.PHYSICAL_ATTESTATION)
+        self.assertEqual(environment["hypervisor_marker"], "0")
+
+    def test_manual_xmind_screenshot_cannot_claim_verification(self) -> None:
+        capture, readback = GATE.xmind_readback_record(
+            output_dir=self.root,
+            artifact_role=GATE.OUTPUT_ROLES[0],
+            source_artifact_sha256=sha(self.output_capability),
+            screenshot=self.xmind_cap_capture,
+            index=1,
+            capture_backend="screencapture -l",
+            platform_name="macOS",
+            verified=False,
+        )
+        self.assertFalse(capture["live_process"])
+        self.assertFalse(capture["provenance_verified"])
+        self.assertEqual(readback["status"], "blocked")
+        self.assertFalse(readback["verified"])
+
+    def test_ocr_terms_reject_first_run_overlay(self) -> None:
+        result = GATE.evaluate_ocr_terms(
+            "Kite x Rust GPUI\nTopics: 3019\nWelcome to XMind\nSign in",
+            GATE.MACOS_XMIND_REQUIRED_TERMS[GATE.OUTPUT_ROLES[0]],
+            GATE.MACOS_XMIND_FORBIDDEN_TERMS,
+        )
+        self.assertFalse(result["passed"])
+        self.assertIn("welcome to xmind", result["forbidden_terms_found"])
+
+    def test_ocr_terms_match_word_split_by_vision_line_break(self) -> None:
+        result = GATE.evaluate_ocr_terms(
+            "attachment\ntest\naccept\nance.",
+            ("attachment", "test", "acceptance"),
+        )
+        self.assertTrue(result["passed"], result)
+        self.assertEqual(result["missing_terms"], [])
+
+    def test_macos_window_validation_rejects_wrong_owner(self) -> None:
+        window = {
+            "window_id": 99,
+            "owner_pid": 10,
+            "owner_name": "Xmind",
+            "title": "kite-capability-output - XMind",
+            "layer": 0,
+            "onscreen": True,
+            "bounds": {"Width": 1400, "Height": 900},
+        }
+        valid = GATE.validate_macos_window(
+            window,
+            pid=10,
+            image_width=2800,
+            image_height=1800,
+            expected_title_fragment="kite-capability-output",
+        )
+        self.assertTrue(valid["passed"], valid["failures"])
+        self.assertEqual(valid["dpi"], 144)
+        invalid = GATE.validate_macos_window(
+            {**window, "owner_pid": 11},
+            pid=10,
+            image_width=2800,
+            image_height=1800,
+        )
+        self.assertFalse(invalid["passed"])
+
+    def test_macos_window_metadata_waits_for_delayed_window(self) -> None:
+        ready_window = {
+            "window_id": 99,
+            "owner_pid": 10,
+            "owner_name": "Kite Mindmap Dev",
+            "title": "Mindmap — kite-capability-output.xmind",
+            "layer": 0,
+            "onscreen": True,
+            "bounds": {"Width": 1480, "Height": 896},
+        }
+        with mock.patch.object(
+            GATE,
+            "macos_window_info",
+            side_effect=[[], [ready_window]],
+        ), mock.patch.object(GATE.time, "sleep") as sleep:
+            matched = GATE.wait_for_macos_window_metadata(
+                pid=10,
+                window_number=99,
+                expected_title=str(ready_window["title"]),
+                timeout_seconds=1,
+            )
+        self.assertEqual(matched, ready_window)
+        sleep.assert_called_once_with(0.2)
+
+    def test_xmind_capture_records_live_bound_ocr_evidence(self) -> None:
+        app = self.files / "Xmind.app"
+        executable = app / "Contents/MacOS/Xmind"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"fake xmind")
+        sample = (
+            REPO_ROOT
+            / "docs/acceptance/mindmap/physical-mac/release-gate"
+            / "xmind27-capability-readback.png"
+        )
+        window = {
+            "window_id": 77,
+            "owner_pid": 4242,
+            "owner_name": "Xmind",
+            "title": "kite-capability-output - XMind",
+            "layer": 0,
+            "onscreen": True,
+            "bounds": {"Width": 1480, "Height": 896},
+        }
+
+        def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            del kwargs
+            if args[0] == "open":
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[0] == "/usr/sbin/screencapture":
+                shutil.copy2(sample, Path(args[-1]))
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(f"unexpected command: {args}")
+
+        with mock.patch.object(GATE.platform, "system", return_value="Darwin"), mock.patch.object(
+            GATE, "XMIND_APP_SHA256", sha(executable)
+        ), mock.patch.object(
+            GATE,
+            "macos_processes_for_app",
+            side_effect=[[], [4242]],
+        ), mock.patch.object(
+            GATE, "wait_for_macos_window", return_value=window
+        ), mock.patch.object(
+            GATE,
+            "analyze_macos_screenshot",
+            return_value={"passed": True, "failures": []},
+        ), mock.patch.object(
+            GATE,
+            "macos_vision_ocr",
+            return_value={
+                "passed": True,
+                "engine": "apple-vision",
+                "text": "Kite x Rust GPUI\nTopics: 3019",
+            },
+        ), mock.patch.object(
+            GATE, "quit_macos_app"
+        ), mock.patch.object(
+            GATE.time, "sleep"
+        ), mock.patch.object(
+            GATE.subprocess, "run", side_effect=run
+        ):
+            capture, readback = GATE.capture_macos_xmind_artifact(
+                output_dir=self.root,
+                artifact_role=GATE.OUTPUT_ROLES[0],
+                output_path=self.output_capability,
+                xmind_app=app,
+                index=1,
+            )
+        self.assertTrue(capture["provenance_verified"])
+        self.assertTrue(capture["validation"]["ocr"]["passed"])
+        self.assertEqual(capture["dpi"], 144)
+        self.assertTrue(readback["verified"])
+        self.assertEqual(readback["source_artifact_sha256"], sha(self.output_capability))
+
     def test_wrong_native_evidence_class_fails(self) -> None:
         self.manifest["native_ui_evidence"]["evidence_source"] = "rust-core"
         self.manifest["native_ui_evidence"]["evidence_class"] = "hosted-windows"
@@ -462,10 +647,36 @@ class ReleaseGateRegressionTests(unittest.TestCase):
         mac_manifest["native_ui_evidence"]["kite_sha256"] = sha(mac_kite)
         for row in mac_manifest["native_ui_evidence"]["operations"].values():
             row["observed_via"] = "swiftui-interaction"
+        output_hashes = {
+            output["role"]: output["sha256"]
+            for output in mac_manifest["artifacts"]["outputs"]
+        }
         for capture in mac_manifest["captures"]:
             capture["platform"] = "macOS"
+            capture["capture_backend"] = "screencapture -l"
+            capture["live_process"] = True
+            capture["provenance_verified"] = True
+            capture["window_owner_pid"] = 4242
+            capture["window_title"] = "physical acceptance window"
+            capture["dpi"] = 144
+            capture["scale"] = 2.0
             if capture["role"] == "xmind-readback":
                 capture["xmind_executable_sha256"] = GATE.XMIND_APP_SHA256
+                output_hash = output_hashes[capture["artifact_role"]]
+                capture["validation"] = {
+                    "status": "passed",
+                    "passed": True,
+                    "screenshot_sha256": capture["sha256"],
+                    "window": {"passed": True},
+                    "pixels": {"passed": True},
+                    "ocr": {"passed": True},
+                    "source_binding": {
+                        "passed": True,
+                        "unchanged": True,
+                        "sha256_before": output_hash,
+                        "sha256_after": output_hash,
+                    },
+                }
         mac_manifest["canonical_parity"]["rust_swift_equal"] = True
         mac_manifest["xmind"] = {
             "platform": "macOS",
@@ -476,6 +687,16 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             "app_sha256": GATE.XMIND_APP_SHA256,
             "quick_start_overlay_dismissed": True,
             "readbacks": mac_manifest["xmind"]["readbacks"],
+        }
+        mac_manifest["visual_review"] = {
+            "platform": "macOS",
+            "status": "passed",
+            "attested_at": datetime.now(timezone.utc).isoformat(),
+            "attestation": GATE.MACOS_VISUAL_ATTESTATION,
+            "capture_ids": [
+                readback["capture_id"]
+                for readback in mac_manifest["xmind"]["readbacks"]
+            ],
         }
         native_file = {
             **{
@@ -497,6 +718,82 @@ class ReleaseGateRegressionTests(unittest.TestCase):
             GATE.validate_manifest(mac_manifest_path, "physical-macos")["failures"],
             [],
         )
+        mac_manifest["git"]["working_tree"] = True
+        mac_manifest_path.write_text(json.dumps(mac_manifest), encoding="utf-8")
+        self.assertTrue(
+            any(
+                "clean working tree" in failure
+                for failure in GATE.validate_manifest(
+                    mac_manifest_path, "physical-macos"
+                )["failures"]
+            )
+        )
+        mac_manifest["git"]["working_tree"] = False
+        mac_manifest["visual_review"]["status"] = "blocked"
+        mac_manifest_path.write_text(json.dumps(mac_manifest), encoding="utf-8")
+        self.assertTrue(
+            any(
+                "visual review did not pass" in failure
+                for failure in GATE.validate_manifest(
+                    mac_manifest_path, "physical-macos"
+                )["failures"]
+            )
+        )
+        mac_manifest["visual_review"]["status"] = "passed"
+        xmind_capture = next(
+            capture
+            for capture in mac_manifest["captures"]
+            if capture["role"] == "xmind-readback"
+        )
+        xmind_capture.pop("validation")
+        mac_manifest_path.write_text(json.dumps(mac_manifest), encoding="utf-8")
+        self.assertTrue(
+            any(
+                "no screenshot validation record" in failure
+                for failure in GATE.validate_manifest(
+                    mac_manifest_path, "physical-macos"
+                )["failures"]
+            )
+        )
+        xmind_capture["validation"] = {
+            "status": "passed",
+            "passed": True,
+            "screenshot_sha256": xmind_capture["sha256"],
+            "window": {"passed": True},
+            "pixels": {"passed": True},
+            "ocr": {"passed": True},
+            "source_binding": {
+                "passed": True,
+                "unchanged": True,
+                "sha256_before": xmind_capture["source_artifact_sha256"],
+                "sha256_after": xmind_capture["source_artifact_sha256"],
+            },
+        }
+        mac_manifest["release_gate_eligible"] = False
+        mac_manifest["missing"] = [GATE.MACOS_VISUAL_REVIEW_MISSING]
+        mac_manifest["visual_review"] = {
+            "platform": "macOS",
+            "status": "blocked",
+            "attested_at": None,
+            "attestation": "",
+            "capture_ids": [],
+        }
+        mac_manifest_path.write_text(json.dumps(mac_manifest), encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), mock.patch.object(
+            GATE, "git_info", return_value=mac_manifest["git"]
+        ):
+            code = GATE.finalize_macos_command(
+                GATE.argparse.Namespace(
+                    manifest=str(mac_manifest_path),
+                    visual_review_attestation=GATE.MACOS_VISUAL_ATTESTATION,
+                )
+            )
+        self.assertEqual(code, 0, output.getvalue())
+        finalized = json.loads(mac_manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(finalized["release_gate_eligible"])
+        self.assertEqual(finalized["missing"], [])
+        self.assertEqual(finalized["visual_review"]["status"], "passed")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = GATE.validate_command(

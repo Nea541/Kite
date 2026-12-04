@@ -131,7 +131,8 @@ document_providers_list
 | 单文档关闭保护 | PASS | PASS | Save / Don't Save / Cancel |
 | 主窗口关闭保护 | PASS | PASS | 逐项处理 dirty 文档，Cancel 中止 |
 | `Command+Q` 保护 | PASS | PASS | 与主窗口关闭共用同一关闭计划 |
-| Save As 同路径保护 | PASS | PASS | 阻止同窗口已打开目标；原路径保存走哈希校验 |
+| Save As 同路径保护 | PASS | PASS | 目标已被其他 Tab 打开时拒绝覆盖并激活现有 Tab；原路径保存走哈希校验 |
+| 同文件路径身份 | PASS | PASS | canonical path + device/inode 联合去重，覆盖 symlink 与 hardlink；自动回归使用真实 hardlink fixture |
 | Markdown 外部修改 | PASS | PASS | 重新载入 / 保留当前内容 / 另存为，覆盖被拒绝 |
 | XMind 外部修改 | PASS | PASS | 内嵌视图 1.25 秒轮询，重载提示生效 |
 | 文本/Markdown 只读 | UNVERIFIED | PASS | macOS 打开即只读并禁用编辑；Windows 只读态不在本轮 macOS 签收范围 |

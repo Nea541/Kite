@@ -75,7 +75,8 @@ def synthetic_xmind(path: Path, node_count: int) -> None:
     if node_count < 1:
         raise ValueError("node_count must be positive")
     remaining = node_count - 1
-    chain_count = min(500, max(1, remaining))
+    preferred_chain_count = 250 if node_count >= 5_000 else 500
+    chain_count = min(preferred_chain_count, max(1, remaining))
     base_length, extra = divmod(remaining, chain_count)
     chains: list[dict[str, Any]] = []
     next_id = 1

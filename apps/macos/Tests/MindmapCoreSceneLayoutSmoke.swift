@@ -18,15 +18,53 @@ struct MindmapCoreSceneLayoutSmoke {
             {"id":"root","parentId":null,"depth":0,"title":"Root","rect":{"x":-80,"y":-20,"width":160,"height":40},"detached":false,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null},
             {"id":"left","parentId":"root","depth":1,"title":"Left","rect":{"x":-260,"y":-20,"width":140,"height":40},"detached":false,"collapsed":false,"style":null,"markers":[],"hasNotes":false,"href":null}
           ],
-          "edges": []
+          "edges": [{"parentId":"root","childId":"left","start":{"x":-80,"y":0},"end":{"x":-120,"y":0}}]
         }
         """
-        guard let layout = MindmapCoreSceneLayout.parse(sceneJSON: json),
+        guard let layout = try? MindmapCoreSceneLayout.parse(sceneJSON: json),
+              layout.edgesByChildID["left"]?.start == CGPoint(x: -80, y: 0),
+              layout.edgesByChildID["left"]?.end == CGPoint(x: -120, y: 0),
               layout.order == ["root", "left"],
               layout.nodeMap["left"]?.parentID == "root",
               layout.nodeMap["left"]?.rect.minX == -260,
               layout.bounds.minX == -260 else {
             fail("Core scene JSON did not produce the expected left-layout viewport geometry")
+        }
+
+        let folded = """
+        {
+          "schemaVersion":1,"sheetIndex":0,
+          "bounds":{"x":-260,"y":-40,"width":520,"height":120},
+          "nodes":[
+            {"id":"root","depth":0,"rect":{"x":-80,"y":-20,"width":160,"height":40},"detached":false,"collapsed":true},
+            {"id":"left","parentId":"root","depth":1,"rect":{"x":30,"y":40,"width":140,"height":40},"detached":true,"collapsed":false}
+          ],
+          "edges":[]
+        }
+        """
+        do {
+            let content = """
+            [{"id":"sheet","rootTopic":{"id":"root","children":{
+              "attached":[{"id":"hidden"}], "detached":[{"id":"left"}]
+            }}}]
+            """
+            let tree = try MindmapTreeCanonicalizer.parse(contentJSON: content)
+            let projection = try MindmapCoreSceneLayout.parse(sceneJSON: folded)
+            try projection.validate(tree: tree, collapsed: ["root"])
+            guard projection.edgesByChildID.isEmpty, tree.detachedRootIDs == ["left"],
+                  MindmapTopicClipboard.topicJSON(contentJSON: content, sheetIndex: 0, topicID: "left") != nil else {
+                fail("Folded owner must not hide or connect the detached root")
+            }
+            assertRejects { try projection.validate(tree: tree, collapsed: []) }
+        } catch {
+            fail("Valid folded/detached projection rejected: \(error)")
+        }
+        assertRejects { _ = try MindmapCoreSceneLayout.parse(sceneJSON: "{") }
+        assertRejects {
+            _ = try MindmapCoreSceneLayout.parse(sceneJSON: json.replacingOccurrences(of: "\"childId\":\"left\"", with: "\"childId\":\"missing\""))
+        }
+        assertRejects {
+            _ = try MindmapCoreSceneLayout.parse(sceneJSON: json.replacingOccurrences(of: "\"id\":\"left\"", with: "\"id\":\"root\""))
         }
 
         let canvasSize = CGSize(width: 1_000, height: 700)
@@ -81,6 +119,13 @@ struct MindmapCoreSceneLayoutSmoke {
         }
 
         print("Mindmap Core scene layout smoke passed")
+    }
+
+    private static func assertRejects(_ operation: () throws -> Void) {
+        do {
+            try operation()
+            fail("Invalid Core projection unexpectedly accepted")
+        } catch { }
     }
 
     private static func fail(_ message: String) -> Never {
