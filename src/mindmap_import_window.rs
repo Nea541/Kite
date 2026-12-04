@@ -10,15 +10,16 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::mindmap_ffi::{
-    self, MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapImportCodeStrategyDto,
+use kite_core::core_api::{
+    MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapImportCodeStrategyDto,
     MindmapImportImageStrategyDto, MindmapImportPresetDto, MindmapImportSourceDto,
     MindmapImportTableStrategyDto,
 };
 
+use crate::windows_capability_ui as capability;
+
 pub(crate) fn open_mindmap_import_window(path: PathBuf, cx: &mut App) -> Result<(), String> {
-    let source = mindmap_ffi::detect_mindmap_import_source(path.display().to_string())
-        .ok_or_else(|| "该文件类型没有可用的 Mindmap 转换适配器".to_string())?;
+    let source = capability::mindmap_import_source(&path).map_err(|error| error.to_string())?;
     let title = format!("Kite Mindmap 转换 · {}", source.file_name);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
@@ -95,7 +96,7 @@ impl MindmapImportWindow {
                 .await;
             let result = cx
                 .background_spawn(async move {
-                    mindmap_ffi::preview_mindmap_conversion(source_path, options)
+                    capability::mindmap_import_preview(Path::new(&source_path), options)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -184,10 +185,10 @@ impl MindmapImportWindow {
         self._convert_task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    mindmap_ffi::convert_mindmap_file(
-                        source_path,
-                        expected_sha,
-                        output_path,
+                    capability::mindmap_import_convert(
+                        Path::new(&source_path),
+                        &expected_sha,
+                        Path::new(&output_path),
                         overwrite_existing_output,
                         options,
                     )

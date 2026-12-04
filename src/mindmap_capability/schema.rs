@@ -40,8 +40,8 @@ fn operation(name: &str, fields: &[(&str, Value, bool)]) -> Value {
 pub(crate) fn content() -> Value {
     let topic = ("topic_id", text(), true);
     object(&[
-        ("content_json", text(), true),
-        ("sheet_index", unsigned(u32::MAX.into()), true),
+        ("content_json", text(), false),
+        ("sheet_index", unsigned(u32::MAX.into()), false),
         (
             "request",
             choice(vec![
@@ -83,6 +83,33 @@ pub(crate) fn content() -> Value {
                 ),
                 operation("toggle_todo", std::slice::from_ref(&topic)),
                 operation("insert_date", &[topic, ("request", date_request(), true)]),
+                operation(
+                    "resource",
+                    &[
+                        ("source_path", path(), true),
+                        (
+                            "expected_source_sha256",
+                            json!({"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}),
+                            true,
+                        ),
+                        ("resource_href", text(), true),
+                    ],
+                ),
+                operation(
+                    "recovery_write",
+                    &[
+                        ("source_path", path(), true),
+                        (
+                            "expected_source_sha256",
+                            json!({"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}),
+                            true,
+                        ),
+                        ("content_json", text(), true),
+                        ("journal_path", path(), true),
+                    ],
+                ),
+                operation("recovery_read", &[("journal_path", path(), true)]),
+                operation("recovery_discard", &[("journal_path", path(), true)]),
             ]),
             true,
         ),

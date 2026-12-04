@@ -1,10 +1,13 @@
 //! Protocol adapters for Mindmap content and import. Content tools never touch
 //! the filesystem; only document_save may persist an editor's working copy.
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::core_api::{CoreError, CoreErrorKind};
-use crate::mindmap_ffi::*;
+pub use crate::mindmap::new_topic_id;
+pub use crate::mindmap::path_identity::paths_refer_to_same_file;
+pub use crate::mindmap_ffi::*;
 use crate::mindmap_import::ImportError;
 pub(crate) mod schema;
 
@@ -51,6 +54,23 @@ enum ContentOperation {
         topic_id: String,
         request: MindmapDateRequestDto,
     },
+    Resource {
+        source_path: String,
+        expected_source_sha256: String,
+        resource_href: String,
+    },
+    RecoveryWrite {
+        source_path: String,
+        expected_source_sha256: String,
+        content_json: String,
+        journal_path: String,
+    },
+    RecoveryRead {
+        journal_path: String,
+    },
+    RecoveryDiscard {
+        journal_path: String,
+    },
 }
 
 fn invalid(error: impl ToString) -> CoreError {
@@ -58,12 +78,67 @@ fn invalid(error: impl ToString) -> CoreError {
 }
 
 pub(crate) fn content(arguments: &Map<String, Value>) -> Result<Value, CoreError> {
+    let operation = field(arguments, "request")?;
+    match operation {
+        ContentOperation::Resource {
+            source_path,
+            expected_source_sha256,
+            resource_href,
+        } => {
+            let bytes =
+                read_mindmap_resource(source_path, expected_source_sha256, resource_href.clone())
+                    .map_err(invalid)?;
+            return Ok(json!({
+                "resource_href": resource_href,
+                "found": bytes.is_some(),
+                "byte_len": bytes.as_ref().map(Vec::len),
+                "bytes_base64": bytes.as_deref().map(|bytes| BASE64.encode(bytes)),
+            }));
+        }
+        ContentOperation::RecoveryWrite {
+            source_path,
+            expected_source_sha256,
+            content_json,
+            journal_path,
+        } => {
+            let recovery = write_mindmap_recovery_journal(
+                source_path,
+                expected_source_sha256,
+                content_json,
+                journal_path,
+            )
+            .map_err(invalid)?;
+            return Ok(json!({
+                "source_path": recovery.source_path,
+                "source_sha256": recovery.source_sha256,
+                "content_json": recovery.content_json,
+                "has_unsaved_changes": recovery.has_unsaved_changes,
+            }));
+        }
+        ContentOperation::RecoveryRead { journal_path } => {
+            let recovery = read_mindmap_recovery_journal(journal_path).map_err(invalid)?;
+            return Ok(json!({
+                "source_path": recovery.source_path,
+                "source_sha256": recovery.source_sha256,
+                "content_json": recovery.content_json,
+                "has_unsaved_changes": recovery.has_unsaved_changes,
+            }));
+        }
+        ContentOperation::RecoveryDiscard { journal_path } => {
+            match std::fs::remove_file(&journal_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(invalid(error)),
+            }
+            return Ok(json!({"discarded": true}));
+        }
+        _ => {}
+    }
+    let sheet = field::<u32>(arguments, "sheet_index")?;
     let content_json = string(arguments, "content_json")?;
     if content_json.len() as u64 > crate::mindmap::MAX_CONTENT_JSON_BYTES {
         return Err(invalid("Mindmap content exceeds the provider limit"));
     }
-    let sheet = field::<u32>(arguments, "sheet_index")?;
-    let operation = field(arguments, "request")?;
     match operation {
         ContentOperation::Scene {
             collapsed_topic_ids,
@@ -126,7 +201,12 @@ pub(crate) fn content(arguments: &Map<String, Value>) -> Result<Value, CoreError
                     insert_mindmap_date_in_content(&mut value, sheet, topic_id, request)
                         .map(|text| rendered = Some(text))
                 }
-                Scene { .. } | SheetEdit { .. } => unreachable!(),
+                Scene { .. }
+                | SheetEdit { .. }
+                | Resource { .. }
+                | RecoveryWrite { .. }
+                | RecoveryRead { .. }
+                | RecoveryDiscard { .. } => unreachable!(),
             }
             .map_err(invalid)?;
             Ok(json!({"content_json": value.to_string(), "rendered_text": rendered}))
