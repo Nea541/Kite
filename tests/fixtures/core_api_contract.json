@@ -5631,13 +5631,102 @@
                   "operation"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "expected_source_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  },
+                  "resource_href": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "resource"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "expected_source_sha256",
+                  "resource_href",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "source_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "expected_source_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$"
+                  },
+                  "content_json": {
+                    "type": "string"
+                  },
+                  "journal_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "operation": {
+                    "const": "recovery_write"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "expected_source_sha256",
+                  "content_json",
+                  "journal_path",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "journal_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "operation": {
+                    "const": "recovery_read"
+                  }
+                },
+                "required": [
+                  "journal_path",
+                  "operation"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "journal_path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "operation": {
+                    "const": "recovery_discard"
+                  }
+                },
+                "required": [
+                  "journal_path",
+                  "operation"
+                ],
+                "additionalProperties": false
               }
             ]
           }
         },
         "required": [
-          "content_json",
-          "sheet_index",
           "request"
         ],
         "additionalProperties": false

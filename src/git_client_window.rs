@@ -15,7 +15,7 @@ use crate::windows_capability_ui::DiffEndpoint;
 use crate::windows_capability_ui::{
     GitChangeGroup, GitClientWindowState as GitClientWindowSessionDto, GitDiffHunk, GitDiffScope,
     GitFileChangesDiff, GitHunkLine, GitHunkLineKind, GitLineSelection, GitOperationAction,
-    GitOperationState as GitUiOperationState, GitRepositoryChanges, VcsStatus,
+    GitOperationState as GitUiOperationState, GitRepositoryChanges, UiVcsStatus as VcsStatus,
     cancel_vcs_operation, git_diff, git_status, load_git_client_window_state,
     save_git_client_window_state, start_git_commit, start_git_fetch, start_git_operation_control,
     start_git_pull, start_git_push, start_git_stage, start_git_stash_save, start_git_unstage,

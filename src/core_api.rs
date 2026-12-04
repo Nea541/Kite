@@ -18,6 +18,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub use crate::mindmap_capability::{
+    MindmapAttachmentEditDto, MindmapBoundaryEditDto, MindmapConnectorKindDto,
+    MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapConversionResultDto,
+    MindmapCoreDocumentDto, MindmapDateInsertionResultDto, MindmapDateKindDto,
+    MindmapDatePartOrderDto, MindmapDatePlacementDto, MindmapDatePrecisionDto,
+    MindmapDateRequestDto, MindmapDateStyleDto, MindmapDateTargetDto, MindmapDocumentDto,
+    MindmapDocumentStyleDto, MindmapDocumentStylePatchDto, MindmapEditDto, MindmapFieldValueDto,
+    MindmapGraphStructureDto, MindmapImageEditDto, MindmapImportCodeStrategyDto,
+    MindmapImportFormatDto, MindmapImportImageStrategyDto, MindmapImportPresetDto,
+    MindmapImportSourceDto, MindmapImportTableStrategyDto, MindmapImportWarningDto,
+    MindmapNoteEditDto, MindmapObjectFieldPatchDto, MindmapRecoveryDto, MindmapRelationshipEditDto,
+    MindmapSaveResultDto, MindmapSceneDto, MindmapSearchResultDto, MindmapSheetEditDto,
+    MindmapSheetSummaryDto, MindmapSummaryEditDto, MindmapTodoDto, MindmapTodoStatusDto,
+    MindmapTopicMarkerDto, MindmapTopicMarkersDto, MindmapTopicStyleDto, new_topic_id,
+    paths_refer_to_same_file,
+};
+
 use crate::agent::{
     AgentPermissionDecision, AgentProfile, AgentProfileStore, AgentRuntime, AgentRuntimeSnapshot,
     AgentRuntimeState, AgentTransport, AgentWorkingDirectoryStatus, WorkingDirectoryPolicy,
@@ -1407,6 +1424,27 @@ pub enum CoreRequest {
         #[serde(default)]
         dirty_policy: Option<String>,
     },
+    MindmapContent {
+        content_json: String,
+        sheet_index: u32,
+        request: Value,
+    },
+    MindmapImportInspect {
+        operation: String,
+        #[serde(default)]
+        source_path: Option<String>,
+        #[serde(default)]
+        options: Option<crate::mindmap_ffi::MindmapConversionOptionsDto>,
+    },
+    MindmapImportConvert {
+        source_path: String,
+        expected_source_sha256: String,
+        output_path: String,
+        #[serde(default)]
+        overwrite: Option<bool>,
+        #[serde(default)]
+        options: Option<crate::mindmap_ffi::MindmapConversionOptionsDto>,
+    },
     UpdaterCheck {
         #[serde(default)]
         schema_version: Option<u32>,
@@ -2704,6 +2742,53 @@ impl CoreRequest {
                     "dirty_policy": dirty_policy,
                 }),
             ),
+            Self::MindmapContent {
+                content_json,
+                sheet_index,
+                request,
+            } => (
+                "mindmap_content",
+                json!({
+                    "operation": request.get("operation").cloned().unwrap_or(Value::Null),
+                    "content_json": content_json,
+                    "sheet_index": sheet_index,
+                    "request": request,
+                }),
+            ),
+            Self::MindmapImportInspect {
+                operation,
+                source_path,
+                options,
+            } => {
+                let mut arguments = json!({
+                    "operation": operation,
+                    "source_path": source_path,
+                });
+                if let Some(options) = options {
+                    arguments["options"] = json!(options);
+                }
+                ("mindmap_import_inspect", arguments)
+            }
+            Self::MindmapImportConvert {
+                source_path,
+                expected_source_sha256,
+                output_path,
+                overwrite,
+                options,
+            } => {
+                let mut arguments = json!({
+                    "source_path": source_path,
+                    "expected_source_sha256": expected_source_sha256,
+                    "output_path": output_path,
+                });
+                if let Some(overwrite) = overwrite {
+                    arguments["overwrite"] = json!(overwrite);
+                }
+                if let Some(options) = options {
+                    arguments["options"] = json!(options);
+                }
+                ("mindmap_import_convert", arguments)
+            }
             Self::UpdaterCheck {
                 schema_version,
                 channel,

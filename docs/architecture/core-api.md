@@ -204,7 +204,7 @@ pub struct CoreResult {
 
 `readOnlyHint` / `destructiveHint` / `idempotentHint` 是权限与调用策略元数据，不替代实际执行结果。`CoreApi` 在 dispatch 内为每个能力生成显式 `DispatchOutcome { data, changed }`；例如 `agent_session_start`、`agent_session_prompt`、`agent_session_close` 成功时为 `changed=true`，`files_stat`、`files_list`、`agent_session_status` 为 `false`。`agent_session_events` 与 `agent_session_wait` 仅在本次确实取走事件时返回 `changed=true`。
 
-该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Windows 高级 Git/SVN、Agent/工具/Settings/Favorites、Mindmap 文档/导入，以及 Capture/Preview/Pin/CaptureHistory 合并后，当前 `CORE_API_CONTRACT_VERSION=15`，工具数量以 `tool_specs()` 与提交快照为准。
+该修正本身不改变 `CoreResult` 的 JSON 字段、工具注册表或输入 Schema；后续注册表变更按能力域推进契约版本。Windows 高级 Git/SVN、Agent/工具/Settings/Favorites、Mindmap 文档/导入，以及 Capture/Preview/Pin/CaptureHistory 合并后，当前 `CORE_API_CONTRACT_VERSION=16`：版本 `16` 为 Mindmap canonical content 增加附件资源读取与恢复日志操作。工具数量以 `tool_specs()` 与提交快照为准。
 
 ## 错误契约
 
@@ -331,7 +331,7 @@ Agents 可通过 `tools/list`、`resources/list`、`prompts/list` 发现能力�
 `CORE_API_CONTRACT_VERSION` 标识注册表契约版本。
 `contract_snapshot()` 输出版本化的 `tools` 注册表，CLI、MCP 和 UI 必须从该注册表发现能力。
 
-归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后版本为 `8`；Workbench/EditorProvider provider 路由加入后版本为 `9`；Windows 高级 Git/SVN 与 Agent/文件 Shell/工具 capability 合并后版本为 `10`；Capture/Preview/Pin/CaptureHistory 合并后当前版本为 `14`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
+归档 capability 加入后版本为 `2`；文件操作 capability 加入后版本为 `3`；搜索 capability 加入后版本为 `4`；设置/会话/导航 capability 加入后版本为 `5`；Git/SVN capability 加入后版本为 `6`；预览/文档 capability 加入后版本为 `7`；updater capability 加入后版本为 `8`；Workbench/EditorProvider provider 路由加入后版本为 `9`；Windows 高级 Git/SVN 与 Agent/文件 Shell/工具 capability 合并后版本为 `10`；Mindmap canonical content/import 为版本 `11`；Capture/Preview/Pin/CaptureHistory 为版本 `15`；Mindmap 附件资源与恢复日志操作加入后当前版本为 `16`。后续任何工具名称、Schema、描述或 annotations 变化都必须再次评审并更新快照。
 
 `tests/core_api_contract.rs` 校验：
 
@@ -378,7 +378,7 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - 设置/会话/导航的 `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` Core API、CLI、MCP 与 Windows/macOS UI 已迁移。
 - Git/SVN 的 status、diff、history、stage、commit、fetch/pull/push、clean 与 SVN 写路径已进入 Core API；Windows 高级窗口的 branch/tag/worktree、commit details/tree、rebase、stash、reset/revert/cherry-pick、structured diff 已迁移到 canonical `git_*` 能力；macOS 高级 Git/SVN UI 与 `app.rs` 最终收口仍待完成，line selection 与 VCS menu 仍保留为明确 residual。
 - 截图、标注、OCR、长截图、GIF、Pin、CaptureHistory 与 Preview/Edit 的 Core API、CLI 与 MCP 垂直切片；Windows/macOS capture UI 和独立多 Tab Preview/Edit 宿主已接入，macOS 原生后端仍待实机验收。
-- preview/document 与 Workbench/EditorProvider 的 provider 路由、会话、保存、恢复和关闭已进入双平台 UI；Mindmap provider 生命周期仍是 release-blocking 迁移债务。
+- preview/document 与 Workbench/EditorProvider 的 provider 路由、会话、保存、恢复和关闭已进入双平台 UI；Windows/macOS Mindmap 内容、导入、资源与恢复路径均通过 canonical capability。
 - updater 的 `updater_check/download/verify/install/status/cancel` Core API、CLI、MCP 与 Windows/macOS UI 已迁移；真实 macOS replacement/Gatekeeper/rollback 仍需物理机验收。
 - app state 快照。
 
@@ -387,7 +387,6 @@ Remove-Item Env:KITE_UPDATE_CAPABILITY_SNAPSHOT
 - Agent review 原子多文件 apply/audit、权限与 reconfirm；Windows Agent profile/session/settings 已进入 canonical capability。
 - 截图/录制、独立 Preview/Edit、Pin 与 CaptureHistory 的双端实机、权限和恢复验收。
 - Git/SVN 高级操作与 VCS menu revalidation/control。
-- Mindmap provider 自动保存、外部恢复和 provider 生命周期。
 - 右键菜单的 VCS snapshot/revalidation/control；普通 tool catalog/invoke 已接入 canonical capability。
 - 设备/Shell 命名空间以外的残余 `fs` 与兼容 re-export 债务。
 

@@ -20,7 +20,12 @@ pub use kite_core::agent::{
     AgentWorkingDirectoryStatus, PermissionPolicy, WorkingDirectoryPolicy,
 };
 use kite_core::agent_review::AgentFileChange;
-use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext};
+use kite_core::core_api::{
+    CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext, MindmapConnectorKindDto,
+    MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapConversionResultDto,
+    MindmapCoreDocumentDto, MindmapDocumentDto, MindmapGraphStructureDto, MindmapImportSourceDto,
+    MindmapSceneDto, MindmapSheetSummaryDto,
+};
 pub use kite_core::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 pub use kite_core::document::{
     EditorRegistry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND,
@@ -30,6 +35,7 @@ pub use kite_core::favorites::FavoriteEntryDto;
 pub use kite_core::fs::{
     DirectorySnapshot, EntryKind, FileEntry, SearchSnapshot, SortKey, sort_entries, worse_status,
 };
+use kite_core::mindmap::MindmapDocument;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
 pub use kite_core::tool_registry::{
     DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus, ToolPolicy, ToolRole,
@@ -45,6 +51,8 @@ pub use kite_core::diff::{
     DiffContentKind, DiffEndpoint, DiffLine, DiffRow, DiffRowKind, DiffSyntaxKind, DiffSyntaxSpan,
     DiffWordRange, GitDiffDocument,
 };
+#[cfg(test)]
+pub use kite_core::fs::VcsStatus;
 pub use kite_core::fs::{SortSpec, VcsStatus as FileVcsStatus};
 pub use kite_core::git::log::{
     GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope, GitLogCommit,
@@ -1248,6 +1256,571 @@ pub struct DocumentUiSession {
 pub enum DocumentUiOpenOutcome {
     Opened(Box<DocumentUiSession>),
     ExternalRequired(DocumentUiDescriptor),
+}
+
+#[derive(Clone, Debug)]
+pub struct MindmapUiContent {
+    pub content_json: String,
+    pub source_sha256: String,
+    pub content_sha256: String,
+    pub document: MindmapDocumentDto,
+    pub core_document: MindmapCoreDocumentDto,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct MindmapUiSession {
+    pub descriptor: DocumentUiDescriptor,
+    pub state: DocumentUiState,
+    pub content: MindmapUiContent,
+    pub recovery_pending: bool,
+}
+
+fn mindmap_document_dto(
+    descriptor: &DocumentUiDescriptor,
+    content_json: &str,
+    source_sha256: &str,
+    entry_count: usize,
+) -> Result<(MindmapDocumentDto, MindmapCoreDocumentDto), UiCapabilityError> {
+    let document = MindmapDocument::from_content_json(content_json)
+        .map_err(|error| local_capability_error("mindmap_response_invalid", error.to_string()))?;
+    let core_document = MindmapCoreDocumentDto {
+        source_sha256: source_sha256.to_string(),
+        sheet_count: u32::try_from(document.sheets.len()).unwrap_or(u32::MAX),
+        topic_count: u32::try_from(document.topic_count()).unwrap_or(u32::MAX),
+        max_depth: u32::try_from(document.max_depth()).unwrap_or(u32::MAX),
+        sheets: document
+            .sheets
+            .iter()
+            .map(|sheet| MindmapSheetSummaryDto {
+                index: u32::try_from(sheet.index).unwrap_or(u32::MAX),
+                id: sheet.id.clone(),
+                title: sheet.title.clone(),
+                root_topic_id: sheet.root_topic_id.clone(),
+                topic_count: u32::try_from(sheet.topics.len()).unwrap_or(u32::MAX),
+                max_depth: u32::try_from(
+                    sheet
+                        .topics
+                        .values()
+                        .map(|topic| topic.depth)
+                        .max()
+                        .unwrap_or(0),
+                )
+                .unwrap_or(u32::MAX),
+            })
+            .collect(),
+    };
+    let dto = MindmapDocumentDto {
+        path: descriptor
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        content_json: content_json.to_string(),
+        source_sha256: source_sha256.to_string(),
+        sheet_count: core_document.sheet_count,
+        entry_count: u32::try_from(entry_count).unwrap_or(u32::MAX),
+    };
+    Ok((dto, core_document))
+}
+
+fn parse_mindmap_content(
+    value: &Value,
+    descriptor: &DocumentUiDescriptor,
+    state: &DocumentUiState,
+) -> Result<MindmapUiContent, UiCapabilityError> {
+    if json_string(value, "kind").as_deref() != Some("mindmap") {
+        return Err(local_capability_error(
+            "mindmap_response_invalid",
+            "Mindmap 响应缺少 content.kind=mindmap",
+        ));
+    }
+    let content_json = json_string(value, "content_json").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 content_json")
+    })?;
+    let source_sha256 = state.baseline_disk_sha256.clone();
+    let entry_count = json_u64(value, "entry_count").unwrap_or(0) as usize;
+    let history = value.get("history").unwrap_or(&Value::Null);
+    let (document, core_document) =
+        mindmap_document_dto(descriptor, &content_json, &source_sha256, entry_count)?;
+    Ok(MindmapUiContent {
+        content_sha256: logical_content_sha256(&content_json),
+        content_json,
+        source_sha256,
+        document,
+        core_document,
+        can_undo: history
+            .get("can_undo")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_redo: history
+            .get("can_redo")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        undo_depth: json_u64(history, "undo_depth").unwrap_or(0) as usize,
+        redo_depth: json_u64(history, "redo_depth").unwrap_or(0) as usize,
+    })
+}
+
+fn parse_mindmap_session(data: &Value) -> Result<MindmapUiSession, UiCapabilityError> {
+    let descriptor = parse_document_descriptor(data.get("document").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 document")
+    })?)?;
+    let state = parse_document_state(data.get("state").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 state")
+    })?)?;
+    let content_value = data.get("content").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 content")
+    })?;
+    let content = parse_mindmap_content(content_value, &descriptor, &state)?;
+    Ok(MindmapUiSession {
+        descriptor,
+        state,
+        content,
+        recovery_pending: false,
+    })
+}
+
+fn merge_mindmap_session(
+    session: &MindmapUiSession,
+    data: &Value,
+) -> Result<MindmapUiSession, UiCapabilityError> {
+    let descriptor = parse_document_descriptor(data.get("document").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 document")
+    })?)?;
+    let state = parse_document_state(data.get("state").ok_or_else(|| {
+        local_capability_error("mindmap_response_invalid", "Mindmap 响应缺少 state")
+    })?)?;
+    let content = if let Some(value) = data
+        .get("content")
+        .filter(|value| value.get("kind").and_then(Value::as_str) == Some("mindmap"))
+    {
+        parse_mindmap_content(value, &descriptor, &state)?
+    } else {
+        let source_sha256 = state.baseline_disk_sha256.clone();
+        let (document, core_document) = mindmap_document_dto(
+            &descriptor,
+            &session.content.content_json,
+            &source_sha256,
+            session.content.document.entry_count as usize,
+        )?;
+        MindmapUiContent {
+            content_json: session.content.content_json.clone(),
+            content_sha256: logical_content_sha256(&session.content.content_json),
+            source_sha256,
+            document,
+            core_document,
+            can_undo: session.content.can_undo,
+            can_redo: session.content.can_redo,
+            undo_depth: session.content.undo_depth,
+            redo_depth: session.content.redo_depth,
+        }
+    };
+    Ok(MindmapUiSession {
+        recovery_pending: session.recovery_pending && state.dirty,
+        descriptor,
+        state,
+        content,
+    })
+}
+
+pub fn open_mindmap_document(path: &Path) -> Result<MindmapUiSession, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::DocumentOpen {
+            path: Some(path.to_string_lossy().into_owned()),
+            mode: Some("edit".into()),
+            working_directory: None,
+            mime_hint: None,
+            provider_hint: Some("xmind".into()),
+            include_content: Some(true),
+            untitled: None,
+        },
+        true,
+    )?;
+    if json_string(&result.data, "outcome").as_deref() == Some("external_required") {
+        return Err(local_capability_error(
+            "mindmap_provider_unavailable",
+            "XMind 文档被解析为非 Mindmap Provider",
+        ));
+    }
+    let mut session = parse_mindmap_session(&result.data)?;
+    session.recovery_pending = mindmap_recovery_pending(&mindmap_recovery_path(path));
+    Ok(session)
+}
+
+pub fn mindmap_status(session: &MindmapUiSession) -> Result<DocumentUiSession, UiCapabilityError> {
+    document_status(
+        &session.descriptor.document_id,
+        Some(session.content.content_sha256.as_str()),
+    )
+}
+
+pub fn save_mindmap_document(
+    session: &MindmapUiSession,
+) -> Result<MindmapUiSession, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::DocumentSave {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            mode: Some("save".into()),
+            destination_path: None,
+            working_directory: None,
+            content: session.content.content_json.clone(),
+            content_sha256: session.content.content_sha256.clone(),
+            change_token: None,
+            expected_target_disk_sha256: None,
+            overwrite: None,
+        },
+        true,
+    )?;
+    merge_mindmap_session(session, &result.data)
+}
+
+pub fn save_mindmap_document_as(
+    session: &MindmapUiSession,
+    destination: &Path,
+    overwrite_confirmed: bool,
+) -> Result<MindmapUiSession, UiCapabilityError> {
+    let expected_target_disk_sha256 = if destination.exists() {
+        Some(
+            inspect_preview(destination, false, false, 1, 1, 1)?
+                .disk_sha256
+                .ok_or_else(|| {
+                    local_capability_error("document_target_changed", "无法读取目标文件指纹")
+                })?,
+        )
+    } else {
+        None
+    };
+    let exists = expected_target_disk_sha256.is_some();
+    let result = invoke_write_value(
+        CoreRequest::DocumentSave {
+            document_id: session.descriptor.document_id.clone(),
+            expected_revision: session.state.revision.clone(),
+            mode: Some("save_as".into()),
+            destination_path: Some(destination.to_string_lossy().into_owned()),
+            working_directory: None,
+            content: session.content.content_json.clone(),
+            content_sha256: session.content.content_sha256.clone(),
+            change_token: None,
+            expected_target_disk_sha256,
+            overwrite: Some(exists && overwrite_confirmed),
+        },
+        overwrite_confirmed,
+    )?;
+    merge_mindmap_session(session, &result.data)
+}
+
+pub fn mindmap_edit(
+    session: &MindmapUiSession,
+    sheet_index: u32,
+    request: Value,
+) -> Result<MindmapUiSession, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::MindmapContent {
+            content_json: session.content.content_json.clone(),
+            sheet_index,
+            request,
+        },
+        true,
+    )?;
+    let content_json = json_string(&result.data, "content_json").ok_or_else(|| {
+        local_capability_error(
+            "mindmap_response_invalid",
+            "Mindmap content 响应缺少 content_json",
+        )
+    })?;
+    let content_sha256 = logical_content_sha256(&content_json);
+    let status = document_status(&session.descriptor.document_id, Some(&content_sha256))?;
+    let source_sha256 = status.state.baseline_disk_sha256.clone();
+    let (document, core_document) = mindmap_document_dto(
+        &status.descriptor,
+        &content_json,
+        &source_sha256,
+        session.content.document.entry_count as usize,
+    )?;
+    Ok(MindmapUiSession {
+        descriptor: status.descriptor,
+        state: status.state,
+        content: MindmapUiContent {
+            content_json,
+            source_sha256,
+            content_sha256,
+            document,
+            core_document,
+            can_undo: session.content.can_undo,
+            can_redo: session.content.can_redo,
+            undo_depth: session.content.undo_depth,
+            redo_depth: session.content.redo_depth,
+        },
+        recovery_pending: false,
+    })
+}
+
+pub fn mindmap_working_copy(
+    session: &MindmapUiSession,
+    content_json: String,
+) -> Result<MindmapUiSession, UiCapabilityError> {
+    let content_sha256 = logical_content_sha256(&content_json);
+    let status = document_status(&session.descriptor.document_id, Some(&content_sha256))?;
+    let source_sha256 = status.state.baseline_disk_sha256.clone();
+    let (document, core_document) = mindmap_document_dto(
+        &status.descriptor,
+        &content_json,
+        &source_sha256,
+        session.content.document.entry_count as usize,
+    )?;
+    Ok(MindmapUiSession {
+        descriptor: status.descriptor,
+        state: status.state,
+        content: MindmapUiContent {
+            content_json,
+            source_sha256,
+            content_sha256,
+            document,
+            core_document,
+            can_undo: session.content.can_undo,
+            can_redo: session.content.can_redo,
+            undo_depth: session.content.undo_depth,
+            redo_depth: session.content.redo_depth,
+        },
+        recovery_pending: false,
+    })
+}
+
+pub fn mindmap_scene(
+    session: &MindmapUiSession,
+    sheet_index: u32,
+    collapsed_topic_ids: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+) -> Result<MindmapSceneDto, UiCapabilityError> {
+    let result = invoke_read_value(CoreRequest::MindmapContent {
+        content_json: session.content.content_json.clone(),
+        sheet_index,
+        request: json!({
+            "operation": "scene",
+            "collapsed_topic_ids": collapsed_topic_ids,
+            "structure": structure,
+            "connector_kind": connector_kind,
+            "zoom": zoom,
+        }),
+    })?;
+    let scene_json = json_string(&result, "scene_json").ok_or_else(|| {
+        local_capability_error(
+            "mindmap_response_invalid",
+            "Mindmap scene 响应缺少 scene_json",
+        )
+    })?;
+    let scene: Value = serde_json::from_str(&scene_json)
+        .map_err(|error| local_capability_error("mindmap_response_invalid", error.to_string()))?;
+    let sheet = session
+        .content
+        .core_document
+        .sheets
+        .get(sheet_index as usize)
+        .ok_or_else(|| {
+            local_capability_error("mindmap_response_invalid", "Mindmap sheet 不存在")
+        })?;
+    Ok(MindmapSceneDto {
+        schema_version: json_u64(&scene, "schemaVersion").unwrap_or(1) as u32,
+        sheet_index,
+        sheet_id: sheet.id.clone(),
+        sheet_title: sheet.title.clone(),
+        structure,
+        connector_kind,
+        zoom,
+        node_count: scene
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map_or(0, |nodes| nodes.len() as u32),
+        edge_count: scene
+            .get("edges")
+            .and_then(Value::as_array)
+            .map_or(0, |edges| edges.len() as u32),
+        scene_json,
+    })
+}
+
+pub fn mindmap_resource(
+    session: &MindmapUiSession,
+    resource_href: &str,
+) -> Result<Option<Vec<u8>>, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::MindmapContent {
+        content_json: session.content.content_json.clone(),
+        sheet_index: 0,
+        request: json!({
+            "operation": "resource",
+            "source_path": session.descriptor.path.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "expected_source_sha256": session.content.source_sha256,
+            "resource_href": resource_href,
+        }),
+    })?;
+    if data.get("found").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let encoded = json_string(&data, "bytes_base64").ok_or_else(|| {
+        local_capability_error(
+            "mindmap_response_invalid",
+            "Mindmap resource 缺少 bytes_base64",
+        )
+    })?;
+    BASE64.decode(encoded).map(Some).map_err(|error| {
+        local_capability_error("mindmap_resource_decode_failed", error.to_string())
+    })
+}
+
+pub fn mindmap_recovery_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled.xmind".to_string());
+    path.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{file_name}.recovery.json"))
+}
+
+pub fn mindmap_recovery_pending(journal_path: &Path) -> bool {
+    mindmap_recovery_read(journal_path)
+        .ok()
+        .and_then(|recovery| recovery.get("has_unsaved_changes").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+pub fn mindmap_recovery_write(
+    source_path: &Path,
+    expected_source_sha256: &str,
+    content_json: &str,
+    journal_path: &Path,
+) -> Result<Value, UiCapabilityError> {
+    invoke_write_value(
+        CoreRequest::MindmapContent {
+            content_json: content_json.to_string(),
+            sheet_index: 0,
+            request: json!({
+                "operation": "recovery_write",
+                "source_path": source_path.to_string_lossy(),
+                "expected_source_sha256": expected_source_sha256,
+                "content_json": content_json,
+                "journal_path": journal_path.to_string_lossy(),
+            }),
+        },
+        true,
+    )
+    .map(|result| result.data)
+}
+
+pub fn mindmap_recovery_read(journal_path: &Path) -> Result<Value, UiCapabilityError> {
+    invoke_read_value(CoreRequest::MindmapContent {
+        content_json: "[]".to_string(),
+        sheet_index: 0,
+        request: json!({
+            "operation": "recovery_read",
+            "journal_path": journal_path.to_string_lossy(),
+        }),
+    })
+}
+
+pub fn mindmap_recovery_discard(
+    journal_path: &Path,
+    content_json: String,
+) -> Result<(), UiCapabilityError> {
+    invoke_write_value(
+        CoreRequest::MindmapContent {
+            content_json,
+            sheet_index: 0,
+            request: json!({
+                "operation": "recovery_discard",
+                "journal_path": journal_path.to_string_lossy(),
+            }),
+        },
+        true,
+    )?;
+    Ok(())
+}
+
+pub fn mindmap_import_source(
+    source_path: &Path,
+) -> Result<MindmapImportSourceDto, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::MindmapImportInspect {
+        operation: "detect".into(),
+        source_path: Some(source_path.to_string_lossy().into_owned()),
+        options: None,
+    })?;
+    let source = data.get("source").cloned().unwrap_or(Value::Null);
+    if source.is_null() {
+        return Err(local_capability_error(
+            "mindmap_import_unsupported",
+            "该文件类型没有可用的 Mindmap 转换适配器",
+        ));
+    }
+    serde_json::from_value(source)
+        .map_err(|error| local_capability_error("mindmap_response_invalid", error.to_string()))
+}
+
+pub fn mindmap_import_preview(
+    source_path: &Path,
+    options: MindmapConversionOptionsDto,
+) -> Result<MindmapConversionPreviewDto, UiCapabilityError> {
+    let data = invoke_read_value(CoreRequest::MindmapImportInspect {
+        operation: "preview".into(),
+        source_path: Some(source_path.to_string_lossy().into_owned()),
+        options: Some(options),
+    })?;
+    serde_json::from_value(data)
+        .map_err(|error| local_capability_error("mindmap_response_invalid", error.to_string()))
+}
+
+pub fn mindmap_import_convert(
+    source_path: &Path,
+    expected_source_sha256: &str,
+    output_path: &Path,
+    overwrite: bool,
+    options: MindmapConversionOptionsDto,
+) -> Result<MindmapConversionResultDto, UiCapabilityError> {
+    let result = invoke_write_value(
+        CoreRequest::MindmapImportConvert {
+            source_path: source_path.to_string_lossy().into_owned(),
+            expected_source_sha256: expected_source_sha256.to_string(),
+            output_path: output_path.to_string_lossy().into_owned(),
+            overwrite: Some(overwrite),
+            options: Some(options),
+        },
+        overwrite,
+    )?;
+    serde_json::from_value(result.data)
+        .map_err(|error| local_capability_error("mindmap_response_invalid", error.to_string()))
+}
+
+#[cfg(test)]
+pub fn test_apply_mindmap_sheet_edit_content(
+    content_json: String,
+    sheet_index: u32,
+    edit: kite_core::core_api::MindmapSheetEditDto,
+) -> Result<String, String> {
+    let arguments = serde_json::json!({
+        "content_json": content_json,
+        "sheet_index": sheet_index,
+        "request": {
+            "operation": "sheet_edit",
+            "edit": edit,
+        }
+    });
+    let arguments = arguments
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "invalid arguments".to_string())?;
+    let value =
+        kite_core::mindmap_capability::content(&arguments).map_err(|error| error.to_string())?;
+    value
+        .get("content_json")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "mindmap content response missing content_json".to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2833,7 +3406,7 @@ impl GitChangeGroup {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VcsStatus {
+pub enum UiVcsStatus {
     Modified,
     Added,
     Deleted,
@@ -2847,7 +3420,7 @@ pub enum VcsStatus {
     TypeChanged,
     Copied,
 }
-impl VcsStatus {
+impl UiVcsStatus {
     fn from_core(value: &str) -> Self {
         match value {
             "added" => Self::Added,
@@ -2923,7 +3496,7 @@ pub struct GitRepositoryStatus {
 pub struct GitFileChange {
     pub path: String,
     pub old_path: Option<String>,
-    pub status: VcsStatus,
+    pub status: UiVcsStatus,
     pub group: GitChangeGroup,
 }
 #[derive(Clone, Debug)]
@@ -2979,7 +3552,7 @@ pub fn git_status(
             files.push(GitFileChange {
                 path,
                 old_path: json_string(entry, "old_path"),
-                status: VcsStatus::from_core(&json_string(entry, "status").unwrap_or_default()),
+                status: UiVcsStatus::from_core(&json_string(entry, "status").unwrap_or_default()),
                 group,
             });
         }
