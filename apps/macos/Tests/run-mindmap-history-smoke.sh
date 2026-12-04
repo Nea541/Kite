@@ -17,14 +17,14 @@ cp -R "$MACOS/Generated" "$GEN_DIR"
 # Use the real macOS editor and capability client, but give the test executable its own entry point.
 sed '/^@main$/d' "$MACOS/Sources/KiteMacApp.swift" > "$WORK_DIR/KiteMacApp.swift"
 sources=("$WORK_DIR/KiteMacApp.swift")
-for source in "$MACOS"/Sources/*.swift; do
+while IFS= read -r -d '' source; do
     [[ "$source" == "$MACOS/Sources/KiteMacApp.swift" ]] || sources+=("$source")
-done
+done < <(find "$MACOS/Sources" -name '*.swift' ! -path '*/CaptureBackend/*' -print0)
 
 xcrun swiftc -parse-as-library -whole-module-optimization -target arm64-apple-macos13.0 \
     -I "$GEN_DIR" -Xcc -fmodule-map-file="$GEN_DIR/kite_coreFFI.modulemap" -Xcc -I"$GEN_DIR" \
     -L "$TARGET_DIR" -lkite_core -Xlinker -rpath -Xlinker "$TARGET_DIR" \
-    -framework AppKit -framework CryptoKit -framework QuickLookUI -framework WebKit \
+    -framework AppKit -framework CryptoKit -framework QuickLookUI -framework WebKit -framework Carbon \
     "${sources[@]}" "$GEN_DIR/kite_core.swift" "$MACOS/Tests/MindmapHistorySmoke.swift" \
     -o "$WORK_DIR/mindmap-history-smoke"
 
