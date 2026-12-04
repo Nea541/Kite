@@ -2759,30 +2759,36 @@ impl CoreRequest {
                 operation,
                 source_path,
                 options,
-            } => (
-                "mindmap_import_inspect",
-                json!({
+            } => {
+                let mut arguments = json!({
                     "operation": operation,
                     "source_path": source_path,
-                    "options": options,
-                }),
-            ),
+                });
+                if let Some(options) = options {
+                    arguments["options"] = json!(options);
+                }
+                ("mindmap_import_inspect", arguments)
+            }
             Self::MindmapImportConvert {
                 source_path,
                 expected_source_sha256,
                 output_path,
                 overwrite,
                 options,
-            } => (
-                "mindmap_import_convert",
-                json!({
+            } => {
+                let mut arguments = json!({
                     "source_path": source_path,
                     "expected_source_sha256": expected_source_sha256,
                     "output_path": output_path,
-                    "overwrite": overwrite,
-                    "options": options,
-                }),
-            ),
+                });
+                if let Some(overwrite) = overwrite {
+                    arguments["overwrite"] = json!(overwrite);
+                }
+                if let Some(options) = options {
+                    arguments["options"] = json!(options);
+                }
+                ("mindmap_import_convert", arguments)
+            }
             Self::UpdaterCheck {
                 schema_version,
                 channel,
