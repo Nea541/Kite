@@ -892,6 +892,10 @@ final class KiteModel: ObservableObject {
         scheduleGitAutoFetch()
     }
 
+    func beginCapture() {
+        KiteCaptureCoordinator.shared.start(core: core)
+    }
+
     func setRestoreSessionEnabled(_ enabled: Bool) {
         updatePreferences { $0.restoreSession = enabled }
     }
@@ -1500,7 +1504,7 @@ final class KiteModel: ObservableObject {
         if entry.isDirectory {
             select(column: columnIndex, entry: entry, modifiers: [])
         } else {
-            KitePlatform.open(entry.path)
+            KitePlatform.openPreviewEntry(entry.path)
         }
         return true
     }
@@ -3227,7 +3231,7 @@ final class KiteModel: ObservableObject {
         if favorite.isDirectory {
             loadRoot(favorite.path)
         } else {
-            KitePlatform.open(favorite.path)
+            KitePlatform.openPreviewEntry(favorite.path)
         }
     }
 

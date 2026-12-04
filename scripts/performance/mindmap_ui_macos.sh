@@ -39,7 +39,7 @@ find_app_pid() {
 }
 
 launch_acceptance_app() {
-    local log="$1" fixture="$2" ready_file="$3"
+    local log="$1" fixture="$2" ready_file="$3" ready_screenshot="$4"
     local bundle="" existing="" candidate="" deadline
     if [[ "$APP_EXE" == *"/Contents/MacOS/"* ]]; then
         bundle="${APP_EXE%%/Contents/MacOS/*}"
@@ -54,6 +54,7 @@ launch_acceptance_app() {
             --env KITE_MINDMAP_ACCEPTANCE=editor \
             --env KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
             --env KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
+            --env KITE_MINDMAP_ACCEPTANCE_SCREENSHOT="$ready_screenshot" \
             --env KITE_MINDMAP_PERF_TRACE=1 \
             --env KITE_MINDMAP_PERF_EXPAND_AFTER_READY=1 \
             -o "$log" --stderr "$log"
@@ -72,6 +73,7 @@ launch_acceptance_app() {
     KITE_MINDMAP_ACCEPTANCE=editor \
     KITE_MINDMAP_ACCEPTANCE_PATH="$fixture" \
     KITE_MINDMAP_ACCEPTANCE_READY_FILE="$ready_file" \
+    KITE_MINDMAP_ACCEPTANCE_SCREENSHOT="$ready_screenshot" \
     KITE_MINDMAP_PERF_TRACE=1 \
     KITE_MINDMAP_PERF_EXPAND_AFTER_READY=1 \
         "$APP_EXE" >"$log" 2>&1 &
@@ -175,11 +177,13 @@ run_case() {
     local log="$OUT/$label.log"
     local ready_file="$OUT/$label.ready.json"
     local driver_report="$OUT/$label.driver.json"
+    local ready_screenshot="$OUT/$label-ready.png"
+    local screenshot="$OUT/$label.png"
     local window_id=""
     local driver_status=0
 
-    rm -f "$log" "$ready_file" "$driver_report"
-    launch_acceptance_app "$log" "$fixture" "$ready_file"
+    rm -f "$log" "$ready_file" "$driver_report" "$ready_screenshot" "$screenshot"
+    launch_acceptance_app "$log" "$fixture" "$ready_file" "$ready_screenshot"
 
     for _ in $(seq 1 150); do
         [[ -s "$ready_file" ]] && break
@@ -215,6 +219,7 @@ PY
             local driver_args=(
                 --pid "$PID"
                 --title "Mindmap"
+                --trace "$log"
                 --frames "$INPUT_FRAMES"
                 --output "$driver_report"
             )
@@ -225,22 +230,34 @@ PY
             "$INPUT_DRIVER" "${driver_args[@]}"
             driver_status=$?
             set -e
-            if (( driver_status == 3 )); then
-                if [[ "$INPUT_DRIVER_MODE" == "auto" && -t 0 ]]; then
-                    manual_drive "$driver_report" "accessibility-permission-denied" || return 1
-                else
-                    echo "grant Accessibility permission to the terminal/agent host," >&2
-                    echo "or rerun with KITE_MINDMAP_PERF_DRIVER=manual in a GUI session" >&2
-                    return 1
-                fi
-            elif (( driver_status != 0 )); then
-                echo "native macOS input driver failed with status $driver_status" >&2
-                return 1
-            fi
             ;;
     esac
 
     sleep 1
+    if [[ ! "$window_id" =~ ^[0-9]+$ ]] || (( window_id <= 0 )); then
+        echo "$label did not report a native window id for screenshot capture" >&2
+        return 1
+    fi
+    if ! screencapture -x -l "$window_id" "$screenshot"; then
+        echo "$label could not capture screenshot $screenshot" >&2
+        return 1
+    fi
+    test -s "$screenshot" || {
+        echo "$label screenshot is empty: $screenshot" >&2
+        return 1
+    }
+    if (( driver_status == 3 )); then
+        if [[ "$INPUT_DRIVER_MODE" == "auto" && -t 0 ]]; then
+            manual_drive "$driver_report" "accessibility-permission-denied" || return 1
+        else
+            echo "grant Accessibility permission to the terminal/agent host," >&2
+            echo "or rerun with KITE_MINDMAP_PERF_DRIVER=manual in a GUI session" >&2
+            return 1
+        fi
+    elif (( driver_status != 0 )); then
+        echo "native macOS input driver failed with status $driver_status" >&2
+        return 1
+    fi
     cleanup
     PID=""
 }
@@ -254,10 +271,11 @@ for index in "${!CASE_SPECS[@]}"; do
     fi
 done
 
-python3 - "$OUT" "$PERF_DIR" "$ALLOW_PARTIAL" "${CASE_SPECS[@]}" <<'PY'
+python3 - "$OUT" "$PERF_DIR" "$ALLOW_PARTIAL" "$APP_EXE" "${CASE_SPECS[@]}" <<'PY'
 import hashlib
 import json
 import platform
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -265,7 +283,8 @@ from pathlib import Path
 out = Path(sys.argv[1])
 perf_dir = Path(sys.argv[2])
 allow_partial = sys.argv[3] == "1"
-specs = sys.argv[4:]
+app_exe = Path(sys.argv[4])
+specs = sys.argv[5:]
 sys.path.insert(0, str(perf_dir))
 
 from mindmap_ui_perf_contract import (
@@ -286,6 +305,8 @@ for spec in specs:
     fixture_path = Path(fixture)
     trace = out / f"{label}.log"
     driver_path = out / f"{label}.driver.json"
+    ready_screenshot = out / f"{label}-ready.png"
+    screenshot = out / f"{label}.png"
     driver = None
     if driver_path.is_file():
         try:
@@ -298,6 +319,18 @@ for spec in specs:
         "sha256": hashlib.sha256(fixture_path.read_bytes()).hexdigest(),
         "trace": str(trace),
         "input_driver": driver,
+        "ready_screenshot": str(ready_screenshot),
+        "ready_screenshot_sha256": (
+            hashlib.sha256(ready_screenshot.read_bytes()).hexdigest()
+            if ready_screenshot.is_file()
+            else None
+        ),
+        "screenshot": str(screenshot),
+        "screenshot_sha256": (
+            hashlib.sha256(screenshot.read_bytes()).hexdigest()
+            if screenshot.is_file()
+            else None
+        ),
         **summarize_trace(trace),
         "rss_start_bytes": None,
         "rss_end_bytes": None,
@@ -317,9 +350,32 @@ case_errors = [
     for case in cases
     for error in case.get("errors", [])
 ]
+for case in cases:
+    for field in ("ready_screenshot", "screenshot"):
+        path = Path(case[field])
+        if not path.is_file() or path.stat().st_size == 0:
+            case_errors.append(f"{case['label']}: missing {field}: {path}")
 errors = coverage_errors + case_errors
 report_status = "failed" if errors else ("passed" if full_coverage else "partial")
 primary = cases[0]
+repo_root = perf_dir.parents[1]
+
+
+def git_output(*arguments: str):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo_root), *arguments],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+tested_commit = git_output("rev-parse", "HEAD")
+git_branch = git_output("rev-parse", "--abbrev-ref", "HEAD")
+git_status = git_output("status", "--porcelain", "--untracked-files=no")
 report = {
     "schema_version": 2,
     "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -328,6 +384,11 @@ report = {
     "errors": errors,
     "fixture": primary["xmind"],
     "fixture_sha256": primary["sha256"],
+    "tested_commit": tested_commit,
+    "git_branch": git_branch,
+    "git_dirty": bool(git_status),
+    "app_executable": str(app_exe),
+    "app_sha256": hashlib.sha256(app_exe.read_bytes()).hexdigest() if app_exe.is_file() else None,
     "ready": primary["ready"],
     "ready_sample_count": primary["ready_sample_count"],
     "frame_count": primary["frame_count"],

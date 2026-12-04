@@ -1060,16 +1060,11 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     static func saveKeyWindow() {
-        controller(for: NSApp.keyWindow)?.save()
+        KitePreviewWindowController.saveKeyWindow()
     }
 
     static func showFindInKeyWindow(replace: Bool) {
-        guard let model = controller(for: NSApp.keyWindow)?.documentModel else { return }
-        if replace {
-            model.showReplacePanel()
-        } else {
-            model.showFindPanel()
-        }
+        KitePreviewWindowController.showFindInKeyWindow(replace: replace)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

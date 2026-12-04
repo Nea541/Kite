@@ -27,8 +27,40 @@ enum KitePlatform {
     }
 
     @MainActor
+    static func openPreview(_ path: String) {
+        do {
+            try KitePreviewWindowController.open(path: path)
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "无法打开预览窗口"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @MainActor
     static func openTextEditor(_ path: String) {
         _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
+    }
+
+    @MainActor
+    static func openPreviewEntry(_ path: String) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            open(path)
+            return
+        }
+        if isMindmapFile(path) {
+            KiteMindmapWindowController.open(path: path)
+            return
+        }
+        do {
+            try KitePreviewWindowController.open(path: path)
+        } catch {
+            open(path)
+        }
     }
 
     @MainActor
@@ -42,6 +74,10 @@ enum KitePlatform {
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
+    }
+
+    static func isMindmapFile(_ path: String) -> Bool {
+        URL(fileURLWithPath: path).pathExtension.lowercased() == "xmind"
     }
 
     static func isMarkdownFile(_ path: String) -> Bool {
