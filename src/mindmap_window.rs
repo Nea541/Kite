@@ -278,6 +278,7 @@ fn push_rect_path(builder: &mut PathBuilder, rect: Bounds<Pixels>) {
     builder.close();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clip_segment_to_bounds(
     start_x: f32,
     start_y: f32,
@@ -2363,7 +2364,7 @@ impl MindmapWindow {
                 "primary_id": self.primary_id(),
                 "preorder": self.tree.preorder_topic_ids(),
                 "editing_id": self.editing_id,
-                "dirty": self.dirty,
+                "dirty": self.is_dirty(),
                 "status": self.status.to_string(),
                 "search_value": self.search_input.read(cx).value().to_string(),
                 "inline_value": self.inline_input.read(cx).value().to_string(),
