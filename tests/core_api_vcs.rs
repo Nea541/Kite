@@ -792,6 +792,99 @@ fn git_advanced_windows_capabilities_cover_branches_history_stash_and_rebase() {
 }
 
 #[test]
+fn vcs_menu_actions_are_bound_to_the_snapshot_revision() {
+    let repo = init_git_repo("vcs-menu-revision");
+    let mut api = CoreApi::new();
+    let path = repo.to_string_lossy().into_owned();
+    let snapshot = api
+        .invoke(
+            "vcs_menu_snapshot",
+            json!({
+                "schema_version": 1,
+                "target_paths": [path],
+                "working_directory": repo
+            }),
+            read_context(),
+        )
+        .expect("VCS menu snapshot")
+        .data;
+    assert_eq!(snapshot["schema_version"], 1);
+    assert_eq!(snapshot["repositories"][0]["tool"], "git");
+    let revision = snapshot["repositories"][0]["state_revision"]
+        .as_str()
+        .expect("repository revision")
+        .to_string();
+
+    let revalidated = api
+        .invoke(
+            "vcs_menu_revalidate",
+            json!({
+                "schema_version": 1,
+                "path": repo,
+                "tool": "git",
+                "expected_state_revision": revision
+            }),
+            read_context(),
+        )
+        .expect("fresh VCS menu revision")
+        .data;
+    assert_eq!(revalidated["valid"], true);
+    assert_eq!(revalidated["state_revision"], revision);
+
+    let unconfirmed_control = api
+        .invoke(
+            "vcs_menu_control",
+            json!({
+                "schema_version": 1,
+                "path": repo,
+                "tool": "git",
+                "control": "abort",
+                "expected_state_revision": revision
+            }),
+            write_context("vcs-menu-control-unconfirmed", false),
+        )
+        .expect_err("VCS menu control requires confirmation");
+    assert_eq!(unconfirmed_control.code, "confirmation_required");
+
+    fs::write(repo.join("hello.txt"), b"changed after snapshot\n").expect("mutate worktree");
+    let stale = api
+        .invoke(
+            "vcs_menu_revalidate",
+            json!({
+                "schema_version": 1,
+                "path": repo,
+                "tool": "git",
+                "expected_state_revision": revision
+            }),
+            read_context(),
+        )
+        .expect_err("stale revision must fail closed");
+    assert_eq!(stale.code, "vcs_state_stale");
+    let stale_details = stale.details.as_deref().expect("stale revision details");
+    assert_ne!(
+        stale_details["actual_state_revision"],
+        stale_details["expected_state_revision"]
+    );
+
+    let stale_control = api
+        .invoke(
+            "vcs_menu_control",
+            json!({
+                "schema_version": 1,
+                "path": repo,
+                "tool": "git",
+                "control": "abort",
+                "expected_state_revision": revision
+            }),
+            write_context("vcs-menu-control-stale", true),
+        )
+        .expect_err("stale control must not dispatch a mutation");
+    assert_eq!(stale_control.code, "vcs_state_stale");
+
+    fs::remove_dir_all(repo).expect("cleanup");
+}
+
+#[test]
 fn typed_core_request_serializes_vcs_capability_ids() {
     let request = CoreRequest::GitStatus {
         schema_version: Some(1),
@@ -804,6 +897,36 @@ fn typed_core_request_serializes_vcs_capability_ids() {
     let (tool, arguments) = request.into_parts();
     assert_eq!(tool, "git_status");
     assert_eq!(arguments["repository"], ".");
+
+    let request = CoreRequest::VcsMenuSnapshot {
+        schema_version: Some(1),
+        target_paths: vec![".".to_string()],
+        working_directory: ".".to_string(),
+    };
+    let (tool, arguments) = request.into_parts();
+    assert_eq!(tool, "vcs_menu_snapshot");
+    assert_eq!(arguments["target_paths"][0], ".");
+
+    let request = CoreRequest::VcsMenuRevalidate {
+        schema_version: Some(1),
+        path: ".".to_string(),
+        tool: "git".to_string(),
+        expected_state_revision: "revision".to_string(),
+    };
+    let (tool, arguments) = request.into_parts();
+    assert_eq!(tool, "vcs_menu_revalidate");
+    assert_eq!(arguments["expected_state_revision"], "revision");
+
+    let request = CoreRequest::VcsMenuControl {
+        schema_version: Some(1),
+        path: ".".to_string(),
+        tool: "git".to_string(),
+        control: "abort".to_string(),
+        expected_state_revision: "revision".to_string(),
+    };
+    let (tool, arguments) = request.into_parts();
+    assert_eq!(tool, "vcs_menu_control");
+    assert_eq!(arguments["control"], "abort");
 
     let request = CoreRequest::VcsOperationCancel {
         schema_version: Some(1),

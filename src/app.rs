@@ -15,17 +15,14 @@ use crate::context_menu::{
     ContextMenuCapabilities, ContextMenuTarget, open_with, render_context_menu,
     request_open_with_dialog, request_system_menu, show_properties,
 };
-use crate::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 use crate::diff_viewer_window;
 use crate::file_clipboard::{self, ClipboardMode, FileClipboard};
 use crate::file_operation_window::{self, FileOperationKind};
-use crate::git_branches::GitHeadSummary;
 use crate::git_branches_window;
 use crate::git_log_window;
 use crate::global_search_window;
 use crate::mindmap_actions::MindmapToggleTodo;
 use crate::mindmap_import_window;
-use crate::platform::{default_root_path, root_directory};
 use crate::preview_window::{
     open_preview_window as open_preview_window_host, preview_render_image,
     should_open_in_preview_window,
@@ -36,16 +33,18 @@ use crate::table::{
     FileIconKind, FileTableDelegate, column_icon_for, folder_icon_color, icon_color, icon_for,
     vcs_icon_badge, vcs_status_color,
 };
-use crate::text_editor;
-use crate::vcs::{apply_statuses, load_vcs_snapshot};
 use crate::windows_capability_ui;
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentMenuCommand, AgentProfileSnapshot, AppearancePreference,
-    ColumnGroupPreference as ColumnGroup, ColumnViewRule, DirectorySnapshot, FavoriteEntryDto,
-    FileEntry, FileVcsStatus as VcsStatus, PreviewUiBody, SortKey, SortSpec, ToolRole,
-    UiPreferences, agent_launch_request, agent_path, agent_profile_default, create_file,
-    create_folder, format_size_label, list_directory, load_agent_profiles, open_file,
-    search_directory_view, sort_entries, validate_file_name, worse_status,
+    ColumnGroupPreference as ColumnGroup, ColumnViewRule, DeviceSnapshot, DirectorySnapshot,
+    FavoriteEntryDto, FileEntry, FileVcsStatus as VcsStatus, GitChangeCounts, GitHeadSummary,
+    GitPathSummary, PortableDevice, PreviewUiBody, SortKey, SortSpec, StorageVolume, ToolRole,
+    UiPreferences, VcsMenuTool, VcsOperationControl, VolumeKind, agent_launch_request, agent_path,
+    agent_profile_default, apply_vcs_statuses, create_file, create_folder, default_root_path,
+    device_is_network_path, device_snapshot, format_size_label, git_head_summary, git_path_summary,
+    list_directory, load_agent_profiles, load_vcs_status_snapshot, open_file, paths_equal,
+    root_directory, search_directory_view, sort_entries, text_editor, update_notes,
+    validate_file_name, worse_status,
 };
 use crate::workspace_window::WorkspaceWindow;
 use gpui_kit::assets::IconName;
@@ -67,7 +66,6 @@ use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
-use kite_core::git::{GitChangeCounts, GitPathSummary, git_path_summary};
 use serde_json::Value;
 
 const SIDEBAR_WIDTH: f32 = 208.;
@@ -454,7 +452,7 @@ enum GitDialogState {
 #[derive(Clone)]
 struct AvailableUpdate {
     info: windows_capability_ui::UpdaterCheckUi,
-    notes: crate::update_notes::UpdateNotesContent,
+    notes: update_notes::UpdateNotesContent,
     artifact_path: Option<PathBuf>,
     verified: bool,
 }
@@ -1354,7 +1352,7 @@ impl KiteApp {
     ) -> Self {
         let quick_links = build_quick_links();
         let favorites = ui_preferences::load_favorites();
-        let snapshot = crate::devices::snapshot();
+        let snapshot = device_snapshot();
         let (connected_devices, drives) = volume_quick_links(&snapshot.volumes);
         let portable_devices = snapshot.portable_devices;
         let address_input = cx.new(|cx| {
@@ -1807,9 +1805,7 @@ impl KiteApp {
         self._device_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let snapshot = cx
-                    .background_spawn(async { crate::devices::snapshot() })
-                    .await;
+                let snapshot = cx.background_spawn(async { device_snapshot() }).await;
                 if this
                     .update(cx, |this, cx| this.apply_device_snapshot(snapshot, cx))
                     .is_err()
@@ -3068,23 +3064,10 @@ impl KiteApp {
                     continue;
                 };
                 let fetched = cx
-                    .background_spawn(async move {
-                        let repository = kite_core::git::remote::repository(&path).ok()?;
-                        let monitor = kite_core::git::remote::GitOperationMonitor::new();
-                        kite_core::git::remote::fetch(
-                            &repository.root,
-                            &kite_core::git::remote::GitFetchOptions {
-                                remote: None,
-                                all_remotes: false,
-                                prune: true,
-                            },
-                            None,
-                            &monitor,
-                        )
-                        .ok()
-                    })
-                    .await
-                    .is_some();
+                    .background_spawn(
+                        async move { ui_preferences::run_git_fetch(&path, false).is_ok() },
+                    )
+                    .await;
                 if fetched {
                     let _ = this.update(cx, |this, cx| {
                         this.invalidate_vcs();
@@ -3108,10 +3091,8 @@ impl KiteApp {
         self._vcs_task = cx.spawn(async move |this, cx| {
             let (snapshot, git_head) = cx
                 .background_spawn(async move {
-                    let snapshot = load_vcs_snapshot(&status_root);
-                    let git_head = crate::git_branches::git_head_summary(&head_root)
-                        .ok()
-                        .flatten();
+                    let snapshot = load_vcs_status_snapshot(&status_root);
+                    let git_head = git_head_summary(&head_root).ok().flatten();
                     (snapshot, git_head)
                 })
                 .await;
@@ -3130,9 +3111,9 @@ impl KiteApp {
                     .iter_mut()
                     .find(|pane| same_path(&pane.path, &root))
                 {
-                    apply_statuses(&mut pane.directory_entries, &root, &snapshot);
+                    apply_vcs_statuses(&mut pane.directory_entries, &root, &snapshot);
                     if let Some(search_entries) = pane.search_entries.as_mut() {
-                        apply_statuses(search_entries, &root, &snapshot);
+                        apply_vcs_statuses(search_entries, &root, &snapshot);
                     }
                     pane.git_available = snapshot.git_available();
                     pane.svn_available = snapshot.svn_available();
@@ -3987,7 +3968,9 @@ impl KiteApp {
                 cx.notify();
             }
             ContextMenuCommand::Vcs(command) => match self.validate_vcs_action(action) {
-                Ok(()) => self.run_vcs_command(command, action.target.clone(), window, cx),
+                Ok(state_revision) => {
+                    self.run_vcs_command(command, action.target.clone(), state_revision, window, cx)
+                }
                 Err(error) => {
                     self.notice = None;
                     self.error = Some(error.into());
@@ -4038,18 +4021,18 @@ impl KiteApp {
         }
     }
 
-    fn validate_vcs_action(&self, action: &ContextMenuAction) -> Result<(), String> {
+    fn validate_vcs_action(&self, action: &ContextMenuAction) -> Result<Option<String>, String> {
         let ContextMenuActionPayload::Vcs {
             tool,
             state_revision,
             repository_root: _,
         } = &action.payload
         else {
-            return Ok(());
+            return Ok(None);
         };
         let tool = match tool.as_str() {
-            "git" => kite_core::vcs_menu::VcsMenuTool::Git,
-            "svn" => kite_core::vcs_menu::VcsMenuTool::Svn,
+            "git" => VcsMenuTool::Git,
+            "svn" => VcsMenuTool::Svn,
             _ => return Err("未知的版本控制工具".to_string()),
         };
         let path = action
@@ -4057,7 +4040,8 @@ impl KiteApp {
             .first()
             .cloned()
             .unwrap_or_else(|| action.target.clone());
-        kite_core::vcs_menu::revalidate_vcs_revision(&path, tool, state_revision)
+        ui_preferences::revalidate_vcs_revision(&path, tool, state_revision)?;
+        Ok(Some(state_revision.clone()))
     }
 
     fn open_with_dialog(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -4176,7 +4160,7 @@ impl KiteApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let notes = crate::update_notes::parse_release_notes(&update.release_notes);
+        let notes = update_notes::parse_release_notes(&update.release_notes);
         if update.update_available {
             let readiness_error = (!update.install_supported || update.artifact.is_none())
                 .then(|| "当前版本无法在此安装更新，请前往 Release 页面手动安装".to_string());
@@ -4588,6 +4572,7 @@ impl KiteApp {
         &mut self,
         command: VcsMenuCommand,
         path: PathBuf,
+        expected_revision: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4657,19 +4642,22 @@ impl KiteApp {
             VcsMenuCommand::GitResolveConflicts => self.open_git_client_at_path(path, window, cx),
             VcsMenuCommand::GitOperationContinue => self.run_git_menu_control_task(
                 path,
-                kite_core::vcs_menu::VcsOperationControl::Continue,
+                VcsOperationControl::Continue,
+                expected_revision.unwrap_or_default(),
                 window,
                 cx,
             ),
             VcsMenuCommand::GitOperationSkip => self.run_git_menu_control_task(
                 path,
-                kite_core::vcs_menu::VcsOperationControl::Skip,
+                VcsOperationControl::Skip,
+                expected_revision.unwrap_or_default(),
                 window,
                 cx,
             ),
             VcsMenuCommand::GitOperationAbort => self.run_git_menu_control_task(
                 path,
-                kite_core::vcs_menu::VcsOperationControl::Abort,
+                VcsOperationControl::Abort,
+                expected_revision.unwrap_or_default(),
                 window,
                 cx,
             ),
@@ -4705,17 +4693,18 @@ impl KiteApp {
     fn run_git_menu_control_task(
         &mut self,
         path: PathBuf,
-        control: kite_core::vcs_menu::VcsOperationControl,
+        control: VcsOperationControl,
+        expected_revision: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        self.notice = Some("正在继续版本控制操作…".into());
+        self.notice = Some("正在处理版本控制操作…".into());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    kite_core::vcs_menu::run_git_menu_control(&path, control)
+                    ui_preferences::run_git_menu_control(&path, control, &expected_revision)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -6876,7 +6865,7 @@ impl KiteApp {
             .filter(|favorite| favorite.is_directory)
             .map(|favorite| PathBuf::from(&favorite.path))
             .collect::<Vec<_>>();
-        let volumes = crate::devices::snapshot().volumes;
+        let volumes = device_snapshot().volumes;
         let local_roots = volumes
             .iter()
             .filter(|volume| {
@@ -6895,10 +6884,10 @@ impl KiteApp {
         network_roots.extend(
             favorite_roots
                 .iter()
-                .filter(|path| crate::devices::is_network_path(path))
+                .filter(|path| device_is_network_path(path))
                 .cloned(),
         );
-        if network_roots.is_empty() && crate::devices::is_network_path(&self.current_dir) {
+        if network_roots.is_empty() && device_is_network_path(&self.current_dir) {
             network_roots.push(self.current_dir.clone());
         }
         network_roots.sort();
@@ -11168,7 +11157,7 @@ fn updater_operation_status_text(
     }
 }
 
-fn update_notes_preview(notes: &crate::update_notes::UpdateNotesContent) -> Option<SharedString> {
+fn update_notes_preview(notes: &update_notes::UpdateNotesContent) -> Option<SharedString> {
     let mut lines = Vec::new();
     if let Some(summary) = notes.summary.as_deref() {
         lines.push(summary.to_string());
@@ -11253,7 +11242,7 @@ fn absolute_path(path: PathBuf) -> PathBuf {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
-    crate::platform::paths_equal(left, right)
+    paths_equal(left, right)
 }
 
 fn paste_destination(target: &Path, working_directory: &Path) -> PathBuf {
@@ -11792,8 +11781,8 @@ fn try_load_column_pane(path: PathBuf, rule: ColumnViewRule) -> Result<ColumnPan
             path, entries, skipped, false, false, false, rule,
         ));
     }
-    let snapshot = load_vcs_snapshot(&path);
-    apply_statuses(&mut entries, &path, &snapshot);
+    let snapshot = load_vcs_status_snapshot(&path);
+    apply_vcs_statuses(&mut entries, &path, &snapshot);
     Ok(ColumnPane::new(
         path,
         entries,
@@ -12726,7 +12715,7 @@ mod update_ui_tests {
 
     #[test]
     fn settings_notes_preview_keeps_user_facing_sections() {
-        let notes = crate::update_notes::parse_release_notes(
+        let notes = update_notes::parse_release_notes(
             "## Highlights
 - Faster directory loading.
 

@@ -73,17 +73,14 @@ mod windows_capability_ui;
 mod workspace_window;
 
 #[cfg(windows)]
+pub use kite_core::mindmap_ui_model;
+
+#[cfg(windows)]
 use app::KiteApp;
 #[cfg(windows)]
 use gpui_kit::component::{Theme, ThemeMode};
 #[cfg(windows)]
 use gpui_kit::*;
-#[cfg(windows)]
-pub use kite_core::{
-    archive, content_search, devices, document, favorites, file_operation, fs, git_branches,
-    mindmap_ui_model, platform, plugins, session, text_editor, update_notes, updater, vcs,
-    workbench,
-};
 #[cfg(windows)]
 use tabs::KiteWindow;
 

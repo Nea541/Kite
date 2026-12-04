@@ -87,6 +87,16 @@ fn mcp_stdio_exposes_and_calls_the_shared_registry() {
     assert!(tools.iter().any(|tool| tool["name"] == "git_diff_document"));
     assert!(tools.iter().any(|tool| tool["name"] == "svn_commit"));
     for name in [
+        "vcs_menu_snapshot",
+        "vcs_menu_revalidate",
+        "vcs_menu_control",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing {name}"
+        );
+    }
+    for name in [
         "updater_check",
         "updater_download",
         "updater_verify",

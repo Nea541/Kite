@@ -21,6 +21,10 @@ pub use kite_core::agent::{
 };
 use kite_core::agent_review::AgentFileChange;
 use kite_core::core_api::{CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext};
+pub use kite_core::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
+pub use kite_core::document::{
+    EditorRegistry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND,
+};
 use kite_core::document_capability::logical_content_sha256;
 pub use kite_core::favorites::FavoriteEntryDto;
 pub use kite_core::fs::{
@@ -32,7 +36,7 @@ pub use kite_core::tool_registry::{
 };
 pub use kite_core::workbench::{
     DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
-    WorkbenchTabKind,
+    WorkbenchTabKind, document_paths_equal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,17 +50,26 @@ pub use kite_core::git::log::{
     GitCommitDetails, GitGraphContext, GitGraphEdge, GitGraphRow, GitGraphScope, GitLogCommit,
     GitLogFilter, GitLogPage, GitRef, GitRefKind, GitTreeEntry,
 };
-pub use kite_core::git::{GitCommitState, GitDiffLine, GitDiffLineKind, GitSigningMode};
+pub use kite_core::git::{
+    GitChangeCounts, GitCommitState, GitCommitSummary, GitDiffLine, GitDiffLineKind,
+    GitPathSummary, GitSigningMode,
+};
 pub use kite_core::git_branches::{
-    GitBranch, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy, GitRefKind as GitBranchRefKind,
-    GitTag, GitWorktree,
+    GitBranch, GitBranchSnapshot, GitCompareResult, GitDirtyPolicy, GitHeadSummary,
+    GitRefKind as GitBranchRefKind, GitTag, GitWorktree,
 };
 pub use kite_core::git_ops::{GitResetMode, GitStashEntry, GitStashSaveOptions};
 pub use kite_core::git_rebase::{
     GitRebaseAction, GitRebaseCommit, GitRebaseOptions, GitRebasePlan, GitRebaseSpec,
     GitRebaseState, GitRebaseStatus, GitRebaseTodo,
 };
+pub use kite_core::platform::{
+    HostPlatform, default_root_path, host_platform, paths_equal, root_directory,
+};
+pub use kite_core::text_editor;
 pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference, ColumnViewRule};
+pub use kite_core::update_notes;
+pub use kite_core::vcs_menu::{VcsMenuSnapshot, VcsMenuTool, VcsOperationControl};
 
 static UI_CORE: OnceLock<CoreClient> = OnceLock::new();
 static NEXT_UI_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -76,7 +89,7 @@ fn error_text(error: CoreError) -> String {
         _ => format!("{}：{}", error.code, error.message),
     }
 }
-fn read(request: CoreRequest) -> Result<Value, String> {
+fn read_core(request: CoreRequest) -> Result<Value, CoreError> {
     core()
         .invoke_request_with_context(
             request,
@@ -86,7 +99,22 @@ fn read(request: CoreRequest) -> Result<Value, String> {
             },
         )
         .map(|result| result.data)
-        .map_err(error_text)
+}
+fn read(request: CoreRequest) -> Result<Value, String> {
+    read_core(request).map_err(error_text)
+}
+fn read_core_tool(tool: &str, arguments: Value) -> Result<Value, CoreError> {
+    core()
+        .invoke_with_context(
+            tool,
+            arguments,
+            ExecutionContext {
+                read_only: true,
+                confirmed: true,
+                ..ExecutionContext::default()
+            },
+        )
+        .map(|result| result.data)
 }
 fn write(request: CoreRequest) -> Result<CoreResult, String> {
     core()
@@ -2977,6 +3005,421 @@ pub fn git_status(
             .map(ToOwned::to_owned),
     })
 }
+#[derive(Clone, Debug, Default)]
+pub struct VcsStatusSnapshot {
+    git_available: bool,
+    svn_available: bool,
+    git: Vec<(PathBuf, FileVcsStatus)>,
+    svn: Vec<(PathBuf, FileVcsStatus)>,
+}
+
+impl VcsStatusSnapshot {
+    pub fn git_available(&self) -> bool {
+        self.git_available
+    }
+
+    pub fn svn_available(&self) -> bool {
+        self.svn_available
+    }
+}
+
+fn vcs_status_from_core(value: &str) -> Option<FileVcsStatus> {
+    match value {
+        "modified" | "type_changed" | "obstructed" | "incomplete" => Some(FileVcsStatus::Modified),
+        "added" | "replaced" => Some(FileVcsStatus::Added),
+        "deleted" => Some(FileVcsStatus::Deleted),
+        "renamed" | "copied" => Some(FileVcsStatus::Renamed),
+        "untracked" | "unversioned" => Some(FileVcsStatus::Untracked),
+        "ignored" => Some(FileVcsStatus::Ignored),
+        "conflicted" => Some(FileVcsStatus::Conflicted),
+        "property_modified" => Some(FileVcsStatus::PropertyModified),
+        "missing" => Some(FileVcsStatus::Missing),
+        "external" => Some(FileVcsStatus::External),
+        _ => None,
+    }
+}
+
+fn push_core_status(
+    statuses: &mut Vec<(PathBuf, FileVcsStatus)>,
+    root: &Path,
+    path: &str,
+    status: &str,
+) {
+    let Some(status) = vcs_status_from_core(status) else {
+        return;
+    };
+    let path = PathBuf::from(path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    statuses.push((path, status));
+}
+
+pub fn load_vcs_status_snapshot(view_root: &Path) -> VcsStatusSnapshot {
+    let status_root = view_root.to_string_lossy().into_owned();
+    let mut snapshot = VcsStatusSnapshot::default();
+    match read_core(CoreRequest::GitStatus {
+        schema_version: Some(1),
+        repository: status_root.clone(),
+        scope: None,
+        include_ignored: Some(true),
+        include_untracked: Some(true),
+        include_gitlinks: Some(true),
+    }) {
+        Ok(data) => {
+            snapshot.git_available = true;
+            let root = data
+                .get("repository")
+                .and_then(|repository| json_string(repository, "work_tree"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| view_root.to_path_buf());
+            for group in ["staged", "unstaged", "untracked", "ignored", "conflicted"] {
+                for entry in data
+                    .get("changes")
+                    .and_then(|changes| changes.get(group))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(path) = json_string(entry, "path") else {
+                        continue;
+                    };
+                    let core_status = json_string(entry, "status");
+                    let status = if group == "untracked" {
+                        "untracked"
+                    } else if group == "ignored" {
+                        "ignored"
+                    } else if group == "conflicted" {
+                        "conflicted"
+                    } else {
+                        core_status.as_deref().unwrap_or("modified")
+                    };
+                    push_core_status(&mut snapshot.git, &root, &path, status);
+                }
+            }
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "vcs_not_repository" | "vcs_executable_not_found"
+            ) => {}
+        Err(_) => snapshot.git_available = true,
+    }
+    match read_core(CoreRequest::SvnStatus {
+        schema_version: Some(1),
+        repository: status_root,
+        scope: None,
+        include_unversioned: Some(true),
+        include_ignored: Some(true),
+        include_externals: Some(false),
+    }) {
+        Ok(data) => {
+            snapshot.svn_available = true;
+            let root = data
+                .get("working_copy")
+                .and_then(|working_copy| json_string(working_copy, "root"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| view_root.to_path_buf());
+            for entry in data
+                .get("changes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(path) = json_string(entry, "path") else {
+                    continue;
+                };
+                let core_status = json_string(entry, "item_status");
+                let status = if entry
+                    .get("conflicted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    "conflicted"
+                } else if entry
+                    .get("property_status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status == "modified")
+                {
+                    "property_modified"
+                } else {
+                    core_status.as_deref().unwrap_or("modified")
+                };
+                push_core_status(&mut snapshot.svn, &root, &path, status);
+            }
+        }
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "vcs_not_repository" | "vcs_executable_not_found"
+            ) => {}
+        Err(_) => snapshot.svn_available = true,
+    }
+    snapshot
+}
+
+fn status_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+fn index_vcs_statuses(
+    statuses: &[(PathBuf, FileVcsStatus)],
+    view_root: &Path,
+) -> (
+    BTreeMap<String, FileVcsStatus>,
+    BTreeMap<String, FileVcsStatus>,
+) {
+    let mut exact = BTreeMap::new();
+    let mut directories = BTreeMap::new();
+    for (path, status) in statuses {
+        let Ok(relative) = path.strip_prefix(view_root) else {
+            continue;
+        };
+        let mut components = relative.components();
+        let Some(first) = components.next() else {
+            continue;
+        };
+        if !matches!(first, std::path::Component::Normal(_)) {
+            continue;
+        }
+        let key = status_key(path);
+        if let Some(merged) = worse_status(exact.get(&key).copied(), Some(*status)) {
+            exact.insert(key, merged);
+        }
+        if components.next().is_some() {
+            let directory = view_root.join(first.as_os_str());
+            let key = status_key(&directory);
+            if let Some(merged) = worse_status(directories.get(&key).copied(), Some(*status)) {
+                directories.insert(key, merged);
+            }
+        }
+    }
+    (exact, directories)
+}
+
+pub fn apply_vcs_statuses(
+    entries: &mut [FileEntry],
+    view_root: &Path,
+    snapshot: &VcsStatusSnapshot,
+) {
+    let (git_exact, git_directories) = index_vcs_statuses(&snapshot.git, view_root);
+    let (svn_exact, svn_directories) = index_vcs_statuses(&snapshot.svn, view_root);
+    for entry in entries {
+        let key = status_key(&entry.path);
+        let git_aggregate = entry
+            .is_dir()
+            .then(|| git_directories.get(&key).copied())
+            .flatten();
+        let svn_aggregate = entry
+            .is_dir()
+            .then(|| svn_directories.get(&key).copied())
+            .flatten();
+        entry.git_status = worse_status(git_exact.get(&key).copied(), git_aggregate);
+        entry.svn_status = worse_status(svn_exact.get(&key).copied(), svn_aggregate);
+    }
+}
+
+pub fn git_head_summary(path: &Path) -> Result<Option<GitHeadSummary>, String> {
+    let data = match read_core_tool(
+        "git_branch_snapshot",
+        json!({"schema_version": 1, "repository": path.to_string_lossy()}),
+    ) {
+        Ok(data) => data,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "vcs_not_repository" | "vcs_path_not_found" | "vcs_executable_not_found"
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error_text(error)),
+    };
+    let snapshot: GitBranchSnapshot = serde_json::from_value(data)
+        .map_err(|error| format!("invalid git_branch_snapshot response: {error}"))?;
+    Ok(Some(GitHeadSummary {
+        repository_root: snapshot.repository_root,
+        branch: snapshot.head_branch,
+        detached: snapshot.detached,
+        short_hash: snapshot.head_short_hash,
+        upstream: snapshot.upstream,
+        ahead: snapshot.ahead,
+        behind: snapshot.behind,
+        dirty: snapshot.dirty,
+    }))
+}
+
+pub fn git_path_summary(path: &Path) -> Result<Option<GitPathSummary>, String> {
+    let operation = match read_core_tool(
+        "git_operation_status",
+        json!({"schema_version": 1, "repository": path.to_string_lossy()}),
+    ) {
+        Ok(data) => data,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "vcs_not_repository" | "vcs_path_not_found" | "vcs_executable_not_found"
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error_text(error)),
+    };
+    let root = operation
+        .get("repository_root")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| "Git operation status did not return repository_root".to_string())?;
+    let is_directory = path.is_dir();
+    let scope = scope_for_path(path, &root);
+    let status = read_capability(
+        "git_status",
+        json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "scope": scope,
+            "include_ignored": true,
+            "include_untracked": true,
+            "include_gitlinks": true
+        }),
+    )?;
+    let repository = status.get("repository").unwrap_or(&Value::Null);
+    let head = repository.get("head").unwrap_or(&Value::Null);
+    let changes = status.get("changes").unwrap_or(&Value::Null);
+    let mut counts = GitChangeCounts::default();
+    for (group, entries) in [
+        ("staged", changes.get("staged")),
+        ("unstaged", changes.get("unstaged")),
+        ("untracked", changes.get("untracked")),
+        ("conflicted", changes.get("conflicted")),
+    ] {
+        for entry in entries.and_then(Value::as_array).into_iter().flatten() {
+            let status = if group == "untracked" {
+                FileVcsStatus::Untracked
+            } else if group == "conflicted" {
+                FileVcsStatus::Conflicted
+            } else {
+                vcs_status_from_core(
+                    json_string(entry, "status")
+                        .as_deref()
+                        .unwrap_or("modified"),
+                )
+                .unwrap_or(FileVcsStatus::Modified)
+            };
+            match status {
+                FileVcsStatus::Modified | FileVcsStatus::PropertyModified => counts.modified += 1,
+                FileVcsStatus::Added => counts.added += 1,
+                FileVcsStatus::Deleted | FileVcsStatus::Missing => counts.deleted += 1,
+                FileVcsStatus::Renamed => counts.renamed += 1,
+                FileVcsStatus::Untracked => counts.untracked += 1,
+                FileVcsStatus::Conflicted => counts.conflicted += 1,
+                FileVcsStatus::Ignored | FileVcsStatus::External => {}
+            }
+        }
+    }
+    let relative_path = path
+        .strip_prefix(&root)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| ".".to_string());
+    let ignored = changes
+        .get("ignored")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| json_string(entry, "path").as_deref() == Some(relative_path.as_str()))
+        });
+    let mut staged_status = None;
+    let mut unstaged_status = None;
+    for (group, target) in [
+        ("staged", &mut staged_status),
+        ("unstaged", &mut unstaged_status),
+    ] {
+        for entry in changes
+            .get(group)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if json_string(entry, "path").as_deref() != Some(relative_path.as_str()) {
+                continue;
+            }
+            let status = json_string(entry, "status")
+                .as_deref()
+                .and_then(vcs_status_from_core);
+            *target = worse_status(*target, status);
+        }
+    }
+    let diff = read_capability(
+        "git_diff",
+        json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "scope": scope_for_path(path, &root),
+            "context_lines": 3,
+            "include_word_ranges": false,
+            "wait_ms": 30000
+        }),
+    )
+    .unwrap_or(Value::Null);
+    let totals = diff.get("totals").unwrap_or(&Value::Null);
+    let last_commit = read_capability(
+        "git_history",
+        json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "scope": scope_for_path(path, &root),
+            "include_graph": false,
+            "limit": 1,
+            "wait_ms": 30000
+        }),
+    )
+    .ok()
+    .and_then(|history| history.get("commits").and_then(Value::as_array).cloned())
+    .and_then(|commits| commits.first().cloned())
+    .and_then(|commit| {
+        let author = commit
+            .get("author")
+            .and_then(|author| json_string(author, "name"))
+            .unwrap_or_default();
+        Some(GitCommitSummary {
+            hash: json_string(&commit, "hash")?,
+            short_hash: json_string(&commit, "short_hash")?,
+            author,
+            unix_seconds: commit
+                .get("committer")
+                .and_then(|committer| json_u64(committer, "committed_at_unix_ms"))
+                .unwrap_or(0) as i64
+                / 1000,
+            subject: json_string(&commit, "subject").unwrap_or_default(),
+        })
+    });
+    Ok(Some(GitPathSummary {
+        repository_root: root,
+        relative_path,
+        branch: json_string(head, "name"),
+        head_short_hash: json_string(head, "short_oid"),
+        upstream: json_string(repository, "upstream"),
+        ahead: json_u64(repository, "ahead").unwrap_or(0) as u32,
+        behind: json_u64(repository, "behind").unwrap_or(0) as u32,
+        operation: json_string(repository, "operation")
+            .as_deref()
+            .and_then(core_git_operation_state),
+        staged_status,
+        unstaged_status,
+        ignored,
+        last_commit,
+        lines_added: json_u64(totals, "added_lines").unwrap_or(0) as u32,
+        lines_removed: json_u64(totals, "deleted_lines").unwrap_or(0) as u32,
+        changes: counts,
+        is_directory,
+    }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitDiffScope {
     Staged,
@@ -3400,6 +3843,116 @@ pub fn scope_for_path(path: &Path, root: &Path) -> Value {
         Some(path) => json!({"kind":"paths","paths":[path]}),
         None => json!({"kind":"repository"}),
     }
+}
+
+pub fn load_vcs_menu_snapshot(
+    target_paths: &[PathBuf],
+    working_directory: &Path,
+) -> VcsMenuSnapshot {
+    let target_paths = target_paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    read_core(CoreRequest::VcsMenuSnapshot {
+        schema_version: Some(1),
+        target_paths,
+        working_directory: working_directory.to_string_lossy().into_owned(),
+    })
+    .ok()
+    .and_then(|data| serde_json::from_value(data).ok())
+    .unwrap_or_default()
+}
+
+fn core_git_operation_state(value: &str) -> Option<kite_core::git::GitOperationState> {
+    match value {
+        "rebase" | "rebasing" => Some(kite_core::git::GitOperationState::Rebasing),
+        "merge" | "merging" => Some(kite_core::git::GitOperationState::Merging),
+        "cherry_pick" | "cherry-picking" | "cherry_picking" => {
+            Some(kite_core::git::GitOperationState::CherryPicking)
+        }
+        "revert" | "reverting" => Some(kite_core::git::GitOperationState::Reverting),
+        "bisect" | "bisecting" => Some(kite_core::git::GitOperationState::Bisecting),
+        _ => None,
+    }
+}
+
+pub fn revalidate_vcs_revision(
+    path: &Path,
+    tool: VcsMenuTool,
+    expected_revision: &str,
+) -> Result<(), String> {
+    let tool = match tool {
+        VcsMenuTool::Git => "git",
+        VcsMenuTool::Svn => "svn",
+    };
+    read(CoreRequest::VcsMenuRevalidate {
+        schema_version: Some(1),
+        path: path.to_string_lossy().into_owned(),
+        tool: tool.to_string(),
+        expected_state_revision: expected_revision.to_string(),
+    })
+    .map(|_| ())
+}
+
+pub fn run_git_menu_control(
+    path: &Path,
+    control: VcsOperationControl,
+    expected_revision: &str,
+) -> Result<String, String> {
+    let control = match control {
+        VcsOperationControl::Continue => "continue",
+        VcsOperationControl::Skip => "skip",
+        VcsOperationControl::Abort => "abort",
+    };
+    write(CoreRequest::VcsMenuControl {
+        schema_version: Some(1),
+        path: path.to_string_lossy().into_owned(),
+        tool: "git".to_string(),
+        control: control.to_string(),
+        expected_state_revision: expected_revision.to_string(),
+    })
+    .and_then(|result| {
+        result
+            .data
+            .get("message")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| "vcs_menu_control did not return a message".to_string())
+    })
+}
+
+pub fn device_snapshot() -> DeviceSnapshot {
+    kite_core::devices::snapshot()
+}
+
+pub fn device_is_network_path(path: &Path) -> bool {
+    kite_core::devices::is_network_path(path)
+}
+
+pub fn unique_destination(parent: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    kite_core::fs::unique_destination(parent, name)
+}
+
+pub fn archive_supported_path(path: &Path) -> bool {
+    kite_core::archive::format_for_path(path).is_some()
+}
+
+pub fn mindmap_import_supported_path(path: &Path) -> bool {
+    read_capability(
+        "mindmap_import_inspect",
+        json!({
+            "operation": "detect",
+            "source_path": path.to_string_lossy(),
+        }),
+    )
+    .ok()
+    .and_then(|data| {
+        data.get("source")
+            .and_then(|source| source.get("format"))
+            .and_then(|format| format.get("supported"))
+            .and_then(Value::as_bool)
+    })
+    .unwrap_or(false)
 }
 
 pub fn run_svn_add(repository: &Path, scope: Value) -> Result<String, String> {

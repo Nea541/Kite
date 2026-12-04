@@ -4,11 +4,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex
 use gpui_kit::*;
 
 use crate::context_menu::{ContextMenuCapabilities, ContextMenuTarget, render_context_menu};
-use crate::vcs::{VcsSnapshot, apply_statuses};
 use crate::windows_capability_ui as ui_preferences;
 use crate::windows_capability_ui::{
     FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec, sort_entries,
 };
+use crate::windows_capability_ui::{VcsStatusSnapshot, apply_vcs_statuses};
 use gpui_kit::assets::IconName;
 
 pub struct FileTableDelegate {
@@ -79,10 +79,14 @@ impl FileTableDelegate {
         self.git_available
     }
 
-    pub fn apply_vcs_statuses(&mut self, view_root: &std::path::Path, snapshot: &VcsSnapshot) {
+    pub fn apply_vcs_statuses(
+        &mut self,
+        view_root: &std::path::Path,
+        snapshot: &VcsStatusSnapshot,
+    ) {
         self.git_available = snapshot.git_available();
         self.svn_available = snapshot.svn_available();
-        apply_statuses(&mut self.entries, view_root, snapshot);
+        apply_vcs_statuses(&mut self.entries, view_root, snapshot);
         sort_entries(&mut self.entries, self.sort);
     }
 

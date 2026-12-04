@@ -4,8 +4,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::fs::{DirectorySnapshot, EntryKind, FileEntry, SortSpec, sort_entries};
 use futures_channel::oneshot;
+use kite_core::fs::{DirectorySnapshot, EntryKind, FileEntry, SortSpec, sort_entries};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
@@ -275,12 +275,12 @@ fn copy_item(source: &Path, destination: &Path, owner: Option<HWND>) -> Result<(
                 .map_err(|error| format!("无法打开目标文件夹：{error}"))?;
             if target_dir
                 .ancestors()
-                .any(|ancestor| crate::platform::paths_equal(&source_dir, ancestor))
+                .any(|ancestor| kite_core::platform::paths_equal(&source_dir, ancestor))
             {
                 return Err("不能把文件夹复制或移动到自身内部".to_string());
             }
         }
-        let target = crate::fs::unique_destination(destination, name);
+        let target = crate::windows_capability_ui::unique_destination(destination, name);
         target_name = target
             .file_name()
             .filter(|target_name| *target_name != name)
@@ -766,7 +766,10 @@ mod tests {
         fs::create_dir_all(&existing).unwrap();
         fs::write(source.join("note.txt"), b"new").unwrap();
         fs::write(existing.join("note.txt"), b"original").unwrap();
-        let expected = crate::fs::unique_destination(&destination, source.file_name().unwrap());
+        let expected = crate::windows_capability_ui::unique_destination(
+            &destination,
+            source.file_name().unwrap(),
+        );
 
         copy_item(&source, &destination, None).expect("copy the folder through the Shell");
 
@@ -792,16 +795,14 @@ mod tests {
     #[test]
     #[ignore = "requires a connected portable device"]
     fn live_portable_device_directory_loads() {
-        let device = crate::devices::snapshot()
+        let device = crate::windows_capability_ui::device_snapshot()
             .portable_devices
             .into_iter()
             .next()
             .expect("portable device");
-        let root_snapshot = super::load_directory(
-            Path::new(&device.shell_path),
-            crate::fs::SortSpec::default(),
-        )
-        .expect("load portable device");
+        let root_snapshot =
+            super::load_directory(Path::new(&device.shell_path), SortSpec::default())
+                .expect("load portable device");
         assert!(!root_snapshot.entries.is_empty());
 
         let child = root_snapshot
@@ -809,7 +810,7 @@ mod tests {
             .iter()
             .find(|entry| entry.is_dir())
             .expect("portable device directory");
-        let child_snapshot = super::load_directory(&child.path, crate::fs::SortSpec::default())
+        let child_snapshot = super::load_directory(&child.path, SortSpec::default())
             .unwrap_or_else(|error| {
                 panic!("load portable directory {}: {error}", child.path.display())
             });

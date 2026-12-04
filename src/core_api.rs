@@ -64,7 +64,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 15;
+pub const CORE_API_CONTRACT_VERSION: u32 = 16;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -1296,6 +1296,27 @@ pub enum CoreRequest {
         #[serde(default)]
         wait_ms: Option<u64>,
     },
+    VcsMenuSnapshot {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        target_paths: Vec<String>,
+        working_directory: String,
+    },
+    VcsMenuRevalidate {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        path: String,
+        tool: String,
+        expected_state_revision: String,
+    },
+    VcsMenuControl {
+        #[serde(default)]
+        schema_version: Option<u32>,
+        path: String,
+        tool: String,
+        control: String,
+        expected_state_revision: String,
+    },
     PreviewInspect {
         path: String,
         #[serde(default)]
@@ -2523,6 +2544,36 @@ impl CoreRequest {
                 json!({"schema_version": schema_version, "operation_id": operation_id,
                     "reason": reason, "wait_ms": wait_ms}),
             ),
+            Self::VcsMenuSnapshot {
+                schema_version,
+                target_paths,
+                working_directory,
+            } => (
+                "vcs_menu_snapshot",
+                json!({"schema_version": schema_version, "target_paths": target_paths,
+                    "working_directory": working_directory}),
+            ),
+            Self::VcsMenuRevalidate {
+                schema_version,
+                path,
+                tool,
+                expected_state_revision,
+            } => (
+                "vcs_menu_revalidate",
+                json!({"schema_version": schema_version, "path": path, "tool": tool,
+                    "expected_state_revision": expected_state_revision}),
+            ),
+            Self::VcsMenuControl {
+                schema_version,
+                path,
+                tool,
+                control,
+                expected_state_revision,
+            } => (
+                "vcs_menu_control",
+                json!({"schema_version": schema_version, "path": path, "tool": tool,
+                    "control": control, "expected_state_revision": expected_state_revision}),
+            ),
             Self::PreviewInspect {
                 path,
                 working_directory,
@@ -3299,6 +3350,14 @@ impl CoreApi {
                         changed,
                         idempotent_replay: false,
                     })
+            }
+            "vcs_menu_snapshot" => {
+                crate::vcs_capability::vcs_menu_snapshot(arguments).map(DispatchOutcome::unchanged)
+            }
+            "vcs_menu_revalidate" => crate::vcs_capability::vcs_menu_revalidate(arguments)
+                .map(DispatchOutcome::unchanged),
+            "vcs_menu_control" => {
+                crate::vcs_capability::vcs_menu_control(arguments).map(DispatchOutcome::changed)
             }
             tool if tool.starts_with("git_")
                 || tool.starts_with("svn_")
@@ -6847,6 +6906,59 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             false,
             false,
             false,
+            true,
+        ),
+        spec(
+            "vcs_menu_snapshot",
+            "Read the canonical context-menu VCS snapshot for one target set and working directory.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "target_paths": {
+                        "type": "array", "minItems": 1,
+                        "items": {"type": "string", "minLength": 1}
+                    },
+                    "working_directory": {"type": "string", "minLength": 1}
+                }),
+                &["target_paths", "working_directory"],
+            ),
+            true,
+            false,
+            false,
+        ),
+        spec_with_idempotent(
+            "vcs_menu_revalidate",
+            "Validate that a VCS menu action still targets the repository revision that produced it.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "path": {"type": "string", "minLength": 1},
+                    "tool": {"type": "string", "enum": ["git", "svn"]},
+                    "expected_state_revision": {"type": "string", "minLength": 1}
+                }),
+                &["path", "tool", "expected_state_revision"],
+            ),
+            true,
+            false,
+            false,
+            true,
+        ),
+        spec_with_idempotent(
+            "vcs_menu_control",
+            "Continue, skip, or abort a Git recovery operation after validating the menu snapshot revision and explicit confirmation.",
+            schema(
+                json!({
+                    "schema_version": {"type": ["integer", "null"], "enum": [1, null]},
+                    "path": {"type": "string", "minLength": 1},
+                    "tool": {"type": "string", "enum": ["git"]},
+                    "control": {"type": "string", "enum": ["continue", "skip", "abort"]},
+                    "expected_state_revision": {"type": "string", "minLength": 1}
+                }),
+                &["path", "tool", "control", "expected_state_revision"],
+            ),
+            false,
+            true,
+            true,
             true,
         ),
         spec(
