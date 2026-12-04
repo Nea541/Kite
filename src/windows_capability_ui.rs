@@ -19,7 +19,11 @@ pub use kite_core::agent::{
     AgentRuntimeState, AgentSessionPhase, AgentSessionRestore, AgentSessionStore, AgentTransport,
     AgentWorkingDirectoryStatus, PermissionPolicy, WorkingDirectoryPolicy,
 };
-use kite_core::agent_review::AgentFileChange;
+pub use kite_core::agent_review::{
+    AgentAuditOutcome, AgentFileChange, AgentPermissionDecision as AgentReviewPermissionDecision,
+    AgentPermissionRequest, AgentReview, AgentTransport as AgentReviewTransport,
+    MAX_AGENT_RESULT_JSON_BYTES,
+};
 use kite_core::core_api::{
     CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext, MindmapConnectorKindDto,
     MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapConversionResultDto,
@@ -34,6 +38,11 @@ use kite_core::document_capability::logical_content_sha256;
 pub use kite_core::favorites::FavoriteEntryDto;
 pub use kite_core::fs::{
     DirectorySnapshot, EntryKind, FileEntry, SearchSnapshot, SortKey, sort_entries, worse_status,
+};
+pub use kite_core::git::remote::{
+    GitCredentials, GitFailure, GitFailureKind, GitFileChange as RemoteGitFileChange,
+    GitOperationMonitor, GitOperationProgress, GitPullOptions, GitPullStrategy, GitPushOptions,
+    GitPushPreview, GitRemote,
 };
 use kite_core::mindmap::MindmapDocument;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
@@ -78,6 +87,40 @@ pub use kite_core::text_editor;
 pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference, ColumnViewRule};
 pub use kite_core::update_notes;
 pub use kite_core::vcs_menu::{VcsMenuSnapshot, VcsMenuTool, VcsOperationControl};
+
+pub mod capture_window_ui {
+    pub use kite_core::capture::{
+        AnnotationColor, AnnotationDocument, AnnotationOperation, AnnotationOperationKind,
+        AnnotationPoint, AnnotationRect, AnnotationStyle, CaptureAsset, CaptureRect, CaptureSource,
+        CaptureSourceDescriptor, CaptureSourceKind, persist_temp_image,
+    };
+    pub use kite_core::preview::PreviewImageData;
+}
+
+pub mod preview_window_ui {
+    pub use kite_core::capture::{DocumentReadResult, PreviewDocument, PreviewKind};
+    pub use kite_core::preview::PreviewImageData;
+    pub use kite_core::preview_client::{
+        LoadedPreview, PreviewClient, PreviewClientError, SaveDocumentAsRequest,
+    };
+    pub use kite_core::session::{
+        PreviewTabSessionDto, PreviewWindowBoundsDto, PreviewWindowSessionDto,
+    };
+
+    pub const MAX_PREVIEW_WINDOW_TABS: usize = kite_core::session::MAX_PREVIEW_WINDOW_TABS;
+
+    pub fn load_preview_window_state() -> Option<PreviewWindowSessionDto> {
+        kite_core::session::load_preview_window_state()
+    }
+
+    pub fn save_preview_window_state(state: &PreviewWindowSessionDto) -> Result<(), String> {
+        kite_core::session::save_preview_window_state(state)
+    }
+
+    pub fn clear_preview_window_state() {
+        kite_core::session::clear_preview_window_state();
+    }
+}
 
 static UI_CORE: OnceLock<CoreClient> = OnceLock::new();
 static NEXT_UI_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -5467,6 +5510,134 @@ pub fn git_cherry_pick_skip(repository: &Path) -> Result<String, String> {
 
 pub fn git_cherry_pick_abort(repository: &Path) -> Result<String, String> {
     git_simple_message(repository, "git_cherry_pick_abort")
+}
+
+pub fn parse_agent_review_json(payload: &str) -> Result<AgentReview, String> {
+    kite_core::agent_review::parse_review_json(payload).map_err(|error| error.redacted_message())
+}
+
+pub fn agent_default_draft_directory() -> Result<PathBuf, String> {
+    kite_core::agent_review::default_draft_directory().map_err(|error| error.to_string())
+}
+
+pub fn agent_record_audit_event(
+    review: &AgentReview,
+    user_confirmed_write: bool,
+    outcome: AgentAuditOutcome,
+) {
+    let event = kite_core::agent_review::build_audit_event(review, user_confirmed_write, outcome);
+    let _ = kite_core::agent_review::append_audit_event(&event, None);
+}
+
+pub fn agent_respond_to_permission(
+    request: &AgentPermissionRequest,
+    decision: AgentReviewPermissionDecision,
+    task_id: &str,
+    transport: AgentReviewTransport,
+) -> Result<kite_core::agent_review::AgentPermissionResponse, String> {
+    kite_core::agent_review::respond_to_permission(request, decision, task_id, transport)
+        .map_err(|error| error.to_string())
+}
+
+pub fn git_remote_fetch(
+    path: &Path,
+    all_remotes: bool,
+    credentials: Option<&GitCredentials>,
+    monitor: &GitOperationMonitor,
+) -> Result<String, GitFailure> {
+    kite_core::git::remote::fetch(
+        path,
+        &kite_core::git::remote::GitFetchOptions {
+            remote: None,
+            all_remotes,
+            prune: true,
+        },
+        credentials,
+        monitor,
+    )
+}
+
+pub fn git_remote_pull(
+    path: &Path,
+    options: &GitPullOptions,
+    credentials: Option<&GitCredentials>,
+    monitor: &GitOperationMonitor,
+) -> Result<String, GitFailure> {
+    kite_core::git::remote::pull(path, options, credentials, monitor)
+}
+
+pub fn git_remote_push(
+    path: &Path,
+    options: &GitPushOptions,
+    credentials: Option<&GitCredentials>,
+    monitor: &GitOperationMonitor,
+) -> Result<String, GitFailure> {
+    kite_core::git::remote::push(path, options, credentials, monitor)
+}
+
+pub fn git_clone_repository(
+    url: &str,
+    target: &Path,
+    shallow_depth: Option<u32>,
+    credentials: Option<&GitCredentials>,
+    monitor: &GitOperationMonitor,
+) -> Result<PathBuf, GitFailure> {
+    kite_core::git::remote::clone_repository(
+        url,
+        target,
+        &kite_core::git::remote::GitCloneOptions { shallow_depth },
+        credentials,
+        monitor,
+    )
+    .map(|result| result.path)
+}
+
+pub fn git_push_preview(
+    path: &Path,
+    options: &GitPushOptions,
+) -> Result<GitPushPreview, GitFailure> {
+    kite_core::git::remote::push_preview(path, options)
+}
+
+pub fn git_commit_files(path: &Path, oid: &str) -> Result<Vec<RemoteGitFileChange>, GitFailure> {
+    kite_core::git::remote::commit_files(path, oid)
+}
+
+pub fn git_init_repository(path: &Path) -> Result<PathBuf, GitFailure> {
+    kite_core::git::remote::init_repository(path)
+}
+
+pub fn git_list_remotes(path: &Path) -> Result<Vec<GitRemote>, GitFailure> {
+    kite_core::git::remote::list_remotes(path)
+}
+
+pub fn git_add_remote(path: &Path, name: &str, url: &str) -> Result<(), GitFailure> {
+    kite_core::git::remote::add_remote(path, name, url)
+}
+
+pub fn git_rename_remote(path: &Path, old: &str, new: &str) -> Result<(), GitFailure> {
+    kite_core::git::remote::rename_remote(path, old, new)
+}
+
+pub fn git_set_remote_url(
+    path: &Path,
+    name: &str,
+    fetch_url: &str,
+    push_url: Option<&str>,
+) -> Result<(), GitFailure> {
+    kite_core::git::remote::set_remote_url(path, name, fetch_url, push_url)
+}
+
+pub fn git_remove_remote(path: &Path, name: &str) -> Result<(), GitFailure> {
+    kite_core::git::remote::remove_remote(path, name)
+}
+
+pub fn git_delete_partial_clone(path: &Path) -> Result<(), GitFailure> {
+    kite_core::git::remote::delete_partial_clone(path)
+}
+
+pub fn git_adopt_partial_clone(path: &Path, target: &Path) -> Result<(), GitFailure> {
+    kite_core::git::remote::adopt_partial_clone(path, target)
 }
 
 #[cfg(test)]

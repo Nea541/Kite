@@ -2,6 +2,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use crate::app::KiteApp;
+use crate::preview_window::{PreviewOpenTarget, PreviewWindow};
+use crate::windows_capability_ui;
+use crate::windows_capability_ui::{
+    AgentAuditOutcome, AgentFileChange, AgentPermissionRequest, AgentReview,
+    AgentReviewPermissionDecision as AgentPermissionDecision,
+    AgentReviewTransport as AgentTransport,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,14 +19,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::agent_review::{
-    self, AgentAuditOutcome, AgentFileChange, AgentPermissionDecision, AgentPermissionRequest,
-    AgentReview, AgentTransport,
-};
-
-use crate::app::KiteApp;
-use crate::preview_window::{PreviewOpenTarget, PreviewWindow};
-use crate::windows_capability_ui;
 
 #[derive(Clone)]
 struct PendingOverwrite {
@@ -64,8 +64,11 @@ impl AgentReviewWindow {
     }
 
     fn record_audit(&self, user_confirmed_write: bool, outcome: AgentAuditOutcome) {
-        let event = agent_review::build_audit_event(&self.review, user_confirmed_write, outcome);
-        let _ = agent_review::append_audit_event(&event, None);
+        windows_capability_ui::agent_record_audit_event(
+            &self.review,
+            user_confirmed_write,
+            outcome,
+        );
     }
 
     fn copy_text(&mut self, text: String, label: &'static str, cx: &mut Context<Self>) {
@@ -102,7 +105,7 @@ impl AgentReviewWindow {
     }
 
     fn insert_answer_into_editor(&mut self, cx: &mut Context<Self>) {
-        let directory = match agent_review::default_draft_directory() {
+        let directory = match windows_capability_ui::agent_default_draft_directory() {
             Ok(directory) => directory,
             Err(error) => {
                 self.error = Some(error.to_string().into());
@@ -403,7 +406,7 @@ impl AgentReviewWindow {
         decision: AgentPermissionDecision,
         cx: &mut Context<Self>,
     ) {
-        match agent_review::respond_to_permission(
+        match windows_capability_ui::agent_respond_to_permission(
             &request,
             decision,
             &self.task_id,

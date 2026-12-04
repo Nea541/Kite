@@ -3,6 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::windows_capability_ui::capture_window_ui::{
+    AnnotationColor, AnnotationDocument, AnnotationOperation, AnnotationOperationKind,
+    AnnotationPoint, AnnotationRect, AnnotationStyle, CaptureAsset, CaptureRect, CaptureSource,
+    CaptureSourceDescriptor, CaptureSourceKind, PreviewImageData, persist_temp_image,
+};
+use crate::windows_capability_ui::{EntryKind, FileEntry};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,14 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 use image::RgbaImage;
-use kite_core::capture::{
-    AnnotationColor, AnnotationDocument, AnnotationOperation, AnnotationOperationKind,
-    AnnotationPoint, AnnotationRect, AnnotationStyle, CaptureAsset, CaptureRect, CaptureSource,
-    CaptureSourceDescriptor, CaptureSourceKind, persist_temp_image,
-};
 use kite_core::core_api::{CoreClient, CoreError};
-use kite_core::fs::{EntryKind, FileEntry};
-use kite_core::preview::PreviewImageData;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

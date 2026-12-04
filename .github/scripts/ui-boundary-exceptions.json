@@ -296,38 +296,6 @@
       "issue": null
     },
     {
-      "id": "windows-agent-review-window-rs-rust-agent-review",
-      "platform": "windows",
-      "files": [
-        "src/agent_review_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):agent_review(?::.*)?$"
-      ],
-      "category": "ui-only",
-      "owner": "ui-presentation",
-      "reason": "Presentation-only DTO/command/rendering metadata; it does not own business state or side effects.",
-      "acceptance": "UI compile/smoke and review confirm the fingerprint is rendering or routing only, with no file, session, network, or process side effect.",
-      "release_blocking": false,
-      "issue": null
-    },
-    {
-      "id": "windows-app-rs-rust-agent-review",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):agent_review(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "agent-review",
-      "reason": "Agent review parsing, permission, audit, or multi-file apply still uses domain APIs directly.",
-      "acceptance": "Define canonical agent-review capability semantics for atomic apply/audit or record an explicit release waiver; remove direct review-domain calls.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/276"
-    },
-    {
       "id": "windows-app-rs-rust-context-menu-model",
       "platform": "windows",
       "files": [
@@ -374,22 +342,6 @@
       "acceptance": "Windows/macOS platform smoke covers the native selector, menu, device, watcher, or unsupported-volume path; no business state is persisted in UI.",
       "release_blocking": false,
       "issue": null
-    },
-    {
-      "id": "windows-app-rs-rust-git",
-      "platform": "windows",
-      "files": [
-        "src/app.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:import|path|call|reexport):git(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "git",
-      "reason": "Advanced Git paths not yet represented by canonical git_* capabilities still call the Git domain directly.",
-      "acceptance": "Use git_* for supported operations and add canonical capabilities for remaining advanced Git actions; then delete the direct domain fingerprints.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/275"
     },
     {
       "id": "windows-context-menu-mod-rs-rust-context-menu-model",
@@ -516,38 +468,6 @@
       "owner": "preview",
       "reason": "The dedicated Preview host still calls typed preview/document UniFFI methods directly instead of the unified capability dispatch.",
       "acceptance": "Route preview inspect and document read/save through KiteCapabilityClient, remove these fingerprints, and pass macOS Preview/Edit smoke.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/271"
-    },
-    {
-      "id": "windows-capture-window-domain-types",
-      "platform": "windows",
-      "files": [
-        "src/capture_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:call|import|path|reexport):(?:capture|fs|preview)(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "capture",
-      "reason": "The Capture editor still holds annotation/capture/preview domain shapes directly while dispatching side effects through Core.",
-      "acceptance": "Replace direct domain types with Core-provided contracts where possible, remove these fingerprints, and complete Windows desktop acceptance.",
-      "release_blocking": true,
-      "issue": "https://github.com/wyz541/Kite/issues/267"
-    },
-    {
-      "id": "windows-preview-window-domain-bridge-types",
-      "platform": "windows",
-      "files": [
-        "src/preview_window.rs"
-      ],
-      "fingerprint_patterns": [
-        "^rust-(?:call|import|path|reexport):(?:preview_client|capture|fs|preview|session|text_editor)(?::.*)?$"
-      ],
-      "category": "business-debt",
-      "owner": "preview",
-      "reason": "The dedicated Preview/Edit host still depends on domain-shaped preview/document/session adapters and types in the UI shell.",
-      "acceptance": "Move remaining preview/document/session shapes behind the canonical capability client boundary, remove these fingerprints, and pass Windows Preview/Edit acceptance.",
       "release_blocking": true,
       "issue": "https://github.com/wyz541/Kite/issues/271"
     }

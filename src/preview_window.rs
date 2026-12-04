@@ -5,6 +5,12 @@ use std::time::Duration;
 
 use crate::actions::{CloseTab, SaveEditor};
 use crate::app::KiteApp;
+use crate::windows_capability_ui::preview_window_ui::{
+    DocumentReadResult, LoadedPreview, MAX_PREVIEW_WINDOW_TABS, PreviewClient, PreviewClientError,
+    PreviewDocument, PreviewImageData, PreviewKind, PreviewTabSessionDto, PreviewWindowBoundsDto,
+    PreviewWindowSessionDto, SaveDocumentAsRequest, clear_preview_window_state,
+    load_preview_window_state, save_preview_window_state,
+};
 use crate::windows_capability_ui::{self, EntryKind, FileEntry, PreviewUiImage, text_editor};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -19,12 +25,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kite_core::capture::{DocumentReadResult, PreviewDocument, PreviewKind};
-use kite_core::preview::PreviewImageData;
-use kite_core::preview_client::{
-    LoadedPreview, PreviewClient, PreviewClientError, SaveDocumentAsRequest,
-};
-use kite_core::session::{self, PreviewTabSessionDto, PreviewWindowSessionDto};
 
 const IMAGE_MAX_EDGE: u32 = 8_192;
 const MARKDOWN_DELAY: Duration = Duration::from_millis(150);
@@ -407,14 +407,9 @@ impl PreviewWindow {
         {
             self.active_id = Some(id);
             self.ensure_loaded(id, cx);
-        } else if self.tabs.len() >= session::MAX_PREVIEW_WINDOW_TABS {
-            self.notice = Some(
-                format!(
-                    "最多同时打开 {} 个预览标签。",
-                    session::MAX_PREVIEW_WINDOW_TABS
-                )
-                .into(),
-            );
+        } else if self.tabs.len() >= MAX_PREVIEW_WINDOW_TABS {
+            self.notice =
+                Some(format!("最多同时打开 {} 个预览标签。", MAX_PREVIEW_WINDOW_TABS).into());
         } else {
             let id = self.allocate_id();
             self.tabs.push(PreviewTab::new(&entry, None, id));
@@ -1004,7 +999,7 @@ impl PreviewWindow {
             if self.standalone {
                 self.allow_close = true;
                 clear_registration();
-                session::clear_preview_window_state();
+                clear_preview_window_state();
                 window.remove_window();
             }
             cx.notify();
@@ -1367,7 +1362,7 @@ impl PreviewWindow {
         self.active_id = None;
         self.notice = None;
         if self.standalone {
-            session::clear_preview_window_state();
+            clear_preview_window_state();
         }
         Ok(())
     }
@@ -1420,7 +1415,7 @@ impl PreviewWindow {
         let maximized = matches!(bounds, WindowBounds::Maximized(_));
         let bounds = bounds.get_bounds();
         Some(PreviewWindowSessionDto {
-            bounds: kite_core::session::PreviewWindowBoundsDto {
+            bounds: PreviewWindowBoundsDto {
                 x: bounds.origin.x.as_f32().round() as i32,
                 y: bounds.origin.y.as_f32().round() as i32,
                 width: bounds.size.width.as_f32().round().max(640.0) as u32,
@@ -1444,7 +1439,7 @@ impl PreviewWindow {
                 .flatten();
             if let Some(state) = state {
                 cx.background_spawn(async move {
-                    let _ = session::save_preview_window_state(&state);
+                    let _ = save_preview_window_state(&state);
                 })
                 .await;
             }
@@ -1455,7 +1450,7 @@ impl PreviewWindow {
         if self.standalone
             && let Some(state) = self.snapshot(window)
         {
-            let _ = session::save_preview_window_state(&state);
+            let _ = save_preview_window_state(&state);
         }
     }
 
@@ -2280,7 +2275,7 @@ pub(crate) fn open_preview_window(
         .map_err(|error| format!("无法聚焦预览窗口：{error}"))?;
         return Ok(());
     }
-    let saved = session::load_preview_window_state();
+    let saved = load_preview_window_state();
     let bounds = saved
         .as_ref()
         .map(window_bounds)

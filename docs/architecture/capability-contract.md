@@ -200,23 +200,23 @@ UI 截图、录屏和平台 E2E 是补充证据，不是能力是否存在的首
 | 领域 | 当前状态 | 目标 |
 | --- | --- | --- |
 | Agent profile/session/settings | CLI/MCP 已覆盖；Windows profile CRUD、conversation、diagnostics、settings 已通过 capability/adapter；macOS 仍有 AgentRuntime/profile/settings 直连 | #336 完成 Windows 收口；macOS 由 #321/#322 继续 |
-| 文件 list/stat/read | CLI/MCP 已覆盖；设备/Shell 之外的残余 `fs` 仍为 release-blocking | #275 清除残余直接 `fs` 路径 |
+| 文件 list/stat/read | CLI/MCP 已覆盖；Windows 普通文件路径已迁移，Shell 设备命名空间为 system-native；macOS 仍有残余 `fs` business-debt | #275 清除 macOS 残余直接 `fs` 路径 |
 | 文件复制/移动/删除/重命名 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 fixture 与 UI operation snapshot 回归 |
 | 搜索 | Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持取消、索引和结果截断 fixture |
 | Git/SVN 已支持路径 | status/diff/history/stage/unstage/commit/fetch/pull/push/clean、SVN 写操作与 operation 已进入双平台 | 保持同一 capability id 和失败语义 |
-| Git 高级路径 | Windows 高级窗口的 branch/tag/worktree、commit details/tree、stash/reset/revert/cherry-pick、rebase 与 structured diff 已进入 canonical `git_*`；#344 将 VCS menu snapshot/revalidation/control 与 `app.rs` 已支持路径接入 capability；clone/remote 管理、push preview、line selection 与 macOS 高级 Git/SVN UI 仍为业务债 | 补缺失高级契约并删除剩余 release-blocking fingerprint |
+| Git 高级路径 | Windows 高级窗口与 `app.rs` 已无 Git 直接指纹；clone/remote 管理、push preview 与 partial-clone 清理集中在 `windows_capability_ui` adapter，branch/tag/worktree、stash/reset/revert/cherry-pick、rebase 与 structured diff 使用 canonical `git_*`；macOS 高级 Git/SVN UI 仍有业务债 | 为剩余高级 adapter 动作补跨平台独立契约；继续清除 macOS release-blocking fingerprint |
 | 设置/会话/导航 | `settings_*`、`session_*`、`navigation_resolve`、`window_state_*` 已进入双平台 | 保持 revision/冲突/恢复 fixture |
 | 压缩/解压 | `archive_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 保持 operation/cancel fixture |
 | 截图/标注/OCR/长任务 | `capture.*`、`annotation.*`、`ocr.*`、`recording.gif`、`output.*`、Pin 与 CaptureHistory 已进入 Core API、CLI 和 MCP；Windows headless 已实测，双端桌面与 macOS runtime 待验收；见 [Capture / Preview 验收](capture-acceptance.md) | 完成 Windows 桌面矩阵与 macOS Xcode/TCC/runtime 验收后再关闭 #272 |
 | 预览/编辑器 | `preview_inspect` 与 `document_*` 已迁移现有双平台内容宿主 | #271/#315 独立 Preview/Edit 宿主另行验收 |
 | Workbench/EditorProvider | `session_*`、`document_providers_list`、`document_resolve`、`document_*` 已进入双平台 | 保持同一 session/document fixture；不得恢复 UI provider 枚举 |
 | 更新器 | `updater_*` Core、CLI、MCP、Windows/macOS UI 已迁移 | 物理 macOS replacement/Gatekeeper/rollback 仍需人工验收 |
-| Agent review 写入 | save-as 走 document capability；原子多文件 apply/parse/reconfirm/permission/audit 仍直连 | #276 建立缺失能力或保持 release blocker |
-| Mindmap provider | macOS 静态直连清零；Windows 仍保留 5 条 #251 规则 | Windows 完成迁移并删除 release-blocking fingerprint 后，再评估全局发布门禁 |
+| Agent review 写入 | Windows `app.rs` parse 已走 adapter；save-as 走 document capability；原子多文件 apply/reconfirm/permission/audit 仍由专用审核边界承担 | #276 建立缺失的原子能力，或继续保留明确高风险例外 |
+| Mindmap provider | Windows 已通过 Mindmap v11/Core API 收口；macOS 仍有静态直连业务债 | 清除 macOS release-blocking fingerprint 后，再评估全局发布门禁 |
 | 右键菜单/tool catalog | 菜单渲染保持 UI-only；tool definitions/catalog/invoke 已进入 canonical capability；Windows Shell handler 与 native menu 保持 system-native；VCS snapshot/revalidation/control 已由 `vcs_menu_*` 接管 | 保持 stale-revision、confirmation、native menu 和 Shell handler 验收 |
 | 设备/Shell | OS 原生命名空间和选择器 | `system-native` 例外，需平台 shell 验收，不伪装成普通 files_* |
 | 窗口材质/动画/焦点/输入法 | 纯 UI 能力 | `ui-only` 例外，需 shell smoke，不得持有业务状态 |
-| UI 边界门禁 | 259 keys / 338 calls；38 条机器可读规则；199 keys / 257 calls 仍 release-blocking | 持续只减不增，release readiness 必须为零 blocker |
+| UI 边界门禁 | 160 keys / 191 calls；29 条机器可读规则；106 keys / 116 calls 仍 release-blocking（全部为 macOS） | Windows 已清零；继续只减不增，release readiness 必须为零 blocker |
 
 状态以代码和验收证据为准。
 本表不能替代真实迁移。
