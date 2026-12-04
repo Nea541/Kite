@@ -17,21 +17,17 @@
 
 ## Release blockers
 
-The v0.6.99 release gate is currently **not ready** until the following release-blocking exceptions are resolved:
+Windows release-blocking UI business-debt is now zero (#352); advanced Windows Git remote/clone operations and Agent review parse/audit/permission handling are centralized in `windows_capability_ui` adapters without adding Windows exceptions. The v0.6.99 release gate is still **not ready** because macOS remains blocked:
 
-- Advanced Git/SVN operations that still call domain APIs directly: branch/tag/worktree, stash/reset/revert/cherry-pick, rebase, remote management, advanced diff/status projections, and VCS menu controls. Tracking: #275.
-- Agent session/profile/settings paths that still use domain-shaped APIs and Agent review paths that still perform atomic apply, parse, reconfirm, permission, or audit calls outside canonical capabilities. Tracking: #275 and #276.
-- Residual filesystem and tool/context-menu projections that still import or execute domain APIs directly. Tracking: #275.
-- Mindmap provider lifecycle, save, external-change, recovery, and import paths that still call domain-shaped FFI/domain functions directly. Tracking: #251.
-- Top-level compatibility re-exports and migration-matrix cleanup remain release-blocking boundary debt. Tracking: #277.
+- macOS advanced Git/SVN, Agent session/profile/settings/review, filesystem/context-menu, Mindmap, preview/document, updater, and platform-integration paths still retain direct domain or FFI calls. Tracking: #251, #275, #276, and #277.
 
-The UI boundary audit currently classifies 540 baseline fingerprints / 727 calls as:
+The UI boundary audit currently classifies 160 baseline fingerprints / 191 calls as:
 
-- 44 UI-only fingerprints / 67 calls.
-- 34 system-native fingerprints / 44 calls.
-- 462 release-blocking business-debt fingerprints / 616 calls.
+- 34 UI-only fingerprints / 51 calls.
+- 20 system-native fingerprints / 24 calls.
+- 106 release-blocking business-debt fingerprints / 116 calls (all macOS).
 
-The migration matrix currently reports 7 release-blocking capability rows. This release note must not be read as a claim that #275, #276, or #277 can be closed.
+The migration matrix still contains macOS release-blocking rows. This release note must not be read as a claim that #275, #276, or #277 can be closed.
 
 ## Verification and manual acceptance
 

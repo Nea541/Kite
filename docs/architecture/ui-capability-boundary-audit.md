@@ -1,10 +1,10 @@
 # UI 能力边界审计（P4，Windows/macOS 内容域已迁移）
 
-- 状态：Windows 与 macOS 的搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 高频执行、Preview/Document 和 Updater 已迁移；Windows Agent profile/conversation、settings、普通文件 Shell 边界与 tool catalog/invoke 已收口；Agent review 写入部分迁移，Workbench session/provider 路由和 Markdown/Text 内容宿主已迁移，设备/Shell 命名空间与 Mindmap Provider 仍在迁移
+- 状态：Windows 的搜索、设置/会话/navigation/window-state、普通文件操作、归档、Git/SVN 执行与高级远程适配、Capture/Preview/Document、Agent profile/conversation/settings/review parse、tool catalog/invoke 已迁移到 capability 或 `windows_capability_ui` adapter，Windows business-debt 已清零；macOS 的 Agent、高级 Git、内容域和平台集成仍有 release-blocking business debt
 - 父 Issue：[#277](https://github.com/wyz541/Kite/issues/277)
 - 迁移目标：[#275](https://github.com/wyz541/Kite/issues/275)、[#276](https://github.com/wyz541/Kite/issues/276)
 - 基线来源：`079d472774349c7bbbad29210d2953404000fa5f`（P4 首片）
-- 最近收缩：#340 Windows 高级 Git（540 → 424）；P4.8 Windows Agent/设置/文件 Shell/工具（424 → 300）；#251 macOS Mindmap（300 → 279）；#344 Windows app/context-menu/main 最终集成（含 capture main 基线 321 → 259）
+- 最近收缩：#340 Windows 高级 Git（540 → 424）；P4.8 Windows Agent/设置/文件 Shell/工具（424 → 300）；#251 macOS Mindmap（300 → 279）；#344 Windows app/context-menu/main 最终集成（含 capture main 基线 321 → 259）；#352 Windows 最后四条 business-debt 与 Agent review 审核 adapter 收口（218 → 160）
 - 能力规范：[能力契约与 CLI 验收](capability-contract.md)
 - 平台边界：[跨平台架构](platforms.md)
 - 静态门禁：`.github/scripts/check-ui-boundary.py`
@@ -16,14 +16,14 @@
 Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 macOS 的高频域已进入共享 Core API。macOS 现有 `KiteCapabilityClient` 是协议形状 facade：Swift 提交 capability id + JSON arguments，解析统一 `CoreResult`，并保留同一个 `CoreClient` 的 operation、搜索和幂等状态。UI 页面只保留展示 DTO 和 AppKit/SwiftUI 交互状态。
 
 - Windows 有 32 个被审计的 UI 入口文件。
-  其中 20 个仍直接依赖至少一个 Rust 领域模块。
+  其中 6 个仅保留 system-native 或 UI-only 直接指纹，不再有 release-blocking business-debt。
   `src/archive_progress_window.rs` 已没有直接领域指纹；归档创建、解压、状态轮询和取消均通过 `CoreClient` 的 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`。
   `src/file_operation_window.rs` 已没有直接领域指纹；普通本地文件复制、移动、回收站删除、重命名、进度和取消均通过 `CoreClient` 的 `files_*` 能力。
   `src/agent_panel.rs` 不再导入 `agent` 领域模块；profile、conversation、diagnostics 与 working-directory resolution 都经 `windows_capability_ui` 的 `agent_*` capability adapter。
 - macOS 有 79 个被审计的 Swift 文件；#251 的 Mindmap、导入窗口和平台路由已无直接领域依赖。
   内容域已不再直接持有 Archive monitor、TextEditor session、Updater 进度或 document revision；这些路径经 `KiteCapabilityClient` 调用统一 `invokeCapability`。
 - `KiteAgentPanel.swift` 仍直接创建和持有 `AgentRuntime`；`KiteAgentReviewWindow.swift` 仍保留原子 apply、权限、解析、重新审核和审计的直接 FFI 例外。这些是当前 P4 的最高风险例外，不能标记为已迁移。
-- 静态门禁当前冻结 259 个直接依赖指纹、338 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用；#344 在 capture main 基线上删除 62 个指纹键、82 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
+- 静态门禁当前冻结 160 个直接依赖指纹、191 个调用。P4.6 将 macOS 内容域从 141 个指纹键、166 个调用收缩到 128 个指纹键、148 个调用；P4.7 删除 Workbench/EditorProvider 的 6 个指纹键、12 个调用；Git v10 将 Windows 高级 Git/SVN 窗口迁移到 capability；P4.8 再删除 Windows Agent/设置/普通文件/工具路径的 124 个指纹键、182 个调用；#251 删除 macOS Mindmap 的 21 个指纹键、29 个调用；#344 在 capture main 基线上删除 62 个指纹键、82 个调用；#352 删除 Windows 最后 58 个指纹键、106 个调用。通用 `invokeCapability` 与 `KiteCapabilityClient.swift` 作为客户端边界单独保护。
   此后新增文件、模块导入、路径调用或额外业务调用都会失败，直到评审后显式更新基线。
 
 本审计证明的是“现状和回退防线”，不是“所有直接依赖已合规”。
@@ -36,9 +36,9 @@ Kite 的双端 UI 还没有完成全部能力客户端迁移，但 Windows 与 m
 
 | 分类 | Fingerprint keys | 直接调用 | 是否允许发布 |
 | --- | ---: | ---: | --- |
-| `ui-only` | 40 | 57 | 允许 |
+| `ui-only` | 34 | 51 | 允许 |
 | `system-native` | 20 | 24 | 允许，需平台 shell 验收 |
-| `business-debt` | 199 | 257 | 阻止发布 |
+| `business-debt` | 106 | 116 | 阻止发布（全部为 macOS） |
 
 `python3 .github/scripts/check-ui-boundary.py` 是普通 PR 的 audit 模式：它验证 baseline、registry 完整性和无孤儿规则，明确输出 `Release readiness audit: BLOCKED`，但仍允许普通 PR 检查继续。发布流程必须运行：
 
@@ -73,6 +73,18 @@ P4.9 结果：
 | `src/shell_fs.rs` 的 `kite_core::platform::paths_equal` | Shell namespace、UNC、大小写不敏感路径身份依赖 Windows 原生语义 | Windows `ci:full` 覆盖 UNC、大小写、namespace root 与 parent navigation |
 | `src/context_menu/open_with_windows.rs` 的 Shell handler 枚举 | `SHAssocEnumHandlers` / `IAssocHandler` / 默认应用 handoff 是 OS 原生 discovery/launch | Windows `ci:full` 覆盖 handler 枚举、选择/默认应用启动、stale handler 拒绝；最近应用只经 `settings_*` |
 | `src/context_menu/windows.rs` 原生菜单 | `IContextMenu(2/3)`、`TrackPopupMenuEx`、owner-draw 和 Win32 消息循环由 Shell 提供，无法表达为 portable capability | Windows `ci:full` 及 ignored native-menu smoke 覆盖 menu placement、submenu/owner-draw、command dispatch 与窗口生命周期 |
+
+## P4.10 Windows 最后四条 business-debt 收口
+
+#352 删除 `src/app.rs`、`src/capture_window.rs`、`src/preview_window.rs` 最后四条 Windows release-blocking 规则，不新增 Windows 例外。
+
+- `src/app.rs` 的 Git fetch/pull/push/clone、push preview、commit file projection、remote 管理和 partial-clone 清理统一经 `windows_capability_ui` 的 Git adapter；Agent review JSON 解析也经 adapter。专用审核窗口的 audit 与 permission response 同样收敛到 adapter，UI 不再直接导入或调用 Git/Agent review 领域实现。
+- `src/capture_window.rs` 与 `src/preview_window.rs` 只从 `capture_window_ui` / `preview_window_ui` 消费 UI 桥接类型，Preview session 的加载、保存和清理同样经 adapter；产品路径和交互状态不变。
+- 这四个 adapter 中的高级 Git 动作仍是后续提升为跨平台独立 Core tool 的候选，但已不属于 Windows UI shell 业务债，也没有被伪装成 UI-only 或 system-native。
+- 基线 `218 keys / 297 calls → 160 keys / 191 calls`，删除 58 个指纹键、106 个调用；其中四条 Windows business-debt 规则删除 52 keys / 100 calls，另删除 Agent review 审核窗口 6 个错分的 UI-only 指纹；exception registry `34 → 29` 条规则。
+- Windows business-debt `52 keys / 100 calls → 0`；全局 release-blocking business-debt `158 keys / 216 calls → 106 keys / 116 calls`，剩余均在 macOS。
+
+验证覆盖：fmt、Clippy all-targets、Windows feature Clippy、Windows GPUI 单测、Core lib、CLI/MCP/FFI/contract、Agent/Git/Files、Agent fixture session、UI boundary 与 `git diff --check`。Windows GPUI 的完整 `ci:full` 仍由 PR CI 执行。
 
 ## P4.8 Windows Agent、设置、文件 Shell 与工具收口
 
@@ -296,29 +308,29 @@ Windows 专有确认仍由 UI 负责：回收站确认、设备能力检查、Sh
 
 | 等级 | 定义 | 典型证据 | 处理要求 |
 | --- | --- | --- | --- |
-| 高 | UI 直接推进状态机、运行时、持久化、文件写入、进程、网络或外部系统副作用 | macOS `AgentRuntime.start`；Windows `git_remote::*`、归档和文件操作 | 必须先进入 Core API；UI 删除直接路径 |
+| 高 | UI 直接推进状态机、运行时、持久化、文件写入、进程、网络或外部系统副作用 | macOS `AgentRuntime.start` 与高级 Git/FFI；Windows 专用审核边界 | 必须先进入 Core API，或保留明确高风险例外；UI 删除普通业务直接路径 |
 | 中 | UI 直接读取领域数据或调用查询实现，但没有直接推进长期状态 | `fs` 列表、diff、preview、搜索过滤、上下文菜单模型 | 定义统一能力并按 #275/#276 迁移 |
 | 低 / UI-only | 布局、焦点、动画、材质、菜单呈现、系统对话框、输入法 | GPUI/SwiftUI 渲染和 AppKit 呈现适配 | 记录 shell 验收，不创建无意义 CLI 命令 |
 | 客户端边界 | UI 只调用进程内 `CoreClient` 或 UniFFI 能力客户端 | Windows `src/agent_panel.rs` 的 session 生命周期 | 仍需清理领域形状 FFI 和残留直接类型依赖 |
 
 ## Windows 清单
 
-审计结果：31 个入口文件中 23 个存在直接领域指纹。
+审计结果：32 个入口文件中 6 个仍存在直接领域指纹；其中没有 release-blocking business-debt。
 `src/agent_window.rs`、`src/context_menu/windows.rs`、`src/control.rs`、`src/explorer_integration.rs`、`src/file_clipboard.rs` 当前没有命中直接领域模块指纹；其中 `control.rs` 是 `core_api` 兼容 re-export。
 
 | 区域 | 关键文件 | 当前直接依赖 | 当前状态 | 风险 | 迁移目标 |
 | --- | --- | --- | --- | --- | --- |
 | Agent session | `src/agent_panel.rs`、`src/settings_window.rs`、`src/app.rs` | 无直接 Agent fingerprint | profile CRUD、conversation、diagnostics、settings 与 session 生命周期均经 `agent_*` capability adapter | 客户端边界 | #336 已完成 Windows 切片 |
-| 主壳与跨域编排 | `src/app.rs` | `fs`、`shell_fs`、`vcs`、`git`、`session`、`preview`、`updater` 等仍直接导入 | 最重的绕过点；归档和普通本地文件操作入口已改由进度窗口适配器发起 Core API，设备/Shell 命名空间保留回退 | 高 | #275 / #276 分域拆除 |
+| 主壳与跨域编排 | `src/app.rs` | 仅 `diff`、`file_watcher`、`context_menu_model` 直接指纹 | Git/Agent review、普通文件、搜索、设置、Capture/Preview 路由均经 capability adapter；文件监听属于 system-native，Diff/菜单模型属于 UI-only | 客户端边界 | #352 完成 Windows 切片 |
 | 文件操作进度 | `src/file_operation_window.rs`、`src/app.rs` | 窗口无直接领域指纹；`app.rs` 仅在设备/Shell 命名空间回退中直接调用 `shell_fs` | 普通本地 copy/move/delete/rename 已迁移到 `files_*`；设备路径保留平台例外 | 客户端边界 / 中 | #279 已完成本地切片；设备能力另立 |
 | 压缩/解压进度 | `src/archive_progress_window.rs` | 无直接领域导入 | 已迁移到 `archive_create` / `archive_extract` / `archive_status` / `archive_cancel`；窗口只渲染快照、显示阶段和请求取消 | 客户端边界 | #305 已完成；#277 维持门禁 |
 | 搜索 | `src/global_search_window.rs` | 无直接领域指纹 | 已迁移到 `search_names` / `search_content` / `search_cancel` / `search_rebuild` | 客户端边界 | #319 已完成 |
-| Git/SVN 窗口 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs` | Git 客户端高频 status/diff/operation 指纹已删除；高级与未定义能力仍保留 `git`/`git_ops`/`git_rebase` | Git 客户端和菜单执行已迁移；branch/rebase/stash/discard 等待独立 capability | 中 | #319 高频切片完成；后续按能力补洞 |
+| Git/SVN 窗口与主壳 | `src/git_client_window.rs`、`git_branches_window.rs`、`git_commit_window.rs`、`git_log_window.rs`、`git_rebase_window.rs`、`git_tools_window.rs`、`src/app.rs` | 无 Windows Git 直接指纹 | 高频操作走 canonical `git_*`；clone/remote/push-preview/partial-clone 与 review parse 集中在 `windows_capability_ui` adapter | 客户端边界 | #352 完成 Windows business-debt 清零 |
 | 设置与偏好 | `src/settings_window.rs`、`src/app.rs`、`src/table.rs` | 无直接 Agent/tool-registry fingerprint；VCS 展示依赖仍在 | 持久偏好、Agent 设置、Tool policy、Open With MRU 统一通过 `settings_*` / `agent_*` adapter | 客户端边界 | #336 已完成 Agent/设置；updater 由 #320 处理 |
-| 预览/编辑/Diff | `src/preview_window.rs`、`src/diff_viewer_window.rs`、`src/text_editor` 相关 UI | `preview`、`diff`、`text_editor`、`fs` | 内容处理和呈现混用 | 中 | #276 |
-| Agent 审核/写入 | `src/agent_review_window.rs` | `agent_review`、`fs` | UI 触发审核和文件写入路径 | 高 | #276 |
-| Mindmap | `src/mindmap_window.rs`、`src/mindmap_import_window.rs` | `mindmap_ffi`、`mindmap`、`ffi` | 通过独立 FFI 形状接口而非 Core API | 高 | #276 |
-| 右键菜单 | `src/context_menu/mod.rs`、`tool_registry_windows.rs`、`open_with_windows.rs` | `vcs_menu`、`archive`、`mindmap_import`、`context_menu_model` | tool definitions/catalog/invoke 已走 capability；原生 handler 枚举为 system-native；VCS/archive/mindmap 菜单仍为迁移债务 | 中 | #336 完成工具路径；VCS #319、归档 #276、Mindmap #251 |
+| 预览/编辑/Diff | `src/preview_window.rs`、`src/diff_viewer_window.rs`、`src/text_editor` 相关 UI | 仅 `diff` UI-only 指纹 | Preview/Document/session 类型经 `preview_window_ui` adapter，Editor/Capture 行为未重写 | 客户端边界 | #352 完成 Windows 桥接收口；物理验收仍按 #271 |
+| Agent 审核/写入 | `src/agent_review_window.rs`、`src/app.rs` | 无直接 Agent review 指纹 | parse、audit、permission response、reconfirm 与 save-as 经 adapter/document capability；原子多文件 apply 仍由专用审核边界承担 | 客户端边界 | #276 继续评估原子能力契约 |
+| Mindmap | `src/mindmap_window.rs`、`src/mindmap_import_window.rs` | 无 Windows Mindmap 直接指纹 | 文档、内容编辑、导入和 Provider 路由已走 Mindmap v11/Core API | 客户端边界 | #337 已完成 Windows 切片 |
+| 右键菜单 | `src/context_menu/mod.rs`、`tool_registry_windows.rs`、`open_with_windows.rs` | 仅 `context_menu_model` UI-only 指纹 | tool definitions/catalog/invoke、VCS snapshot/revalidation/control、archive 与 Mindmap detection 已走 capability；原生 handler 枚举为 system-native | 客户端边界 | #344/#347 收口 Windows；native Shell 例外继续验收 |
 | 会话/页签/工作区 | `src/tabs.rs`、`src/workspace_window.rs` | `session`/`ui_preferences` 与 `workbench` 指纹已从 tabs 删除；DTO 经 capability adapter 消费 | `session_*`、`document_resolve`、`navigation_resolve`、`window_state_*` 已接入 | 客户端边界 | #323 已收口 Workbench 路由与 DTO 边界 |
 | Shell/设备 | `src/shell_fs.rs` | `devices`、`fs`、`platform` | WPD/IShellItem/IFileOperation 系统原生例外；普通文件路径已由 `files_*` 处理 | system-native | #336 registry 验收 + Windows ci:full |
 | 纯呈现 helper | `src/agent_permission_ui.rs`、`src/mindmap_ui_model.rs`、`src/control.rs` | 仅呈现/兼容层 | UI-only 或 Core API 兼容层 | 低 | 保持例外，补 shell 验收 |

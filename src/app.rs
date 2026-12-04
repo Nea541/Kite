@@ -268,11 +268,11 @@ enum GitOperationCommand {
     },
     Pull {
         path: PathBuf,
-        options: kite_core::git::remote::GitPullOptions,
+        options: windows_capability_ui::GitPullOptions,
     },
     Push {
         path: PathBuf,
-        options: kite_core::git::remote::GitPushOptions,
+        options: windows_capability_ui::GitPushOptions,
     },
     Clone {
         url: String,
@@ -281,8 +281,8 @@ enum GitOperationCommand {
     },
     PullThenPush {
         path: PathBuf,
-        pull: kite_core::git::remote::GitPullOptions,
-        push: kite_core::git::remote::GitPushOptions,
+        pull: windows_capability_ui::GitPullOptions,
+        push: windows_capability_ui::GitPushOptions,
     },
 }
 
@@ -300,7 +300,7 @@ impl GitOperationCommand {
 #[derive(Clone)]
 struct GitNetworkRequest {
     command: GitOperationCommand,
-    credentials: Option<kite_core::git::remote::GitCredentials>,
+    credentials: Option<windows_capability_ui::GitCredentials>,
 }
 
 struct GitOperationOutcome {
@@ -317,25 +317,20 @@ impl GitNetworkRequest {
     }
 
     fn with_credentials(mut self, username: String, password: String) -> Self {
-        self.credentials = Some(kite_core::git::remote::GitCredentials { username, password });
+        self.credentials = Some(windows_capability_ui::GitCredentials { username, password });
         self
     }
 
     fn execute(
         &self,
-        monitor: &kite_core::git::remote::GitOperationMonitor,
-    ) -> Result<GitOperationOutcome, kite_core::git::remote::GitFailure> {
-        use kite_core::git::remote::{self as git_remote, GitFetchOptions};
+        monitor: &windows_capability_ui::GitOperationMonitor,
+    ) -> Result<GitOperationOutcome, windows_capability_ui::GitFailure> {
         let credentials = self.credentials.as_ref();
         match &self.command {
             GitOperationCommand::Fetch { path, all_remotes } => {
-                let message = git_remote::fetch(
+                let message = windows_capability_ui::git_remote_fetch(
                     path,
-                    &GitFetchOptions {
-                        remote: None,
-                        all_remotes: *all_remotes,
-                        prune: true,
-                    },
+                    *all_remotes,
                     credentials,
                     monitor,
                 )?;
@@ -345,14 +340,16 @@ impl GitNetworkRequest {
                 })
             }
             GitOperationCommand::Pull { path, options } => {
-                let message = git_remote::pull(path, options, credentials, monitor)?;
+                let message =
+                    windows_capability_ui::git_remote_pull(path, options, credentials, monitor)?;
                 Ok(GitOperationOutcome {
                     message,
                     open_path: None,
                 })
             }
             GitOperationCommand::Push { path, options } => {
-                let message = git_remote::push(path, options, credentials, monitor)?;
+                let message =
+                    windows_capability_ui::git_remote_push(path, options, credentials, monitor)?;
                 Ok(GitOperationOutcome {
                     message,
                     open_path: None,
@@ -363,23 +360,22 @@ impl GitNetworkRequest {
                 target,
                 shallow_depth,
             } => {
-                let result = git_remote::clone_repository(
+                let path = windows_capability_ui::git_clone_repository(
                     url,
                     target,
-                    &git_remote::GitCloneOptions {
-                        shallow_depth: *shallow_depth,
-                    },
+                    *shallow_depth,
                     credentials,
                     monitor,
                 )?;
                 Ok(GitOperationOutcome {
-                    message: format!("已克隆到 {}", result.path.display()),
-                    open_path: Some(result.path),
+                    message: format!("已克隆到 {}", path.display()),
+                    open_path: Some(path),
                 })
             }
             GitOperationCommand::PullThenPush { path, pull, push } => {
-                git_remote::pull(path, pull, credentials, monitor)?;
-                let message = git_remote::push(path, push, credentials, monitor)?;
+                windows_capability_ui::git_remote_pull(path, pull, credentials, monitor)?;
+                let message =
+                    windows_capability_ui::git_remote_push(path, push, credentials, monitor)?;
                 Ok(GitOperationOutcome {
                     message,
                     open_path: None,
@@ -391,8 +387,8 @@ impl GitNetworkRequest {
 
 struct ActiveGitOperation {
     label: SharedString,
-    monitor: Arc<kite_core::git::remote::GitOperationMonitor>,
-    progress: kite_core::git::remote::GitOperationProgress,
+    monitor: Arc<windows_capability_ui::GitOperationMonitor>,
+    progress: windows_capability_ui::GitOperationProgress,
     _task: Task<()>,
 }
 
@@ -403,17 +399,17 @@ struct CloneCleanupPrompt {
 
 struct GitRecoveryPrompt {
     path: PathBuf,
-    push: kite_core::git::remote::GitPushOptions,
-    credentials: Option<kite_core::git::remote::GitCredentials>,
+    push: windows_capability_ui::GitPushOptions,
+    credentials: Option<windows_capability_ui::GitCredentials>,
 }
 
 struct GitPushDialogState {
     path: PathBuf,
     remote_input: Entity<InputState>,
     branch_input: Entity<InputState>,
-    preview: Option<kite_core::git::remote::GitPushPreview>,
+    preview: Option<windows_capability_ui::GitPushPreview>,
     selected_commit: Option<usize>,
-    files: Vec<kite_core::git::remote::GitFileChange>,
+    files: Vec<windows_capability_ui::RemoteGitFileChange>,
     include_tags: bool,
     force_with_lease: bool,
     loading: bool,
@@ -433,7 +429,7 @@ struct GitCloneDialogState {
 
 struct GitRemotesDialogState {
     path: PathBuf,
-    remotes: Vec<kite_core::git::remote::GitRemote>,
+    remotes: Vec<windows_capability_ui::GitRemote>,
     name_input: Entity<InputState>,
     fetch_url_input: Entity<InputState>,
     push_url_input: Entity<InputState>,
@@ -3582,14 +3578,12 @@ impl KiteApp {
                 .background_spawn(async move {
                     let metadata = std::fs::metadata(&path)
                         .map_err(|error| format!("无法读取结果文件信息：{error}"))?;
-                    if metadata.len() > kite_core::agent_review::MAX_AGENT_RESULT_JSON_BYTES as u64
-                    {
+                    if metadata.len() > windows_capability_ui::MAX_AGENT_RESULT_JSON_BYTES as u64 {
                         return Err("Agent 结果文件超过 16 MiB".to_string());
                     }
                     let payload = std::fs::read_to_string(&path)
                         .map_err(|error| format!("无法读取结果文件：{error}"))?;
-                    kite_core::agent_review::parse_review_json(&payload)
-                        .map_err(|error| error.redacted_message())
+                    windows_capability_ui::parse_agent_review_json(&payload)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -9435,16 +9429,16 @@ impl KiteApp {
                 return;
             };
             let strategy = match choice {
-                0 => kite_core::git::remote::GitPullStrategy::Merge,
-                1 => kite_core::git::remote::GitPullStrategy::Rebase,
-                2 => kite_core::git::remote::GitPullStrategy::FastForwardOnly,
+                0 => windows_capability_ui::GitPullStrategy::Merge,
+                1 => windows_capability_ui::GitPullStrategy::Rebase,
+                2 => windows_capability_ui::GitPullStrategy::FastForwardOnly,
                 _ => return,
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.start_git_network(
                     GitNetworkRequest::new(GitOperationCommand::Pull {
                         path,
-                        options: kite_core::git::remote::GitPullOptions {
+                        options: windows_capability_ui::GitPullOptions {
                             strategy,
                             auto_stash: true,
                             remote: None,
@@ -9503,9 +9497,9 @@ impl KiteApp {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    kite_core::git::remote::push_preview(
+                    windows_capability_ui::git_push_preview(
                         &path,
-                        &kite_core::git::remote::GitPushOptions {
+                        &windows_capability_ui::GitPushOptions {
                             remote,
                             branch,
                             include_tags,
@@ -9580,7 +9574,7 @@ impl KiteApp {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    kite_core::git::remote::commit_files(&path, &requested_oid)
+                    windows_capability_ui::git_commit_files(&path, &requested_oid)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -9655,7 +9649,7 @@ impl KiteApp {
         self.start_git_network(
             GitNetworkRequest::new(GitOperationCommand::Push {
                 path,
-                options: kite_core::git::remote::GitPushOptions {
+                options: windows_capability_ui::GitPushOptions {
                     remote,
                     branch,
                     include_tags,
@@ -9768,7 +9762,7 @@ impl KiteApp {
         self.notice = Some("正在初始化 Git 仓库…".into());
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { kite_core::git::remote::init_repository(&path) })
+                .background_spawn(async move { windows_capability_ui::git_init_repository(&path) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -9834,7 +9828,7 @@ impl KiteApp {
         dialog.loading = true;
         let task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { kite_core::git::remote::list_remotes(&path) })
+                .background_spawn(async move { windows_capability_ui::git_list_remotes(&path) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(GitDialogState::Remotes(dialog)) = this.git_dialog.as_mut() else {
@@ -9907,18 +9901,22 @@ impl KiteApp {
                 .background_spawn(async move {
                     if let Some(old_name) = selected {
                         if old_name != worker_name {
-                            kite_core::git::remote::rename_remote(&path, &old_name, &worker_name)?;
+                            windows_capability_ui::git_rename_remote(
+                                &path,
+                                &old_name,
+                                &worker_name,
+                            )?;
                         }
-                        kite_core::git::remote::set_remote_url(
+                        windows_capability_ui::git_set_remote_url(
                             &path,
                             &worker_name,
                             &fetch_url,
                             (!push_url.is_empty()).then_some(push_url.as_str()),
                         )?;
                     } else {
-                        kite_core::git::remote::add_remote(&path, &worker_name, &fetch_url)?;
+                        windows_capability_ui::git_add_remote(&path, &worker_name, &fetch_url)?;
                         if !push_url.is_empty() {
-                            kite_core::git::remote::set_remote_url(
+                            windows_capability_ui::git_set_remote_url(
                                 &path,
                                 &worker_name,
                                 &fetch_url,
@@ -9926,7 +9924,7 @@ impl KiteApp {
                             )?;
                         }
                     }
-                    Ok::<(), kite_core::git::remote::GitFailure>(())
+                    Ok::<(), windows_capability_ui::GitFailure>(())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -9971,7 +9969,7 @@ impl KiteApp {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    kite_core::git::remote::remove_remote(&path, &requested_name)
+                    windows_capability_ui::git_remove_remote(&path, &requested_name)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -10009,7 +10007,7 @@ impl KiteApp {
             return;
         }
         let label = request.command.label();
-        let monitor = kite_core::git::remote::GitOperationMonitor::new();
+        let monitor = windows_capability_ui::GitOperationMonitor::new();
         self.git_dialog = None;
         self.error = None;
         self.git_recovery_prompt = None;
@@ -10060,7 +10058,7 @@ impl KiteApp {
 
     fn finish_git_network(
         &mut self,
-        result: Result<GitOperationOutcome, kite_core::git::remote::GitFailure>,
+        result: Result<GitOperationOutcome, windows_capability_ui::GitFailure>,
         request: GitNetworkRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -10078,12 +10076,12 @@ impl KiteApp {
                 }
             }
             Err(error) => match error.kind {
-                kite_core::git::remote::GitFailureKind::AuthenticationRequired => {
+                windows_capability_ui::GitFailureKind::AuthenticationRequired => {
                     self.notice = None;
                     self.begin_git_credentials(request, window, cx);
                     return;
                 }
-                kite_core::git::remote::GitFailureKind::PushRejected => {
+                windows_capability_ui::GitFailureKind::PushRejected => {
                     self.notice = None;
                     if let GitOperationCommand::Push { path, options } = request.command {
                         self.git_recovery_prompt = Some(GitRecoveryPrompt {
@@ -10096,7 +10094,7 @@ impl KiteApp {
                         self.error = Some(error.message.into());
                     }
                 }
-                kite_core::git::remote::GitFailureKind::Cancelled => {
+                windows_capability_ui::GitFailureKind::Cancelled => {
                     self.notice = Some(error.message.clone().into());
                     if let Some(partial_path) = error.partial_clone_path {
                         let target = match &request.command {
@@ -10142,9 +10140,9 @@ impl KiteApp {
             let result = cx
                 .background_spawn(async move {
                     if delete {
-                        kite_core::git::remote::delete_partial_clone(&prompt.partial_path)
+                        windows_capability_ui::git_delete_partial_clone(&prompt.partial_path)
                     } else {
-                        kite_core::git::remote::adopt_partial_clone(
+                        windows_capability_ui::git_adopt_partial_clone(
                             &prompt.partial_path,
                             &prompt.target,
                         )
@@ -10232,7 +10230,7 @@ impl KiteApp {
 
     fn handle_git_pull_recovery(
         &mut self,
-        strategy: kite_core::git::remote::GitPullStrategy,
+        strategy: windows_capability_ui::GitPullStrategy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -10243,7 +10241,7 @@ impl KiteApp {
             GitNetworkRequest {
                 command: GitOperationCommand::PullThenPush {
                     path: recovery.path,
-                    pull: kite_core::git::remote::GitPullOptions {
+                    pull: windows_capability_ui::GitPullOptions {
                         strategy,
                         auto_stash: true,
                         remote: Some(recovery.push.remote.clone().unwrap_or_default())
@@ -10392,7 +10390,7 @@ impl KiteApp {
                         .label("合并后重试")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.handle_git_pull_recovery(
-                                kite_core::git::remote::GitPullStrategy::Merge,
+                                windows_capability_ui::GitPullStrategy::Merge,
                                 window,
                                 cx,
                             )
@@ -10405,7 +10403,7 @@ impl KiteApp {
                         .label("变基后重试")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.handle_git_pull_recovery(
-                                kite_core::git::remote::GitPullStrategy::Rebase,
+                                windows_capability_ui::GitPullStrategy::Rebase,
                                 window,
                                 cx,
                             )

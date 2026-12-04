@@ -274,8 +274,8 @@ macOS 可与 Finder 共享文件剪贴板。
 
 | 能力 | Capability IDs | CLI | MCP | Windows UI | macOS UI | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Agent session/profile | `agent_profiles_list`, `agent_connection_test`, `agent_session_*` | 已覆盖 | 已覆盖 | 部分迁移 | 部分迁移 | release-blocking |
-| Files read/list | `files_list`, `files_stat`, `files_read_text` | 已覆盖 | 已覆盖 | 部分迁移 | 部分迁移 | release-blocking |
+| Agent session/profile | `agent_profiles_list`, `agent_connection_test`, `agent_session_*` | 已覆盖 | 已覆盖 | 已迁移（adapter） | 部分迁移 | macOS release-blocking |
+| Files read/list | `files_list`, `files_stat`, `files_read_text` | 已覆盖 | 已覆盖 | 已迁移（Shell 例外除外） | 部分迁移 | macOS release-blocking |
 | Files write | `files_copy`, `files_move`, `files_delete`, `files_rename`, `files_operation_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Search | `search_status`, `search_rebuild`, `search_names`, `search_content`, `search_events`, `search_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Settings/session/navigation | `settings_*`, `session_*`, `navigation_resolve`, `window_state_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
@@ -284,11 +284,11 @@ macOS 可与 Finder 共享文件剪贴板。
 | Workbench/EditorProvider | `session_*`, `document_providers_list`, `document_resolve`, `document_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Updater | `updater_check`, `updater_download`, `updater_verify`, `updater_install`, `updater_status`, `updater_cancel` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
 | Git/SVN supported operations | `git_status`, `git_diff`, `git_history`, `git_stage`, `git_unstage`, `git_commit`, `git_fetch`, `git_pull`, `git_push`, `git_clean`, `svn_*`, `vcs_operation_*` | 已覆盖 | 已覆盖 | 已迁移 | 已迁移 | 已迁移 |
-| Git advanced operations | `git_*`（branch/tag/worktree、commit details/tree、stash/rebase、reset/revert/cherry-pick、structured diff 等） | 已覆盖 | 已覆盖 | 高级窗口已迁移，仍有残余直连 | 直接 FFI | release-blocking |
-| Agent settings/diagnostics | `agent_profiles_list`, `agent_connection_test`, `agent_diagnostics` | 已覆盖 | 已覆盖 | 部分迁移 | 直接 FFI | release-blocking |
-| Agent review writes | `document_*` (save-as only); multi-file apply 未覆盖 | 部分覆盖 | 部分覆盖 | 部分迁移 | 直接 FFI | release-blocking |
-| Mindmap provider lifecycle | `document_*`, `mindmap_content`, `mindmap_import_*` | Core registry | Core registry | 直接 FFI | Core API（会话、保存、转换） | release-blocking |
-| Context-menu VCS/tool catalog | - | 未覆盖 | 未覆盖 | 直接领域调用 | 直接 FFI | release-blocking |
+| Git advanced operations | `git_*`（branch/tag/worktree、commit details/tree、stash/rebase、reset/revert/cherry-pick、structured diff 等） | 已覆盖 | 已覆盖 | `git_*` + adapter | 直接 FFI | macOS release-blocking |
+| Agent settings/diagnostics | `agent_profiles_list`, `agent_connection_test`, `agent_diagnostics` | 已覆盖 | 已覆盖 | 已迁移（adapter） | 直接 FFI | macOS release-blocking |
+| Agent review writes | `document_*` (save-as only); multi-file apply 未覆盖 | 部分覆盖 | 部分覆盖 | parse/save-as adapter；原子 apply 仍高风险 | 直接 FFI | macOS release-blocking |
+| Mindmap provider lifecycle | `document_*`, `mindmap_content`, `mindmap_import_*` | Core registry | Core registry | Core API | 直接 FFI | macOS release-blocking |
+| Context-menu VCS/tool catalog | `tool_*`, `vcs_menu_*` | 已覆盖 | 已覆盖 | capability + native menu 例外 | 直接 FFI | macOS release-blocking |
 | Devices/Shell namespace | - | 不适用 | 不适用 | 系统原生 | 系统原生 | system-native例外 |
 | UI layout/focus/motion | - | 不适用 | 不适用 | UI-only | UI-only | ui-only |
 
@@ -300,7 +300,7 @@ macOS 默认文件查看器的行为随系统版本变化。
 Kite 仍处于 `0.6.x` 活跃开发阶段。
 
 - v0.6.99 的 capability release gate 仍被高级 Git、Agent session/settings/review、Mindmap provider 和 context-menu/tool catalog 业务债阻断；详见 [v0.6.99 release notes](docs/RELEASE_NOTES_v0.6.99.md)。
-- UI boundary 当前为 319 个 fingerprint / 418 次调用，其中 244 个 fingerprint / 314 次调用是 release-blocking business debt。
+- UI boundary 当前为 160 个 fingerprint / 191 次调用，其中 106 个 fingerprint / 116 次调用是 release-blocking business debt；Windows business-debt 为 0，剩余债务均在 macOS。
 
 - Windows 提供 x64 构建，macOS 提供 Apple Silicon 构建。
 - Workbench 的 Windows 路径已通过自动化、交叉编译和 CI 构建；Windows 真机交互/截图与最终双平台发布签收仍按 #252 记录。macOS 已完成 P0 功能、文档生命周期、共享 Git 状态和真机验收。

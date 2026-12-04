@@ -2197,7 +2197,7 @@ mod controller_tests {
 }
 
 #[cfg(all(test, target_os = "windows"))]
-mod controller_tests {
+mod controller_tests_followup {
     use super::*;
     use crate::windows_capability_ui::WorkbenchTabKind;
     use gpui_kit::component::{Theme, ThemeMode};
