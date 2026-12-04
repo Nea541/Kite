@@ -6,6 +6,7 @@ pub mod agent_permission_ui;
 pub mod agent_review;
 pub mod archive;
 pub mod archive_capability;
+pub mod capture;
 pub mod content_search;
 pub mod context_menu_ffi;
 pub mod context_menu_model;
@@ -40,6 +41,7 @@ pub mod perf_trace;
 pub mod platform;
 pub mod plugins;
 pub mod preview;
+pub mod preview_client;
 #[cfg(windows)]
 pub mod recycle_bin;
 pub mod search_capability;

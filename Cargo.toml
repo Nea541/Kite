@@ -48,7 +48,12 @@ required-features = ["performance"]
 [features]
 agent-fixture = []
 mindmap-acceptance = []
-windows-ui = ["dep:gpui-kit", "dep:raw-window-handle"]
+windows-ui = [
+    "dep:gpui-kit",
+    "dep:raw-window-handle",
+    "dep:global-hotkey",
+    "dep:tray-icon",
+]
 uniffi-bindgen = ["uniffi/cli"]
 performance = []
 
@@ -89,18 +94,30 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "native-
 url = "2"
 walkdir = "2"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+fontdue = "0.9.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 futures-channel = "0.3"
+global-hotkey = { version = "0.9", optional = true }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 libloading = "0.8.9"
 gpui-kit = { version = "0.8.0", optional = true, features = ["syntect"] }
 raw-window-handle = { version = "0.6.2", optional = true }
+tray-icon = { version = "0.27", optional = true }
+windows-capture = "1.5.0"
 winreg = "0.56"
 windows = { version = "0.62.2", features = [
+    "ApplicationModel_DataTransfer",
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -116,8 +133,13 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Variant",
     "Win32_System_SystemServices",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62.2"

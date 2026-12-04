@@ -14,6 +14,18 @@ fn snapshot_path() -> PathBuf {
         .join("core_api_contract.json")
 }
 
+fn update_requested() -> bool {
+    [
+        "KITE_UPDATE_CAPABILITY_SNAPSHOT",
+        "UPDATE_CORE_API_SNAPSHOT",
+    ]
+    .into_iter()
+    .any(|name| {
+        std::env::var(name)
+            .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    })
+}
+
 fn pretty_json(value: &Value) -> String {
     serde_json::to_string_pretty(value).expect("serialize JSON")
 }
@@ -32,21 +44,21 @@ fn contract_snapshot_matches_committed_snapshot() {
         "refusing to update the Core API contract snapshot in CI; regenerate it locally after review"
     );
 
-    if update_snapshot {
+    if update_requested() {
         fs::create_dir_all(path.parent().expect("snapshot parent")).expect("create fixture dir");
         fs::write(&path, format!("{actual}\n")).expect("write contract snapshot");
     }
 
     let expected = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
-            "cannot read {}: {error}; run UPDATE_CORE_API_SNAPSHOT=1 cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot",
+            "cannot read {}: {error}; run KITE_UPDATE_CAPABILITY_SNAPSHOT=1 cargo test --locked --test core_api_contract contract_snapshot_matches_committed_snapshot",
             path.display()
         )
     });
     assert_eq!(
         expected.replace("\r\n", "\n").trim_end(),
         actual.replace("\r\n", "\n").trim_end(),
-        "Core API contract snapshot drifted. Review the schema change, bump CORE_API_CONTRACT_VERSION when required, then regenerate with UPDATE_CORE_API_SNAPSHOT=1."
+        "Core API contract snapshot drifted. Review the schema change, bump CORE_API_CONTRACT_VERSION when required, then regenerate with KITE_UPDATE_CAPABILITY_SNAPSHOT=1."
     );
 }
 
@@ -64,10 +76,17 @@ fn every_tool_has_complete_contract_metadata() {
         );
         assert!(!tool.name.is_empty(), "capability name must not be empty");
         assert!(
-            tool.name
-                .chars()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_'),
-            "capability name must use lowercase ASCII, digits, or underscore: {}",
+            tool.name.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.is_ascii_lowercase())
+                    && segment
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            }),
+            "capability name must use dot-separated ASCII identifiers: {}",
             tool.name
         );
         assert!(
@@ -124,6 +143,82 @@ fn every_tool_has_complete_contract_metadata() {
     }
 }
 
+#[test]
+fn capture_capabilities_are_part_of_the_shared_contract() {
+    let names = tool_specs()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect::<HashSet<_>>();
+    for capability in [
+        "capture.sources",
+        "capture.image",
+        "annotation.apply",
+        "annotation.edit",
+        "ocr.recognize",
+        "ocr.languages",
+        "capture.long",
+        "recording.gif",
+        "output.copy",
+        "output.save",
+        "output.saveText",
+        "output.share",
+        "preview.inspect",
+        "document.read",
+        "document.save",
+        "pin.inspect",
+        "pin.session",
+        "capture.history.inspect",
+        "capture.history",
+    ] {
+        assert!(
+            names.contains(capability),
+            "missing capture contract: {capability}"
+        );
+    }
+
+    let history_inspect = tool_specs()
+        .into_iter()
+        .find(|tool| tool.name == "capture.history.inspect")
+        .expect("capture.history.inspect contract");
+    assert!(history_inspect.effects.read_only);
+    assert!(!history_inspect.effects.destructive);
+    assert_eq!(
+        history_inspect.input_schema["properties"]["action"]["enum"],
+        json!(["load"])
+    );
+    assert_eq!(
+        history_inspect.output_schema["required"],
+        json!(["path", "history", "removed", "totalBytes", "changed"])
+    );
+
+    let history = tool_specs()
+        .into_iter()
+        .find(|tool| tool.name == "capture.history")
+        .expect("capture.history contract");
+    assert!(history.effects.destructive);
+    assert!(history.effects.idempotent);
+    assert!(!history.effects.read_only);
+    assert!(
+        history
+            .errors
+            .iter()
+            .any(|error| error.code == "history_corrupt")
+    );
+    assert!(
+        history
+            .errors
+            .iter()
+            .any(|error| error.code == "history_asset_mismatch")
+    );
+    assert_eq!(
+        history.input_schema["properties"]["action"]["enum"],
+        json!(["save", "push", "prune", "clear", "disable"])
+    );
+    assert_eq!(
+        history.output_schema["required"],
+        json!(["path", "history", "removed", "totalBytes", "changed"])
+    );
+}
 #[test]
 fn cli_and_mcp_expose_the_shared_registry() {
     let expected = serde_json::to_value(tool_specs()).expect("serialize tool specs");

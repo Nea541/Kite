@@ -1562,6 +1562,7 @@ fn parse_document_open_result(data: &Value) -> Result<DocumentUiOpenOutcome, UiC
     )))
 }
 
+#[allow(dead_code)]
 pub fn document_status(
     document_id: &str,
     working_copy_sha256: Option<&str>,
@@ -1574,6 +1575,7 @@ pub fn document_status(
     parse_document_session(&data)
 }
 
+#[allow(dead_code)]
 pub fn document_logical_sha256(text: &str) -> String {
     logical_content_sha256(text)
 }
@@ -1641,6 +1643,7 @@ pub fn save_document_as(
     parse_document_session(&result.data)
 }
 
+#[allow(dead_code)]
 pub fn overwrite_external_document(
     session: &DocumentUiSession,
     text: &str,
@@ -1669,6 +1672,7 @@ pub fn overwrite_external_document(
     parse_document_session(&result.data)
 }
 
+#[allow(dead_code)]
 pub fn recover_document(
     session: &DocumentUiSession,
     action: &str,
