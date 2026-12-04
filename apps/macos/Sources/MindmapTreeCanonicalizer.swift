@@ -252,6 +252,7 @@ enum MindmapTreeCanonicalizer {
         var summaryCount = 0
         var boundaries: [MindmapBoundaryVisual] = []
         var summaries: [MindmapSummaryVisual] = []
+        var detachedRoots: [(object: [String: Any], path: String)] = []
 
         func walk(_ object: [String: Any], parentID: String?, depth: Int, path: String) throws {
             guard let id = object["id"] as? String, !id.isEmpty else {
@@ -260,7 +261,7 @@ enum MindmapTreeCanonicalizer {
             guard seenIDs.insert(id).inserted else {
                 throw MindmapTreeCanonicalizationError.duplicateTopicID(id)
             }
-            if depth == 0 { rootID = id }
+            if rootID == nil { rootID = id }
 
             let titleValue = object["title"] as? String
             let title = titleValue.flatMap {
@@ -327,9 +328,29 @@ enum MindmapTreeCanonicalizer {
                 detachedRootIDs.append(childID)
                 try walk(child, parentID: id, depth: depth + 1, path: childPath)
             }
+
+            let detachedObjects = ((object["children"] as? [String: Any])?["detached"] as? [Any]) ?? []
+            for (index, value) in detachedObjects.enumerated() {
+                guard let child = value as? [String: Any] else {
+                    throw MindmapTreeCanonicalizationError.invalidTopic(
+                        "\(path).children.detached[\(index)]"
+                    )
+                }
+                let childID = child["id"] as? String
+                detachedRoots.append((
+                    object: child,
+                    path: "\(path).children.detached[\(childID ?? String(index))]"
+                ))
+            }
         }
 
         try walk(rootTopic, parentID: nil, depth: 0, path: "rootTopic")
+        var detachedIndex = 0
+        while detachedIndex < detachedRoots.count {
+            let detached = detachedRoots[detachedIndex]
+            detachedIndex += 1
+            try walk(detached.object, parentID: nil, depth: 0, path: detached.path)
+        }
         let structureClass = rootTopic["structureClass"] as? String
         let sheetTitles = normalizedTitles(sheets)
         return MindmapTreeParseResult(
