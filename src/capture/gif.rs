@@ -147,14 +147,12 @@ impl GifFrameSampler {
         &self.progress
     }
 
-    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     #[allow(dead_code)]
     pub(crate) fn pause(&mut self, timestamp_ms: u64) {
         self.advance(timestamp_ms);
         self.paused = true;
     }
 
-    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     #[allow(dead_code)]
     pub(crate) fn resume(&mut self, timestamp_ms: u64) {
         self.advance(timestamp_ms);
