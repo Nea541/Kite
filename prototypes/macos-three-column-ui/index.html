@@ -591,7 +591,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .file-table { min-width: 570px; }
 .table-head, .file-row {
   display: grid;
-  grid-template-columns: minmax(240px, 1.7fr) minmax(110px, .8fr) 94px 72px;
+  grid-template-columns: minmax(240px, 1.7fr) 104px minmax(94px, .7fr) 72px;
   align-items: center;
   gap: 12px;
 }
@@ -616,7 +616,19 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .file-row:hover { background: var(--surface-hover); color: var(--text); }
 .file-row.selected { color: var(--text); background: var(--selection-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 24%, transparent); }
-.file-name { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.file-name { min-width: 0; display: flex; align-items: center; gap: 7px; padding-left: calc(var(--tree-depth, 0) * 18px); }
+.tree-toggle {
+  width: 15px;
+  height: 20px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+}
+.tree-toggle .icon { width: 11px; height: 11px; transition: transform var(--fast) var(--ease); }
+.tree-toggle.expanded .icon { transform: rotate(0deg); }
+.tree-toggle.collapsed .icon { transform: rotate(-90deg); }
+.tree-spacer { width: 15px; flex: none; }
 .file-icon {
   width: 24px; height: 24px; flex: none;
   display: grid; place-items: center;
@@ -638,8 +650,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .file-kind, .modified-cell { color: var(--text-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .size-cell { color: var(--text-3); font: 500 10.5px/1 var(--mono); }
-.empty-state { display: none; min-height: 260px; place-items: center; padding: 32px; text-align: center; color: var(--text-3); }
-.file-table:has(.file-row[hidden]) + .empty-state { display: grid; }
+.empty-state { display: grid; min-height: 260px; place-items: center; padding: 32px; text-align: center; color: var(--text-3); }
 .empty-state strong { display: block; margin-bottom: 4px; color: var(--text-2); font-size: 13px; }
 
 .shelf {
@@ -765,11 +776,67 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .shelf-actions button:hover { color: var(--text); background: var(--surface-hover); }
 .shelf-actions .shelf-clear { margin-left: auto; padding: 0 6px; }
-.file-grid { display: none; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 10px; padding: 15px; }
-.content-canvas.grid-mode .file-table { display: none; }
-.content-canvas.grid-mode .file-grid { display: grid; }
+.file-grid, .columns-view { display: none; }
+.content-canvas.mode-icons .file-table,
+.content-canvas.mode-icons .columns-view { display: none; }
+.content-canvas.mode-icons .file-grid { display: grid; }
+.content-canvas.mode-columns .file-table,
+.content-canvas.mode-columns .file-grid { display: none; }
+.content-canvas.mode-columns .columns-view { display: flex; }
+.file-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 12px; padding: 16px; }
+.columns-view {
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  background: var(--canvas-bg);
+}
+.column-pane {
+  width: 236px;
+  min-width: 210px;
+  height: 100%;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--canvas-bg) 98%, transparent);
+}
+.column-pane:last-child { border-right: 0; }
+.column-head {
+  height: 34px;
+  padding: 0 10px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 650;
+  overflow: hidden;
+}
+.column-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.column-list { flex: 1; min-height: 0; overflow: auto; padding: 5px; scrollbar-width: thin; }
+.column-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+  font-size: 10.5px;
+}
+.column-item:hover { color: var(--text); background: var(--surface-hover); }
+.column-item.selected { color: var(--text); background: var(--selection-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 20%, transparent); }
+.column-item .file-icon { width: 22px; height: 22px; }
+.column-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.column-item > .icon.sm { color: var(--text-3); opacity: .55; }
 .grid-item {
-  min-height: 116px; padding: 13px 10px 10px;
+  min-height: 132px; padding: 14px 10px 11px;
   border-radius: 13px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px;
   background: var(--surface);
@@ -778,8 +845,8 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .grid-item:hover { background: var(--surface-hover); border-color: var(--line); }
 .grid-item.selected { color: var(--text); background: var(--selection-soft); border-color: color-mix(in srgb, var(--selection) 26%, transparent); }
-.grid-item .file-icon { width: 44px; height: 44px; border-radius: 13px; }
-.grid-item .file-icon .icon { width: 23px; height: 23px; }
+.grid-item .file-icon { width: 54px; height: 54px; border-radius: 15px; }
+.grid-item .file-icon .icon { width: 28px; height: 28px; }
 .grid-name { max-width: 100%; font-size: 11px; font-weight: 570; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grid-meta { color: var(--text-3); font-size: 9.5px; }
 
@@ -1215,6 +1282,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
+    <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M5 5h6M5 5v6M19 19h-6M19 19v-6"/><path d="M14 3l7 7M10 21l-7-7"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M8 8c3 0 6 3 8 7"/></symbol>
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></symbol>
@@ -1393,7 +1461,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       <div class="split-view">
 
 
-      <section class="content-canvas" id="contentCanvas" data-label="CONTENT CANVAS / MASTER-DETAIL" aria-label="文件画布">
+      <section class="content-canvas mode-details" id="contentCanvas" data-label="CONTENT CANVAS / MASTER-DETAIL" aria-label="文件画布">
         <header class="canvas-header">
           <div class="canvas-heading">
             <div class="canvas-eyebrow">MASTER-DETAIL · CONTENT</div>
@@ -1401,17 +1469,19 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </div>
           <button class="icon-button" type="button" title="排序" aria-label="排序" data-toast="排序：名称、修改时间、大小"><svg class="icon"><use href="#i-list"/></svg></button>
           <div class="view-switch" role="group" aria-label="视图模式">
-            <button class="active" id="listViewButton" type="button" aria-label="列表视图" title="列表视图"><svg class="icon sm"><use href="#i-list"/></svg></button>
-            <button id="gridViewButton" type="button" aria-label="网格视图" title="网格视图"><svg class="icon sm"><use href="#i-grid"/></svg></button>
+            <button class="active" id="detailsViewButton" type="button" aria-label="详细信息（列表树图）" title="详细信息（列表树图）"><svg class="icon sm"><use href="#i-list"/></svg></button>
+            <button id="columnsViewButton" type="button" aria-label="分栏视图" title="分栏视图"><svg class="icon sm"><use href="#i-columns"/></svg></button>
+            <button id="iconsViewButton" type="button" aria-label="大图标视图" title="大图标视图"><svg class="icon sm"><use href="#i-grid"/></svg></button>
           </div>
           <button class="icon-button" type="button" title="更多" aria-label="更多" data-toast="更多动作进入菜单，不堆进工具栏"><svg class="icon"><use href="#i-more"/></svg></button>
         </header>
         <div class="canvas-scroll">
           <div class="file-table" id="fileTable" role="listbox" aria-label="当前目录文件">
-            <div class="table-head" aria-hidden="true"><span>名称</span><span>种类</span><span>修改时间</span><span>大小</span></div>
+            <div class="table-head" aria-hidden="true"><span>名称</span><span>修改日期</span><span>类型</span><span>大小</span></div>
             <div id="fileRows"></div>
           </div>
-          <div class="file-grid" id="fileGrid" role="listbox" aria-label="当前目录文件网格"></div>
+          <div class="file-grid" id="fileGrid" role="listbox" aria-label="当前目录文件大图标"></div>
+          <div class="columns-view" id="columnsView" aria-label="Kite 分栏视图"></div>
           <div class="empty-state" id="emptyState"><div><strong>没有匹配项目</strong><span>按 Esc 清除筛选</span></div></div>
         </div>
       </section>
@@ -1507,6 +1577,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <span>·</span>
         <span>58.2 GB 可用</span>
         <span class="status-spacer"></span>
+        <span class="status-capsule" id="viewModeLabel">详细信息</span>
         <span class="status-capsule branch"><svg class="icon sm"><use href="#i-branch"/></svg>main · +2 −1</span>
         <span class="status-capsule"><svg class="icon sm"><use href="#i-cloud"/></svg>Synced</span>
         <span class="status-capsule">UTF-8 · macOS 26</span>
@@ -1857,7 +1928,9 @@ const state = {
   annotate: false,
   folder: "Design System",
   query: "",
-  view: "list",
+  view: "details",
+  expandedTreeNodes: new Set(["tree-design", "tree-sources", "tree-docs"]),
+  columnTrail: ["root-tree", "tree-design", "tree-sources"],
   inspector: "preview",
   selectedId: "readme",
   activeTabId: "design-system",
@@ -1908,6 +1981,11 @@ const folders = {
 
 const files = [
   { id: "design", name: "Design System", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:42", preview: "folder", tags: ["Folder", "12 items"] },
+  { id: "sources", name: "Sources", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:38", preview: "folder", tags: ["Folder"], hidden: true },
+  { id: "macos", name: "macOS", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:36", preview: "folder", tags: ["Folder"], hidden: true },
+  { id: "windows", name: "Windows", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:35", preview: "folder", tags: ["Folder"], hidden: true },
+  { id: "docs", name: "Docs", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:32", preview: "folder", tags: ["Folder"], hidden: true },
+  { id: "assets", name: "Assets", kind: "文件夹", icon: "i-folder", color: "var(--selection)", status: "", size: "—", modified: "今天 10:30", preview: "folder", tags: ["Folder"], hidden: true },
   { id: "readme", name: "README.md", kind: "Markdown", icon: "i-doc", color: "var(--selection)", status: "M", size: "8 KB", modified: "今天 10:42", preview: "markdown", tags: ["Modified", "Markdown", "UTF-8"] },
   { id: "main-window", name: "KiteMainWindow.swift", kind: "Swift 源码", icon: "i-code", color: "var(--accent)", status: "A", size: "14 KB", modified: "今天 10:31", preview: "code", tags: ["Added", "Swift", "3-column"] },
   { id: "content-view", name: "ContentView.swift", kind: "Swift 源码", icon: "i-code", color: "var(--accent)", status: "M", size: "22 KB", modified: "今天 10:22", preview: "code", tags: ["Modified", "Swift"] },
@@ -1921,11 +1999,57 @@ const files = [
   { id: "acceptance", name: "acceptance.md", kind: "Markdown", icon: "i-doc", color: "var(--selection)", status: "M", size: "9 KB", modified: "11月 26日", preview: "markdown", tags: ["Modified", "Acceptance"] }
 ];
 
+const treeData = [
+  {
+    id: "tree-design", fileId: "design", children: [
+      {
+        id: "tree-sources", fileId: "sources", children: [
+          {
+            id: "tree-macos", fileId: "macos", children: [
+              { id: "tree-main-window", fileId: "main-window" },
+              { id: "tree-content-view", fileId: "content-view" },
+              { id: "tree-glass", fileId: "glass" }
+            ]
+          },
+          { id: "tree-windows", fileId: "windows", children: [] }
+        ]
+      },
+      {
+        id: "tree-docs", fileId: "docs", children: [
+          { id: "tree-readme", fileId: "readme" },
+          { id: "tree-notes", fileId: "notes" },
+          { id: "tree-acceptance", fileId: "acceptance" }
+        ]
+      },
+      {
+        id: "tree-assets", fileId: "assets", children: [
+          { id: "tree-preview", fileId: "preview" },
+          { id: "tree-icon", fileId: "icon" },
+          { id: "tree-xmind", fileId: "xmind" }
+        ]
+      },
+      { id: "tree-archive", fileId: "archive" }
+    ]
+  }
+];
+
+const TREE_ROOT = { id: "root-tree", fileId: null, children: treeData };
+const treeIndex = new Map();
+(function indexTree(nodes) {
+  for (const node of nodes) {
+    treeIndex.set(node.id, node);
+    if (node.children) indexTree(node.children);
+  }
+})([TREE_ROOT]);
+
 const commands = [
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
   { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => openWindow("documentWindow") },
   { id: "new-tab", title: "新建文件标签页", desc: "在当前目录打开一个新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => newTab() },
   { id: "shelf-add", title: "加入暂存架", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
+  { id: "view-details", title: "详细信息视图", desc: "显示可展开的列表树图", icon: "i-list", shortcut: "", run: () => setView("details") },
+  { id: "view-columns", title: "分栏视图", desc: "使用 Kite 的横向层级分栏浏览", icon: "i-columns", shortcut: "", run: () => setView("columns") },
+  { id: "view-icons", title: "大图标视图", desc: "以大图标网格浏览当前目录", icon: "i-grid", shortcut: "", run: () => setView("icons") },
   { id: "close-tab", title: "关闭当前文件标签页", desc: "只关闭文件浏览会话，不关闭编辑器窗口", icon: "i-minus", shortcut: "⌘W", run: () => closeTab(state.activeTabId) },
   { id: "mindmap", title: "打开 Mindmap 独立窗口", desc: "XMind 编辑器使用独立画布窗口", icon: "i-mindmap", shortcut: "⌘⇧M", run: () => openWindow("mindmapWindow") },
   { id: "sidebar", title: "显示或隐藏 Sidebar", desc: "NavigationSplitView 第一栏", icon: "i-sidebar", shortcut: "⌘⌥S", run: toggleSidebar },
@@ -2048,10 +2172,14 @@ function cycleTab(direction = 1) {
   switchTab(state.tabs[next].id);
 }
 
-function filteredFiles() {
+function fileMatchesQuery(file) {
   const q = state.query.trim().toLowerCase();
-  if (!q) return files;
-  return files.filter((file) => `${file.name} ${file.kind} ${file.tags.join(" ")}`.toLowerCase().includes(q));
+  if (!q) return true;
+  return `${file.name} ${file.kind} ${file.tags.join(" ")}`.toLowerCase().includes(q);
+}
+
+function filteredFiles() {
+  return files.filter((file) => !file.hidden && fileMatchesQuery(file));
 }
 
 function statusChip(file) {
@@ -2061,21 +2189,84 @@ function statusChip(file) {
   return `<span class="status-chip" style="--status-color:${color}">${label}</span>`;
 }
 
-function renderFiles() {
-  const visible = filteredFiles();
-  byId("fileCount").textContent = `${visible.length} 个项目`;
-  byId("statusItemCount").textContent = `${visible.length} 个项目`;
-  byId("fileRows").innerHTML = visible.map((file) => `
-    <button class="file-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" draggable="true">
-      <span class="file-name">
-        <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
-        <span class="file-title-wrap"><span class="file-title">${escapeHtml(file.name)}</span>${statusChip(file)}</span>
-      </span>
-      <span class="file-kind">${escapeHtml(file.kind)}</span>
-      <span class="modified-cell">${escapeHtml(file.modified)}</span>
-      <span class="size-cell">${escapeHtml(file.size)}</span>
-    </button>
-  `).join("");
+function fileForTreeNode(node) {
+  return node?.fileId ? fileById(node.fileId) : null;
+}
+
+function toggleTreeExpansion(nodeId) {
+  if (state.expandedTreeNodes.has(nodeId)) state.expandedTreeNodes.delete(nodeId);
+  else state.expandedTreeNodes.add(nodeId);
+  renderFiles();
+}
+
+function detailTreeRows() {
+  const q = state.query.trim().toLowerCase();
+  if (q) {
+    return [...treeIndex.values()]
+      .filter((node) => node.fileId && fileMatchesQuery(fileById(node.fileId)))
+      .map((node) => ({ node, depth: 0 }));
+  }
+  const rows = [];
+  const walk = (nodes, depth) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (node.children?.length && state.expandedTreeNodes.has(node.id)) {
+        walk(node.children, depth + 1);
+      }
+    }
+  };
+  walk(treeData, 0);
+  return rows;
+}
+
+function renderDetailsRows() {
+  const rows = detailTreeRows();
+  byId("fileRows").innerHTML = rows.map(({ node, depth }) => {
+    const file = fileForTreeNode(node);
+    if (!file) return "";
+    const children = node.children || [];
+    const expanded = state.expandedTreeNodes.has(node.id);
+    const toggle = children.length
+      ? `<span class="tree-toggle ${expanded ? "expanded" : "collapsed"}" data-tree-toggle="${escapeHtml(node.id)}">${svg("i-chevron", "icon sm")}</span>`
+      : `<span class="tree-spacer"></span>`;
+    return `
+      <button class="file-row tree-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" data-node-id="${escapeHtml(node.id)}" draggable="true">
+        <span class="file-name" style="--tree-depth:${depth}">
+          ${toggle}
+          <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
+          <span class="file-title-wrap"><span class="file-title">${escapeHtml(file.name)}</span>${statusChip(file)}</span>
+        </span>
+        <span class="modified-cell">${escapeHtml(file.modified)}</span>
+        <span class="file-kind">${escapeHtml(file.kind)}</span>
+        <span class="size-cell">${escapeHtml(file.size)}</span>
+      </button>
+    `;
+  }).join("");
+  all("[data-node-id]", byId("fileRows")).forEach((row) => {
+    const node = treeIndex.get(row.dataset.nodeId);
+    const file = fileForTreeNode(node);
+    if (!file) return;
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("[data-tree-toggle]") && node.children?.length) {
+        toggleTreeExpansion(node.id);
+        return;
+      }
+      selectFile(file.id);
+    });
+    row.addEventListener("dblclick", () => {
+      if (node.children?.length) toggleTreeExpansion(node.id);
+      else routeFile(file);
+    });
+    row.addEventListener("contextmenu", (event) => openFileContext(event, file));
+    row.addEventListener("dragstart", (event) => {
+      state.dragFileId = file.id;
+      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.setData("text/plain", file.id);
+    });
+  });
+}
+
+function renderGridFiles(visible) {
   byId("fileGrid").innerHTML = visible.map((file) => `
     <button class="grid-item${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" draggable="true">
       <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
@@ -2083,8 +2274,7 @@ function renderFiles() {
       <span class="grid-meta">${escapeHtml(file.kind)} · ${escapeHtml(file.size)}</span>
     </button>
   `).join("");
-  byId("emptyState").hidden = visible.length !== 0;
-  all("[data-file-id]").forEach((element) => {
+  all("[data-file-id]", byId("fileGrid")).forEach((element) => {
     element.addEventListener("click", () => selectFile(element.dataset.fileId));
     element.addEventListener("dblclick", () => routeFile(fileById(element.dataset.fileId)));
     element.addEventListener("contextmenu", (event) => openFileContext(event, fileById(element.dataset.fileId)));
@@ -2094,6 +2284,80 @@ function renderFiles() {
       event.dataTransfer.setData("text/plain", element.dataset.fileId);
     });
   });
+}
+
+function renderColumnsView() {
+  const view = byId("columnsView");
+  if (!view) return;
+  state.columnTrail = state.columnTrail.filter((id) => id === TREE_ROOT.id || treeIndex.has(id));
+  if (!state.columnTrail.length || state.columnTrail[0] !== TREE_ROOT.id) {
+    state.columnTrail = [TREE_ROOT.id];
+  }
+  view.innerHTML = state.columnTrail.map((parentId, columnIndex) => {
+    const parent = parentId === TREE_ROOT.id ? TREE_ROOT : treeIndex.get(parentId);
+    const parentFile = fileForTreeNode(parent);
+    const heading = parentId === TREE_ROOT.id ? "Macintosh HD" : parentFile?.name || "文件夹";
+    const items = (parent.children || []).filter((node) => {
+      const file = fileForTreeNode(node);
+      return file && fileMatchesQuery(file);
+    });
+    return `
+      <section class="column-pane" data-column-parent="${escapeHtml(parentId)}">
+        <div class="column-head">${svg("i-folder", "icon sm")}<span>${escapeHtml(heading)}</span></div>
+        <div class="column-list" role="listbox" aria-label="${escapeHtml(heading)}">
+          ${items.map((node) => {
+            const file = fileForTreeNode(node);
+            if (!file) return "";
+            const childTrail = state.columnTrail[columnIndex + 1];
+            const selected = childTrail === node.id || file.id === state.selectedId;
+            return `
+              <button class="column-item${selected ? " selected" : ""}" type="button" role="option" aria-selected="${selected}" data-column-parent="${escapeHtml(parentId)}" data-column-index="${columnIndex}" data-node-id="${escapeHtml(node.id)}" data-file-id="${file.id}" draggable="true">
+                <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
+                <span class="column-item-label">${escapeHtml(file.name)}</span>
+                ${node.children?.length ? svg("i-right", "icon sm") : ""}
+              </button>
+            `;
+          }).join("")}
+        </div>
+      </section>
+    `;
+  }).join("");
+  all(".column-item", view).forEach((item) => {
+    const node = treeIndex.get(item.dataset.nodeId);
+    const file = fileForTreeNode(node);
+    if (!file) return;
+    item.addEventListener("click", () => {
+      if (node.children?.length) {
+        state.columnTrail = [...state.columnTrail.slice(0, Number(item.dataset.columnIndex) + 1), node.id];
+        if (state.columnTrail.length > 5) state.columnTrail.shift();
+        renderColumnsView();
+        requestAnimationFrame(() => {
+          view.scrollLeft = view.scrollWidth;
+        });
+      } else {
+        selectFile(file.id);
+      }
+    });
+    item.addEventListener("dblclick", () => {
+      if (!node.children?.length) routeFile(file);
+    });
+    item.addEventListener("contextmenu", (event) => openFileContext(event, file));
+    item.addEventListener("dragstart", (event) => {
+      state.dragFileId = file.id;
+      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.setData("text/plain", file.id);
+    });
+  });
+}
+
+function renderFiles() {
+  const visible = filteredFiles();
+  byId("fileCount").textContent = `${visible.length} 个项目`;
+  byId("statusItemCount").textContent = `${visible.length} 个项目`;
+  renderDetailsRows();
+  renderGridFiles(visible);
+  renderColumnsView();
+  byId("emptyState").hidden = visible.length !== 0;
 }
 
 function previewMarkup(file) {
@@ -2523,7 +2787,10 @@ function initEvents() {
     byId("fileSearch").value = "";
     state.folder = "Design System";
     state.selectedId = "readme";
+    state.expandedTreeNodes = new Set(["tree-design", "tree-sources", "tree-docs"]);
+    state.columnTrail = ["root-tree", "tree-design", "tree-sources"];
     renderTabs();
+    setView("details");
     selectFile("readme");
     updateBreadcrumb();
     toast("窗口、标签页和选择状态已重置");
@@ -2618,8 +2885,9 @@ function initEvents() {
     state.dragFileId = null;
     if (fileId) addToShelf(fileId);
   });
-  byId("listViewButton").addEventListener("click", () => setView("list"));
-  byId("gridViewButton").addEventListener("click", () => setView("grid"));
+  byId("detailsViewButton").addEventListener("click", () => setView("details"));
+  byId("columnsViewButton").addEventListener("click", () => setView("columns"));
+  byId("iconsViewButton").addEventListener("click", () => setView("icons"));
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
   all("[data-place]").forEach((button) => button.addEventListener("click", () => {
     state.folder = button.dataset.place;
@@ -2757,10 +3025,30 @@ function beginPathEditing() {
 }
 
 function setView(view) {
+  if (!["details", "columns", "icons"].includes(view)) return;
   state.view = view;
-  byId("contentCanvas").classList.toggle("grid-mode", view === "grid");
-  byId("listViewButton").classList.toggle("active", view === "list");
-  byId("gridViewButton").classList.toggle("active", view === "grid");
+  const canvas = byId("contentCanvas");
+  canvas.classList.remove("mode-details", "mode-columns", "mode-icons");
+  canvas.classList.add(`mode-${view}`);
+  const buttons = {
+    details: byId("detailsViewButton"),
+    columns: byId("columnsViewButton"),
+    icons: byId("iconsViewButton")
+  };
+  Object.entries(buttons).forEach(([name, button]) => {
+    const active = name === view;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  byId("viewModeLabel").textContent = view === "details" ? "详细信息" : view === "columns" ? "分栏" : "大图标";
+  renderFiles();
+  if (view === "columns") {
+    requestAnimationFrame(() => {
+      const columns = byId("columnsView");
+      columns.scrollLeft = columns.scrollWidth;
+    });
+  }
+  toast(`视图：${view === "details" ? "详细信息" : view === "columns" ? "分栏" : "大图标"}`);
 }
 
 function toggleMainZoom() {
