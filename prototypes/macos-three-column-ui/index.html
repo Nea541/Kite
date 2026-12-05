@@ -1064,7 +1064,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 #gitWindow { left: 72px; top: 146px; width: 1050px; height: 690px; }
 #documentWindow { left: 206px; top: 128px; width: 980px; height: 700px; }
 #mindmapWindow { left: 122px; top: 116px; width: 1080px; height: 720px; }
-#agentWindow { left: 178px; top: 96px; width: min(940px, calc(100vw - 80px)); height: min(700px, calc(100vh - 140px)); }
+#agentWindow { left: max(24px, calc((100vw - 1120px) / 2)); top: max(84px, calc((100vh - 720px) / 2)); width: min(1120px, calc(100vw - 48px)); height: min(720px, calc(100vh - 140px)); }
 .editor-window .titlebar { background: color-mix(in srgb, var(--window) 96%, transparent); }
 .editor-title-icon { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; color: var(--accent); background: var(--accent-soft); }
 .editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
@@ -1425,8 +1425,52 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .agent-send-button.stop { color: var(--red); background: color-mix(in srgb, var(--red) 13%, var(--surface)); box-shadow: none; }
 .agent-disclaimer { padding: 4px 2px 0; text-align: center; color: var(--text-3); font-size: 7.5px; }
-.agent-window-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); }
+.agent-window-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 210px 200px minmax(0, 1fr); }
+.agent-directory-rail,
 .agent-session-rail { min-height: 0; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--line); }
+.agent-directory-list { flex: 1; min-height: 0; overflow: auto; padding: 7px 6px; }
+.agent-directory-section + .agent-directory-section { margin-top: 10px; }
+.agent-directory-caption { padding: 0 6px 5px; color: var(--text-3); font-size: 8.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.agent-disk-item,
+.agent-folder-item {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.agent-disk-item:hover,
+.agent-folder-item:hover { color: var(--text); background: var(--surface-hover); }
+.agent-disk-item.active { color: var(--text); background: var(--selection-soft); }
+.agent-disk-copy,
+.agent-folder-copy { flex: 1; min-width: 0; }
+.agent-disk-name,
+.agent-folder-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 590; }
+.agent-disk-meta { display: block; margin-top: 1px; color: var(--text-3); font-size: 7.8px; }
+.agent-folder-item { min-height: 27px; padding-block: 2px; }
+.agent-folder-item .icon { color: var(--accent); }
+.agent-folder-item.active { color: var(--text); background: var(--selection-soft); }
+.agent-folder-item.indent { padding-left: 22px; }
+.agent-session-scope {
+  flex: none;
+  min-height: 28px;
+  margin: 5px 6px 2px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  border-radius: 7px;
+  color: var(--text-3);
+  background: var(--surface);
+  font-size: 8.5px;
+}
+.agent-session-scope span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-rail-head { height: 38px; padding: 0 9px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 10.5px; font-weight: 650; }
 .agent-session-list { flex: 1; min-height: 0; overflow: auto; padding: 6px; display: grid; align-content: start; gap: 3px; }
 .agent-session-item {
@@ -2466,13 +2510,22 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       <span class="pill accent">Agent window</span>
     </header>
     <div class="agent-window-body">
+      <aside class="agent-directory-rail" aria-label="Agent 目录导航">
+        <div class="agent-rail-head">
+          <span>目录</span>
+          <button class="icon-button" type="button" data-agent-locate-current title="定位主窗口当前路径" aria-label="定位主窗口当前路径"><svg class="icon sm"><use href="#i-folder"/></svg></button>
+        </div>
+        <div class="agent-directory-list" id="agentDirectoryList"></div>
+        <div class="agent-rail-note"><svg class="icon sm"><use href="#i-drive"/></svg><span>本机磁盘与文件夹</span></div>
+      </aside>
       <aside class="agent-session-rail" aria-label="Agent 会话">
         <div class="agent-rail-head">
           <span>会话</span>
           <button class="icon-button" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话"><svg class="icon sm"><use href="#i-plus"/></svg></button>
         </div>
+        <div class="agent-session-scope" id="agentSessionScope"><svg class="icon sm"><use href="#i-folder"/></svg><span>Design System</span></div>
         <div class="agent-session-list" id="agentSessionList"></div>
-        <div class="agent-rail-note"><svg class="icon sm"><use href="#i-folder"/></svg><span>会话按当前路径创建</span></div>
+        <div class="agent-rail-note"><svg class="icon sm"><use href="#i-sparkles"/></svg><span>当前目录的 Agent 会话</span></div>
       </aside>
       <main class="agent-window-chat agent-root full" id="agentWindowRoot"></main>
     </div>
@@ -2521,6 +2574,7 @@ const state = {
   windows: { agentWindow: false, gitWindow: false, documentWindow: false, mindmapWindow: false },
   activeWindow: null,
   agentActiveThreadId: "agent-design-system",
+  agentSelectedFolder: "Design System",
   agentThreads: [
     {
       id: "agent-design-system",
@@ -3271,6 +3325,7 @@ function currentAgentThread() {
 }
 
 function createAgentThread(folder, title = "新对话") {
+  state.agentSelectedFolder = folder;
   const thread = {
     id: `agent-${Date.now()}-${agentMessageSeq++}`,
     folder,
@@ -3289,6 +3344,7 @@ function createAgentThread(folder, title = "新对话") {
 }
 
 function ensureAgentThreadForFolder(folder) {
+  state.agentSelectedFolder = folder;
   const existing = [...state.agentThreads].reverse().find((thread) => thread.folder === folder);
   if (existing) {
     state.agentActiveThreadId = existing.id;
@@ -3297,13 +3353,59 @@ function ensureAgentThreadForFolder(folder) {
   return createAgentThread(folder);
 }
 
+function selectAgentFolder(folder) {
+  ensureAgentThreadForFolder(folder);
+  renderAgent();
+}
+
+function renderAgentDirectoryList() {
+  const container = byId("agentDirectoryList");
+  const scope = byId("agentSessionScope");
+  if (!container) return;
+  if (scope) scope.innerHTML = `${svg("i-folder", "icon sm")}<span>${escapeHtml(state.agentSelectedFolder)}</span>`;
+  const disks = [
+    { name: "Macintosh HD", meta: "58% · 274 GB 可用" },
+    { name: "Kite SSD", meta: "23% · 421 GB 可用" },
+    { name: "Archive", meta: "86% · 183 GB 可用" },
+    { name: "NAS (share.wd.com)", meta: "61% · 3.2 TB 可用", icon: "i-network" }
+  ];
+  const folders = [
+    { name: "Design System", indent: false },
+    { name: "Sources", indent: true },
+    { name: "Docs", indent: true },
+    { name: "Kite", indent: false },
+    { name: "Prototypes", indent: false },
+    { name: "Research", indent: false },
+    { name: "Downloads", indent: false }
+  ];
+  container.innerHTML = `
+    <div class="agent-directory-section">
+      <div class="agent-directory-caption">此电脑</div>
+      ${disks.map((disk) => `
+        <button class="agent-disk-item${disk.name === state.agentSelectedFolder ? " active" : ""}" type="button" data-agent-folder="${escapeHtml(disk.name)}">
+          <span class="agent-avatar">${svg(disk.icon || "i-drive", "icon sm")}</span>
+          <span class="agent-disk-copy"><span class="agent-disk-name">${escapeHtml(disk.name)}</span><span class="agent-disk-meta">${escapeHtml(disk.meta)}</span></span>
+        </button>
+      `).join("")}
+    </div>
+    <div class="agent-directory-section">
+      <div class="agent-directory-caption">文件夹</div>
+      ${folders.map((folder) => `
+        <button class="agent-folder-item${folder.indent ? " indent" : ""}${folder.name === state.agentSelectedFolder ? " active" : ""}" type="button" data-agent-folder="${escapeHtml(folder.name)}">
+          ${svg("i-folder", "icon sm")}<span class="agent-folder-copy"><span class="agent-folder-name">${escapeHtml(folder.name)}</span></span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
 function activateAgentForCurrentPath() {
   ensureAgentThreadForFolder(state.folder);
   renderAgent();
 }
 
 function newAgentThread() {
-  const folder = currentAgentThread()?.folder || state.folder;
+  const folder = state.agentSelectedFolder || currentAgentThread()?.folder || state.folder;
   createAgentThread(folder);
   renderAgent();
   toast(`已创建 Agent 会话：${folder}`);
@@ -3421,7 +3523,9 @@ function renderAgentRoot(thread, compact) {
 function renderAgentSessionList() {
   const rail = byId("agentSessionList");
   if (!rail) return;
-  const threads = [...state.agentThreads].sort((a, b) => b.updatedAt - a.updatedAt);
+  const threads = state.agentThreads
+    .filter((thread) => thread.folder === state.agentSelectedFolder)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   rail.innerHTML = threads.map((thread) => `
     <button class="agent-session-item${thread.id === state.agentActiveThreadId ? " active" : ""}" type="button" data-agent-select-thread="${escapeHtml(thread.id)}">
       <span class="agent-avatar">${svg("i-sparkles", "icon sm")}</span>
@@ -3440,6 +3544,7 @@ function renderAgent() {
   if (windowRoot) windowRoot.innerHTML = renderAgentRoot(thread, false);
   const title = byId("agentWindowTitle");
   if (title) title.textContent = `Agent — ${thread.title}`;
+  renderAgentDirectoryList();
   renderAgentSessionList();
   requestAnimationFrame(() => all(".agent-thread-scroll").forEach((element) => {
     element.scrollTop = element.scrollHeight;
@@ -3988,6 +4093,10 @@ function initEvents() {
     if (popout) { openWindow("agentWindow"); return; }
     const selectThread = event.target.closest("[data-agent-select-thread]");
     if (selectThread) { selectAgentThread(selectThread.dataset.agentSelectThread); return; }
+    const selectFolder = event.target.closest("[data-agent-folder]");
+    if (selectFolder) { selectAgentFolder(selectFolder.dataset.agentFolder); return; }
+    const locate = event.target.closest("[data-agent-locate-current]");
+    if (locate) { selectAgentFolder(state.folder); return; }
     const toggle = event.target.closest("[data-agent-toggle]");
     if (toggle) {
       const thread = currentAgentThread();
