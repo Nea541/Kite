@@ -52,7 +52,7 @@ Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **Na
 
 ```text
 ┌──────────────┬────────────────────────────────────────────────────────────┐
-│ ● ● ●        │ [导航胶囊]                         [打开] [视图] [搜索]     │
+│ ● ● ●        │ [导航胶囊] [文件标签页]            [打开] [视图] [搜索]     │
 │ Sidebar      ├──────────────────────────────────────────┬─────────────────┤
 │              │ Content canvas                           │ Detail          │
 │ 工作区        │                                          │                 │
@@ -77,12 +77,13 @@ Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **Na
 结构规则：
 
 - Sidebar 是窗口级整列：从窗口顶部延伸到窗口底部，交通灯和窗口拖拽区位于 Sidebar 自己的标题区；Content、Inspector、控制岛和状态栏只占右侧工作区。
-- 导航、动作和搜索岛与 Sidebar 标题区处于同一顶栏高度，不再额外增加第二行窗口 chrome。
+- 导航、文件标签页、动作和搜索岛与 Sidebar 标题区处于同一顶栏高度，不再额外增加第二行窗口 chrome。
+- 文件标签页只承载文件浏览会话；Git、Document、Mindmap 仍是独立窗口，不能混入主窗口标签页。
 - 使用 SwiftUI `NavigationSplitView` 的三栏初始化器表达 sidebar / content / detail。
 - Sidebar 与 Detail 的可见性使用 `NavigationSplitViewVisibility`，并可通过 `Command+Option+S` / `Command+Option+I` 切换。
 - 窗口宽度不足时先收起 Detail，再收起 Sidebar；不把三栏压缩到无法阅读。
 - Content 内部的多级文件分栏是一个连续画布，不再给每一级都套厚玻璃卡片。
-- 文件会话保留，但迁移到 Sidebar 的“文件会话”区与命令面板；默认不再占用一整条顶层 Tab rail。
+- 文件会话保留，并以顶栏紧凑标签页承载；Sidebar 的“文件会话”区作为快捷入口，不再为文件标签页增加整条独立 Tab rail。
 
 ### 2. 胶囊化与岛状分组
 
@@ -255,6 +256,9 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 - [ ] 1000 / 1280 / 1440 / 1920 宽度下自动收栏，不出现内容互相压盖。
 - [ ] 点击文件夹推进文件画布；返回、前进、上级、Command+L 和搜索无回归。
 - [ ] 选择文件只更新 Inspector，不在主窗口打开编辑器 Tab。
+- [ ] 文件标签页支持新建、切换和关闭；每个标签页保留自己的目录、筛选和选中文件。
+- [ ] `Command+T` 新建文件标签页，`Command+W` 关闭当前文件标签页，`Control+Tab` 切换标签页。
+- [ ] 关闭最后一个文件标签页时创建新的默认标签页，不关闭主窗口。
 - [ ] 减少透明度与增强对比度下仍能区分导航、内容、选中和焦点。
 
 ### 独立窗口
@@ -277,7 +281,7 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 ## 待讨论决策
 
 1. 主窗口是否固定为单实例 `Window`，还是允许 `WindowGroup` 打开多个文件管理器窗口？当前建议先单主窗口。
-2. 文件会话是否完全移入 Sidebar，还是保留一条非常轻量的会话胶囊？当前 Demo 采用 Sidebar “文件会话”区。
+2. 文件会话是否固定为顶栏紧凑标签页？当前 Demo 采用顶栏文件标签页，Sidebar 只保留快捷入口。
 3. 文档编辑器按“一个文档一个窗口”还是“一个文档工作区窗口内多 Tab”？当前建议后者，与 Mindmap 独立窗口一致。
 4. 是否在 Slice 1 就迁移到 SwiftUI Window scene，还是先保留 AppKit 窗口控制器并统一 Router？当前建议先 Router，再逐步迁移。
 5. “更多动作”的边界：哪些动作必须常驻工具栏，哪些进入菜单/命令面板？

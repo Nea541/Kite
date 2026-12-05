@@ -305,6 +305,98 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 }
 .island.grow { flex: 1; min-width: 0; }
 .chrome-spacer { flex: 1; min-width: 12px; }
+.tabs-island {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: hidden;
+}
+.tab-strip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab-strip::-webkit-scrollbar { display: none; }
+.browser-tab {
+  height: 30px;
+  min-width: 96px;
+  max-width: 182px;
+  flex: 0 1 182px;
+  padding: 0 3px 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 10px;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.browser-tab:hover { color: var(--text); background: var(--surface-hover); }
+.browser-tab.active {
+  color: var(--text);
+  background: var(--surface-active);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+}
+.tab-select {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.tab-select .icon { color: var(--text-3); }
+.browser-tab.active .tab-select .icon { color: var(--selection); }
+.tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 560;
+}
+.browser-tab.active .tab-label { font-weight: 650; }
+.tab-close {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  background: transparent;
+  font-size: 13px;
+  line-height: 1;
+  opacity: .34;
+}
+.browser-tab:hover .tab-close, .browser-tab.active .tab-close { opacity: .8; }
+.tab-close:hover { color: var(--text); background: var(--surface-hover); }
+.tab-add {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  background: transparent;
+}
+.tab-add:hover { color: var(--text); background: var(--surface-hover); }
 .icon-button {
   min-width: 30px; height: 30px; padding: 0 8px;
   border-radius: 12px;
@@ -932,6 +1024,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   .review-spec { display: none; }
   .search-island { min-width: 174px; }
   .search-shell { min-width: 120px; }
+  .browser-tab { min-width: 82px; max-width: 142px; flex-basis: 142px; }
 }
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
@@ -940,6 +1033,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   :root { --sidebar: 218px; --inspector: 284px; }
   .search-island { min-width: 146px; }
   .search-island .search-shell { min-width: 100px; }
+  .browser-tab { min-width: 68px; max-width: 112px; flex-basis: 112px; }
+  .tab-close { display: none; }
   .editor-window { transform-origin: top left; }
 }
 @media (max-width: 860px) {
@@ -1036,7 +1131,10 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="icon-button" type="button" title="上一级" aria-label="上一级" id="goUp"><svg class="icon"><use href="#i-up"/></svg></button>
         </div>
 
-        <div class="chrome-spacer" aria-hidden="true"></div>
+        <div class="island tabs-island" data-label="FILE TABS" aria-label="文件标签页">
+          <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
+          <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+        </div>
 
         <div class="island action-island" data-label="ACTION ISLAND">
           <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
@@ -1573,6 +1671,11 @@ const state = {
   view: "list",
   inspector: "preview",
   selectedId: "readme",
+  activeTabId: "design-system",
+  tabs: [
+    { id: "design-system", title: "Design System", folder: "Design System", query: "", selectedId: "readme" },
+    { id: "kite", title: "Kite", folder: "Kite", query: "", selectedId: "main-window" }
+  ],
   windows: { gitWindow: false, documentWindow: false, mindmapWindow: false },
   activeWindow: null,
   z: 50,
@@ -1629,6 +1732,8 @@ const files = [
 const commands = [
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
   { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => openWindow("documentWindow") },
+  { id: "new-tab", title: "新建文件标签页", desc: "在当前目录打开一个新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => newTab() },
+  { id: "close-tab", title: "关闭当前文件标签页", desc: "只关闭文件浏览会话，不关闭编辑器窗口", icon: "i-minus", shortcut: "⌘W", run: () => closeTab(state.activeTabId) },
   { id: "mindmap", title: "打开 Mindmap 独立窗口", desc: "XMind 编辑器使用独立画布窗口", icon: "i-mindmap", shortcut: "⌘⇧M", run: () => openWindow("mindmapWindow") },
   { id: "sidebar", title: "显示或隐藏 Sidebar", desc: "NavigationSplitView 第一栏", icon: "i-sidebar", shortcut: "⌘⌥S", run: toggleSidebar },
   { id: "inspector", title: "显示或隐藏 Inspector", desc: "NavigationSplitView 第三栏", icon: "i-list", shortcut: "⌘⌥I", run: toggleInspector },
@@ -1655,6 +1760,98 @@ function escapeHtml(value) {
 
 function fileById(id) {
   return files.find((file) => file.id === id) || files[1];
+}
+
+function currentTab() {
+  return state.tabs.find((tab) => tab.id === state.activeTabId) || state.tabs[0];
+}
+
+function syncCurrentTab() {
+  const tab = currentTab();
+  if (!tab) return;
+  tab.folder = state.folder;
+  tab.query = state.query;
+  tab.selectedId = state.selectedId;
+}
+
+function renderTabs() {
+  const strip = byId("tabStrip");
+  if (!strip) return;
+  strip.innerHTML = state.tabs.map((tab) => `
+    <div class="browser-tab${tab.id === state.activeTabId ? " active" : ""}" data-tab-id="${escapeHtml(tab.id)}" role="tab" aria-selected="${tab.id === state.activeTabId}" tabindex="${tab.id === state.activeTabId ? "0" : "-1"}">
+      <button class="tab-select" type="button" data-select-tab="${escapeHtml(tab.id)}" aria-label="切换到 ${escapeHtml(tab.title)}">
+        ${svg("i-folder")}
+        <span class="tab-label">${escapeHtml(tab.title)}</span>
+      </button>
+      <button class="tab-close" type="button" data-close-tab="${escapeHtml(tab.id)}" title="关闭 ${escapeHtml(tab.title)}" aria-label="关闭 ${escapeHtml(tab.title)}">×</button>
+    </div>
+  `).join("");
+}
+
+function activateTab(id, announce = true) {
+  const tab = state.tabs.find((item) => item.id === id);
+  if (!tab) return;
+  state.activeTabId = tab.id;
+  state.folder = tab.folder;
+  state.query = tab.query || "";
+  state.selectedId = tab.selectedId || "readme";
+  byId("fileSearch").value = state.query;
+  renderTabs();
+  renderFiles();
+  renderInspector(fileById(state.selectedId));
+  updateBreadcrumb();
+  requestAnimationFrame(() => {
+    document.querySelector(`[data-tab-id="${state.activeTabId}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  if (announce) toast(`已切换标签页：${tab.title}`);
+}
+
+function switchTab(id) {
+  if (id === state.activeTabId) return;
+  syncCurrentTab();
+  activateTab(id);
+}
+
+function newTab() {
+  syncCurrentTab();
+  const id = `tab-${Date.now()}-${state.tabs.length + 1}`;
+  state.tabs.push({
+    id,
+    title: state.folder,
+    folder: state.folder,
+    query: "",
+    selectedId: state.selectedId
+  });
+  activateTab(id, false);
+  toast(`已新建文件标签页：${state.folder}`);
+}
+
+function closeTab(id) {
+  const index = state.tabs.findIndex((tab) => tab.id === id);
+  if (index < 0) return;
+  const closing = state.tabs[index];
+  const wasActive = id === state.activeTabId;
+  if (state.tabs.length === 1) {
+    state.tabs = [{ id: `tab-${Date.now()}`, title: "Design System", folder: "Design System", query: "", selectedId: "readme" }];
+    activateTab(state.tabs[0].id, false);
+    toast(`已关闭“${closing.title}”并创建新的空标签页`);
+    return;
+  }
+  state.tabs.splice(index, 1);
+  if (wasActive) {
+    const next = state.tabs[Math.min(index, state.tabs.length - 1)];
+    activateTab(next.id, false);
+  } else {
+    renderTabs();
+  }
+  toast(`已关闭文件标签页：${closing.title}`);
+}
+
+function cycleTab(direction = 1) {
+  if (state.tabs.length < 2) return;
+  const index = state.tabs.findIndex((tab) => tab.id === state.activeTabId);
+  const next = (index + direction + state.tabs.length) % state.tabs.length;
+  switchTab(state.tabs[next].id);
 }
 
 function filteredFiles() {
@@ -1736,6 +1933,8 @@ function renderInspector(file) {
 
 function selectFile(id) {
   state.selectedId = id;
+  const tab = currentTab();
+  if (tab) tab.selectedId = id;
   const file = fileById(id);
   byId("statusSelection").textContent = "1 已选择";
   renderFiles();
@@ -1753,10 +1952,18 @@ function routeFile(file) {
     toast(`已在独立 Document 窗口打开 ${file.name}`);
   } else if (file.preview === "folder") {
     state.folder = file.name;
+    const tab = currentTab();
+    if (tab) {
+      tab.folder = file.name;
+      tab.title = file.name;
+    }
+    renderTabs();
     byId("folderTitle").textContent = file.name;
     updateBreadcrumb();
   } else {
     state.selectedId = file.id;
+    const tab = currentTab();
+    if (tab) tab.selectedId = file.id;
     state.inspector = "preview";
     renderFiles();
     renderInspector(file);
@@ -2047,22 +2254,58 @@ function initEvents() {
   byId("resetDemo").addEventListener("click", () => {
     Object.keys(state.windows).forEach(closeWindow);
     state.query = "";
+    state.activeTabId = "design-system";
+    state.tabs = [
+      { id: "design-system", title: "Design System", folder: "Design System", query: "", selectedId: "readme" },
+      { id: "kite", title: "Kite", folder: "Kite", query: "", selectedId: "main-window" }
+    ];
     byId("fileSearch").value = "";
+    state.folder = "Design System";
+    state.selectedId = "readme";
+    renderTabs();
     selectFile("readme");
     updateBreadcrumb();
-    toast("窗口和选择状态已重置");
+    toast("窗口、标签页和选择状态已重置");
   });
   byId("openPalette").addEventListener("click", openPalette);
   byId("sidebarToggle").addEventListener("click", toggleSidebar);
   byId("inspectorToggle").addEventListener("click", toggleInspector);
   byId("openButton").addEventListener("click", (event) => { event.stopPropagation(); openPopover(); });
+  byId("newTabButton").addEventListener("click", newTab);
+  byId("tabStrip").addEventListener("click", (event) => {
+    const close = event.target.closest("[data-close-tab]");
+    if (close) {
+      event.stopPropagation();
+      closeTab(close.dataset.closeTab);
+      return;
+    }
+    const select = event.target.closest("[data-select-tab]");
+    if (select) switchTab(select.dataset.selectTab);
+  });
+  byId("tabStrip").addEventListener("keydown", (event) => {
+    const tab = event.target.closest("[data-tab-id]");
+    if (!tab) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      switchTab(tab.dataset.tabId);
+    }
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      cycleTab(event.key === "ArrowRight" ? 1 : -1);
+    }
+  });
   byId("goUp").addEventListener("click", () => {
     state.folder = state.folder === "Design System" ? "Kite" : "Design System";
+    const tab = currentTab();
+    if (tab) { tab.folder = state.folder; tab.title = state.folder; }
+    renderTabs();
     updateBreadcrumb();
     toast(`上一级：${state.folder}`);
   });
   byId("fileSearch").addEventListener("input", (event) => {
     state.query = event.target.value;
+    const tab = currentTab();
+    if (tab) tab.query = state.query;
     renderFiles();
   });
   byId("breadcrumbs").addEventListener("dblclick", beginPathEditing);
@@ -2071,9 +2314,12 @@ function initEvents() {
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
   all("[data-place]").forEach((button) => button.addEventListener("click", () => {
     state.folder = button.dataset.place;
+    const tab = currentTab();
+    if (tab) { tab.folder = state.folder; tab.title = state.folder; }
     all("[data-place]").forEach((item) => item.classList.toggle("active", item === button));
+    renderTabs();
     updateBreadcrumb();
-    toast(`当前目录：${state.folder}`);
+    toast(`当前标签页已导航到：${state.folder}`);
   }));
   all("[data-open-window]").forEach((button) => button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -2185,6 +2431,9 @@ function beginPathEditing() {
     if (commit && input.value.trim()) {
       const parts = input.value.split("/").filter(Boolean);
       state.folder = parts.at(-1) || "Design System";
+      const tab = currentTab();
+      if (tab) { tab.folder = state.folder; tab.title = state.folder; tab.query = state.query; }
+      renderTabs();
       updateBreadcrumb();
       toast(`已跳转到底部路径：${input.value.trim()}（模拟）`);
     } else {
@@ -2221,6 +2470,29 @@ function setZoom(value) {
 function handleKeydown(event) {
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target.isContentEditable;
   const mod = event.metaKey || event.ctrlKey;
+  if (mod && !event.shiftKey && event.key.toLowerCase() === "t") {
+    event.preventDefault();
+    newTab();
+    return;
+  }
+  if (mod && !event.shiftKey && event.key.toLowerCase() === "w") {
+    event.preventDefault();
+    closeTab(state.activeTabId);
+    return;
+  }
+  if (event.ctrlKey && event.key === "Tab") {
+    event.preventDefault();
+    cycleTab(event.shiftKey ? -1 : 1);
+    return;
+  }
+  if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) {
+    const index = Number(event.key) - 1;
+    if (state.tabs[index]) {
+      event.preventDefault();
+      switchTab(state.tabs[index].id);
+      return;
+    }
+  }
   if (mod && event.key.toLowerCase() === "k") {
     event.preventDefault();
     if (!byId("paletteOverlay").hidden) closePalette(); else openPalette();
@@ -2235,7 +2507,14 @@ function handleKeydown(event) {
     if (!byId("paletteOverlay").hidden) { closePalette(); return; }
     if (!byId("openPopover").hidden) { closePopover(); return; }
     if (!byId("fileContextMenu").hidden) { byId("fileContextMenu").hidden = true; return; }
-    if (state.query) { state.query = ""; byId("fileSearch").value = ""; renderFiles(); return; }
+    if (state.query) {
+      state.query = "";
+      const tab = currentTab();
+      if (tab) tab.query = "";
+      byId("fileSearch").value = "";
+      renderFiles();
+      return;
+    }
     if (state.activeWindow && !typing) { closeWindow(state.activeWindow); return; }
   }
   if (event.key === "Tab") return;
@@ -2272,6 +2551,7 @@ function boot() {
   }
   if (params.get("glass") === "off") toggleGlass();
   if (params.get("annotate") === "1") toggleAnnotation();
+  renderTabs();
   renderFiles();
   renderInspector(fileById(state.selectedId));
   updateBreadcrumb();

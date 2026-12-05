@@ -25,6 +25,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 ## 覆盖的交互
 
 - 三栏主从：Sidebar / Content / Inspector。
+- 顶栏文件标签页：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
 - Finder 风格底部路径栏与状态栏：路径、项目数、选择数、可用空间和 Git 状态。
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
 - Inspector 的 Preview / Details / Agent 模式。
@@ -40,6 +41,10 @@ python3 -m http.server 8777 --bind 127.0.0.1
 | 快捷键 | 动作 |
 |---|---|
 | `Command/Ctrl + K` | 打开/关闭命令面板 |
+| `Command/Ctrl + T` | 新建文件标签页 |
+| `Command/Ctrl + W` | 关闭当前文件标签页 |
+| `Control + Tab` | 切换到下一个文件标签页 |
+| `Command/Ctrl + 1…9` | 切换到指定文件标签页 |
 | `Command/Ctrl + Shift + G` | 打开 Git 独立窗口 |
 | `Command/Ctrl + Shift + E` | 打开 Document 独立窗口 |
 | `Command/Ctrl + Shift + M` | 打开 Mindmap 独立窗口 |
