@@ -610,10 +610,11 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   display: flex; align-items: center; gap: 12px;
   border-bottom: 1px solid var(--line);
 }
-.canvas-heading { min-width: 0; flex: 1; }
-.canvas-eyebrow { color: var(--text-3); font-size: 9.5px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-.canvas-title { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 14px; font-weight: 670; letter-spacing: -.01em; }
-.canvas-count { color: var(--text-3); font-size: 10.5px; font-weight: 500; }
+.canvas-path { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; }
+.canvas-path .path-symbol { color: var(--accent); flex: none; }
+.canvas-path .path-crumbs { flex: 1; min-width: 0; overflow: hidden; }
+.canvas-path .crumb { height: 24px; padding: 0 5px; font-size: 9.8px; }
+.canvas-path .crumb:not(:last-child) { color: var(--text-3); }
 .view-switch { display: flex; align-items: center; padding: 2px; border-radius: 11px; background: var(--surface); border: 1px solid var(--line); }
 .view-switch button { width: 28px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--text-3); background: transparent; }
 .view-switch button:hover { color: var(--text); }
@@ -1014,17 +1015,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--window) 94%, transparent);
 }
-.path-bar {
-  height: 34px;
-  padding: 0 11px;
-  display: flex; align-items: center; gap: 5px;
-  border-bottom: 1px solid var(--line);
-  overflow: hidden;
-}
-.path-bar .path-symbol { color: var(--accent); margin-right: 2px; }
-.path-bar .path-crumbs { flex: 1; min-width: 0; overflow: hidden; }
-.path-bar .crumb { height: 24px; padding: 0 5px; font-size: 10px; }
-.path-bar .crumb:not(:last-child) { color: var(--text-3); }
 .path-edit-input {
   width: min(520px, 100%);
   height: 24px;
@@ -1035,8 +1025,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   color: var(--text);
   font: 500 10px/1 var(--mono);
 }
-.path-bar-spacer { flex: none; }
-.path-hint { color: var(--text-3); font-size: 9px; white-space: nowrap; }
 .status-bar {
   flex: none; height: 24px;
   display: flex; align-items: center; gap: 8px;
@@ -1333,9 +1321,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .tab-close { width: 17px; height: 17px; border-radius: 5px; font-size: 12px; }
 .tab-add { width: 26px; height: 26px; border-radius: 8px; }
 .canvas-header { min-height: 40px; padding: 0 10px; gap: 8px; }
-.canvas-eyebrow { font-size: 8.5px; }
-.canvas-title { gap: 6px; margin-top: 1px; font-size: 13px; }
-.canvas-count { font-size: 9.5px; }
 .view-switch { padding: 1px; border-radius: 9px; }
 .view-switch button { width: 25px; height: 23px; border-radius: 7px; }
 .table-head, .file-row { gap: 9px; }
@@ -1386,9 +1371,8 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .meta-row dt { width: 58px; }
 .tag { height: 20px; padding: 0 7px; font-size: 8.8px; }
 .details-row { padding: 7px 8px; font-size: 9.8px; }
-.path-bar { height: 28px; padding: 0 9px; gap: 4px; }
-.path-bar .crumb { height: 21px; padding: 0 4px; font-size: 9.5px; }
-.path-hint { font-size: 8.5px; }
+.canvas-path { gap: 4px; }
+.canvas-path .crumb { height: 21px; padding: 0 4px; font-size: 9.5px; }
 .status-bar { gap: 6px; padding: 0 10px; font-size: 8.8px; }
 .status-capsule { height: 18px; padding: 0 6px; }
 .editor-chrome { height: 38px; gap: 5px; padding: 4px 8px; }
@@ -1418,7 +1402,6 @@ body.annotate .workspace-toolbar::before,
 body.annotate .content-canvas::before,
 body.annotate .content-tab-bar::before,
 body.annotate .inspector::before,
-body.annotate .path-bar::before,
 body.annotate .status-bar::before,
 body.annotate .git-sidebar::before,
 body.annotate .git-main::before,
@@ -1431,7 +1414,7 @@ body.annotate .sidebar::before {
   top: calc(var(--titlebar) + 7px) !important;
 }
 body.annotate .workspace-toolbar, body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
-body.annotate .path-bar, body.annotate .status-bar,
+body.annotate .status-bar,
 body.annotate .git-sidebar, body.annotate .git-main, body.annotate .git-inspector { position: relative; }
 body.annotate .island[data-label]::after {
   content: attr(data-label); position: absolute; left: 10px; top: calc(100% + 4px);
@@ -1685,25 +1668,20 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </div>
     </header>
 
-      <div class="path-bar" data-label="PATH BAR" aria-label="文件路径">
-        <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
-        <div class="path-crumbs" id="breadcrumbs">
-          <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Design System</button>
-        </div>
-      </div>
-
       <div class="split-view">
 
 
-      <section class="content-canvas mode-details" id="contentCanvas" data-label="CONTENT CANVAS / MASTER-DETAIL" aria-label="文件画布">
-        <header class="canvas-header">
-          <div class="canvas-heading">
-            <div class="canvas-eyebrow">MASTER-DETAIL · CONTENT</div>
-            <div class="canvas-title"><span id="folderTitle">Design System</span><span class="canvas-count" id="fileCount">12 个项目</span></div>
+      <section class="content-canvas mode-details" id="contentCanvas" data-label="PATH + CONTENT" aria-label="文件画布">
+        <header class="canvas-header path-header">
+          <div class="canvas-path">
+            <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
+            <div class="path-crumbs" id="breadcrumbs">
+              <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
+              <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
+              <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
+              <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
+              <button class="crumb" type="button">Design System</button>
+            </div>
           </div>
           <button class="icon-button" type="button" title="排序" aria-label="排序" data-toast="排序：名称、修改时间、大小"><svg class="icon"><use href="#i-list"/></svg></button>
           <div class="view-switch" role="group" aria-label="视图模式">
@@ -2599,7 +2577,6 @@ function renderColumnsView() {
 
 function renderFiles() {
   const visible = filteredFiles();
-  byId("fileCount").textContent = `${visible.length} 个项目`;
   byId("statusItemCount").textContent = `${visible.length} 个项目`;
   renderDetailsRows();
   renderGridFiles(visible);
@@ -2728,7 +2705,6 @@ function routeFile(file) {
       tab.title = file.name;
     }
     renderTabs();
-    byId("folderTitle").textContent = file.name;
     updateBreadcrumb();
   } else {
     state.selectedId = file.id;
@@ -2746,8 +2722,6 @@ function updateBreadcrumb() {
   const crumbs = ["Macintosh HD", "Users", "wyz", "Kite", state.folder];
   byId("breadcrumbs").innerHTML = crumbs.map((crumb, index) => `${index ? '<span class="chevron-sep">›</span>' : ""}<button class="crumb" type="button" data-crumb="${escapeHtml(crumb)}">${escapeHtml(crumb)}</button>`).join("");
   all("[data-crumb]", byId("breadcrumbs")).forEach((button) => button.addEventListener("click", () => toast(`导航到 ${button.dataset.crumb}（模拟）`)));
-  byId("folderTitle").textContent = state.folder;
-  byId("fileCount").textContent = `${filteredFiles().length} 个项目`;
 }
 
 function setInspectorMode(mode) {
