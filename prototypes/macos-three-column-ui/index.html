@@ -355,8 +355,8 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .chrome-spacer { flex: 1; min-width: 12px; }
 .content-tab-bar {
   flex: none;
-  height: 38px;
-  padding: 4px 12px 5px;
+  height: var(--titlebar);
+  padding: 0 12px;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1426,7 +1426,12 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </aside>
 
     <section class="workspace">
-      <header class="workspace-toolbar" data-label="TOOLBAR" id="mainToolbar">
+            <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
+      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
+      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+    </div>
+
+            <header class="workspace-toolbar" data-label="TOOLBAR" id="mainToolbar">
       <button class="sidebar-reveal" type="button" id="sidebarReveal" title="显示侧边栏" aria-label="显示侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
         <div class="titlebar-content-tools">
         <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
@@ -1452,11 +1457,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
       </div>
     </header>
-
-      <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
-      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
-      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
-    </div>
 
       <div class="split-view">
 
