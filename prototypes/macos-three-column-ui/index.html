@@ -329,15 +329,16 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 }
 .island.grow { flex: 1; min-width: 0; }
 .chrome-spacer { flex: 1; min-width: 12px; }
-.tabs-island {
-  flex: 1;
-  min-width: 0;
-  padding: 0 2px;
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+.content-tab-bar {
+  flex: none;
+  height: 38px;
+  margin-left: var(--sidebar);
+  padding: 4px 12px 5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--chrome) 78%, transparent);
   overflow: hidden;
 }
 .tab-strip {
@@ -491,6 +492,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .main-window.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 .main-window.inspector-hidden .inspector { display: none; }
 .main-window.sidebar-hidden .titlebar-sidebar-zone { width: 178px; }
+.main-window.sidebar-hidden .content-tab-bar { margin-left: 0; }
 .main-window.sidebar-hidden .split-view {
   grid-template-columns: minmax(0, 1fr) var(--inspector);
   padding-left: 0;
@@ -1007,6 +1009,7 @@ body.annotate .editor-layout > * { outline: 1px dashed color-mix(in srgb, var(--
 body.annotate .island { outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 2px; }
 body.annotate .sidebar::before,
 body.annotate .content-canvas::before,
+body.annotate .content-tab-bar::before,
 body.annotate .inspector::before,
 body.annotate .path-bar::before,
 body.annotate .status-bar::before,
@@ -1020,7 +1023,7 @@ body.annotate .git-inspector::before {
 body.annotate .sidebar::before {
   top: calc(var(--titlebar) + 7px) !important;
 }
-body.annotate .content-canvas, body.annotate .inspector,
+body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
 body.annotate .path-bar, body.annotate .status-bar,
 body.annotate .git-sidebar, body.annotate .git-main, body.annotate .git-inspector { position: relative; }
 body.annotate .island[data-label]::after {
@@ -1157,10 +1160,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="icon-button" type="button" title="上一级" aria-label="上一级" id="goUp"><svg class="icon"><use href="#i-up"/></svg></button>
         </div>
 
-        <div class="island tabs-island" data-label="FILE TABS" aria-label="文件标签页">
-          <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
-          <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
-        </div>
+        <div class="chrome-spacer" aria-hidden="true"></div>
 
         <div class="island action-island" data-label="ACTION ISLAND">
           <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
@@ -1176,6 +1176,11 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
       </div>
     </header>
+
+    <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
+      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
+      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+    </div>
 
     <div class="split-view">
       <aside class="sidebar" data-label="SIDEBAR / MASTER" aria-label="侧边栏">
