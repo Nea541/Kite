@@ -221,6 +221,30 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   gap: 12px;
   padding: 0 15px;
 }
+.titlebar-sidebar-actions {
+  margin-left: auto;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--r-capsule);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sidebar-toggle-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  background: transparent;
+}
+.sidebar-toggle-button:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.sidebar-toggle-button.active { color: var(--selection); background: var(--selection-soft); }
 .titlebar-content-tools {
   flex: 1;
   min-width: 0;
@@ -466,7 +490,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .main-window.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 .main-window.inspector-hidden .inspector { display: none; }
-.main-window.sidebar-hidden .titlebar-sidebar-zone { width: 168px; }
+.main-window.sidebar-hidden .titlebar-sidebar-zone { width: 178px; }
 .main-window.sidebar-hidden .split-view {
   grid-template-columns: minmax(0, 1fr) var(--inspector);
   padding-left: 0;
@@ -1120,11 +1144,13 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="traffic zoom" type="button" title="缩放" aria-label="缩放"></button>
         </div>
         <div class="window-title">Kite</div>
+        <div class="titlebar-sidebar-actions">
+          <button class="sidebar-toggle-button" type="button" id="sidebarToggle" title="显示或隐藏侧边栏" aria-label="显示或隐藏侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+        </div>
       </div>
 
       <div class="titlebar-content-tools">
         <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
-          <button class="icon-button" type="button" id="sidebarToggle" title="显示或隐藏侧边栏" aria-label="显示或隐藏侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
           <button class="icon-button" type="button" title="返回" aria-label="返回" data-toast="返回上一个位置"><svg class="icon"><use href="#i-left"/></svg></button>
           <button class="icon-button" type="button" title="前进" aria-label="前进" data-toast="前进到下一个位置"><svg class="icon"><use href="#i-right"/></svg></button>
           <div class="island-divider"></div>
