@@ -1225,6 +1225,11 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .treemap-node .tm-sub { fill: rgba(255,255,255,.62); font: 500 7.5px/1 var(--mono); }
 .treemap-node .tm-hatch { fill: url(#reclaimPattern); opacity: .55; pointer-events: none; }
 .treemap-node .tm-header-hit { fill: transparent; pointer-events: all; }
+.treemap-axis-gutter { fill: rgba(0,0,0,.16); stroke: rgba(255,255,255,.08); stroke-width: .7; vector-effect: non-scaling-stroke; }
+.treemap-axis-line { stroke: rgba(255,255,255,.15); stroke-width: .7; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.treemap-axis-label { fill: var(--text-2); font: 550 9px/1 var(--mono); }
+.treemap-axis-title { fill: var(--text-3); font: 650 8px/1 var(--font); letter-spacing: .06em; }
+.treemap-column-label { fill: var(--text-2); font: 600 8px/1 var(--font); }
 .property-inspector { min-height: 0; overflow: auto; padding: 10px; background: var(--inspector-bg); }
 .property-selection { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .property-selection-title { font-size: 13px; font-weight: 680; }
@@ -3680,49 +3685,82 @@ function layoutBlockTreemapChildren(parent, rect, depth, output) {
   }
 }
 
-function layoutColumnTreemapChildren(parent, rect, depth, output) {
+function layoutStackedTreemapChildren(parent, rect, depth, output) {
   const children = [...(parent.children || [])].sort((a, b) => treemapSize(b) - treemapSize(a));
   const total = children.reduce((sum, child) => sum + treemapSize(child), 0);
   if (!total) return;
-  const horizontal = depth === 1;
-  let cursor = horizontal ? rect.x : rect.y;
+  let cursor = rect.y;
   children.forEach((child, index) => {
-    const ratio = treemapSize(child) / total;
-    const available = horizontal ? rect.x + rect.w - cursor : rect.y + rect.h - cursor;
-    const span = index === children.length - 1 ? available : (horizontal ? rect.w : rect.h) * ratio;
-    const childRect = horizontal
-      ? { x: cursor, y: rect.y, w: span, h: rect.h }
-      : { x: rect.x, y: cursor, w: rect.w, h: span };
+    const share = treemapSize(child) / total;
+    const remaining = rect.y + rect.h - cursor;
+    const height = index === children.length - 1 ? remaining : rect.h * share;
+    const childRect = { x: rect.x, y: cursor, w: rect.w, h: Math.max(0.5, height) };
     output.push({ node: child, rect: childRect, depth });
-    if (child.children?.length && childRect.w > 64 && childRect.h > 38) {
-      const header = childRect.h > 80 ? 18 : 13;
-      layoutColumnTreemapChildren(child, {
-        x: childRect.x + 3,
+    if (child.children?.length && childRect.w > 56 && childRect.h > 30) {
+      const header = childRect.h > 60 ? 15 : 11;
+      layoutStackedTreemapChildren(child, {
+        x: childRect.x + 2,
         y: childRect.y + header,
-        w: Math.max(1, childRect.w - 6),
-        h: Math.max(1, childRect.h - header - 3)
+        w: Math.max(1, childRect.w - 4),
+        h: Math.max(1, childRect.h - header - 2)
       }, depth + 1, output);
     }
-    cursor += span;
+    cursor += height;
+  });
+}
+
+function layoutColumnTreemapChildren(parent, rect, depth, output) {
+  const children = [...(parent.children || [])];
+  if (!children.length) return;
+  const maxValue = Math.max(...children.map((child) => treemapSize(child)), 1);
+  const gap = 4;
+  const columnWidth = Math.max(1, (rect.w - gap * (children.length - 1)) / children.length);
+  const scale = rect.h / maxValue;
+  const baseline = rect.y + rect.h;
+  children.forEach((child, index) => {
+    const height = Math.max(2, treemapSize(child) * scale);
+    const childRect = {
+      x: rect.x + index * (columnWidth + gap),
+      y: baseline - height,
+      w: columnWidth,
+      h: height
+    };
+    output.push({ node: child, rect: childRect, depth });
+    if (child.children?.length && childRect.h > 24) {
+      const header = childRect.h > 48 ? 14 : 10;
+      layoutStackedTreemapChildren(child, {
+        x: childRect.x + 2,
+        y: childRect.y + header,
+        w: Math.max(1, childRect.w - 4),
+        h: Math.max(1, childRect.h - header - 2)
+      }, depth + 1, output);
+    }
   });
 }
 
 function renderTreemapSvg(focus) {
   const width = 800;
   const height = 460;
-  const rects = [{ node: focus, rect: { x: 0, y: 0, w: width, h: height }, depth: 0 }];
-  const innerRect = { x: 3, y: 3, w: width - 6, h: height - 6 };
-  if (state.treemapLayoutMode === "columns") layoutColumnTreemapChildren(focus, innerRect, 1, rects);
+  const isColumns = state.treemapLayoutMode === "columns";
+  const innerRect = isColumns
+    ? { x: 45, y: 3, w: width - 51, h: height - 27 }
+    : { x: 3, y: 3, w: width - 6, h: height - 6 };
+  const rects = [{ node: focus, rect: isColumns ? { ...innerRect } : { x: 0, y: 0, w: width, h: height }, depth: 0 }];
+  if (isColumns) layoutColumnTreemapChildren(focus, innerRect, 1, rects);
   else layoutBlockTreemapChildren(focus, innerRect, 1, rects);
+  const maxColumnValue = isColumns
+    ? Math.max(...(focus.children || []).map((node) => treemapSize(node)), 1)
+    : 0;
   const shapes = rects.map(({ node, rect, depth }) => {
     const selected = node.id === state.treemapSelectedId;
-    const labelVisible = rect.w > 58 && rect.h > 22;
-    const metaVisible = rect.w > 92 && rect.h > 40;
+    const columnParent = isColumns && depth <= 1;
+    const labelVisible = !columnParent && rect.w > 58 && rect.h > 22;
+    const metaVisible = !columnParent && rect.w > 92 && rect.h > 40;
     const hatch = node.actionability === "reclaimable" && rect.w > 18 && rect.h > 18
       ? `<rect class="tm-hatch" x="${rect.x}" y="${rect.y}" width="${rect.w}" height="${rect.h}"/>`
       : "";
     return `
-      <g class="treemap-node${selected ? " selected" : ""}" data-treemap-node="${escapeHtml(node.id)}">
+      <g class="treemap-node${selected ? " selected" : ""}" data-treemap-node="${escapeHtml(node.id)}" data-treemap-size="${treemapSize(node)}" data-treemap-depth="${depth}">
         <title>${escapeHtml(node.name)} · ${formatBytes(treemapSize(node))}</title>
         <rect x="${rect.x}" y="${rect.y}" width="${Math.max(0.5, rect.w)}" height="${Math.max(0.5, rect.h)}" rx="${depth === 0 ? 6 : 3}" style="fill:${treemapColor(node)}"/>
         ${hatch}
@@ -3732,9 +3770,26 @@ function renderTreemapSvg(focus) {
       </g>
     `;
   }).join("");
+  const axis = isColumns ? `
+    <rect class="treemap-axis-gutter" x="0" y="0" width="${innerRect.x - 2}" height="${height - 24}" rx="4"/>
+    <text class="treemap-axis-title" x="7" y="14">容量刻度</text>
+    ${[0, .25, .5, .75, 1].map((ratio) => {
+      const value = maxColumnValue * ratio;
+      const y = innerRect.y + innerRect.h * (1 - ratio);
+      return `<line class="treemap-axis-line" x1="${innerRect.x}" y1="${y}" x2="${innerRect.x + innerRect.w}" y2="${y}"/>
+        <text class="treemap-axis-label" x="${innerRect.x - 7}" y="${y + 3}" text-anchor="end">${formatBytes(value)}</text>`;
+    }).join("")}
+  ` : "";
+  const columnLabels = isColumns ? (focus.children || []).map((child) => {
+    const placement = rects.find((entry) => entry.depth === 1 && entry.node.id === child.id);
+    if (!placement) return "";
+    return `<text class="treemap-column-label" x="${placement.rect.x + placement.rect.w / 2}" y="${height - 6}" text-anchor="middle">${escapeHtml(child.name)}</text>`;
+  }).join("") : "";
   return `<svg viewBox="0 0 ${width} ${height}" data-treemap-layout="${state.treemapLayoutMode}" role="img" aria-label="目录容量嵌套矩形树状图">
     <defs><pattern id="reclaimPattern" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(255,255,255,.35)" stroke-width="2"/></pattern></defs>
     ${shapes}
+    ${axis}
+    ${columnLabels}
   </svg>`;
 }
 
