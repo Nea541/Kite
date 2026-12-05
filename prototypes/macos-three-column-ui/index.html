@@ -1204,6 +1204,10 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .property-breadcrumb button { height: 23px; padding: 0 5px; border-radius: 6px; color: var(--text-2); background: transparent; font-size: 9.5px; }
 .property-breadcrumb button:hover { color: var(--text); background: var(--surface-hover); }
 .property-breadcrumb .sep { opacity: .45; }
+.treemap-mode-switch { flex: none; display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
+.treemap-mode-switch button { height: 24px; padding: 0 7px; display: inline-flex; align-items: center; gap: 4px; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.2px; }
+.treemap-mode-switch button:hover { color: var(--text); }
+.treemap-mode-switch button.active { color: var(--text); background: var(--surface-active); }
 .property-metrics { display: flex; align-items: center; gap: 12px; color: var(--text-3); font-size: 8.5px; white-space: nowrap; }
 .property-metrics b { color: var(--text-2); font-family: var(--mono); font-weight: 600; }
 .property-content { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 284px; }
@@ -1968,7 +1972,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 10</div>
+      <div class="brand-kicker">RFC / Review Build 11</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2639,6 +2643,10 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <div class="property-shell">
       <div class="property-toolbar">
         <div class="property-breadcrumb" id="propertyBreadcrumb"></div>
+        <div class="treemap-mode-switch" role="group" aria-label="Treemap 布局模式">
+          <button class="active" type="button" data-treemap-mode="squarified" aria-pressed="true"><svg class="icon sm"><use href="#i-grid"/></svg>块状堆叠</button>
+          <button type="button" data-treemap-mode="columns" aria-pressed="false"><svg class="icon sm"><use href="#i-columns"/></svg>类型列</button>
+        </div>
         <div class="property-metrics">
           <span>总占用 <b id="propertyTotalSize">—</b></span>
           <span>文件 <b id="propertyFileCount">—</b></span>
@@ -2727,6 +2735,7 @@ const state = {
   agentSelectedFolder: "Design System",
   treemapFocusId: "design-system",
   treemapSelectedId: "design-system",
+  treemapLayoutMode: "squarified",
   agentThreads: [
     {
       id: "agent-design-system",
@@ -3597,32 +3606,104 @@ function treemapColor(node) {
   }[category] || "var(--tm-other)";
 }
 
-function layoutTreemapChildren(parent, rect, depth, output) {
-  const children = [...(parent.children || [])];
-  if (!children.length) return;
-  children.sort((a, b) => treemapSize(b) - treemapSize(a));
-  const total = children.reduce((sum, child) => sum + treemapSize(child), 0);
-  if (!total) return;
-  const horizontal = rect.w >= rect.h;
-  let cursor = horizontal ? rect.x : rect.y;
-  children.forEach((child, index) => {
-    const ratio = treemapSize(child) / total;
-    const remaining = horizontal ? rect.x + rect.w - cursor : rect.y + rect.h - cursor;
-    const length = index === children.length - 1 ? remaining : (horizontal ? rect.w : rect.h) * ratio;
-    const childRect = horizontal
-      ? { x: cursor, y: rect.y, w: length, h: rect.h }
-      : { x: rect.x, y: cursor, w: rect.w, h: length };
-    output.push({ node: child, rect: childRect, depth });
-    if (child.children?.length && childRect.w > 72 && childRect.h > 42) {
+function worstAspectRatio(row, shortSide) {
+  if (!row.length || shortSide <= 0) return Infinity;
+  const sum = row.reduce((total, item) => total + item.area, 0);
+  if (!sum) return Infinity;
+  const max = Math.max(...row.map((item) => item.area));
+  const min = Math.min(...row.map((item) => item.area));
+  return Math.max((shortSide * shortSide * max) / (sum * sum), (sum * sum) / (shortSide * shortSide * min));
+}
+
+function squarifyTreemapItems(nodes, rect) {
+  const source = nodes
+    .map((node) => ({ node, value: treemapSize(node) }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => b.value - a.value);
+  const total = source.reduce((sum, item) => sum + item.value, 0);
+  if (!total || rect.w <= 0 || rect.h <= 0) return [];
+  const scale = (rect.w * rect.h) / total;
+  const remaining = source.map((item) => ({ ...item, area: item.value * scale }));
+  let x = rect.x;
+  let y = rect.y;
+  let width = rect.w;
+  let height = rect.h;
+  const output = [];
+  while (remaining.length && width > 0 && height > 0) {
+    const shortSide = Math.min(width, height);
+    const row = [remaining.shift()];
+    while (remaining.length) {
+      const candidate = [...row, remaining[0]];
+      if (worstAspectRatio(candidate, shortSide) > worstAspectRatio(row, shortSide)) break;
+      row.push(remaining.shift());
+    }
+    const rowArea = row.reduce((sum, item) => sum + item.area, 0);
+    if (width >= height) {
+      const rowWidth = Math.min(width, rowArea / height);
+      let cursorY = y;
+      row.forEach((item, index) => {
+        const itemHeight = index === row.length - 1 ? y + height - cursorY : item.area / rowWidth;
+        output.push({ node: item.node, rect: { x, y: cursorY, w: rowWidth, h: itemHeight } });
+        cursorY += itemHeight;
+      });
+      x += rowWidth;
+      width -= rowWidth;
+    } else {
+      const rowHeight = Math.min(height, rowArea / width);
+      let cursorX = x;
+      row.forEach((item, index) => {
+        const itemWidth = index === row.length - 1 ? x + width - cursorX : item.area / rowHeight;
+        output.push({ node: item.node, rect: { x: cursorX, y, w: itemWidth, h: rowHeight } });
+        cursorX += itemWidth;
+      });
+      y += rowHeight;
+      height -= rowHeight;
+    }
+  }
+  return output;
+}
+
+function layoutBlockTreemapChildren(parent, rect, depth, output) {
+  const placements = squarifyTreemapItems(parent.children || [], rect);
+  for (const placement of placements) {
+    const { node, rect: childRect } = placement;
+    output.push({ node, rect: childRect, depth });
+    if (node.children?.length && childRect.w > 72 && childRect.h > 42) {
       const header = childRect.h > 90 ? 19 : 14;
-      layoutTreemapChildren(child, {
+      layoutBlockTreemapChildren(node, {
         x: childRect.x + 3,
         y: childRect.y + header,
         w: Math.max(1, childRect.w - 6),
         h: Math.max(1, childRect.h - header - 3)
       }, depth + 1, output);
     }
-    cursor += length;
+  }
+}
+
+function layoutColumnTreemapChildren(parent, rect, depth, output) {
+  const children = [...(parent.children || [])].sort((a, b) => treemapSize(b) - treemapSize(a));
+  const total = children.reduce((sum, child) => sum + treemapSize(child), 0);
+  if (!total) return;
+  const horizontal = depth === 1;
+  let cursor = horizontal ? rect.x : rect.y;
+  children.forEach((child, index) => {
+    const ratio = treemapSize(child) / total;
+    const available = horizontal ? rect.x + rect.w - cursor : rect.y + rect.h - cursor;
+    const span = index === children.length - 1 ? available : (horizontal ? rect.w : rect.h) * ratio;
+    const childRect = horizontal
+      ? { x: cursor, y: rect.y, w: span, h: rect.h }
+      : { x: rect.x, y: cursor, w: rect.w, h: span };
+    output.push({ node: child, rect: childRect, depth });
+    if (child.children?.length && childRect.w > 64 && childRect.h > 38) {
+      const header = childRect.h > 80 ? 18 : 13;
+      layoutColumnTreemapChildren(child, {
+        x: childRect.x + 3,
+        y: childRect.y + header,
+        w: Math.max(1, childRect.w - 6),
+        h: Math.max(1, childRect.h - header - 3)
+      }, depth + 1, output);
+    }
+    cursor += span;
   });
 }
 
@@ -3630,7 +3711,9 @@ function renderTreemapSvg(focus) {
   const width = 800;
   const height = 460;
   const rects = [{ node: focus, rect: { x: 0, y: 0, w: width, h: height }, depth: 0 }];
-  layoutTreemapChildren(focus, { x: 3, y: 3, w: width - 6, h: height - 6 }, 1, rects);
+  const innerRect = { x: 3, y: 3, w: width - 6, h: height - 6 };
+  if (state.treemapLayoutMode === "columns") layoutColumnTreemapChildren(focus, innerRect, 1, rects);
+  else layoutBlockTreemapChildren(focus, innerRect, 1, rects);
   const shapes = rects.map(({ node, rect, depth }) => {
     const selected = node.id === state.treemapSelectedId;
     const labelVisible = rect.w > 58 && rect.h > 22;
@@ -3649,7 +3732,7 @@ function renderTreemapSvg(focus) {
       </g>
     `;
   }).join("");
-  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="目录容量嵌套矩形树状图">
+  return `<svg viewBox="0 0 ${width} ${height}" data-treemap-layout="${state.treemapLayoutMode}" role="img" aria-label="目录容量嵌套矩形树状图">
     <defs><pattern id="reclaimPattern" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(255,255,255,.35)" stroke-width="2"/></pattern></defs>
     ${shapes}
   </svg>`;
@@ -3668,6 +3751,11 @@ function renderPropertyWindow() {
   const host = byId("treemapHost");
   if (!host) return;
   host.innerHTML = renderTreemapSvg(focus);
+  all("[data-treemap-mode]").forEach((button) => {
+    const active = button.dataset.treemapMode === state.treemapLayoutMode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
   const path = treemapPath(focus.id);
   const breadcrumb = byId("propertyBreadcrumb");
   breadcrumb.innerHTML = path.map((node, index) => `${index ? '<span class="sep">›</span>' : ""}<button type="button" data-property-focus="${escapeHtml(node.id)}">${escapeHtml(node.name)}</button>`).join("");
@@ -4861,6 +4949,10 @@ function initEvents() {
     if (event.target.closest("[data-file-id]") || event.target.closest(".group-header")) return;
     openWorkspaceContext(event);
   });
+  all("[data-treemap-mode]").forEach((button) => button.addEventListener("click", () => {
+    state.treemapLayoutMode = button.dataset.treemapMode;
+    renderPropertyWindow();
+  }));
   byId("agentDirectoryList").addEventListener("contextmenu", (event) => {
     const folder = event.target.closest("[data-agent-folder]");
     if (!folder) return;

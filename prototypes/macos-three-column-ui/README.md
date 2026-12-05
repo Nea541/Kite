@@ -36,6 +36,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Agent 独立窗口采用“磁盘/目录导航 + 当前文件夹会话列表 + Chat 工作区”的三栏结构。
 - 三类右键菜单：主侧栏导航、目录详情工作区、Agent 目录导航。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
+- Treemap 支持两种布局：默认 squarified 块状堆叠，以及按类型列堆叠。
 - Agent 能力：流式回答、停止、重新生成、编辑提问、复制、附件上下文、思考/搜索开关、模型切换和多会话。
 - Agent 为静态交互模拟，不连接真实 API。
 - Agent 独立窗口受视口约束，消息区内部滚动，不产生页面级溢出滚动。
@@ -94,7 +95,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-sidebar.png`：主侧栏导航右键菜单
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
-- `preview-directory-properties.png`：目录属性 Nested Treemap
+- `preview-directory-properties.png`：目录属性块状 Nested Treemap
+- `preview-directory-properties-columns.png`：目录属性类型列模式
 - `preview-git.png`：Git 独立窗口
 - `preview-document.png`：Document 独立窗口
 - `preview-mindmap.png`：Mindmap 独立窗口
