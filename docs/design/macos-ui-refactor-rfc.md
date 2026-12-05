@@ -77,6 +77,7 @@ Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **Na
 结构规则：
 
 - Sidebar 是窗口级整列：从窗口顶部延伸到窗口底部，交通灯和窗口拖拽区位于 Sidebar 自己的标题区；Content、Inspector、控制岛和状态栏只占右侧工作区。
+- 导航、动作和搜索岛与 Sidebar 标题区处于同一顶栏高度，不再额外增加第二行窗口 chrome。
 - 使用 SwiftUI `NavigationSplitView` 的三栏初始化器表达 sidebar / content / detail。
 - Sidebar 与 Detail 的可见性使用 `NavigationSplitViewVisibility`，并可通过 `Command+Option+S` / `Command+Option+I` 切换。
 - 窗口宽度不足时先收起 Detail，再收起 Sidebar；不把三栏压缩到无法阅读。

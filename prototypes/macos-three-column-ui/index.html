@@ -16,7 +16,7 @@
   --r-row: 8px;
   --sidebar: 246px;
   --inspector: 324px;
-  --titlebar: 46px;
+  --titlebar: 52px;
   --chrome: 54px;
   --status: 28px;
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -211,6 +211,25 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   backdrop-filter: blur(34px) saturate(1.45);
   -webkit-backdrop-filter: blur(34px) saturate(1.45);
 }
+.main-toolbar { padding: 0; gap: 0; }
+.titlebar-sidebar-zone {
+  width: var(--sidebar);
+  height: 100%;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 15px;
+}
+.titlebar-content-tools {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
 .main-window {
   position: relative;
   z-index: 10;
@@ -271,13 +290,7 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 }
 .state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 14%, transparent); }
 
-.main-chrome {
-  flex: none;
-  margin-left: var(--sidebar);
-  padding: 8px 12px 9px;
-  border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, var(--chrome), transparent);
-}
+.main-chrome { display: none; }
 .chrome-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .island {
   min-height: 36px;
@@ -361,7 +374,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .main-window.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 .main-window.inspector-hidden .inspector { display: none; }
-.main-window.sidebar-hidden .main-chrome { margin-left: 0; }
+.main-window.sidebar-hidden .titlebar-sidebar-zone { width: 168px; }
 .main-window.sidebar-hidden .split-view {
   grid-template-columns: minmax(0, 1fr) var(--inspector);
   padding-left: 0;
@@ -923,6 +936,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
   .path-hint { display: none; }
+  .titlebar-sidebar-zone { width: 188px; }
   :root { --sidebar: 218px; --inspector: 284px; }
   .search-island { min-width: 146px; }
   .search-island .search-shell { min-width: 100px; }
@@ -1003,19 +1017,17 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="window-label">Main window · 01</div>
 
   <section class="app-window main-window" id="mainWindow" role="application" aria-label="Kite 主窗口">
-    <header class="titlebar" id="mainTitlebar">
-      <div class="traffic-lights" aria-label="窗口控制">
-        <button class="traffic close" type="button" title="关闭 Demo" aria-label="关闭 Demo"></button>
-        <button class="traffic minimize" type="button" title="最小化" aria-label="最小化"></button>
-        <button class="traffic zoom" type="button" title="缩放" aria-label="缩放"></button>
+    <header class="titlebar main-toolbar" id="mainTitlebar">
+      <div class="titlebar-sidebar-zone">
+        <div class="traffic-lights" aria-label="窗口控制">
+          <button class="traffic close" type="button" title="关闭 Demo" aria-label="关闭 Demo"></button>
+          <button class="traffic minimize" type="button" title="最小化" aria-label="最小化"></button>
+          <button class="traffic zoom" type="button" title="缩放" aria-label="缩放"></button>
+        </div>
+        <div class="window-title">Kite</div>
       </div>
-      <div class="window-title">Kite</div>
-      <div class="titlebar-spacer"></div>
-      <div class="window-state"><span class="state-dot"></span>Main navigator</div>
-    </header>
 
-    <div class="main-chrome">
-      <div class="chrome-row">
+      <div class="titlebar-content-tools">
         <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
           <button class="icon-button" type="button" id="sidebarToggle" title="显示或隐藏侧边栏" aria-label="显示或隐藏侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
           <button class="icon-button" type="button" title="返回" aria-label="返回" data-toast="返回上一个位置"><svg class="icon"><use href="#i-left"/></svg></button>
@@ -1039,7 +1051,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </label>
         </div>
       </div>
-    </div>
+    </header>
 
     <div class="split-view">
       <aside class="sidebar" data-label="SIDEBAR / MASTER" aria-label="侧边栏">
