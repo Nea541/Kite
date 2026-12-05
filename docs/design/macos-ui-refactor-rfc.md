@@ -1,0 +1,302 @@
+# RFC：Kite macOS UI 交互重构
+
+- 状态：Draft，征集意见
+- 试行范围：macOS 优先
+- 类型：交互架构重构
+- 关联讨论：[#192 Workbench 总览](https://github.com/wyz541/Kite/discussions/192)、[#257 独立预览/编辑窗口](https://github.com/wyz541/Kite/discussions/257)、[#345 rust-glass 统一 GUI 试验](https://github.com/wyz541/Kite/discussions/345)
+- 关联既有方案：[Mindmap 独立窗口 RFC](../mindmaps/mindmap-editor-rfc.md)、[Git 客户端架构](../architecture/git-client.md)
+- 静态 Demo：`prototypes/macos-three-column-ui/index.html`
+
+## 一句话提案
+
+Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **NavigationSplitView 主从结构 + 胶囊化控制 + 岛状功能分组 + 无边框延伸画布**；Git、文档、XMind 三个编辑器都作为独立窗口运行，主程序只提供打开、聚焦、恢复和关闭入口。
+
+## 为什么现在调整
+
+当前 macOS 实现同时存在两套心智模型：
+
+1. `KiteWorkbenchShell` 把 `Files / Git / Documents` 作为顶层工作区 Tab；
+2. Git、文档和 Mindmap 又分别拥有独立窗口；
+3. 主窗口内部仍有页签栏、导航工具组、路径栏、动作栏、分栏画布、检查器和状态栏等多层 chrome。
+
+这导致同一能力既可能是“主窗口里的 Tab”，也可能是“独立窗口”，窗口生命周期、焦点恢复、命令路由和未保存状态都需要同时适配两个宿主。界面看起来越来越像多个卡片套在一起，而不是一条连续的导航画布。
+
+本 RFC 建议修订 #192 中“Git / Documents 作为顶层 WorkbenchTab”的部分：
+
+- **保留**统一 Core、共享文档模型和原生窗口能力；
+- **取消** Git / Documents 作为主窗口顶层模式；
+- **统一** Git、文档、Mindmap 的独立窗口契约；
+- **保留**文件浏览器的多会话能力，但不再让它和编辑器共用一层 Tab。
+
+## 设计目标
+
+1. 主窗口首先回答“我在哪里、这里有什么、下一步能做什么”。
+2. 导航结构必须与 macOS 系统语义一致，而不是靠视觉卡片模拟层级。
+3. 胶囊只承载动作、状态和短选择；岛只承载同一职责的控制组；内容画布不被切成一堆悬浮卡片。
+4. 主窗口与编辑器窗口之间是 context handoff，不是 UI 嵌入。
+5. 每个任务只有一个权威窗口；重复打开时聚焦已有窗口，不复制业务状态。
+6. macOS 13–15 有完整降级；macOS 26 Liquid Glass 只增强层级，不改变结构。
+
+## 非目标
+
+- 本阶段不重构 Rust Core 的文件、Git、文档或 Mindmap 业务语义。
+- 本阶段不同时改造 Windows GPUI；Windows 只共享信息架构结论，不共享渲染实现。
+- 不强制把所有独立窗口改成无边框；编辑器仍保留标准 macOS 窗口行为和交通灯。
+- 不承诺第一版删除所有文件会话 Tab；本次删除的是 Git / Documents 的顶层工作台 Tab。
+- 不把 HTML Demo 当作生产实现，也不以截图代替真实焦点、IME、VoiceOver 和性能验收。
+
+## 交互架构
+
+### 1. 主窗口：三栏主从视图
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ● ● ●     [导航胶囊]      [当前路径胶囊]              [搜索] [打开] [视图] │
+├──────────────┬──────────────────────────────────────────┬──────────────────┤
+│ Sidebar      │ Content canvas                           │ Detail           │
+│              │                                          │                  │
+│ 工作区        │  文件列表 / 文件分栏画布                  │  Preview         │
+│ 收藏          │  路径、排序、选择、拖放                    │  Details         │
+│ 位置          │                                          │  Agent           │
+│ 窗口          │                                          │                  │
+│ 文件会话      │                                          │                  │
+└──────────────┴──────────────────────────────────────────┴──────────────────┘
+```
+
+三栏职责固定：
+
+| 栏 | 职责 | 不承担 |
+|---|---|---|
+| Sidebar | 工作区、收藏、位置、文件会话、已打开编辑器 | 展开无限层目录树 |
+| Content | 当前目录文件列表；必要时内部横向承载多级文件分栏 | 编辑器宿主 |
+| Detail | Preview / Details / Agent | 第二套文件导航 |
+
+结构规则：
+
+- 使用 SwiftUI `NavigationSplitView` 的三栏初始化器表达 sidebar / content / detail。
+- Sidebar 与 Detail 的可见性使用 `NavigationSplitViewVisibility`，并可通过 `Command+Option+S` / `Command+Option+I` 切换。
+- 窗口宽度不足时先收起 Detail，再收起 Sidebar；不把三栏压缩到无法阅读。
+- Content 内部的多级文件分栏是一个连续画布，不再给每一级都套厚玻璃卡片。
+- 文件会话保留，但迁移到 Sidebar 的“文件会话”区与命令面板；默认不再占用一整条顶层 Tab rail。
+
+### 2. 胶囊化与岛状分组
+
+“胶囊化”和“岛状”是分组语法，不是全局圆角皮肤。
+
+| 层级 | 用途 | 例子 |
+|---|---|---|
+| Capsule | 单一短动作、状态、筛选或路径片段 | 返回、前进、分支名、Git 状态、文件筛选 |
+| Island | 2–5 个同职责控制组成的功能岛 | 导航岛、路径岛、搜索/视图岛、Git 操作岛 |
+| Canvas | 主要内容和长时间阅读/编辑区域 | 文件列表、Diff、编辑器页面、Mindmap 画布 |
+| Overlay | 暂时性任务 | 命令面板、打开方式、保存确认、搜索浮层 |
+
+约束：
+
+- 不为每一行、每一段文字或每个内容块添加玻璃与投影。
+- 同一行最多出现一个主路径岛和两个动作岛；更多动作进入“更多”菜单。
+- 岛之间用间距和形状分组，不依赖边框；焦点、选择和拖放目标使用填充、描边与焦点环表达。
+- macOS 26 使用 `GlassEffectContainer` 与 `glassEffect`；旧系统使用系统材质降级。
+- 减少透明度、增强对比度和降低动态必须保持结构与操作位置不变。
+
+### 3. 无边框延伸画布
+
+- 主窗口继续使用隐藏标题栏与 full-size content，但交通灯和拖拽区域必须保留。
+- 内容从窗口边缘延伸到标题栏下方；只用 `safeAreaInset` 为交通灯和顶部控制让位。
+- 在支持的 macOS 版本使用 `backgroundExtensionEffect`，让侧栏/画布背景自然延伸到窗口 chrome。
+- 三栏之间使用细分隔线、留白和滚动边界区分；不使用“外层窗口卡片 + 栏目卡片 + 内容卡片”的多层容器。
+- 状态信息放在底部边缘或轻量胶囊中，不另起一整条高对比工具栏。
+- 工具栏只保留高频动作。低频动作进入菜单、命令面板或打开方式菜单。
+
+## 独立编辑器窗口
+
+### 窗口类别
+
+| 窗口 | 实例键 | 默认布局 | 主程序入口 |
+|---|---|---|---|
+| Git | Repository ID | References / Diff-Graph / Commit Inspector | 工具栏 Git、右键、菜单、命令面板 |
+| Document | Document ID 或文档工作区 | Outline / Editor Canvas / Properties | 双击文档、打开方式、文件菜单 |
+| Mindmap | Document ID 或 XMind 工作区 | Sheets+Outline / Mindmap Canvas / Topic Inspector | 双击 `.xmind`、工具栏、右键、菜单 |
+
+### 生命周期规则
+
+1. 主窗口不包含 Git、文档或 Mindmap 的编辑 Tab。
+2. 再次打开同一仓库/文档时，聚焦已有窗口，不创建第二份状态。
+3. 编辑器关闭必须走自己的脏状态保护；主窗口关闭不隐式丢弃未保存内容。
+4. 主窗口通过 Sidebar 的“窗口”区显示打开状态；点击只负责聚焦。
+5. 编辑器窗口拥有自己的命令上下文。`Save`、`Find`、`Undo`、`Export` 必须作用于 focused scene，而不是猜当前主窗口。
+6. 主窗口把当前目录、选中文件或仓库作为显式 context 传给编辑器；不得复制一套隐藏业务状态。
+7. 应用恢复时，主窗口与编辑器窗口分别恢复；失效路径显示可修复状态，不阻塞启动。
+
+### SwiftUI Scene 建议
+
+```swift
+@main
+struct KiteMacApp: App {
+    var body: some Scene {
+        Window("Kite", id: "main") {
+            KiteMainWindow()
+        }
+        .windowStyle(.hiddenTitleBar)
+
+        WindowGroup("Git", id: "git", for: RepositoryID.self) { $repository in
+            KiteGitWindow(repositoryID: repository)
+        }
+
+        WindowGroup("Document", id: "document", for: DocumentID.self) { $document in
+            KiteDocumentWindow(documentID: document)
+        }
+
+        WindowGroup("Mindmap", id: "mindmap", for: DocumentID.self) { $document in
+            KiteMindmapWindow(documentID: document)
+        }
+    }
+}
+```
+
+打开入口统一通过 `@Environment(\.openWindow)`：
+
+```swift
+openWindow(id: "git", value: repositoryID)
+openWindow(id: "document", value: documentID)
+openWindow(id: "mindmap", value: documentID)
+```
+
+若现有 AppKit `NSWindowController` 在 restoration、close prompt、拖放或 Quick Look 上更成熟，第一阶段可保留控制器实现，但必须通过统一 `KiteWindowRouter` 暴露与 SwiftUI Scene 相同的语义。迁移窗口实现时不得同时维护两套打开状态。
+
+主窗口结构建议：
+
+```swift
+NavigationSplitView(columnVisibility: $columnVisibility) {
+    KiteSidebar()
+} content: {
+    KiteContentCanvas()
+} detail: {
+    KiteInspector()
+}
+.navigationSplitViewStyle(.balanced)
+```
+
+## 入口与命令
+
+主程序统一提供以下入口，但只负责发起：
+
+- 顶部“打开”胶囊：Git / 当前文档 / 当前 XMind；
+- 文件双击：按 Core 能力路由到 Preview 或对应编辑器；
+- 右键“打开方式… / 在 Git 中打开 / 用 Mindmap 编辑”；
+- 菜单栏 `File`、`Git`、`Editor`、`Mindmap`；
+- 命令面板；
+- Sidebar “窗口”区的已打开编辑器；
+- Finder / 系统“打开方式”事件。
+
+建议快捷键：
+
+| 动作 | 快捷键 |
+|---|---|
+| 打开 Git | `Command+Shift+G` |
+| 打开文档工作区 | `Command+Shift+E` |
+| 打开 Mindmap | `Command+Shift+M` |
+| 显示/隐藏 Sidebar | `Command+Option+S` |
+| 显示/隐藏 Inspector | `Command+Option+I` |
+| 命令面板 | `Command+K` |
+
+快捷键必须通过 SwiftUI Commands 与 focused scene 路由实现；不要继续扩张全局键盘监听器。
+
+## 视觉规格
+
+| Token | 建议 |
+|---|---|
+| 窗口圆角 | 系统窗口负责，不在内容内再造窗口卡片 |
+| Sidebar 宽度 | 248–280 pt |
+| Inspector 宽度 | 300–360 pt |
+| 文件行高 | 32–38 pt |
+| 控制高度 | 32–36 pt |
+| Island 圆角 | 14–18 pt，内部 Capsule 独立圆角 |
+| 主内容内边距 | 0，列表/画布贴边；控制岛保留 8–12 pt 间距 |
+| 分隔 | 0.5–1 pt 系统分隔色或留白 |
+| 动效 | `snappy` 180–240 ms；尊重 Reduce Motion |
+| 材质 | 功能性玻璃只用于控制岛与浮层；画布使用内容背景 |
+
+## 状态与可访问性
+
+- 选中、悬停、焦点、拖放目标、错误、Git 状态不得只靠颜色表达。
+- VoiceOver 顺序：窗口 chrome → Sidebar → Content → Inspector → 状态。
+- 每个工具按钮必须有 accessibility label、help 和稳定的键盘焦点环。
+- 命令面板必须是真正的可键盘操作列表，支持上下键、Enter、Escape 和结果播报。
+- 路径编辑、搜索、重命名必须继续使用原生 SwiftUI/AppKit 文本输入，保留中文、日文、韩文 IME。
+- 窗口切换后焦点必须恢复到该窗口先前位置，而不是回到主窗口。
+
+## 分阶段落地
+
+| 阶段 | 内容 | 完成信号 |
+|---|---|---|
+| Slice 0 | HTML 交互 Demo + 本 RFC | 结构、窗口模型、快捷键和降级策略可评审 |
+| Slice 1 | 主窗口改为三栏 NavigationSplitView | 文件浏览、选择、预览和 Command+L 无回归 |
+| Slice 2 | 胶囊/岛状工具栏与延伸画布 | 1280、1440、1920 宽度无裁切；低透明度模式可用 |
+| Slice 3 | 移除 Git / Documents 顶层 Tab | 主窗口不再嵌入 Git/文档编辑器 |
+| Slice 4 | 统一 Git / Document / Mindmap 窗口路由 | 同 ID 去重聚焦、焦点恢复、脏关闭通过 |
+| Slice 5 | 菜单、命令面板、Sidebar 窗口区 | 所有入口落到同一 Router |
+| Slice 6 | macOS 真机验收 | VoiceOver、IME、Quick Look、拖放、性能门槛通过 |
+
+## 验收用例
+
+### 主窗口
+
+- [ ] 启动后只出现一条导航带，不出现 Git / Documents 顶层 Tab。
+- [ ] Sidebar、Content、Inspector 的职责和焦点顺序稳定。
+- [ ] 1000 / 1280 / 1440 / 1920 宽度下自动收栏，不出现内容互相压盖。
+- [ ] 点击文件夹推进文件画布；返回、前进、上级、Command+L 和搜索无回归。
+- [ ] 选择文件只更新 Inspector，不在主窗口打开编辑器 Tab。
+- [ ] 减少透明度与增强对比度下仍能区分导航、内容、选中和焦点。
+
+### 独立窗口
+
+- [ ] Git、Document、Mindmap 都可从工具栏、菜单、右键或命令面板打开。
+- [ ] 同一仓库/文档重复打开时聚焦已有窗口。
+- [ ] 主窗口关闭后，编辑器窗口继续存在并保持自己的未保存状态。
+- [ ] 编辑器窗口关闭触发独立脏状态确认。
+- [ ] 编辑器重新打开后恢复窗口几何、选中上下文和滚动位置。
+- [ ] `Save`、`Find`、`Undo`、`Export` 只作用于 focused editor。
+
+### 性能与可访问性
+
+- [ ] 三栏首帧与当前 Workbench shell 相比无超过 10% 的启动回归。
+- [ ] 文件滚动、窗口缩放 p95 不高于 16.7 ms。
+- [ ] VoiceOver 可读取三栏、岛状工具栏、文件行和窗口切换。
+- [ ] 中英日韩 IME composition 在路径、搜索、重命名和编辑器中正确。
+- [ ] Reduce Motion 下所有状态切换仍可理解。
+
+## 待讨论决策
+
+1. 主窗口是否固定为单实例 `Window`，还是允许 `WindowGroup` 打开多个文件管理器窗口？当前建议先单主窗口。
+2. 文件会话是否完全移入 Sidebar，还是保留一条非常轻量的会话胶囊？当前 Demo 采用 Sidebar “文件会话”区。
+3. 文档编辑器按“一个文档一个窗口”还是“一个文档工作区窗口内多 Tab”？当前建议后者，与 Mindmap 独立窗口一致。
+4. 是否在 Slice 1 就迁移到 SwiftUI Window scene，还是先保留 AppKit 窗口控制器并统一 Router？当前建议先 Router，再逐步迁移。
+5. “更多动作”的边界：哪些动作必须常驻工具栏，哪些进入菜单/命令面板？
+
+## 静态 Demo
+
+Demo 文件：`prototypes/macos-three-column-ui/index.html`
+
+Demo 覆盖：
+
+- 三栏主从结构；
+- 导航岛、路径岛、动作岛和胶囊状态；
+- 文件列表、网格切换、搜索、选择与 Inspector；
+- Git、Document、Mindmap 三个独立窗口的打开、聚焦、关闭与窗口层叠；
+- 命令面板；
+- 浅色/深色、玻璃/不透明、布局标注；
+- macOS 键盘与快捷键提示。
+
+Demo 不连接真实文件、Git 或文档，不替代原生实现验收。
+
+## 参考
+
+- [NavigationSplitView](https://developer.apple.com/documentation/swiftui/navigationsplitview)
+- [WindowGroup](https://developer.apple.com/documentation/swiftui/windowgroup)
+- [Window](https://developer.apple.com/documentation/swiftui/window)
+- [openWindow](https://developer.apple.com/documentation/swiftui/environmentvalues/openwindow)
+- [GlassEffectContainer](https://developer.apple.com/documentation/swiftui/glasseffectcontainer)
+- [backgroundExtensionEffect](https://developer.apple.com/documentation/swiftui/view/backgroundextensioneffect())
+- [Human Interface Guidelines: Windows](https://developer.apple.com/design/human-interface-guidelines/windows)
+- [Human Interface Guidelines: Split views](https://developer.apple.com/design/human-interface-guidelines/split-views)
+- [Human Interface Guidelines: Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars)

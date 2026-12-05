@@ -1,0 +1,67 @@
+# Kite macOS 三栏 UI 重构 Demo
+
+这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型。
+
+## 运行
+
+```bash
+cd prototypes/macos-three-column-ui
+python3 -m http.server 8777 --bind 127.0.0.1
+```
+
+打开 <http://127.0.0.1:8777/>。
+
+单文件、无外部依赖，也可以直接双击 `index.html` 打开。
+
+## 查询参数
+
+- `?theme=light`：浅色外观
+- `?glass=off`：不透明材质降级
+- `?annotate=1`：显示三栏、胶囊、岛与画布标注
+- `?window=gitWindow`：启动后打开 Git 窗口
+- `?window=documentWindow`：启动后打开 Document 窗口
+- `?window=mindmapWindow`：启动后打开 Mindmap 窗口
+
+## 覆盖的交互
+
+- 三栏主从：Sidebar / Content / Inspector。
+- 侧栏导航、文件选择、搜索筛选、列表与网格切换。
+- Inspector 的 Preview / Details / Agent 模式。
+- 路径胶囊、导航岛、动作岛和打开方式浮层。
+- Git、Document、Mindmap 三个独立窗口的打开、聚焦、拖动、缩放和关闭。
+- 文件双击路由：Markdown 进入 Document，`.xmind` 进入 Mindmap。
+- 命令面板与键盘快捷键。
+- 浅色/深色、玻璃/不透明、布局标注和 Reduce Motion 降级。
+- 右键文件菜单与 Demo 提示。
+
+## 快捷键
+
+| 快捷键 | 动作 |
+|---|---|
+| `Command/Ctrl + K` | 打开/关闭命令面板 |
+| `Command/Ctrl + Shift + G` | 打开 Git 独立窗口 |
+| `Command/Ctrl + Shift + E` | 打开 Document 独立窗口 |
+| `Command/Ctrl + Shift + M` | 打开 Mindmap 独立窗口 |
+| `Command/Ctrl + Option + S` | 切换 Sidebar |
+| `Command/Ctrl + Option + I` | 切换 Inspector |
+| `↑ / ↓` | 切换文件选择 |
+| `Enter` | 打开选中文件 |
+| `Escape` | 关闭浮层、清除筛选或关闭当前独立窗口 |
+
+## 边界
+
+- 不连接真实文件系统、Git 仓库或 XMind 文件。
+- 不实现真实保存、未保存确认、外部修改检测或窗口恢复。
+- 展示的是信息架构和交互路由，不是 SwiftUI 生产实现。
+- macOS 26 玻璃材质为 CSS 近似，不等同于 SwiftUI `GlassEffectContainer` 的系统效果。
+- 正式实现仍需 SwiftUI 真机、VoiceOver、IME、Quick Look、拖放与性能验收。
+
+## 预览
+
+- `preview-main.png`：主窗口
+- `preview-git.png`：Git 独立窗口
+- `preview-document.png`：Document 独立窗口
+- `preview-mindmap.png`：Mindmap 独立窗口
+- `preview-command-palette.png`：命令面板
+- `preview-main-light.png`：浅色主窗口
+- `preview-layout-annotations.png`：布局标注

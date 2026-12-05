@@ -20,3 +20,5 @@ __pycache__/
 !docs/images/acceptance/workbench-macos-20261201/*.jpg
 !docs/images/acceptance/workbench-macos-20261201-r2/*.jpg
 !docs/images/acceptance/workbench-macos-20261202-readonly/*.jpg
+
+!prototypes/macos-three-column-ui/*.png
