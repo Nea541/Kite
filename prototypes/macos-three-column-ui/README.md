@@ -37,6 +37,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 三类右键菜单：主侧栏导航、目录详情工作区、Agent 目录导航。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
 - Treemap 支持两种布局：默认 squarified 块状堆叠，以及共享统一 Y 轴容量刻度的类型列堆叠。
+- Treemap 支持指针位置滚轮分层缩放：上滚放大所在范围，下滚返回上级；并提供缩放百分比和层级状态。
 - Agent 能力：流式回答、停止、重新生成、编辑提问、复制、附件上下文、思考/搜索开关、模型切换和多会话。
 - Agent 为静态交互模拟，不连接真实 API。
 - Agent 独立窗口受视口约束，消息区内部滚动，不产生页面级溢出滚动。
@@ -97,6 +98,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
 - `preview-directory-properties-columns.png`：目录属性类型列模式
+- `preview-directory-properties-zoom.png`：指针滚轮下钻后的分层预览
 - `preview-git.png`：Git 独立窗口
 - `preview-document.png`：Document 独立窗口
 - `preview-mindmap.png`：Mindmap 独立窗口
