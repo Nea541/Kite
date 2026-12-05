@@ -1598,9 +1598,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
           <button class="crumb" type="button">Design System</button>
         </div>
-        <span class="path-bar-spacer"></span>
-        <span class="path-hint">双击路径可直接编辑</span>
-        <span class="keycap">⌘L</span>
       </div>
 
       <div class="split-view">
@@ -3202,6 +3199,11 @@ function handleKeydown(event) {
   if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
     event.preventDefault();
     addSelectionToShelf();
+    return;
+  }
+  if (mod && !event.shiftKey && event.key.toLowerCase() === "l") {
+    event.preventDefault();
+    beginPathEditing();
     return;
   }
   if (mod && !event.shiftKey && event.key.toLowerCase() === "t") {
