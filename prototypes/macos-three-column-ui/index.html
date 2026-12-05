@@ -226,6 +226,8 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   filter: saturate(.82) brightness(.86);
 }
 .titlebar {
+  position: relative;
+  z-index: 8;
   height: var(--titlebar);
   flex: none;
   display: flex;
@@ -271,6 +273,7 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 
 .main-chrome {
   flex: none;
+  margin-left: var(--sidebar);
   padding: 8px 12px 9px;
   border-bottom: 1px solid var(--line);
   background: linear-gradient(180deg, var(--chrome), transparent);
@@ -346,18 +349,31 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--sidebar) minmax(0, 1fr) var(--inspector);
+  grid-template-columns: minmax(0, 1fr) var(--inspector);
+  padding-left: var(--sidebar);
   background: var(--canvas-bg);
 }
-.main-window.inspector-hidden .split-view { grid-template-columns: var(--sidebar) minmax(0, 1fr); }
+.main-window.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 .main-window.inspector-hidden .inspector { display: none; }
-.main-window.sidebar-hidden .split-view { grid-template-columns: minmax(0, 1fr) var(--inspector); }
+.main-window.sidebar-hidden .main-chrome { margin-left: 0; }
+.main-window.sidebar-hidden .split-view {
+  grid-template-columns: minmax(0, 1fr) var(--inspector);
+  padding-left: 0;
+}
 .main-window.sidebar-hidden .sidebar { display: none; }
+.main-window.sidebar-hidden .status-bar { margin-left: 0; }
 .main-window.sidebar-hidden.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 
 .sidebar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  width: var(--sidebar);
   min-width: 0;
   min-height: 0;
+  padding-top: var(--titlebar);
   display: flex; flex-direction: column;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--line);
@@ -581,6 +597,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 
 .status-bar {
   flex: none; height: var(--status);
+  margin-left: var(--sidebar);
   display: flex; align-items: center; gap: 10px;
   padding: 0 13px;
   border-top: 1px solid var(--line);
@@ -836,7 +853,10 @@ body.annotate .git-inspector::before {
   padding: 4px 6px; border-radius: 6px; background: var(--selection); color: white;
   font: 700 8px/1 var(--mono); letter-spacing: .08em; pointer-events: none;
 }
-body.annotate .sidebar, body.annotate .content-canvas, body.annotate .inspector,
+body.annotate .sidebar::before {
+  top: calc(var(--titlebar) + 7px) !important;
+}
+body.annotate .content-canvas, body.annotate .inspector,
 body.annotate .git-sidebar, body.annotate .git-main, body.annotate .git-inspector { position: relative; }
 body.annotate .island[data-label]::after {
   content: attr(data-label); position: absolute; left: 10px; top: calc(100% + 4px);
