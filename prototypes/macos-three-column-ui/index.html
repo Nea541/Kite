@@ -211,16 +211,6 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   backdrop-filter: blur(34px) saturate(1.45);
   -webkit-backdrop-filter: blur(34px) saturate(1.45);
 }
-.main-toolbar { padding: 0; gap: 0; }
-.titlebar-sidebar-zone {
-  width: var(--sidebar);
-  height: 100%;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 15px;
-}
 .titlebar-sidebar-actions {
   margin-left: auto;
   padding: 2px;
@@ -260,10 +250,56 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   width: min(100%, 1280px);
   height: 820px;
   margin: 26px auto 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
   transition: transform var(--base) var(--ease), filter var(--base) var(--ease), opacity var(--base) var(--ease);
 }
+.workspace {
+  grid-column: 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas-bg);
+}
+.workspace-toolbar {
+  height: var(--titlebar);
+  flex: none;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  z-index: 8;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .025), transparent);
+}
+.workspace-toolbar .titlebar-content-tools {
+  padding: 0;
+}
+.sidebar-header {
+  height: var(--titlebar);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 15px;
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+.sidebar-reveal {
+  display: none;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 10px;
+  place-items: center;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sidebar-reveal:hover { color: var(--text); background: var(--surface-hover); }
+
 .desktop.has-active-editor .main-window {
   transform: translateX(-3.8%) scale(.958);
   filter: saturate(.82) brightness(.86);
@@ -304,18 +340,7 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .traffic.zoom::after { content: "+"; }
 .window-title { font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .titlebar-spacer { flex: 1; }
-.window-state {
-  height: 24px; padding: 0 9px;
-  border-radius: var(--r-capsule);
-  display: inline-flex; align-items: center; gap: 6px;
-  color: var(--text-3); font-size: 10.5px; font-weight: 600;
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-.state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 14%, transparent); }
 
-.main-chrome { display: none; }
-.chrome-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .island {
   min-height: 36px;
   display: flex; align-items: center; gap: 2px;
@@ -327,12 +352,10 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   backdrop-filter: blur(22px) saturate(1.34);
   -webkit-backdrop-filter: blur(22px) saturate(1.34);
 }
-.island.grow { flex: 1; min-width: 0; }
 .chrome-spacer { flex: 1; min-width: 12px; }
 .content-tab-bar {
   flex: none;
   height: 38px;
-  margin-left: var(--sidebar);
   padding: 4px 12px 5px;
   display: flex;
   align-items: center;
@@ -440,7 +463,6 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .icon-button.accent:hover { color: #201007; filter: brightness(1.05); }
 .icon-button.text { padding-inline: 11px; font-size: 11.5px; font-weight: 650; }
 .island-divider { width: 1px; height: 20px; margin: 0 2px; background: var(--line); flex: none; }
-.path-island { padding-left: 7px; overflow: hidden; }
 .path-symbol { color: var(--accent); margin: 0 3px 0 5px; }
 .path-crumbs { display: flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; }
 .crumb {
@@ -481,36 +503,23 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .open-button .chevron { opacity: .7; transition: transform var(--fast) var(--ease); }
 .open-button[aria-expanded="true"] .chevron { transform: rotate(180deg); }
 
+.main-window.sidebar-hidden { grid-template-columns: 0 minmax(0, 1fr); }
+.main-window.sidebar-hidden .sidebar { display: none; }
+.main-window.sidebar-hidden .sidebar-reveal { display: grid; }
 .split-view {
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--inspector);
-  padding-left: var(--sidebar);
   background: var(--canvas-bg);
 }
 .main-window.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 .main-window.inspector-hidden .inspector { display: none; }
-.main-window.sidebar-hidden .titlebar-sidebar-zone { width: 178px; }
-.main-window.sidebar-hidden .content-tab-bar { margin-left: 0; }
-.main-window.sidebar-hidden .split-view {
-  grid-template-columns: minmax(0, 1fr) var(--inspector);
-  padding-left: 0;
-}
-.main-window.sidebar-hidden .sidebar { display: none; }
-.main-window.sidebar-hidden .bottom-dock { margin-left: 0; }
 .main-window.sidebar-hidden.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 
 .sidebar {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  z-index: 6;
-  width: var(--sidebar);
   min-width: 0;
   min-height: 0;
-  padding-top: var(--titlebar);
   display: flex; flex-direction: column;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--line);
@@ -734,7 +743,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 
 .bottom-dock {
   flex: none;
-  margin-left: var(--sidebar);
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--window) 94%, transparent);
 }
@@ -1008,6 +1016,7 @@ body.annotate .split-view > *,
 body.annotate .editor-layout > * { outline: 1px dashed color-mix(in srgb, var(--selection) 60%, transparent); outline-offset: -1px; }
 body.annotate .island { outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 2px; }
 body.annotate .sidebar::before,
+body.annotate .workspace-toolbar::before,
 body.annotate .content-canvas::before,
 body.annotate .content-tab-bar::before,
 body.annotate .inspector::before,
@@ -1023,7 +1032,7 @@ body.annotate .git-inspector::before {
 body.annotate .sidebar::before {
   top: calc(var(--titlebar) + 7px) !important;
 }
-body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
+body.annotate .workspace-toolbar, body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
 body.annotate .path-bar, body.annotate .status-bar,
 body.annotate .git-sidebar, body.annotate .git-main, body.annotate .git-inspector { position: relative; }
 body.annotate .island[data-label]::after {
@@ -1056,7 +1065,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
   .path-hint { display: none; }
-  .titlebar-sidebar-zone { width: 188px; }
   :root { --sidebar: 218px; --inspector: 284px; }
   .search-island { min-width: 146px; }
   .search-island .search-shell { min-width: 100px; }
@@ -1121,7 +1129,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Prototype 01</div>
+      <div class="brand-kicker">RFC / Review Build 02</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -1138,9 +1146,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 <main class="desktop" id="desktop">
   <div class="window-label">Main window · 01</div>
 
-  <section class="app-window main-window" id="mainWindow" role="application" aria-label="Kite 主窗口">
-    <header class="titlebar main-toolbar" id="mainTitlebar">
-      <div class="titlebar-sidebar-zone">
+  <section class="app-window main-window" id="mainWindow" role="application" aria-label="Kite 主窗口"><aside class="sidebar" id="mainSidebar" data-label="SIDEBAR / MASTER" aria-label="侧边栏">
+      <header class="sidebar-header">
         <div class="traffic-lights" aria-label="窗口控制">
           <button class="traffic close" type="button" title="关闭 Demo" aria-label="关闭 Demo"></button>
           <button class="traffic minimize" type="button" title="最小化" aria-label="最小化"></button>
@@ -1148,42 +1155,9 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
         <div class="window-title">Kite</div>
         <div class="titlebar-sidebar-actions">
-          <button class="sidebar-toggle-button" type="button" id="sidebarToggle" title="显示或隐藏侧边栏" aria-label="显示或隐藏侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+          <button class="sidebar-toggle-button" type="button" id="sidebarToggle" title="折叠侧边栏" aria-label="折叠侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
         </div>
-      </div>
-
-      <div class="titlebar-content-tools">
-        <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
-          <button class="icon-button" type="button" title="返回" aria-label="返回" data-toast="返回上一个位置"><svg class="icon"><use href="#i-left"/></svg></button>
-          <button class="icon-button" type="button" title="前进" aria-label="前进" data-toast="前进到下一个位置"><svg class="icon"><use href="#i-right"/></svg></button>
-          <div class="island-divider"></div>
-          <button class="icon-button" type="button" title="上一级" aria-label="上一级" id="goUp"><svg class="icon"><use href="#i-up"/></svg></button>
-        </div>
-
-        <div class="chrome-spacer" aria-hidden="true"></div>
-
-        <div class="island action-island" data-label="ACTION ISLAND">
-          <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
-          <button class="icon-button text open-button" type="button" id="openButton" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-open"/></svg><span>打开</span><svg class="icon sm chevron"><use href="#i-chevron"/></svg></button>
-        </div>
-
-        <div class="island search-island" data-label="SEARCH ISLAND">
-          <label class="search-shell">
-            <svg class="icon sm"><use href="#i-search"/></svg>
-            <input id="fileSearch" type="search" placeholder="搜索当前目录" autocomplete="off" aria-label="搜索当前目录">
-            <span class="keycap">⌘F</span>
-          </label>
-        </div>
-      </div>
-    </header>
-
-    <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
-      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
-      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
-    </div>
-
-    <div class="split-view">
-      <aside class="sidebar" data-label="SIDEBAR / MASTER" aria-label="侧边栏">
+      </header>
         <div class="sidebar-scroll">
           <div class="sidebar-section">
             <div class="section-caption">工作区 <button class="section-action" type="button" title="新建工作区" aria-label="新建工作区"><svg class="icon sm"><use href="#i-plus"/></svg></button></div>
@@ -1235,6 +1209,42 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="icon-button" type="button" title="设置" aria-label="设置" data-toast="设置入口保持系统独立窗口"><svg class="icon"><use href="#i-settings"/></svg></button>
         </div>
       </aside>
+
+    <section class="workspace">
+      <header class="workspace-toolbar" data-label="TOOLBAR" id="mainToolbar">
+      <button class="sidebar-reveal" type="button" id="sidebarReveal" title="显示侧边栏" aria-label="显示侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+        <div class="titlebar-content-tools">
+        <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
+          <button class="icon-button" type="button" title="返回" aria-label="返回" data-toast="返回上一个位置"><svg class="icon"><use href="#i-left"/></svg></button>
+          <button class="icon-button" type="button" title="前进" aria-label="前进" data-toast="前进到下一个位置"><svg class="icon"><use href="#i-right"/></svg></button>
+          <div class="island-divider"></div>
+          <button class="icon-button" type="button" title="上一级" aria-label="上一级" id="goUp"><svg class="icon"><use href="#i-up"/></svg></button>
+        </div>
+
+        <div class="chrome-spacer" aria-hidden="true"></div>
+
+        <div class="island action-island" data-label="ACTION ISLAND">
+          <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
+          <button class="icon-button text open-button" type="button" id="openButton" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-open"/></svg><span>打开</span><svg class="icon sm chevron"><use href="#i-chevron"/></svg></button>
+        </div>
+
+        <div class="island search-island" data-label="SEARCH ISLAND">
+          <label class="search-shell">
+            <svg class="icon sm"><use href="#i-search"/></svg>
+            <input id="fileSearch" type="search" placeholder="搜索当前目录" autocomplete="off" aria-label="搜索当前目录">
+            <span class="keycap">⌘F</span>
+          </label>
+        </div>
+      </div>
+    </header>
+
+      <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
+      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
+      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+    </div>
+
+      <div class="split-view">
+
 
       <section class="content-canvas" id="contentCanvas" data-label="CONTENT CANVAS / MASTER-DETAIL" aria-label="文件画布">
         <header class="canvas-header">
@@ -1330,7 +1340,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </aside>
     </div>
 
-    <div class="bottom-dock">
+          <div class="bottom-dock">
       <div class="path-bar" data-label="PATH BAR" aria-label="文件路径">
         <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
         <div class="path-crumbs" id="breadcrumbs">
@@ -1356,7 +1366,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </footer>
     </div>
 
-    <div class="popover" id="openPopover" role="menu" aria-label="打开方式" hidden>
+      <div class="popover" id="openPopover" role="menu" aria-label="打开方式" hidden>
       <div class="popover-label">在独立窗口中打开</div>
       <button class="popover-item" type="button" role="menuitem" data-open-window="gitWindow">
         <span class="popover-icon"><svg class="icon"><use href="#i-branch"/></svg></span>
@@ -1380,6 +1390,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </button>
     </div>
   </section>
+    </section>
 
   <!-- Git is an independent window, not a tab in the main app. -->
   <section class="app-window editor-window draggable" id="gitWindow" hidden role="dialog" aria-modal="false" aria-label="Git 独立窗口">
@@ -2024,8 +2035,10 @@ function setInspectorMode(mode) {
 function toggleSidebar() {
   const main = byId("mainWindow");
   main.classList.toggle("sidebar-hidden");
-  byId("sidebarToggle").classList.toggle("active", !main.classList.contains("sidebar-hidden"));
-  toast(main.classList.contains("sidebar-hidden") ? "Sidebar 已收起" : "Sidebar 已展开");
+  const collapsed = main.classList.contains("sidebar-hidden");
+  byId("sidebarToggle").classList.toggle("active", collapsed);
+  byId("sidebarReveal").classList.toggle("active", collapsed);
+  toast(collapsed ? "Sidebar 已收起" : "Sidebar 已展开");
 }
 
 function toggleInspector() {
@@ -2300,6 +2313,7 @@ function initEvents() {
   });
   byId("openPalette").addEventListener("click", openPalette);
   byId("sidebarToggle").addEventListener("click", toggleSidebar);
+  byId("sidebarReveal").addEventListener("click", toggleSidebar);
   byId("inspectorToggle").addEventListener("click", toggleInspector);
   byId("openButton").addEventListener("click", (event) => { event.stopPropagation(); openPopover(); });
   byId("newTabButton").addEventListener("click", newTab);

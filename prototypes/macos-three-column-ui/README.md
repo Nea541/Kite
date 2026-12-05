@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo
+# Kite macOS 三栏 UI 重构 Demo · Review Build 02
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -71,3 +71,4 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-command-palette.png`：命令面板
 - `preview-main-light.png`：浅色主窗口
 - `preview-layout-annotations.png`：布局标注
+- `preview-sidebar-collapsed.png`：Sidebar 收起状态
