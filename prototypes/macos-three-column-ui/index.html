@@ -1188,13 +1188,14 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 
 /* Directory properties treemap */
 :root {
-  --tm-source: #5e8ee8;
-  --tm-assets: #a882e8;
-  --tm-docs: #55c3c7;
-  --tm-deps: #e7a052;
-  --tm-cache: #d76874;
-  --tm-review: #e8c86a;
-  --tm-archive: #7f8795;
+  --tm-code: #5e8ee8;
+  --tm-images: #a882e8;
+  --tm-documents: #55c3c7;
+  --tm-archives: #d6b45f;
+  --tm-apps: #58ba8b;
+  --tm-audio: #d77ab8;
+  --tm-other: #7f8795;
+  --tm-reclaim: #d76874;
 }
 #propertyWindow { left: max(24px, calc((100vw - 1060px) / 2)); top: max(72px, calc((100vh - 700px) / 2)); width: min(1060px, calc(100vw - 48px)); height: min(700px, calc(100vh - 130px)); }
 .property-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
@@ -1967,7 +1968,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 09</div>
+      <div class="brand-kicker">RFC / Review Build 10</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2647,12 +2648,13 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       <div class="property-content">
         <section class="treemap-panel">
           <div class="treemap-legend" aria-label="容量分类图例">
-            <span><i style="--dot:var(--tm-source)"></i>源码</span>
-            <span><i style="--dot:var(--tm-assets)"></i>资产</span>
-            <span><i style="--dot:var(--tm-docs)"></i>文档</span>
-            <span><i style="--dot:var(--tm-deps)"></i>依赖</span>
-            <span><i style="--dot:var(--tm-cache)"></i>缓存/构建</span>
-            <span><i style="--dot:var(--tm-review)"></i>待复核</span>
+            <span><i style="--dot:var(--tm-code)"></i>代码与构建</span>
+            <span><i style="--dot:var(--tm-images)"></i>图片</span>
+            <span><i style="--dot:var(--tm-documents)"></i>文档</span>
+            <span><i style="--dot:var(--tm-archives)"></i>压缩包</span>
+            <span><i style="--dot:var(--tm-apps)"></i>应用程序</span>
+            <span><i style="--dot:var(--tm-audio)"></i>音频</span>
+            <span><i style="--dot:var(--tm-other)"></i>其他</span>
           </div>
           <div class="treemap-host" id="treemapHost"></div>
         </section>
@@ -2843,43 +2845,51 @@ const treeIndex = new Map();
 
 const MB = 1024 * 1024;
 const directoryTreemap = {
-  id: "design-system", name: "Design System", category: "source", actionability: "keep", modified: "今天 10:42", children: [
+  id: "design-system", name: "Design System", category: "code", actionability: "keep", modified: "今天 10:42", children: [
     {
-      id: "sources", name: "Sources", category: "source", actionability: "keep", modified: "今天 10:38", children: [
-        { id: "app-bundle", name: "App Bundle", category: "source", actionability: "keep", size: 620 * MB, files: 184, modified: "今天 10:36" },
-        { id: "build-output", name: "Build Output", category: "cache", actionability: "reclaimable", size: 340 * MB, files: 912, modified: "今天 09:58" },
-        { id: "demo-data", name: "Demo Data", category: "review", actionability: "review", size: 220 * MB, files: 46, modified: "昨天 18:20" }
+      id: "code-build", name: "代码与构建", category: "code", actionability: "keep", modified: "今天 10:38", children: [
+        { id: "source-files", name: "Source Files", category: "code", actionability: "keep", size: 520 * MB, files: 184, modified: "今天 10:36" },
+        { id: "build-output", name: "Build Output", category: "code", actionability: "reclaimable", size: 340 * MB, files: 912, modified: "今天 09:58" }
       ]
     },
     {
-      id: "assets", name: "Assets", category: "assets", actionability: "keep", modified: "今天 10:30", children: [
-        { id: "previews", name: "Previews", category: "assets", actionability: "review", size: 340 * MB, files: 72, modified: "昨天 15:41" },
-        { id: "icons", name: "Icons", category: "assets", actionability: "keep", size: 120 * MB, files: 36, modified: "11月 27日" },
-        { id: "exports", name: "Exports", category: "review", actionability: "reclaimable", size: 300 * MB, files: 218, modified: "11月 29日" }
+      id: "images", name: "图片", category: "images", actionability: "review", modified: "今天 10:30", children: [
+        { id: "previews", name: "Previews", category: "images", actionability: "review", size: 340 * MB, files: 72, modified: "昨天 15:41" },
+        { id: "icons", name: "Icons", category: "images", actionability: "keep", size: 120 * MB, files: 36, modified: "11月 27日" },
+        { id: "exports", name: "Exports", category: "images", actionability: "reclaimable", size: 300 * MB, files: 218, modified: "11月 29日" }
       ]
     },
     {
-      id: "docs", name: "Docs", category: "docs", actionability: "keep", modified: "今天 10:32", children: [
-        { id: "research", name: "Research", category: "docs", actionability: "keep", size: 180 * MB, files: 41, modified: "11月 26日" },
-        { id: "generated-docs", name: "Generated Docs", category: "cache", actionability: "reclaimable", size: 90 * MB, files: 310, modified: "11月 28日" },
-        { id: "doc-archive", name: "Archive", category: "archive", actionability: "archive", size: 50 * MB, files: 18, modified: "11月 20日" }
+      id: "documents", name: "文档", category: "documents", actionability: "keep", modified: "今天 10:32", children: [
+        { id: "research", name: "Research", category: "documents", actionability: "keep", size: 180 * MB, files: 41, modified: "11月 26日" },
+        { id: "generated-docs", name: "Generated Docs", category: "documents", actionability: "reclaimable", size: 90 * MB, files: 310, modified: "11月 28日" },
+        { id: "doc-archive", name: "Archived Docs", category: "documents", actionability: "keep", size: 50 * MB, files: 18, modified: "11月 20日" }
       ]
     },
     {
-      id: "dependencies", name: "Dependencies", category: "deps", actionability: "review", modified: "今天 09:50", children: [
-        { id: "node-modules", name: "node_modules", category: "deps", actionability: "reclaimable", size: 420 * MB, files: 18320, modified: "今天 09:50" },
-        { id: "vendor", name: "vendor", category: "deps", actionability: "reclaimable", size: 160 * MB, files: 2840, modified: "昨天 21:18" }
+      id: "archives", name: "压缩包", category: "archives", actionability: "review", modified: "11月 29日", children: [
+        { id: "design-assets", name: "design-assets.zip", category: "archives", actionability: "keep", size: 380 * MB, files: 1, modified: "11月 29日" },
+        { id: "release-bundle", name: "release-bundle.zip", category: "archives", actionability: "reclaimable", size: 240 * MB, files: 1, modified: "11月 28日" }
       ]
     },
     {
-      id: "cache", name: "Caches", category: "cache", actionability: "reclaimable", modified: "今天 09:44", children: [
-        { id: "agent-cache", name: "Agent Cache", category: "cache", actionability: "reclaimable", size: 120 * MB, files: 620, modified: "今天 09:44" },
-        { id: "thumbnail-cache", name: "Thumbnails", category: "cache", actionability: "reclaimable", size: 70 * MB, files: 984, modified: "昨天 22:10" }
+      id: "applications", name: "应用程序", category: "apps", actionability: "keep", modified: "今天 10:20", children: [
+        { id: "kite-dev-app", name: "Kite Dev.app", category: "apps", actionability: "keep", size: 620 * MB, files: 1240, modified: "今天 10:20" },
+        { id: "helper-app", name: "Kite Helper.app", category: "apps", actionability: "keep", size: 120 * MB, files: 312, modified: "今天 10:18" }
       ]
     },
     {
-      id: "temp", name: "Temp", category: "cache", actionability: "reclaimable", modified: "今天 09:30", children: [
-        { id: "tmp-build", name: "Temporary Build", category: "cache", actionability: "reclaimable", size: 90 * MB, files: 270, modified: "今天 09:30" }
+      id: "audio", name: "音频", category: "audio", actionability: "review", modified: "昨天 18:20", children: [
+        { id: "voice-assets", name: "Voice Assets", category: "audio", actionability: "review", size: 90 * MB, files: 28, modified: "昨天 18:20" },
+        { id: "demo-recordings", name: "Demo Recordings", category: "audio", actionability: "reclaimable", size: 60 * MB, files: 12, modified: "昨天 17:48" }
+      ]
+    },
+    {
+      id: "other", name: "其他", category: "other", actionability: "review", modified: "今天 09:50", children: [
+        { id: "node-modules", name: "node_modules", category: "other", actionability: "reclaimable", size: 420 * MB, files: 18320, modified: "今天 09:50" },
+        { id: "vendor", name: "vendor", category: "other", actionability: "reclaimable", size: 160 * MB, files: 2840, modified: "昨天 21:18" },
+        { id: "agent-cache", name: "Agent Cache", category: "other", actionability: "reclaimable", size: 120 * MB, files: 620, modified: "今天 09:44" },
+        { id: "tmp-build", name: "Temporary Build", category: "other", actionability: "reclaimable", size: 90 * MB, files: 270, modified: "今天 09:30" }
       ]
     }
   ]
@@ -3558,17 +3568,33 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
+const TREEMAP_CATEGORY_LABELS = {
+  code: "代码与构建", images: "图片", documents: "文档", archives: "压缩包",
+  apps: "应用程序", audio: "音频", other: "其他"
+};
+const TREEMAP_ACTION_LABELS = {
+  keep: "保留", reclaimable: "可释放", review: "待复核"
+};
+
+function treemapCategoryLabel(category) {
+  return TREEMAP_CATEGORY_LABELS[category] || category || "其他";
+}
+
+function treemapActionLabel(actionability) {
+  return TREEMAP_ACTION_LABELS[actionability] || actionability || "—";
+}
+
 function treemapColor(node) {
   const category = node.category || "review";
   return {
-    source: "var(--tm-source)",
-    assets: "var(--tm-assets)",
-    docs: "var(--tm-docs)",
-    deps: "var(--tm-deps)",
-    cache: "var(--tm-cache)",
-    review: "var(--tm-review)",
-    archive: "var(--tm-archive)"
-  }[category] || "var(--tm-review)";
+    code: "var(--tm-code)",
+    images: "var(--tm-images)",
+    documents: "var(--tm-documents)",
+    archives: "var(--tm-archives)",
+    apps: "var(--tm-apps)",
+    audio: "var(--tm-audio)",
+    other: "var(--tm-other)"
+  }[category] || "var(--tm-other)";
 }
 
 function layoutTreemapChildren(parent, rect, depth, output) {
@@ -3676,7 +3702,7 @@ function renderPropertyWindow() {
       ${retainedShare > 0 ? `<span class="composition-segment" style="width:${retainedShare}%;background:${treemapColor(selected)}"></span>` : ""}
     </div>
     <div class="composition-legend">
-      ${reclaimableShare > 0 ? `<span><i style="--legend-color:var(--tm-cache)"></i>可释放 ${reclaimableShare.toFixed(1)}%</span>` : ""}
+      ${reclaimableShare > 0 ? `<span><i style="--legend-color:var(--tm-reclaim)"></i>可释放 ${reclaimableShare.toFixed(1)}%</span>` : ""}
       ${retainedShare > 0 ? `<span><i style="--legend-color:${treemapColor(selected)}"></i>保留 ${retainedShare.toFixed(1)}%</span>` : ""}
     </div>
   `;
@@ -3691,7 +3717,7 @@ function renderPropertyWindow() {
   byId("propertyWorthList").innerHTML = worth.map((node) => `
     <button class="worth-item" type="button" data-property-node="${escapeHtml(node.id)}">
       <span class="worth-dot" style="--worth-color:${treemapColor(node)}"></span>
-      <span class="worth-copy"><span class="worth-name">${escapeHtml(node.name)}</span><span class="worth-reason">${node.actionability === "reclaimable" ? "可安全释放" : "建议复核"} · ${escapeHtml(node.category)}</span></span>
+      <span class="worth-copy"><span class="worth-name">${escapeHtml(node.name)}</span><span class="worth-reason">${node.actionability === "reclaimable" ? "可安全释放" : "建议复核"} · ${escapeHtml(treemapCategoryLabel(node.category))}</span></span>
       <span class="worth-size">${formatBytes(treemapSize(node))}</span>
     </button>
   `).join("");
@@ -4378,11 +4404,13 @@ function navigateFolder(folder) {
 
 function propertyNodeForLabel(label) {
   const normalized = String(label).toLowerCase();
-  if (normalized.includes("sources")) return "sources";
-  if (normalized.includes("docs")) return "docs";
-  if (normalized.includes("assets")) return "assets";
-  if (normalized.includes("depend")) return "dependencies";
-  if (normalized.includes("cache")) return "cache";
+  if (normalized.includes("source") || normalized.includes("build")) return "code-build";
+  if (normalized.includes("doc")) return "documents";
+  if (normalized.includes("asset") || normalized.includes("image")) return "images";
+  if (normalized.includes("archive") || normalized.includes("zip")) return "archives";
+  if (normalized.includes("app")) return "applications";
+  if (normalized.includes("audio") || normalized.includes("voice")) return "audio";
+  if (normalized.includes("other") || normalized.includes("cache")) return "other";
   return "design-system";
 }
 
