@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 02
+# Kite macOS 三栏 UI 重构 Demo · Review Build 03
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -28,6 +28,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Toolbar 上方的独立文件标签页栏：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
 - Sidebar 暂存架：跨目录收集文件，支持拖放、快捷键加入、批量复制/移动/清空。
 - 三种视图模式：详细信息树图、Kite 分栏、大图标网格。
+- 紧凑密度：统一压缩窗口 chrome、侧栏、文件行、Inspector、暂存架和编辑器间距。
 - Toolbar 下方路径栏与底部状态栏：路径、项目数、选择数、可用空间和 Git 状态。
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
 - Inspector 的 Preview / Details / Agent 模式。

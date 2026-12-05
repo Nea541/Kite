@@ -10,15 +10,15 @@
 :root {
   --font: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
   --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
-  --r-window: 18px;
-  --r-island: 16px;
+  --r-window: 16px;
+  --r-island: 14px;
   --r-capsule: 999px;
-  --r-row: 8px;
-  --sidebar: 246px;
-  --inspector: 324px;
-  --titlebar: 52px;
-  --chrome: 54px;
-  --status: 28px;
+  --r-row: 7px;
+  --sidebar: 232px;
+  --inspector: 306px;
+  --titlebar: 44px;
+  --chrome: 48px;
+  --status: 22px;
   --ease: cubic-bezier(.2, .8, .2, 1);
   --fast: 140ms;
   --base: 210ms;
@@ -1201,6 +1201,137 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 13%, transparent); }
 
+/* Compact density pass */
+.review-bar { min-height: 60px; padding: 9px clamp(16px, 2.2vw, 30px); gap: 14px; }
+.review-brand { gap: 10px; }
+.brand-mark { width: 32px; height: 32px; border-radius: 10px; }
+.brand-title { font-size: 14px; }
+.review-spec { font-size: 11px; padding-left: 14px; }
+.review-controls { gap: 5px; }
+.demo-control { height: 28px; padding: 0 10px; gap: 5px; font-size: 10.5px; }
+.desktop { min-height: 870px; margin-bottom: 28px; padding-top: 4px; padding-bottom: 36px; }
+.window-label { top: 2px; gap: 6px; font-size: 9px; }
+.main-window { margin-top: 20px; }
+.sidebar-header { gap: 9px; padding: 0 11px; }
+.sidebar-toggle-button { width: 25px; height: 25px; border-radius: 8px; }
+.sidebar-scroll { padding: 8px 7px 10px; }
+.sidebar-section + .sidebar-section { margin-top: 10px; }
+.section-caption { padding: 0 7px 4px; font-size: 9px; }
+.sidebar-list { gap: 1px; }
+.sidebar-item { min-height: 28px; padding: 0 7px; gap: 7px; border-radius: 8px; font-size: 11.5px; }
+.sidebar-item .count { font-size: 9.5px; }
+.sidebar-footer { padding: 6px; gap: 4px; }
+.storage-pill { height: 29px; padding: 0 8px; gap: 6px; border-radius: 9px; font-size: 10px; }
+.shelf { margin: 2px 4px 10px; border-radius: 12px; }
+.shelf-header { min-height: 32px; padding: 0 7px; gap: 6px; }
+.shelf-icon { width: 21px; height: 21px; border-radius: 7px; }
+.shelf-title { font-size: 11px; }
+.shelf-body { padding: 0 6px 6px; }
+.shelf-empty { padding: 8px; border-radius: 9px; }
+.shelf-empty-title { font-size: 10px; }
+.shelf-empty p { margin: 3px 0 6px; font-size: 9px; line-height: 1.45; }
+.shelf-add-selection { height: 23px; padding: 0 7px; font-size: 9px; }
+.shelf-list { gap: 2px; }
+.shelf-item { min-height: 31px; padding: 2px 3px 2px 5px; gap: 6px; border-radius: 8px; }
+.shelf-item .file-icon { width: 21px; height: 21px; }
+.shelf-item-name { font-size: 9.5px; }
+.shelf-item-path { font-size: 8px; }
+.shelf-actions { margin-top: 4px; padding-top: 4px; }
+.shelf-actions button { height: 22px; padding: 0 6px; font-size: 8.5px; }
+.workspace-toolbar { padding: 0 8px; gap: 6px; }
+.titlebar-content-tools { gap: 6px; }
+.island { min-height: 30px; padding: 2px; border-radius: var(--r-island); }
+.icon-button { min-width: 27px; height: 27px; padding: 0 6px; border-radius: 9px; }
+.icon-button.text { padding-inline: 9px; font-size: 10.5px; }
+.island-divider { height: 17px; margin: 0 1px; }
+.search-island { min-width: 184px; }
+.search-shell { height: 26px; padding: 0 7px; gap: 5px; border-radius: 9px; }
+.search-shell input { font-size: 10.5px; }
+.keycap { min-width: 20px; height: 18px; padding: 0 4px; font-size: 9px; }
+.content-tab-bar { padding: 0 9px; gap: 4px; }
+.tab-strip { gap: 2px; }
+.browser-tab { height: 27px; min-width: 90px; max-width: 162px; flex-basis: 162px; padding: 0 2px 0 6px; gap: 2px; border-radius: 8px; }
+.tab-select { gap: 5px; }
+.tab-label { font-size: 10px; }
+.tab-close { width: 17px; height: 17px; border-radius: 5px; font-size: 12px; }
+.tab-add { width: 26px; height: 26px; border-radius: 8px; }
+.canvas-header { min-height: 40px; padding: 0 10px; gap: 8px; }
+.canvas-eyebrow { font-size: 8.5px; }
+.canvas-title { gap: 6px; margin-top: 1px; font-size: 13px; }
+.canvas-count { font-size: 9.5px; }
+.view-switch { padding: 1px; border-radius: 9px; }
+.view-switch button { width: 25px; height: 23px; border-radius: 7px; }
+.table-head, .file-row { gap: 9px; }
+.table-head { height: 26px; padding: 0 11px; font-size: 9.5px; }
+.file-row { min-height: 32px; margin: 0 4px; padding: 0 7px; border-radius: 7px; }
+.file-name { gap: 5px; padding-left: calc(var(--tree-depth, 0) * 15px); }
+.tree-toggle { width: 14px; height: 18px; }
+.tree-spacer { width: 14px; }
+.file-icon { width: 22px; height: 22px; border-radius: 6px; }
+.file-icon .icon { width: 14px; height: 14px; }
+.file-title-wrap { gap: 5px; }
+.file-title { font-size: 11.5px; }
+.file-kind, .modified-cell { font-size: 9.8px; }
+.size-cell { font-size: 9.8px; }
+.status-chip { height: 16px; padding: 0 5px; font-size: 8px; }
+.file-grid { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; padding: 10px; }
+.grid-item { min-height: 112px; padding: 10px 8px 8px; border-radius: 11px; gap: 7px; }
+.grid-item .file-icon { width: 46px; height: 46px; border-radius: 12px; }
+.grid-item .file-icon .icon { width: 24px; height: 24px; }
+.grid-name { font-size: 10.5px; }
+.grid-meta { font-size: 8.5px; }
+.column-pane { width: 216px; min-width: 194px; }
+.column-head { height: 28px; padding: 0 8px; gap: 5px; font-size: 9.5px; }
+.column-list { padding: 4px; }
+.column-item { min-height: 28px; padding: 0 6px; gap: 6px; border-radius: 7px; font-size: 10px; }
+.column-item .file-icon { width: 20px; height: 20px; }
+.inspector-head { height: 40px; padding: 0 9px; gap: 7px; }
+.inspector-title { font-size: 11px; }
+.segmented { padding: 1px; border-radius: 9px; }
+.segmented button { height: 22px; padding: 0 7px; border-radius: 7px; font-size: 9.5px; }
+.inspector-scroll { padding: 10px; }
+.preview-stage { min-height: 150px; border-radius: 11px; }
+.preview-paper { min-height: 108px; padding: 12px; border-radius: 8px; }
+.preview-paper h4 { margin-bottom: 5px; font-size: 14px; }
+.preview-paper p { margin-bottom: 4px; font-size: 7.5px; }
+.preview-paper .rule { margin: 6px 0; }
+.preview-file-glyph { width: 64px; height: 72px; border-radius: 14px; }
+.preview-minimap { height: 118px; }
+.preview-image { height: 124px; }
+.preview-caption { margin-top: 6px; font-size: 8.5px; }
+.inspector-file { margin: 9px 1px 7px; }
+.inspector-file-name { font-size: 12px; }
+.inspector-file-path { margin-top: 2px; font-size: 9px; }
+.inspector-section { padding: 8px 1px; }
+.inspector-section-title { margin-bottom: 5px; font-size: 8.5px; }
+.meta-list { gap: 5px; }
+.meta-row { font-size: 9.8px; }
+.meta-row dt { width: 58px; }
+.tag { height: 20px; padding: 0 7px; font-size: 8.8px; }
+.details-row { padding: 7px 8px; font-size: 9.8px; }
+.path-bar { height: 28px; padding: 0 9px; gap: 4px; }
+.path-bar .crumb { height: 21px; padding: 0 4px; font-size: 9.5px; }
+.path-hint { font-size: 8.5px; }
+.status-bar { gap: 6px; padding: 0 10px; font-size: 8.8px; }
+.status-capsule { height: 18px; padding: 0 6px; }
+.editor-chrome { height: 38px; gap: 5px; padding: 4px 8px; }
+.editor-path { height: 30px; padding: 0 8px; border-radius: 9px; font-size: 9.5px; }
+.editor-layout { grid-template-columns: 200px minmax(0, 1fr) 236px; }
+.editor-left { padding: 8px 6px; }
+.editor-right { padding: 9px; }
+.repo-row, .outline-row, .commit-row, .sheet-row { min-height: 27px; padding: 0 6px; font-size: 9.8px; }
+.doc-toolbar, .mind-toolbar { height: 32px; padding: 3px 7px; }
+.doc-toolbar .icon-button { min-width: 25px; height: 25px; }
+.doc-tabbar, .mind-tabs { height: 30px; padding: 3px 7px 0; }
+.doc-tab, .mind-tab { height: 26px; padding: 0 9px; font-size: 9.5px; }
+.document-page { padding: 22px clamp(22px, 4vw, 52px) 42px; }
+.git-main-head, .doc-main-head, .mind-main-head { height: 38px; padding: 0 9px; }
+.popover { padding: 5px; }
+.popover-item { min-height: 40px; padding: 6px; }
+.palette-input-wrap { height: 48px; padding: 0 12px; }
+.palette-item { min-height: 40px; padding: 6px 8px; }
+/* End compact density pass */
+
 /* Layout annotations */
 body.annotate .split-view > *,
 body.annotate .editor-layout > * { outline: 1px dashed color-mix(in srgb, var(--selection) 60%, transparent); outline-offset: -1px; }
@@ -1320,7 +1451,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 02</div>
+      <div class="brand-kicker">RFC / Review Build 03</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>

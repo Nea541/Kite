@@ -255,18 +255,25 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 
 ## 视觉规格
 
-| Token | 建议 |
+| Token | 紧凑密度建议 |
 |---|---|
 | 窗口圆角 | 系统窗口负责，不在内容内再造窗口卡片 |
-| Sidebar 宽度 | 248–280 pt |
-| Inspector 宽度 | 300–360 pt |
-| 文件行高 | 32–38 pt |
-| 控制高度 | 32–36 pt |
-| Island 圆角 | 14–18 pt，内部 Capsule 独立圆角 |
-| 主内容内边距 | 0，列表/画布贴边；控制岛保留 8–12 pt 间距 |
+| Sidebar 宽度 | 224–240 pt |
+| Inspector 宽度 | 296–320 pt |
+| Titlebar / Toolbar | 42–46 pt |
+| 文件标签栏 | 42–46 pt，与 Sidebar 顶栏同高 |
+| 文件行高 | 30–34 pt |
+| 控制高度 | 26–30 pt |
+| 路径栏 | 28 pt |
+| 状态栏 | 22–24 pt |
+| 内容区头 | 38–42 pt |
+| Island 圆角 | 12–16 pt，内部 Capsule 独立圆角 |
+| 主内容内边距 | 0，列表/画布贴边；控制岛保留 6–10 pt 间距 |
 | 分隔 | 0.5–1 pt 系统分隔色或留白 |
 | 动效 | `snappy` 180–240 ms；尊重 Reduce Motion |
 | 材质 | 功能性玻璃只用于控制岛与浮层；画布使用内容背景 |
+
+紧凑密度不是缩小字号到不可读。正文、文件标题和关键状态需保持可读，可点击区域原则上不小于 26–28 pt。
 
 ## 状态与可访问性
 
@@ -307,6 +314,7 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 - [ ] 大图标视图使用大尺寸图标网格。
 - [ ] 三种视图共享选中文件、Inspector、搜索、暂存架和标签页状态。
 - [ ] 减少透明度与增强对比度下仍能区分导航、内容、选中和焦点。
+- [ ] 紧凑密度下无文字截断、行列碰撞或小于 26 pt 的主要可点击区域。
 
 ### 独立窗口
 
