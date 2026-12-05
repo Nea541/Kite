@@ -1208,6 +1208,43 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .popover-sub { display: block; margin-top: 2px; color: var(--text-3); font-size: 9px; }
 .popover-shortcut { color: var(--text-3); font: 600 9px/1 var(--mono); }
 .popover-sep { height: 1px; margin: 5px 7px; background: var(--line); }
+.sort-popover, .group-popover { width: 228px; padding: 5px; }
+.menu-choice {
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+  font-size: 10.5px;
+}
+.menu-choice:hover { color: var(--text); background: var(--surface-hover); }
+.menu-check { width: 14px; flex: none; color: var(--accent); font-size: 13px; font-weight: 750; }
+.menu-choice.selected .menu-check::before { content: "✓"; }
+.popover-note { padding: 7px 8px 4px; color: var(--text-3); font-size: 8.8px; line-height: 1.45; border-top: 1px solid var(--line); margin-top: 4px; }
+.group-header {
+  min-height: 27px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 68%, transparent);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: 9.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.group-header:hover { color: var(--text); background: var(--surface-hover); }
+.group-header .icon { color: var(--text-3); transition: transform var(--fast) var(--ease); }
+.group-header.collapsed .icon { transform: rotate(-90deg); }
+.group-count { margin-left: auto; color: var(--text-3); font: 500 8.5px/1 var(--mono); }
+.group-context { color: var(--text-3); font-weight: 500; }
 
 .overlay {
   position: fixed; inset: 0; z-index: 200;
@@ -1474,6 +1511,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
     <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16"/></symbol>
+    <symbol id="i-group" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="2"/><rect x="3" y="11" width="12" height="4" rx="1.5"/><rect x="3" y="17" width="8" height="3" rx="1.5"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M5 5h6M5 5v6M19 19h-6M19 19v-6"/><path d="M14 3l7 7M10 21l-7-7"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M8 8c3 0 6 3 8 7"/></symbol>
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></symbol>
@@ -1514,7 +1552,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 04</div>
+      <div class="brand-kicker">RFC / Review Build 05</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -1683,7 +1721,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <button class="crumb" type="button">Design System</button>
             </div>
           </div>
-          <button class="icon-button" type="button" title="排序" aria-label="排序" data-toast="排序：名称、修改时间、大小"><svg class="icon"><use href="#i-list"/></svg></button>
+          <button class="icon-button" id="sortButton" type="button" title="排序方式" aria-label="排序方式" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-list"/></svg></button>
+          <button class="icon-button" id="groupButton" type="button" title="分组方式" aria-label="分组方式" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-group"/></svg></button>
           <div class="view-switch" role="group" aria-label="视图模式">
             <button class="active" id="detailsViewButton" type="button" aria-label="详细信息（列表树图）" title="详细信息（列表树图）"><svg class="icon sm"><use href="#i-list"/></svg></button>
             <button id="columnsViewButton" type="button" aria-label="分栏视图" title="分栏视图"><svg class="icon sm"><use href="#i-columns"/></svg></button>
@@ -1780,6 +1819,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <span>·</span>
         <span>58.2 GB 可用</span>
         <span class="status-spacer"></span>
+        <span class="status-capsule" id="sortGroupStatus">名称 ↑ · 未分组</span>
         <span class="status-capsule" id="viewModeLabel">详细信息</span>
         <span class="status-capsule branch"><svg class="icon sm"><use href="#i-branch"/></svg>main · +2 −1</span>
         <span class="status-capsule"><svg class="icon sm"><use href="#i-cloud"/></svg>Synced</span>
@@ -1787,7 +1827,31 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </footer>
     </div>
 
-      <div class="popover" id="openPopover" role="menu" aria-label="打开方式" hidden>
+      <div class="popover sort-popover" id="sortPopover" role="menu" aria-label="排序方式" hidden>
+      <div class="popover-label">排序方式</div>
+      <button class="menu-choice" type="button" data-sort-key="name"><span class="menu-check"></span><span>名称</span></button>
+      <button class="menu-choice" type="button" data-sort-key="modified"><span class="menu-check"></span><span>修改日期</span></button>
+      <button class="menu-choice" type="button" data-sort-key="kind"><span class="menu-check"></span><span>类型</span></button>
+      <button class="menu-choice" type="button" data-sort-key="size"><span class="menu-check"></span><span>大小</span></button>
+      <button class="menu-choice" type="button" data-sort-key="created"><span class="menu-check"></span><span>创建日期</span></button>
+      <button class="menu-choice" type="button" data-sort-key="extension"><span class="menu-check"></span><span>扩展名</span></button>
+      <button class="menu-choice" type="button" data-sort-key="attributes"><span class="menu-check"></span><span>属性</span></button>
+      <div class="popover-sep"></div>
+      <button class="menu-choice" type="button" data-sort-direction="ascending"><span class="menu-check"></span><span>递增</span></button>
+      <button class="menu-choice" type="button" data-sort-direction="descending"><span class="menu-check"></span><span>递减</span></button>
+    </div>
+
+    <div class="popover group-popover" id="groupPopover" role="menu" aria-label="分组方式" hidden>
+      <div class="popover-label">分组方式</div>
+      <button class="menu-choice" type="button" data-group-key="none"><span class="menu-check"></span><span>不分组</span></button>
+      <button class="menu-choice" type="button" data-group-key="kind"><span class="menu-check"></span><span>按类型</span></button>
+      <button class="menu-choice" type="button" data-group-key="size"><span class="menu-check"></span><span>按大小</span></button>
+      <button class="menu-choice" type="button" data-group-key="modified"><span class="menu-check"></span><span>按修改日期</span></button>
+      <button class="menu-choice" type="button" data-group-key="extension"><span class="menu-check"></span><span>按扩展名</span></button>
+      <div class="popover-note">组内继续使用当前排序方式；分组顺序按组名递增。</div>
+    </div>
+
+    <div class="popover" id="openPopover" role="menu" aria-label="打开方式" hidden>
       <div class="popover-label">在独立窗口中打开</div>
       <button class="popover-item" type="button" role="menuitem" data-open-window="gitWindow">
         <span class="popover-icon"><svg class="icon"><use href="#i-branch"/></svg></span>
@@ -2135,6 +2199,10 @@ const state = {
   expandedTreeNodes: new Set(["tree-design", "tree-sources", "tree-docs"]),
   columnTrail: ["root-tree", "tree-design", "tree-sources"],
   columnDetailsVisible: true,
+  sortKey: "name",
+  sortDirection: "ascending",
+  groupKey: "none",
+  collapsedGroups: new Set(),
   inspector: "preview",
   selectedId: "readme",
   activeTabId: "design-system",
@@ -2319,6 +2387,7 @@ function activateTab(id, announce = true) {
   byId("fileSearch").value = state.query;
   renderTabs();
   renderShelf();
+  renderSortGroupMenus();
   renderFiles();
   renderInspector(fileById(state.selectedId));
   updateBreadcrumb();
@@ -2382,8 +2451,125 @@ function fileMatchesQuery(file) {
   return `${file.name} ${file.kind} ${file.tags.join(" ")}`.toLowerCase().includes(q);
 }
 
+function parseSizeBytes(value) {
+  if (!value || value === "—") return 0;
+  const match = String(value).match(/([\d.]+)\s*(B|KB|MB|GB|TB)/i);
+  if (!match) return 0;
+  const number = Number(match[1]);
+  const unit = match[2].toUpperCase();
+  const multiplier = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }[unit] || 1;
+  return number * multiplier;
+}
+
+function dateSortValue(value) {
+  const text = String(value || "");
+  const clock = (part) => {
+    const match = part.match(/(\d{1,2}):(\d{2})/);
+    return match ? Number(match[1]) * 60 + Number(match[2]) : 0;
+  };
+  if (text.startsWith("今天")) return 4_000_000 + clock(text);
+  if (text.startsWith("昨天")) return 3_000_000 + clock(text);
+  const full = text.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (full) return 2_000_000 + Number(full[1]) * 400 + Number(full[2]) * 32 + Number(full[3]);
+  const short = text.match(/(\d{1,2})月\s*(\d{1,2})日/);
+  if (short) return 1_000_000 + Number(short[1]) * 32 + Number(short[2]);
+  return 0;
+}
+
+function extensionOf(file) {
+  if (file.preview === "folder") return "文件夹";
+  if (!file.name.includes(".")) return "无扩展名";
+  return file.name.split(".").pop().toUpperCase();
+}
+
+function attributesOf(file) {
+  if (file.preview === "folder") return "目录";
+  if (file.preview === "archive") return "归档 · 只读";
+  if (file.preview === "image") return "图像";
+  if (file.preview === "mindmap") return "思维导图";
+  if (["markdown", "text"].includes(file.preview)) return "文本";
+  if (file.preview === "code") return "源码";
+  return "普通";
+}
+
+function sortValue(file, key) {
+  switch (key) {
+    case "modified": return dateSortValue(file.modified);
+    case "created": return dateSortValue(file.created || file.modified);
+    case "kind": return file.kind;
+    case "size": return parseSizeBytes(file.size);
+    case "extension": return extensionOf(file);
+    case "attributes": return attributesOf(file);
+    case "name":
+    default: return file.name;
+  }
+}
+
+function compareFiles(a, b) {
+  const left = sortValue(a, state.sortKey);
+  const right = sortValue(b, state.sortKey);
+  let result = 0;
+  if (typeof left === "number" && typeof right === "number") result = left - right;
+  else result = String(left).localeCompare(String(right), "zh-CN", { numeric: true, sensitivity: "base" });
+  if (result === 0) result = a.name.localeCompare(b.name, "zh-CN", { numeric: true, sensitivity: "base" });
+  return state.sortDirection === "descending" ? -result : result;
+}
+
+function sortFiles(list) {
+  return [...list].sort(compareFiles);
+}
+
 function filteredFiles() {
-  return files.filter((file) => !file.hidden && fileMatchesQuery(file));
+  return sortFiles(files.filter((file) => !file.hidden && fileMatchesQuery(file)));
+}
+
+function groupValue(file, key) {
+  if (key === "kind") return file.kind;
+  if (key === "extension") return extensionOf(file);
+  if (key === "modified") {
+    if (file.modified.startsWith("今天")) return "今天";
+    if (file.modified.startsWith("昨天")) return "昨天";
+    return "更早";
+  }
+  if (key === "size") {
+    const bytes = parseSizeBytes(file.size);
+    if (!bytes) return "0 KB";
+    if (bytes < 10 * 1024) return "< 10 KB";
+    if (bytes < 100 * 1024) return "10–99 KB";
+    if (bytes < 1024 ** 2) return "100 KB–1 MB";
+    return "≥ 1 MB";
+  }
+  return "未分类";
+}
+
+function groupLabel(key, value) {
+  if (key === "kind") return `类型 · ${value}`;
+  if (key === "size") return `大小 · ${value}`;
+  if (key === "modified") return `修改日期 · ${value}`;
+  if (key === "extension") return `扩展名 · ${value === "无扩展名" ? value : `.${value}`}`;
+  return value;
+}
+
+const SORT_LABELS = {
+  name: "名称", modified: "修改日期", kind: "类型", size: "大小",
+  created: "创建日期", extension: "扩展名", attributes: "属性"
+};
+const GROUP_LABELS = {
+  none: "未分组", kind: "按类型", size: "按大小",
+  modified: "按修改日期", extension: "按扩展名"
+};
+
+function renderSortGroupMenus() {
+  const selectedSort = byId("sortButton");
+  const selectedGroup = byId("groupButton");
+  if (!selectedSort || !selectedGroup) return;
+  all("[data-sort-key]").forEach((button) => button.classList.toggle("selected", button.dataset.sortKey === state.sortKey));
+  all("[data-sort-direction]").forEach((button) => button.classList.toggle("selected", button.dataset.sortDirection === state.sortDirection));
+  all("[data-group-key]").forEach((button) => button.classList.toggle("selected", button.dataset.groupKey === state.groupKey));
+  selectedSort.classList.toggle("active", state.sortKey !== "name" || state.sortDirection !== "ascending");
+  selectedGroup.classList.toggle("active", state.groupKey !== "none");
+  const arrow = state.sortDirection === "ascending" ? "↑" : "↓";
+  byId("sortGroupStatus").textContent = `${SORT_LABELS[state.sortKey]} ${arrow} · ${GROUP_LABELS[state.groupKey]}`;
 }
 
 function statusChip(file) {
@@ -2403,16 +2589,33 @@ function toggleTreeExpansion(nodeId) {
   renderFiles();
 }
 
+function allTreeNodes() {
+  const nodes = [];
+  const walk = (items) => {
+    for (const node of items) {
+      nodes.push(node);
+      if (node.children?.length) walk(node.children);
+    }
+  };
+  walk(treeData);
+  return nodes;
+}
+
 function detailTreeRows() {
   const q = state.query.trim().toLowerCase();
   if (q) {
-    return [...treeIndex.values()]
-      .filter((node) => node.fileId && fileMatchesQuery(fileById(node.fileId)))
+    return allTreeNodes()
+      .filter((node) => {
+        const file = fileForTreeNode(node);
+        return file && fileMatchesQuery(file);
+      })
+      .sort((a, b) => compareFiles(fileForTreeNode(a), fileForTreeNode(b)))
       .map((node) => ({ node, depth: 0 }));
   }
   const rows = [];
   const walk = (nodes, depth) => {
-    for (const node of nodes) {
+    const ordered = [...nodes].sort((a, b) => compareFiles(fileForTreeNode(a), fileForTreeNode(b)));
+    for (const node of ordered) {
       rows.push({ node, depth });
       if (node.children?.length && state.expandedTreeNodes.has(node.id)) {
         walk(node.children, depth + 1);
@@ -2423,29 +2626,47 @@ function detailTreeRows() {
   return rows;
 }
 
-function renderDetailsRows() {
-  const rows = detailTreeRows();
-  byId("fileRows").innerHTML = rows.map(({ node, depth }) => {
+function groupedDetailRows() {
+  const groups = new Map();
+  for (const node of allTreeNodes()) {
     const file = fileForTreeNode(node);
-    if (!file) return "";
-    const children = node.children || [];
-    const expanded = state.expandedTreeNodes.has(node.id);
-    const toggle = children.length
-      ? `<span class="tree-toggle ${expanded ? "expanded" : "collapsed"}" data-tree-toggle="${escapeHtml(node.id)}">${svg("i-chevron", "icon sm")}</span>`
-      : `<span class="tree-spacer"></span>`;
-    return `
-      <button class="file-row tree-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" data-node-id="${escapeHtml(node.id)}" draggable="true">
-        <span class="file-name" style="--tree-depth:${depth}">
-          ${toggle}
-          <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
-          <span class="file-title-wrap"><span class="file-title">${escapeHtml(file.name)}</span>${statusChip(file)}</span>
-        </span>
-        <span class="modified-cell">${escapeHtml(file.modified)}</span>
-        <span class="file-kind">${escapeHtml(file.kind)}</span>
-        <span class="size-cell">${escapeHtml(file.size)}</span>
-      </button>
-    `;
-  }).join("");
+    if (!file || !fileMatchesQuery(file)) continue;
+    const value = groupValue(file, state.groupKey);
+    if (!groups.has(value)) groups.set(value, []);
+    groups.get(value).push(node);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, "zh-CN", { numeric: true, sensitivity: "base" }))
+    .map(([value, nodes]) => ({
+      value,
+      label: groupLabel(state.groupKey, value),
+      nodes: nodes.sort((a, b) => compareFiles(fileForTreeNode(a), fileForTreeNode(b)))
+    }));
+}
+
+function detailRowMarkup(node, depth, showToggle) {
+  const file = fileForTreeNode(node);
+  if (!file) return "";
+  const children = node.children || [];
+  const expanded = state.expandedTreeNodes.has(node.id);
+  const toggle = showToggle && children.length
+    ? `<span class="tree-toggle ${expanded ? "expanded" : "collapsed"}" data-tree-toggle="${escapeHtml(node.id)}">${svg("i-chevron", "icon sm")}</span>`
+    : `<span class="tree-spacer"></span>`;
+  return `
+    <button class="file-row tree-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" data-node-id="${escapeHtml(node.id)}" draggable="true">
+      <span class="file-name" style="--tree-depth:${depth}">
+        ${toggle}
+        <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
+        <span class="file-title-wrap"><span class="file-title">${escapeHtml(file.name)}</span>${statusChip(file)}</span>
+      </span>
+      <span class="modified-cell">${escapeHtml(file.modified)}</span>
+      <span class="file-kind">${escapeHtml(file.kind)}</span>
+      <span class="size-cell">${escapeHtml(file.size)}</span>
+    </button>
+  `;
+}
+
+function bindDetailRows() {
   all("[data-node-id]", byId("fileRows")).forEach((row) => {
     const node = treeIndex.get(row.dataset.nodeId);
     const file = fileForTreeNode(node);
@@ -2468,6 +2689,44 @@ function renderDetailsRows() {
       event.dataTransfer.setData("text/plain", file.id);
     });
   });
+}
+
+function renderDetailsRows() {
+  const container = byId("fileRows");
+  if (state.groupKey === "none") {
+    container.innerHTML = detailTreeRows().map(({ node, depth }) => detailRowMarkup(node, depth, true)).join("");
+  } else {
+    const sortContext = `组内：${SORT_LABELS[state.sortKey]} ${state.sortDirection === "ascending" ? "↑" : "↓"}`;
+    container.innerHTML = groupedDetailRows().map((group) => {
+      const collapseKey = `${state.groupKey}:${group.value}`;
+      const collapsed = state.collapsedGroups.has(collapseKey);
+      return `
+        <div class="group-header${collapsed ? " collapsed" : ""}" data-group-value="${escapeHtml(group.value)}" role="button" tabindex="0" aria-expanded="${!collapsed}">
+          ${svg("i-chevron", "icon sm")}
+          <span>${escapeHtml(group.label)}</span>
+          <span class="group-context">${escapeHtml(sortContext)}</span>
+          <span class="group-count">${group.nodes.length}</span>
+        </div>
+        ${collapsed ? "" : group.nodes.map((node) => detailRowMarkup(node, 0, false)).join("")}
+      `;
+    }).join("");
+    all(".group-header", container).forEach((header) => {
+      const toggle = () => {
+        const key = `${state.groupKey}:${header.dataset.groupValue}`;
+        if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key);
+        else state.collapsedGroups.add(key);
+        renderDetailsRows();
+      };
+      header.addEventListener("click", toggle);
+      header.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          toggle();
+        }
+      });
+    });
+  }
+  bindDetailRows();
 }
 
 function renderGridFiles(visible) {
@@ -2506,7 +2765,7 @@ function renderColumnsView() {
     const items = (parent.children || []).filter((node) => {
       const file = fileForTreeNode(node);
       return file && fileMatchesQuery(file);
-    });
+    }).sort((a, b) => compareFiles(fileForTreeNode(a), fileForTreeNode(b)));
     return `
       <section class="column-pane${showDetails ? " detailed" : ""}" data-column-parent="${escapeHtml(parentId)}">
         <div class="column-head">
@@ -2581,6 +2840,7 @@ function renderFiles() {
   renderDetailsRows();
   renderGridFiles(visible);
   renderColumnsView();
+  renderSortGroupMenus();
   byId("emptyState").hidden = visible.length !== 0;
 }
 
@@ -2773,7 +3033,47 @@ function toggleAnnotation() {
   toast(state.annotate ? "已显示三栏、胶囊、岛和画布标注" : "已隐藏布局标注");
 }
 
+function positionPopover(popover, anchor) {
+  const host = byId("mainWindow").getBoundingClientRect();
+  const rect = anchor.getBoundingClientRect();
+  const width = popover.offsetWidth || 228;
+  popover.style.left = `${Math.max(8, Math.min(rect.left - host.left, host.width - width - 8))}px`;
+  popover.style.top = `${rect.bottom - host.top + 6}px`;
+}
+
+function closeSortGroupPopovers() {
+  byId("sortPopover").hidden = true;
+  byId("groupPopover").hidden = true;
+  byId("sortButton").setAttribute("aria-expanded", "false");
+  byId("groupButton").setAttribute("aria-expanded", "false");
+}
+
+function toggleSortPopover() {
+  const popover = byId("sortPopover");
+  const willOpen = popover.hidden;
+  closeSortGroupPopovers();
+  closePopover();
+  if (willOpen) {
+    popover.hidden = false;
+    byId("sortButton").setAttribute("aria-expanded", "true");
+    positionPopover(popover, byId("sortButton"));
+  }
+}
+
+function toggleGroupPopover() {
+  const popover = byId("groupPopover");
+  const willOpen = popover.hidden;
+  closeSortGroupPopovers();
+  closePopover();
+  if (willOpen) {
+    popover.hidden = false;
+    byId("groupButton").setAttribute("aria-expanded", "true");
+    positionPopover(popover, byId("groupButton"));
+  }
+}
+
 function openPopover() {
+  closeSortGroupPopovers();
   const popover = byId("openPopover");
   popover.hidden = !popover.hidden;
   byId("openButton").setAttribute("aria-expanded", String(!popover.hidden));
@@ -3011,6 +3311,10 @@ function initEvents() {
     state.expandedTreeNodes = new Set(["tree-design", "tree-sources", "tree-docs"]);
     state.columnTrail = ["root-tree", "tree-design", "tree-sources"];
     state.columnDetailsVisible = true;
+    state.sortKey = "name";
+    state.sortDirection = "ascending";
+    state.groupKey = "none";
+    state.collapsedGroups = new Set();
     renderTabs();
     setView("details");
     selectFile("readme");
@@ -3022,6 +3326,27 @@ function initEvents() {
   byId("sidebarReveal").addEventListener("click", toggleSidebar);
   byId("inspectorToggle").addEventListener("click", toggleInspector);
   byId("openButton").addEventListener("click", (event) => { event.stopPropagation(); openPopover(); });
+  byId("sortButton").addEventListener("click", (event) => { event.stopPropagation(); toggleSortPopover(); });
+  byId("groupButton").addEventListener("click", (event) => { event.stopPropagation(); toggleGroupPopover(); });
+  all("[data-sort-key]").forEach((button) => button.addEventListener("click", () => {
+    state.sortKey = button.dataset.sortKey;
+    closeSortGroupPopovers();
+    renderFiles();
+  }));
+  all("[data-sort-direction]").forEach((button) => button.addEventListener("click", () => {
+    state.sortDirection = button.dataset.sortDirection;
+    closeSortGroupPopovers();
+    renderFiles();
+  }));
+  all("[data-group-key]").forEach((button) => button.addEventListener("click", () => {
+    const key = button.dataset.groupKey;
+    if (key !== "none" && state.view !== "details") setView("details");
+    state.groupKey = key;
+    state.collapsedGroups.clear();
+    closeSortGroupPopovers();
+    renderFiles();
+    toast(key === "none" ? "已取消分组" : `已按${GROUP_LABELS[key].replace("按", "")}分组，组内保持当前排序`);
+  }));
   byId("newTabButton").addEventListener("click", newTab);
   byId("tabStrip").addEventListener("click", (event) => {
     const close = event.target.closest("[data-close-tab]");
@@ -3202,6 +3527,7 @@ function initEvents() {
 
   document.addEventListener("click", (event) => {
     if (!event.target.closest("#openPopover") && !event.target.closest("#openButton")) closePopover();
+    if (!event.target.closest("#sortPopover") && !event.target.closest("#sortButton") && !event.target.closest("#groupPopover") && !event.target.closest("#groupButton")) closeSortGroupPopovers();
     if (!event.target.closest("#fileContextMenu") && !event.target.closest("[data-file-id]")) byId("fileContextMenu").hidden = true;
     byId("desktop").classList.remove("has-active-editor");
     if (all(".editor-window.visible").length) byId("desktop").classList.add("has-active-editor");
@@ -3248,6 +3574,10 @@ function beginPathEditing() {
 
 function setView(view) {
   if (!["details", "columns", "icons"].includes(view)) return;
+  if (view !== "details" && state.groupKey !== "none") {
+    state.groupKey = "none";
+    state.collapsedGroups.clear();
+  }
   state.view = view;
   const canvas = byId("contentCanvas");
   canvas.classList.remove("mode-details", "mode-columns", "mode-icons");
@@ -3264,6 +3594,7 @@ function setView(view) {
   });
   byId("viewModeLabel").textContent = view === "details" ? "详细信息" : view === "columns" ? "分栏" : "大图标";
   renderFiles();
+  renderSortGroupMenus();
   if (view === "columns") {
     requestAnimationFrame(() => {
       const columns = byId("columnsView");
@@ -3335,6 +3666,7 @@ function handleKeydown(event) {
   if (event.key === "Escape") {
     if (!byId("paletteOverlay").hidden) { closePalette(); return; }
     if (!byId("openPopover").hidden) { closePopover(); return; }
+    if (!byId("sortPopover").hidden || !byId("groupPopover").hidden) { closeSortGroupPopovers(); return; }
     if (!byId("fileContextMenu").hidden) { byId("fileContextMenu").hidden = true; return; }
     if (state.query) {
       state.query = "";
