@@ -1458,6 +1458,20 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </div>
     </header>
 
+      <div class="path-bar" data-label="PATH BAR" aria-label="文件路径">
+        <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
+        <div class="path-crumbs" id="breadcrumbs">
+          <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Design System</button>
+        </div>
+        <span class="path-bar-spacer"></span>
+        <span class="path-hint">双击路径可直接编辑</span>
+        <span class="keycap">⌘L</span>
+      </div>
+
       <div class="split-view">
 
 
@@ -1558,19 +1572,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     </div>
 
           <div class="bottom-dock">
-      <div class="path-bar" data-label="PATH BAR" aria-label="文件路径">
-        <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
-        <div class="path-crumbs" id="breadcrumbs">
-          <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
-          <button class="crumb" type="button">Design System</button>
-        </div>
-        <span class="path-bar-spacer"></span>
-        <span class="path-hint">双击路径可直接编辑</span>
-        <span class="keycap">⌘L</span>
-      </div>
       <footer class="status-bar" data-label="STATUS BAR">
         <span><span class="status-dot" style="display:inline-block;color:var(--green)"></span> <span id="statusItemCount">12 个项目</span></span>
         <span id="statusSelection">1 已选择</span>
