@@ -1054,15 +1054,17 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .editor-window.inactive { filter: saturate(.82) brightness(.82); box-shadow: 0 22px 70px rgba(0,0,0,.32); }
 .editor-window.active { box-shadow: 0 52px 140px rgba(0,0,0,.66), 0 16px 44px rgba(0,0,0,.42); }
 .editor-window.maximized {
-  inset: 28px 34px 42px !important;
+  inset: 16px 24px 20px !important;
   width: auto !important;
   height: auto !important;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 100px);
   transform: none !important;
 }
 #gitWindow { left: 72px; top: 146px; width: 1050px; height: 690px; }
 #documentWindow { left: 206px; top: 128px; width: 980px; height: 700px; }
 #mindmapWindow { left: 122px; top: 116px; width: 1080px; height: 720px; }
-#agentWindow { left: 178px; top: 112px; width: 940px; height: 700px; }
+#agentWindow { left: 178px; top: 96px; width: min(940px, calc(100vw - 80px)); height: min(700px, calc(100vh - 140px)); }
 .editor-window .titlebar { background: color-mix(in srgb, var(--window) 96%, transparent); }
 .editor-title-icon { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; color: var(--accent); background: var(--accent-soft); }
 .editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
@@ -1188,7 +1190,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .agent-inspector-panel.active { display: flex; min-height: 100%; }
 .agent-root { min-height: 0; display: flex; flex-direction: column; color: var(--text); }
 .agent-root.compact { min-height: 520px; }
-.agent-root.full { height: 100%; }
+.agent-root.full { width: 100%; flex: 1; height: 100%; }
 .agent-chat-header {
   flex: none;
   padding: 8px;
@@ -1447,7 +1449,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .agent-session-folder { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 8px; }
 .agent-session-count { color: var(--text-3); font: 500 8px/1 var(--mono); }
 .agent-rail-note { flex: none; padding: 8px; display: flex; align-items: center; gap: 5px; color: var(--text-3); border-top: 1px solid var(--line); font-size: 8.5px; }
-.agent-window-chat { min-width: 0; min-height: 0; display: flex; background: var(--canvas-bg); }
+.agent-window-chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--canvas-bg); }
 .agent-root.full .agent-chat-header { padding: 10px 12px; }
 .agent-root.full .agent-thread-scroll { padding: 14px clamp(16px, 3vw, 42px); gap: 13px; }
 .agent-root.full .agent-composer { padding: 9px clamp(16px, 3vw, 42px) 10px; }
@@ -1584,9 +1586,9 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .review-spec { font-size: 11px; padding-left: 14px; }
 .review-controls { gap: 5px; }
 .demo-control { height: 28px; padding: 0 10px; gap: 5px; font-size: 10.5px; }
-.desktop { min-height: 870px; margin-bottom: 28px; padding-top: 4px; padding-bottom: 36px; }
+.desktop { min-height: 0; margin-bottom: 12px; padding-top: 4px; padding-bottom: 8px; }
 .window-label { top: 2px; gap: 6px; font-size: 9px; }
-.main-window { margin-top: 20px; }
+.main-window { height: min(820px, calc(100vh - 110px)); min-height: 600px; margin-top: 20px; }
 .sidebar-header { gap: 9px; padding: 0 11px; }
 .sidebar-toggle-button { width: 25px; height: 25px; border-radius: 8px; }
 .sidebar-scroll { padding: 8px 7px 10px; }
@@ -1831,7 +1833,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 06</div>
+      <div class="brand-kicker">RFC / Review Build 07</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2472,7 +2474,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <div class="agent-session-list" id="agentSessionList"></div>
         <div class="agent-rail-note"><svg class="icon sm"><use href="#i-folder"/></svg><span>会话按当前路径创建</span></div>
       </aside>
-      <main class="agent-window-chat" id="agentWindowRoot"></main>
+      <main class="agent-window-chat agent-root full" id="agentWindowRoot"></main>
     </div>
   </section>
 </main>

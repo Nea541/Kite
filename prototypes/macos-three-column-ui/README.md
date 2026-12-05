@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 06
+# Kite macOS 三栏 UI 重构 Demo · Review Build 07
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -35,6 +35,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Agent 对话：按当前路径创建会话，检查器与独立窗口共享同一状态。
 - Agent 能力：流式回答、停止、重新生成、编辑提问、复制、附件上下文、思考/搜索开关、模型切换和多会话。
 - Agent 为静态交互模拟，不连接真实 API。
+- Agent 独立窗口受视口约束，消息区内部滚动，不产生页面级溢出滚动。
 - 紧凑密度：统一压缩窗口 chrome、侧栏、文件行、Inspector、暂存架和编辑器间距。
 - Sidebar 显示用户、各个本地磁盘和网络盘，并显示占用比例与容量提示；底部只保留设置按钮。
 - 路径合并到 Content 头部；项目数、选择数、可用空间和 Git 状态只在底部状态栏显示。
