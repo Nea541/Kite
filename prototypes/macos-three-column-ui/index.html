@@ -291,6 +291,7 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   -webkit-backdrop-filter: blur(22px) saturate(1.34);
 }
 .island.grow { flex: 1; min-width: 0; }
+.chrome-spacer { flex: 1; min-width: 12px; }
 .icon-button {
   min-width: 30px; height: 30px; padding: 0 8px;
   border-radius: 12px;
@@ -366,7 +367,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   padding-left: 0;
 }
 .main-window.sidebar-hidden .sidebar { display: none; }
-.main-window.sidebar-hidden .status-bar { margin-left: 0; }
+.main-window.sidebar-hidden .bottom-dock { margin-left: 0; }
 .main-window.sidebar-hidden.inspector-hidden .split-view { grid-template-columns: minmax(0, 1fr); }
 
 .sidebar {
@@ -600,13 +601,40 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .agent-actions { margin-top: 11px; display: flex; gap: 6px; flex-wrap: wrap; }
 .agent-prompt { margin-top: 11px; padding: 10px; border-radius: 12px; background: var(--code-bg); border: 1px solid var(--line); color: var(--text-3); font-size: 10px; line-height: 1.5; }
 
-.status-bar {
-  flex: none; height: var(--status);
+.bottom-dock {
+  flex: none;
   margin-left: var(--sidebar);
-  display: flex; align-items: center; gap: 10px;
-  padding: 0 13px;
   border-top: 1px solid var(--line);
-  color: var(--text-3); background: color-mix(in srgb, var(--window) 92%, transparent);
+  background: color-mix(in srgb, var(--window) 94%, transparent);
+}
+.path-bar {
+  height: 34px;
+  padding: 0 11px;
+  display: flex; align-items: center; gap: 5px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.path-bar .path-symbol { color: var(--accent); margin-right: 2px; }
+.path-bar .path-crumbs { flex: 1; min-width: 0; overflow: hidden; }
+.path-bar .crumb { height: 24px; padding: 0 5px; font-size: 10px; }
+.path-bar .crumb:not(:last-child) { color: var(--text-3); }
+.path-edit-input {
+  width: min(520px, 100%);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--selection) 40%, var(--line));
+  background: var(--code-bg);
+  color: var(--text);
+  font: 500 10px/1 var(--mono);
+}
+.path-bar-spacer { flex: none; }
+.path-hint { color: var(--text-3); font-size: 9px; white-space: nowrap; }
+.status-bar {
+  flex: none; height: 24px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 13px;
+  color: var(--text-3); background: transparent;
   font-size: 9.5px;
 }
 .status-bar .status-spacer { flex: 1; }
@@ -851,6 +879,8 @@ body.annotate .island { outline: 1px dashed color-mix(in srgb, var(--accent) 65%
 body.annotate .sidebar::before,
 body.annotate .content-canvas::before,
 body.annotate .inspector::before,
+body.annotate .path-bar::before,
+body.annotate .status-bar::before,
 body.annotate .git-sidebar::before,
 body.annotate .git-main::before,
 body.annotate .git-inspector::before {
@@ -862,6 +892,7 @@ body.annotate .sidebar::before {
   top: calc(var(--titlebar) + 7px) !important;
 }
 body.annotate .content-canvas, body.annotate .inspector,
+body.annotate .path-bar, body.annotate .status-bar,
 body.annotate .git-sidebar, body.annotate .git-main, body.annotate .git-inspector { position: relative; }
 body.annotate .island[data-label]::after {
   content: attr(data-label); position: absolute; left: 10px; top: calc(100% + 4px);
@@ -891,6 +922,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 }
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
+  .path-hint { display: none; }
   :root { --sidebar: 218px; --inspector: 284px; }
   .search-island { min-width: 146px; }
   .search-island .search-shell { min-width: 100px; }
@@ -992,17 +1024,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           <button class="icon-button" type="button" title="上一级" aria-label="上一级" id="goUp"><svg class="icon"><use href="#i-up"/></svg></button>
         </div>
 
-        <div class="island grow path-island" data-label="PATH ISLAND">
-          <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
-          <div class="path-crumbs" id="breadcrumbs">
-            <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
-            <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
-            <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
-            <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
-            <button class="crumb" type="button">Design System</button>
-          </div>
-          <span class="keycap">⌘L</span>
-        </div>
+        <div class="chrome-spacer" aria-hidden="true"></div>
 
         <div class="island action-island" data-label="ACTION ISLAND">
           <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
@@ -1167,14 +1189,31 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </aside>
     </div>
 
-    <footer class="status-bar">
-      <span><span class="status-dot" style="display:inline-block;color:var(--green)"></span> 12 个项目</span>
-      <span>2 已选择</span>
-      <span class="status-spacer"></span>
-      <span class="status-capsule branch"><svg class="icon sm"><use href="#i-branch"/></svg>main · +2 −1</span>
-      <span class="status-capsule"><svg class="icon sm"><use href="#i-cloud"/></svg>Synced</span>
-      <span class="status-capsule">UTF-8 · macOS 26</span>
-    </footer>
+    <div class="bottom-dock">
+      <div class="path-bar" data-label="PATH BAR" aria-label="文件路径">
+        <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
+        <div class="path-crumbs" id="breadcrumbs">
+          <button class="crumb" type="button">Macintosh HD</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Users</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">wyz</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Kite</button><span class="chevron-sep">›</span>
+          <button class="crumb" type="button">Design System</button>
+        </div>
+        <span class="path-bar-spacer"></span>
+        <span class="path-hint">双击路径可直接编辑</span>
+        <span class="keycap">⌘L</span>
+      </div>
+      <footer class="status-bar" data-label="STATUS BAR">
+        <span><span class="status-dot" style="display:inline-block;color:var(--green)"></span> <span id="statusItemCount">12 个项目</span></span>
+        <span id="statusSelection">1 已选择</span>
+        <span>·</span>
+        <span>58.2 GB 可用</span>
+        <span class="status-spacer"></span>
+        <span class="status-capsule branch"><svg class="icon sm"><use href="#i-branch"/></svg>main · +2 −1</span>
+        <span class="status-capsule"><svg class="icon sm"><use href="#i-cloud"/></svg>Synced</span>
+        <span class="status-capsule">UTF-8 · macOS 26</span>
+      </footer>
+    </div>
 
     <div class="popover" id="openPopover" role="menu" aria-label="打开方式" hidden>
       <div class="popover-label">在独立窗口中打开</div>
@@ -1622,6 +1661,7 @@ function statusChip(file) {
 function renderFiles() {
   const visible = filteredFiles();
   byId("fileCount").textContent = `${visible.length} 个项目`;
+  byId("statusItemCount").textContent = `${visible.length} 个项目`;
   byId("fileRows").innerHTML = visible.map((file) => `
     <button class="file-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}">
       <span class="file-name">
@@ -1685,6 +1725,7 @@ function renderInspector(file) {
 function selectFile(id) {
   state.selectedId = id;
   const file = fileById(id);
+  byId("statusSelection").textContent = "1 已选择";
   renderFiles();
   renderInspector(file);
   const windowTitle = byId("documentWindow")?.querySelector(".window-title");
@@ -2012,6 +2053,7 @@ function initEvents() {
     state.query = event.target.value;
     renderFiles();
   });
+  byId("breadcrumbs").addEventListener("dblclick", beginPathEditing);
   byId("listViewButton").addEventListener("click", () => setView("list"));
   byId("gridViewButton").addEventListener("click", () => setView("grid"));
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
@@ -2114,6 +2156,34 @@ function initEvents() {
       toast("空白区域菜单：新建、排序、显示选项");
     }
   });
+}
+
+function beginPathEditing() {
+  const crumbs = byId("breadcrumbs");
+  if (crumbs.querySelector("input")) return;
+  const current = `/Users/wyz/Kite/${state.folder}`;
+  crumbs.innerHTML = `<input id="pathEdit" class="path-edit-input" type="text" value="${escapeHtml(current)}" aria-label="编辑文件路径">`;
+  const input = byId("pathEdit");
+  input.focus();
+  input.select();
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (commit && input.value.trim()) {
+      const parts = input.value.split("/").filter(Boolean);
+      state.folder = parts.at(-1) || "Design System";
+      updateBreadcrumb();
+      toast(`已跳转到底部路径：${input.value.trim()}（模拟）`);
+    } else {
+      updateBreadcrumb();
+    }
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); finish(true); }
+    if (event.key === "Escape") { event.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(false), { once: true });
 }
 
 function setView(view) {
