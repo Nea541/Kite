@@ -1224,10 +1224,33 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .property-selection { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .property-selection-title { font-size: 13px; font-weight: 680; }
 .property-selection-path { margin-top: 3px; color: var(--text-3); font: 500 8.5px/1.4 var(--mono); word-break: break-all; }
-.property-selection-meta { margin: 8px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.property-meta-cell { padding: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
-.property-meta-cell span { display: block; color: var(--text-3); font-size: 7.5px; }
-.property-meta-cell b { display: block; margin-top: 3px; color: var(--text-2); font: 600 10px/1 var(--mono); }
+.property-selection-meta { margin: 10px 0 0; }
+.selection-summary-line { display: flex; align-items: baseline; gap: 7px; }
+.selection-summary-line strong { color: var(--text); font: 700 20px/1 var(--font); letter-spacing: -.035em; }
+.selection-summary-line span { color: var(--text-3); font-size: 8.5px; }
+.selection-share-track {
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface-active);
+}
+.selection-share-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--selection), var(--accent)); }
+.selection-ledger { margin-top: 8px; border-top: 1px solid var(--line); }
+.selection-ledger-row { min-height: 25px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.selection-ledger-row span { width: 58px; flex: none; color: var(--text-3); font-size: 8px; }
+.selection-ledger-row b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font: 560 9px/1 var(--mono); text-align: right; }
+.property-composition { margin-top: 11px; }
+.composition-head { display: flex; align-items: center; justify-content: space-between; color: var(--text-3); font-size: 8px; }
+.composition-head b { color: var(--text-2); font: 550 8.5px/1 var(--mono); }
+.composition-track { height: 8px; margin-top: 6px; display: flex; overflow: hidden; border-radius: 4px; background: var(--surface-active); }
+.composition-segment { height: 100%; }
+.composition-legend { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 8px; color: var(--text-3); font-size: 7.5px; }
+.composition-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.composition-legend i { width: 6px; height: 6px; border-radius: 2px; background: var(--legend-color); }
+.property-inline-tags { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 3px 9px; color: var(--text-3); font-size: 8px; }
+.property-inline-tags span { display: inline-flex; align-items: center; gap: 4px; }
+.property-inline-tags span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--tag-color, var(--text-3)); }
 .property-worth { padding: 10px 0; }
 .property-section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; color: var(--text-2); font-size: 9.5px; font-weight: 650; }
 .property-section-head span:last-child { color: var(--text-3); font-size: 7.5px; font-weight: 500; }
@@ -1944,7 +1967,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 08</div>
+      <div class="brand-kicker">RFC / Review Build 09</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2639,7 +2662,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
             <div class="property-selection-title" id="propertySelectedName">Design System</div>
             <div class="property-selection-path" id="propertySelectedPath">~/repo/kite/design-system</div>
             <div class="property-selection-meta" id="propertySelectedMeta"></div>
-            <div class="tag-row" id="propertySelectedTags"></div>
+            <div class="property-composition" id="propertySelectedComposition"></div>
+            <div class="property-inline-tags" id="propertySelectedTags"></div>
           </div>
           <div class="property-worth">
             <div class="property-section-head"><span>Worth a Look</span><span>按可释放空间</span></div>
@@ -3631,15 +3655,34 @@ function renderPropertyWindow() {
   byId("propertySelectedPath").textContent = `~/repo/kite/design-system/${selectedPath.replace(/^Design System \/?/, "")}`;
   const share = treemapSize(focus) ? (treemapSize(selected) / treemapSize(focus)) * 100 : 0;
   byId("propertySelectedMeta").innerHTML = `
-    <div class="property-meta-cell"><span>占用</span><b>${formatBytes(treemapSize(selected))}</b></div>
-    <div class="property-meta-cell"><span>占比</span><b>${share.toFixed(1)}%</b></div>
-    <div class="property-meta-cell"><span>文件</span><b>${treemapFileCount(selected)}</b></div>
-    <div class="property-meta-cell"><span>修改</span><b>${escapeHtml(selected.modified || "—")}</b></div>
+    <div class="selection-summary-line"><strong>${formatBytes(treemapSize(selected))}</strong><span>占当前范围 ${share.toFixed(1)}%</span></div>
+    <div class="selection-share-track"><span style="width:${Math.max(1, Math.min(100, share))}%"></span></div>
+    <div class="selection-ledger">
+      <div class="selection-ledger-row"><span>文件</span><b>${treemapFileCount(selected).toLocaleString("zh-CN")}</b></div>
+      <div class="selection-ledger-row"><span>修改</span><b>${escapeHtml(selected.modified || "—")}</b></div>
+      <div class="selection-ledger-row"><span>层级</span><b>${Math.max(0, treemapPath(selected.id).length - 1)} 层 · ${selected.children?.length || 0} 个子项</b></div>
+    </div>
+  `;
+  const reclaimableSize = flattenTreemap(selected)
+    .filter((node) => node.actionability === "reclaimable")
+    .reduce((sum, node) => sum + treemapSize(node), 0);
+  const selectedSize = treemapSize(selected);
+  const reclaimableShare = selectedSize ? Math.min(100, reclaimableSize / selectedSize * 100) : 0;
+  const retainedShare = Math.max(0, 100 - reclaimableShare);
+  byId("propertySelectedComposition").innerHTML = `
+    <div class="composition-head"><span>处置构成</span><b>${formatBytes(reclaimableSize)} 可释放</b></div>
+    <div class="composition-track">
+      ${reclaimableShare > 0 ? `<span class="composition-segment" style="width:${reclaimableShare}%;background:var(--tm-cache)"></span>` : ""}
+      ${retainedShare > 0 ? `<span class="composition-segment" style="width:${retainedShare}%;background:${treemapColor(selected)}"></span>` : ""}
+    </div>
+    <div class="composition-legend">
+      ${reclaimableShare > 0 ? `<span><i style="--legend-color:var(--tm-cache)"></i>可释放 ${reclaimableShare.toFixed(1)}%</span>` : ""}
+      ${retainedShare > 0 ? `<span><i style="--legend-color:${treemapColor(selected)}"></i>保留 ${retainedShare.toFixed(1)}%</span>` : ""}
+    </div>
   `;
   byId("propertySelectedTags").innerHTML = [
-    selected.category ? `<span class="tag">${escapeHtml(selected.category)}</span>` : "",
-    selected.actionability ? `<span class="tag">${escapeHtml(selected.actionability)}</span>` : "",
-    selected.children?.length ? `<span class="tag">${selected.children.length} 个子项</span>` : ""
+    selected.category ? `<span style="--tag-color:${treemapColor(selected)}">${escapeHtml(selected.category)}</span>` : "",
+    selected.actionability ? `<span style="--tag-color:${selected.actionability === "reclaimable" ? "var(--tm-cache)" : "var(--text-3)"}">${escapeHtml(selected.actionability)}</span>` : ""
   ].join("");
   const worth = flattenTreemap(focus)
     .filter((node) => node.id !== focus.id && node.actionability !== "keep" && node.actionability !== "archive")
