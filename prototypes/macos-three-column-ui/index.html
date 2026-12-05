@@ -322,6 +322,11 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .crumb:last-child { color: var(--text); font-weight: 650; }
 .chevron-sep { color: var(--text-3); opacity: .55; font-size: 10px; }
+.search-island {
+  min-width: 206px;
+  flex: none;
+}
+.search-island .search-shell { width: 100%; }
 .search-shell {
   height: 28px; min-width: 145px; flex: 1;
   display: flex; align-items: center; gap: 6px;
@@ -881,12 +886,14 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   .main-window { height: 790px; }
   :root { --sidebar: 226px; --inspector: 300px; }
   .review-spec { display: none; }
+  .search-island { min-width: 174px; }
   .search-shell { min-width: 120px; }
 }
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
   :root { --sidebar: 218px; --inspector: 284px; }
-  .action-island .search-shell { min-width: 100px; }
+  .search-island { min-width: 146px; }
+  .search-island .search-shell { min-width: 100px; }
   .editor-window { transform-origin: top left; }
 }
 @media (max-width: 860px) {
@@ -894,7 +901,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   .review-controls { width: 100%; justify-content: flex-start; }
   .main-window { min-width: 760px; }
   .desktop { overflow-x: auto; }
-  .action-island .search-shell { width: 110px; }
+  .search-island { min-width: 142px; }
 }
 </style>
 </head>
@@ -998,12 +1005,16 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
 
         <div class="island action-island" data-label="ACTION ISLAND">
-          <label class="search-shell">
-            <svg class="icon sm"><use href="#i-search"/></svg>
-            <input id="fileSearch" type="search" placeholder="筛选当前目录" autocomplete="off" aria-label="筛选当前目录">
-          </label>
           <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
           <button class="icon-button text open-button" type="button" id="openButton" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-open"/></svg><span>打开</span><svg class="icon sm chevron"><use href="#i-chevron"/></svg></button>
+        </div>
+
+        <div class="island search-island" data-label="SEARCH ISLAND">
+          <label class="search-shell">
+            <svg class="icon sm"><use href="#i-search"/></svg>
+            <input id="fileSearch" type="search" placeholder="搜索当前目录" autocomplete="off" aria-label="搜索当前目录">
+            <span class="keycap">⌘F</span>
+          </label>
         </div>
       </div>
     </div>
