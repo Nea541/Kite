@@ -552,20 +552,51 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .sidebar-item .count { color: var(--text-3); font: 500 10px/1 var(--mono); }
 .window-item .window-kind { width: 18px; display: grid; place-items: center; color: var(--text-3); }
 .window-item .window-kind.open { color: var(--green); }
+.device-list { display: grid; gap: 2px; }
+.device-row {
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 7px;
+  display: grid;
+  gap: 3px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.device-row:hover { color: var(--text); background: var(--surface-hover); }
+.device-row.active { color: var(--text); background: var(--selection-soft); }
+.device-user { min-height: 27px; display: flex; align-items: center; padding-block: 2px; }
+.device-main { min-width: 0; display: flex; align-items: center; gap: 7px; }
+.device-icon { color: var(--text-3); display: grid; place-items: center; }
+.device-icon.user { color: var(--purple); }
+.device-icon.network { color: var(--cyan); }
+.device-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.device-value { flex: none; color: var(--text-2); font: 600 9px/1 var(--mono); }
+.device-meter { height: 2px; margin-left: 22px; overflow: hidden; border-radius: 2px; background: var(--surface-active); }
+.device-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.device-meter.warning > span { background: var(--red); }
+.device-meter.network > span { background: var(--cyan); }
 .sidebar-footer {
-  flex: none; padding: 9px;
+  flex: none; padding: 6px;
   border-top: 1px solid var(--line);
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center;
 }
-.storage-pill {
-  flex: 1; min-width: 0; height: 32px; padding: 0 10px;
-  display: flex; align-items: center; gap: 8px;
-  border-radius: 11px;
-  color: var(--text-2); background: var(--surface);
-  font-size: 11px; white-space: nowrap;
+.settings-button {
+  width: 100%;
+  height: 29px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 9px;
+  color: var(--text-2);
+  background: transparent;
+  font-size: 10.5px;
+  text-align: left;
 }
-.storage-bar { height: 3px; flex: 1; border-radius: 3px; background: var(--surface-active); overflow: hidden; }
-.storage-bar span { display: block; width: 58%; height: 100%; border-radius: inherit; background: var(--accent); }
+.settings-button:hover { color: var(--text); background: var(--surface-hover); }
+.settings-shortcut { margin-left: auto; color: var(--text-3); font: 500 9px/1 var(--mono); }
 
 .content-canvas {
   min-width: 0; min-height: 0;
@@ -1221,7 +1252,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .sidebar-item { min-height: 28px; padding: 0 7px; gap: 7px; border-radius: 8px; font-size: 11.5px; }
 .sidebar-item .count { font-size: 9.5px; }
 .sidebar-footer { padding: 6px; gap: 4px; }
-.storage-pill { height: 29px; padding: 0 8px; gap: 6px; border-radius: 9px; font-size: 10px; }
 .shelf { margin: 2px 4px 10px; border-radius: 12px; }
 .shelf-header { min-height: 32px; padding: 0 7px; gap: 6px; }
 .shelf-icon { width: 21px; height: 21px; border-radius: 7px; }
@@ -1419,6 +1449,9 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></symbol>
     <symbol id="i-mindmap" viewBox="0 0 24 24"><rect x="9" y="9" width="6" height="6" rx="1.5"/><rect x="2.5" y="4" width="5" height="5" rx="1.2"/><rect x="16.5" y="3" width="5" height="5" rx="1.2"/><rect x="16" y="16" width="5" height="5" rx="1.2"/><path d="M7.5 6.5l2 3M16.5 5.5l-2 4M16 18l-3-4"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5h7l2 2h9v9.5H3z"/><path d="M3 7.5V5h7l2 2"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M7 12h.01M16 12h2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5 20c.8-3.6 3.3-5.5 7-5.5s6.2 1.9 7 5.5"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
     <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13 4l-2 16"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></symbol>
     <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 5h16v4H4zM5 9v11h14V9M10 13h4"/></symbol>
@@ -1451,7 +1484,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 03</div>
+      <div class="brand-kicker">RFC / Review Build 04</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -1526,11 +1559,34 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </div>
 
           <div class="sidebar-section">
-            <div class="section-caption">位置</div>
-            <nav class="sidebar-list">
-              <button class="sidebar-item" type="button" data-place="Macintosh HD"><svg class="icon item-icon sm"><use href="#i-folder"/></svg><span class="label">Macintosh HD</span></button>
-              <button class="sidebar-item" type="button" data-place="iCloud Drive"><svg class="icon item-icon sm"><use href="#i-cloud"/></svg><span class="label">iCloud Drive</span></button>
-            </nav>
+            <div class="section-caption">此电脑 <button class="section-action" type="button" title="添加位置" aria-label="添加位置"><svg class="icon sm"><use href="#i-plus"/></svg></button></div>
+            <div class="device-list" aria-label="此电脑">
+              <button class="device-row device-user" type="button" data-place="wyz" title="用户目录">
+                <span class="device-main"><span class="device-icon user"><svg class="icon sm"><use href="#i-user"/></svg></span><span class="device-name">wyz</span></span>
+              </button>
+              <button class="device-row" type="button" data-place="Macintosh HD" title="Macintosh HD · 58% 已用 · 274 GB 可用">
+                <span class="device-main"><span class="device-icon"><svg class="icon sm"><use href="#i-drive"/></svg></span><span class="device-name">Macintosh HD</span><span class="device-value">58%</span></span>
+                <span class="device-meter"><span style="width:58%"></span></span>
+              </button>
+              <button class="device-row" type="button" data-place="Kite SSD" title="Kite SSD · 23% 已用 · 421 GB 可用">
+                <span class="device-main"><span class="device-icon"><svg class="icon sm"><use href="#i-drive"/></svg></span><span class="device-name">Kite SSD</span><span class="device-value">23%</span></span>
+                <span class="device-meter"><span style="width:23%"></span></span>
+              </button>
+              <button class="device-row" type="button" data-place="Archive" title="Archive · 86% 已用 · 183 GB 可用">
+                <span class="device-main"><span class="device-icon"><svg class="icon sm"><use href="#i-drive"/></svg></span><span class="device-name">Archive</span><span class="device-value">86%</span></span>
+                <span class="device-meter warning"><span style="width:86%"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-section">
+            <div class="section-caption">网络 <button class="section-action" type="button" title="连接服务器" aria-label="连接服务器"><svg class="icon sm"><use href="#i-plus"/></svg></button></div>
+            <div class="device-list" aria-label="网络位置">
+              <button class="device-row" type="button" data-place="NAS (share.wd.com)" title="NAS · 61% 已用 · 3.2 TB 可用">
+                <span class="device-main"><span class="device-icon network"><svg class="icon sm"><use href="#i-network"/></svg></span><span class="device-name">NAS (share.wd.com)</span><span class="device-value">61%</span></span>
+                <span class="device-meter network"><span style="width:61%"></span></span>
+              </button>
+            </div>
           </div>
 
           <div class="sidebar-section">
@@ -1551,8 +1607,9 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </div>
         </div>
         <div class="sidebar-footer">
-          <div class="storage-pill"><svg class="icon sm"><use href="#i-folder"/></svg><span>Macintosh HD</span><span class="storage-bar"><span></span></span><span>58%</span></div>
-          <button class="icon-button" type="button" title="设置" aria-label="设置" data-toast="设置入口保持系统独立窗口"><svg class="icon"><use href="#i-settings"/></svg></button>
+          <button class="settings-button" type="button" title="设置" aria-label="设置" data-toast="设置入口保持系统独立窗口">
+            <svg class="icon"><use href="#i-settings"/></svg><span>设置</span><span class="settings-shortcut">⌘,</span>
+          </button>
         </div>
       </aside>
 
