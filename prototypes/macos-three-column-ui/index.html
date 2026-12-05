@@ -1819,6 +1819,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <span>·</span>
         <span>58.2 GB 可用</span>
         <span class="status-spacer"></span>
+        <span class="status-capsule" id="columnScrollHint" hidden>⇧ + 滚轮横向</span>
         <span class="status-capsule" id="sortGroupStatus">名称 ↑ · 未分组</span>
         <span class="status-capsule" id="viewModeLabel">详细信息</span>
         <span class="status-capsule branch"><svg class="icon sm"><use href="#i-branch"/></svg>main · +2 −1</span>
@@ -3435,6 +3436,13 @@ function initEvents() {
   byId("detailsViewButton").addEventListener("click", () => setView("details"));
   byId("columnsViewButton").addEventListener("click", () => setView("columns"));
   byId("iconsViewButton").addEventListener("click", () => setView("icons"));
+  byId("columnsView").addEventListener("wheel", (event) => {
+    if (!event.shiftKey) return;
+    const delta = event.deltaY || event.deltaX;
+    if (!delta) return;
+    event.preventDefault();
+    byId("columnsView").scrollLeft += delta;
+  }, { passive: false });
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
   all("[data-place]").forEach((button) => button.addEventListener("click", () => {
     state.folder = button.dataset.place;
@@ -3593,6 +3601,7 @@ function setView(view) {
     button.setAttribute("aria-pressed", String(active));
   });
   byId("viewModeLabel").textContent = view === "details" ? "详细信息" : view === "columns" ? "分栏" : "大图标";
+  byId("columnScrollHint").hidden = view !== "columns";
   renderFiles();
   renderSortGroupMenus();
   if (view === "columns") {
