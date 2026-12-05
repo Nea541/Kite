@@ -642,6 +642,129 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .file-table:has(.file-row[hidden]) + .empty-state { display: grid; }
 .empty-state strong { display: block; margin-bottom: 4px; color: var(--text-2); font-size: 13px; }
 
+.shelf {
+  margin: 4px 4px 15px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  border: 1px solid var(--line);
+}
+.shelf-header {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.shelf-header:hover { color: var(--text); background: var(--surface-hover); }
+.shelf-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.shelf-title { flex: 1; font-size: 11.5px; font-weight: 660; }
+.shelf-count {
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-capsule);
+  color: var(--text-3);
+  background: var(--surface-active);
+  font: 650 9px/1 var(--mono);
+}
+.shelf-chevron { color: var(--text-3); transition: transform var(--fast) var(--ease); }
+.shelf.collapsed .shelf-chevron { transform: rotate(-90deg); }
+.shelf.collapsed .shelf-body { display: none; }
+.shelf.drag-over { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.shelf-body { padding: 0 8px 8px; }
+.shelf-empty {
+  padding: 11px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--code-bg) 58%, transparent);
+  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
+}
+.shelf-empty.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.shelf-empty-title { color: var(--text-2); font-size: 10.5px; font-weight: 650; }
+.shelf-empty p { margin: 4px 0 9px; color: var(--text-3); font-size: 9.5px; line-height: 1.55; }
+.shelf-empty .keycap { min-width: 0; height: 18px; padding: 0 5px; }
+.shelf-add-selection {
+  height: 25px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: var(--surface-hover);
+  border: 1px solid var(--line);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+.shelf-add-selection:hover { color: var(--text); background: var(--surface-active); }
+.shelf-list { display: grid; gap: 3px; }
+.shelf-item {
+  min-height: 35px;
+  padding: 3px 4px 3px 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+.shelf-item:hover { background: var(--surface-hover); color: var(--text); }
+.shelf-item .file-icon { width: 23px; height: 23px; border-radius: 7px; }
+.shelf-item-copy { flex: 1; min-width: 0; }
+.shelf-item-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 560; }
+.shelf-item-path { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 8.5px; }
+.shelf-remove {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  background: transparent;
+  font-size: 12px;
+}
+.shelf-remove:hover { color: var(--text); background: var(--surface-active); }
+.shelf-actions {
+  margin-top: 5px;
+  padding-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border-top: 1px solid var(--line);
+}
+.shelf-actions button {
+  height: 25px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  color: var(--text-3);
+  background: transparent;
+  font-size: 9px;
+  font-weight: 600;
+}
+.shelf-actions button:hover { color: var(--text); background: var(--surface-hover); }
+.shelf-actions .shelf-clear { margin-left: auto; padding: 0 6px; }
 .file-grid { display: none; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 10px; padding: 15px; }
 .content-canvas.grid-mode .file-table { display: none; }
 .content-canvas.grid-mode .file-grid { display: grid; }
@@ -1169,6 +1292,30 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <button class="sidebar-item" type="button" data-place="Downloads"><svg class="icon item-icon sm"><use href="#i-cloud"/></svg><span class="label">Downloads</span></button>
             </nav>
           </div>
+
+          <section class="shelf" id="shelfPanel" aria-label="暂存架">
+            <button class="shelf-header" id="shelfToggle" type="button" aria-expanded="true">
+              <span class="shelf-icon"><svg class="icon sm"><use href="#i-archive"/></svg></span>
+              <span class="shelf-title">暂存架</span>
+              <span class="shelf-count" id="shelfCount">0</span>
+              <svg class="icon sm shelf-chevron"><use href="#i-chevron"/></svg>
+            </button>
+            <div class="shelf-body" id="shelfBody">
+              <div class="shelf-empty" id="shelfEmpty">
+                <div class="shelf-empty-title">收集不同文件夹的文件</div>
+                <p>把文件拖到这里，或按 <span class="keycap">⌃⇧A</span> 收集当前选择。</p>
+                <button class="shelf-add-selection" id="addSelectionToShelf" type="button">
+                  <svg class="icon sm"><use href="#i-plus"/></svg>添加当前选择
+                </button>
+              </div>
+              <div class="shelf-list" id="shelfList" aria-live="polite"></div>
+              <div class="shelf-actions" id="shelfActions" hidden>
+                <button type="button" id="shelfCopyAll"><svg class="icon sm"><use href="#i-doc"/></svg>复制全部</button>
+                <button type="button" id="shelfMoveAll"><svg class="icon sm"><use href="#i-open"/></svg>移动全部</button>
+                <button class="shelf-clear" type="button" id="shelfClear" title="清空暂存架" aria-label="清空暂存架"><svg class="icon sm"><use href="#i-trash"/></svg></button>
+              </div>
+            </div>
+          </section>
 
           <div class="sidebar-section">
             <div class="section-caption">收藏</div>
@@ -1718,6 +1865,9 @@ const state = {
     { id: "design-system", title: "Design System", folder: "Design System", query: "", selectedId: "readme" },
     { id: "kite", title: "Kite", folder: "Kite", query: "", selectedId: "main-window" }
   ],
+  shelf: [],
+  shelfOpen: true,
+  dragFileId: null,
   windows: { gitWindow: false, documentWindow: false, mindmapWindow: false },
   activeWindow: null,
   z: 50,
@@ -1775,6 +1925,7 @@ const commands = [
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
   { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => openWindow("documentWindow") },
   { id: "new-tab", title: "新建文件标签页", desc: "在当前目录打开一个新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => newTab() },
+  { id: "shelf-add", title: "加入暂存架", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
   { id: "close-tab", title: "关闭当前文件标签页", desc: "只关闭文件浏览会话，不关闭编辑器窗口", icon: "i-minus", shortcut: "⌘W", run: () => closeTab(state.activeTabId) },
   { id: "mindmap", title: "打开 Mindmap 独立窗口", desc: "XMind 编辑器使用独立画布窗口", icon: "i-mindmap", shortcut: "⌘⇧M", run: () => openWindow("mindmapWindow") },
   { id: "sidebar", title: "显示或隐藏 Sidebar", desc: "NavigationSplitView 第一栏", icon: "i-sidebar", shortcut: "⌘⌥S", run: toggleSidebar },
@@ -1839,6 +1990,7 @@ function activateTab(id, announce = true) {
   state.selectedId = tab.selectedId || "readme";
   byId("fileSearch").value = state.query;
   renderTabs();
+  renderShelf();
   renderFiles();
   renderInspector(fileById(state.selectedId));
   updateBreadcrumb();
@@ -1914,7 +2066,7 @@ function renderFiles() {
   byId("fileCount").textContent = `${visible.length} 个项目`;
   byId("statusItemCount").textContent = `${visible.length} 个项目`;
   byId("fileRows").innerHTML = visible.map((file) => `
-    <button class="file-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}">
+    <button class="file-row${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" draggable="true">
       <span class="file-name">
         <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
         <span class="file-title-wrap"><span class="file-title">${escapeHtml(file.name)}</span>${statusChip(file)}</span>
@@ -1925,7 +2077,7 @@ function renderFiles() {
     </button>
   `).join("");
   byId("fileGrid").innerHTML = visible.map((file) => `
-    <button class="grid-item${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}">
+    <button class="grid-item${file.id === state.selectedId ? " selected" : ""}" type="button" role="option" aria-selected="${file.id === state.selectedId}" data-file-id="${file.id}" draggable="true">
       <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
       <span class="grid-name">${escapeHtml(file.name)}</span>
       <span class="grid-meta">${escapeHtml(file.kind)} · ${escapeHtml(file.size)}</span>
@@ -1936,6 +2088,11 @@ function renderFiles() {
     element.addEventListener("click", () => selectFile(element.dataset.fileId));
     element.addEventListener("dblclick", () => routeFile(fileById(element.dataset.fileId)));
     element.addEventListener("contextmenu", (event) => openFileContext(event, fileById(element.dataset.fileId)));
+    element.addEventListener("dragstart", (event) => {
+      state.dragFileId = element.dataset.fileId;
+      event.dataTransfer.effectAllowed = "copyMove";
+      event.dataTransfer.setData("text/plain", element.dataset.fileId);
+    });
   });
 }
 
@@ -1971,6 +2128,66 @@ function renderInspector(file) {
     ["名称", file.name], ["种类", file.kind], ["大小", file.size], ["修改时间", file.modified],
     ["Git 状态", file.status || "Clean"], ["编码", file.preview === "image" || file.preview === "archive" ? "Binary" : "UTF-8 · LF"]
   ].map(([key, value]) => `<div class="details-row"><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+}
+
+function shelfKey(fileId, folder) {
+  return `${folder}:${fileId}`;
+}
+
+function addToShelf(fileId) {
+  const file = fileById(fileId);
+  const folder = currentTab()?.folder || state.folder;
+  const key = shelfKey(file.id, folder);
+  if (state.shelf.some((item) => item.key === key)) {
+    toast(`“${file.name}”已在暂存架中`);
+    return;
+  }
+  state.shelf.push({
+    key,
+    fileId: file.id,
+    name: file.name,
+    kind: file.kind,
+    icon: file.icon,
+    color: file.color,
+    folder
+  });
+  state.shelfOpen = true;
+  renderShelf();
+  toast(`已加入暂存架：${file.name}`);
+}
+
+function addSelectionToShelf() {
+  addToShelf(state.selectedId);
+}
+
+function removeFromShelf(key) {
+  const item = state.shelf.find((entry) => entry.key === key);
+  state.shelf = state.shelf.filter((entry) => entry.key !== key);
+  renderShelf();
+  if (item) toast(`已从暂存架移除：${item.name}`);
+}
+
+function renderShelf() {
+  const panel = byId("shelfPanel");
+  const list = byId("shelfList");
+  const empty = byId("shelfEmpty");
+  const actions = byId("shelfActions");
+  if (!panel || !list || !empty || !actions) return;
+  byId("shelfCount").textContent = String(state.shelf.length);
+  panel.classList.toggle("collapsed", !state.shelfOpen);
+  byId("shelfToggle").setAttribute("aria-expanded", String(state.shelfOpen));
+  empty.hidden = state.shelf.length > 0;
+  actions.hidden = state.shelf.length === 0;
+  list.innerHTML = state.shelf.map((item) => `
+    <div class="shelf-item" data-shelf-key="${escapeHtml(item.key)}">
+      <span class="file-icon" style="--icon-color:${item.color}">${svg(item.icon)}</span>
+      <span class="shelf-item-copy">
+        <span class="shelf-item-name">${escapeHtml(item.name)}</span>
+        <span class="shelf-item-path">${escapeHtml(item.folder)} · ${escapeHtml(item.kind)}</span>
+      </span>
+      <button class="shelf-remove" type="button" data-remove-shelf="${escapeHtml(item.key)}" title="从暂存架移除" aria-label="从暂存架移除 ${escapeHtml(item.name)}">×</button>
+    </div>
+  `).join("");
 }
 
 function selectFile(id) {
@@ -2354,6 +2571,53 @@ function initEvents() {
     renderFiles();
   });
   byId("breadcrumbs").addEventListener("dblclick", beginPathEditing);
+  byId("shelfToggle").addEventListener("click", () => {
+    state.shelfOpen = !state.shelfOpen;
+    renderShelf();
+  });
+  byId("addSelectionToShelf").addEventListener("click", addSelectionToShelf);
+  byId("shelfList").addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-shelf]");
+    if (remove) removeFromShelf(remove.dataset.removeShelf);
+  });
+  byId("shelfCopyAll").addEventListener("click", () => {
+    if (!state.shelf.length) return;
+    toast(`已复制 ${state.shelf.length} 个项目到“${state.folder}”（模拟）`);
+  });
+  byId("shelfMoveAll").addEventListener("click", () => {
+    if (!state.shelf.length) return;
+    const count = state.shelf.length;
+    state.shelf = [];
+    renderShelf();
+    toast(`已移动 ${count} 个项目到“${state.folder}”（模拟）`);
+  });
+  byId("shelfClear").addEventListener("click", () => {
+    const count = state.shelf.length;
+    state.shelf = [];
+    renderShelf();
+    toast(`已清空暂存架（${count} 个项目）`);
+  });
+  const shelfPanel = byId("shelfPanel");
+  shelfPanel.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    shelfPanel.classList.add("drag-over");
+    byId("shelfEmpty").classList.add("drag-over");
+  });
+  shelfPanel.addEventListener("dragleave", (event) => {
+    if (!shelfPanel.contains(event.relatedTarget)) {
+      shelfPanel.classList.remove("drag-over");
+      byId("shelfEmpty").classList.remove("drag-over");
+    }
+  });
+  shelfPanel.addEventListener("drop", (event) => {
+    event.preventDefault();
+    shelfPanel.classList.remove("drag-over");
+    byId("shelfEmpty").classList.remove("drag-over");
+    const fileId = event.dataTransfer.getData("text/plain") || state.dragFileId;
+    state.dragFileId = null;
+    if (fileId) addToShelf(fileId);
+  });
   byId("listViewButton").addEventListener("click", () => setView("list"));
   byId("gridViewButton").addEventListener("click", () => setView("grid"));
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
@@ -2515,6 +2779,11 @@ function setZoom(value) {
 function handleKeydown(event) {
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target.isContentEditable;
   const mod = event.metaKey || event.ctrlKey;
+  if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    addSelectionToShelf();
+    return;
+  }
   if (mod && !event.shiftKey && event.key.toLowerCase() === "t") {
     event.preventDefault();
     newTab();

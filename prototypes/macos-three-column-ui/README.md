@@ -26,6 +26,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 - 三栏主从：Sidebar / Content / Inspector。
 - Toolbar 下方的独立文件标签页栏：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
+- Sidebar 暂存架：跨目录收集文件，支持拖放、快捷键加入、批量复制/移动/清空。
 - Finder 风格底部路径栏与状态栏：路径、项目数、选择数、可用空间和 Git 状态。
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
 - Inspector 的 Preview / Details / Agent 模式。
@@ -41,6 +42,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 | 快捷键 | 动作 |
 |---|---|
 | `Command/Ctrl + K` | 打开/关闭命令面板 |
+| `Command/Ctrl + Shift + A` | 把当前选择加入暂存架 |
 | `Command/Ctrl + T` | 新建文件标签页 |
 | `Command/Ctrl + W` | 关闭当前文件标签页 |
 | `Control + Tab` | 切换到下一个文件标签页 |
@@ -65,6 +67,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 ## 预览
 
 - `preview-main.png`：主窗口
+- `preview-shelf.png`：跨标签页暂存架
 - `preview-git.png`：Git 独立窗口
 - `preview-document.png`：Document 独立窗口
 - `preview-mindmap.png`：Mindmap 独立窗口
