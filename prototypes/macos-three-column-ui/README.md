@@ -34,7 +34,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 分组：按类型、大小、修改日期、扩展名分组；组内继续应用当前排序，组头可折叠。
 - Agent 对话：按当前路径创建会话，检查器与独立窗口共享同一状态。
 - Agent 独立窗口采用“磁盘/目录导航 + 当前文件夹会话列表 + Chat 工作区”的三栏结构。
-- 三类右键菜单：主侧栏导航、目录详情工作区、Agent 目录导航。
+- 对象化右键菜单：目录、磁盘、文件分别使用不同动作结构；另外覆盖目录工作区与 Agent 目录导航。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
 - Treemap 支持两种布局：默认 squarified 块状堆叠，以及共享统一 Y 轴容量刻度的类型列堆叠。
 - Treemap 支持指针位置滚轮分层缩放：上滚放大所在范围，下滚返回上级；并提供缩放百分比和层级状态。
@@ -93,7 +93,9 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-grouping.png`：分组与组内排序交集
 - `preview-agent-inspector.png`：检查器内嵌 Agent 对话
 - `preview-agent-window.png`：Agent 独立窗口与路径会话
-- `preview-context-sidebar.png`：主侧栏导航右键菜单
+- `preview-context-directory.png`：目录右键菜单
+- `preview-context-disk.png`：磁盘右键菜单
+- `preview-context-file.png`：文件右键菜单
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
