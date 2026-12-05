@@ -866,6 +866,53 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .column-item .file-icon { width: 22px; height: 22px; }
 .column-item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .column-item > .icon.sm { color: var(--text-3); opacity: .55; }
+.column-details-toggle {
+  width: 21px;
+  height: 21px;
+  margin-left: auto;
+  padding: 0;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-3);
+  background: transparent;
+}
+.column-details-toggle:hover { color: var(--text); background: var(--surface-hover); }
+.column-details-toggle.active { color: var(--selection); background: var(--selection-soft); }
+.column-detail-head {
+  height: 24px;
+  padding: 0 7px;
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(146px, 1fr) 76px 66px 52px;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  font-size: 8.5px;
+  font-weight: 650;
+}
+.column-detail-head span:last-child { text-align: right; }
+.column-pane.detailed { width: 430px; min-width: 360px; }
+.column-item.detailed {
+  display: grid;
+  grid-template-columns: minmax(146px, 1fr) 76px 66px 52px;
+  gap: 6px;
+  padding: 0 7px;
+}
+.column-main { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.column-date, .column-kind, .column-size {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 8.8px;
+}
+.column-size { text-align: right; font-family: var(--mono); }
+.column-pane.detailed .column-list { padding-top: 3px; }
 .grid-item {
   min-height: 132px; padding: 14px 10px 11px;
   border-radius: 13px;
@@ -2109,6 +2156,7 @@ const state = {
   view: "details",
   expandedTreeNodes: new Set(["tree-design", "tree-sources", "tree-docs"]),
   columnTrail: ["root-tree", "tree-design", "tree-sources"],
+  columnDetailsVisible: true,
   inspector: "preview",
   selectedId: "readme",
   activeTabId: "design-system",
@@ -2475,24 +2523,39 @@ function renderColumnsView() {
     const parent = parentId === TREE_ROOT.id ? TREE_ROOT : treeIndex.get(parentId);
     const parentFile = fileForTreeNode(parent);
     const heading = parentId === TREE_ROOT.id ? "Macintosh HD" : parentFile?.name || "文件夹";
+    const isLast = columnIndex === state.columnTrail.length - 1;
+    const showDetails = isLast && state.columnDetailsVisible;
     const items = (parent.children || []).filter((node) => {
       const file = fileForTreeNode(node);
       return file && fileMatchesQuery(file);
     });
     return `
-      <section class="column-pane" data-column-parent="${escapeHtml(parentId)}">
-        <div class="column-head">${svg("i-folder", "icon sm")}<span>${escapeHtml(heading)}</span></div>
+      <section class="column-pane${showDetails ? " detailed" : ""}" data-column-parent="${escapeHtml(parentId)}">
+        <div class="column-head">
+          ${svg("i-folder", "icon sm")}<span>${escapeHtml(heading)}</span>
+          ${isLast ? `<button class="column-details-toggle${showDetails ? " active" : ""}" type="button" data-column-details-toggle title="${showDetails ? "收起详细信息" : "显示详细信息"}" aria-label="${showDetails ? "收起详细信息" : "显示详细信息"}" aria-pressed="${showDetails}">${svg("i-list", "icon sm")}</button>` : ""}
+        </div>
+        ${showDetails ? `<div class="column-detail-head" aria-hidden="true"><span>名称</span><span>修改日期</span><span>类型</span><span>大小</span></div>` : ""}
         <div class="column-list" role="listbox" aria-label="${escapeHtml(heading)}">
           ${items.map((node) => {
             const file = fileForTreeNode(node);
             if (!file) return "";
             const childTrail = state.columnTrail[columnIndex + 1];
             const selected = childTrail === node.id || file.id === state.selectedId;
+            const compactBody = `
+              <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
+              <span class="column-item-label">${escapeHtml(file.name)}</span>
+              ${node.children?.length ? svg("i-right", "icon sm") : ""}
+            `;
+            const detailedBody = `
+              <span class="column-main"><span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span><span class="column-item-label">${escapeHtml(file.name)}</span></span>
+              <span class="column-date">${escapeHtml(file.modified)}</span>
+              <span class="column-kind">${escapeHtml(file.kind)}</span>
+              <span class="column-size">${escapeHtml(file.size)}</span>
+            `;
             return `
-              <button class="column-item${selected ? " selected" : ""}" type="button" role="option" aria-selected="${selected}" data-column-parent="${escapeHtml(parentId)}" data-column-index="${columnIndex}" data-node-id="${escapeHtml(node.id)}" data-file-id="${file.id}" draggable="true">
-                <span class="file-icon" style="--icon-color:${file.color}">${svg(file.icon)}</span>
-                <span class="column-item-label">${escapeHtml(file.name)}</span>
-                ${node.children?.length ? svg("i-right", "icon sm") : ""}
+              <button class="column-item${showDetails ? " detailed" : ""}${selected ? " selected" : ""}" type="button" role="option" aria-selected="${selected}" data-column-parent="${escapeHtml(parentId)}" data-column-index="${columnIndex}" data-node-id="${escapeHtml(node.id)}" data-file-id="${file.id}" draggable="true">
+                ${showDetails ? detailedBody : compactBody}
               </button>
             `;
           }).join("")}
@@ -2500,6 +2563,12 @@ function renderColumnsView() {
       </section>
     `;
   }).join("");
+  const detailsToggle = view.querySelector("[data-column-details-toggle]");
+  detailsToggle?.addEventListener("click", () => {
+    state.columnDetailsVisible = !state.columnDetailsVisible;
+    renderColumnsView();
+    requestAnimationFrame(() => { view.scrollLeft = view.scrollWidth; });
+  });
   all(".column-item", view).forEach((item) => {
     const node = treeIndex.get(item.dataset.nodeId);
     const file = fileForTreeNode(node);
@@ -2967,6 +3036,7 @@ function initEvents() {
     state.selectedId = "readme";
     state.expandedTreeNodes = new Set(["tree-design", "tree-sources", "tree-docs"]);
     state.columnTrail = ["root-tree", "tree-design", "tree-sources"];
+    state.columnDetailsVisible = true;
     renderTabs();
     setView("details");
     selectFile("readme");
