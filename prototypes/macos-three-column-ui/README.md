@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 05
+# Kite macOS 三栏 UI 重构 Demo · Review Build 06
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -32,6 +32,9 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 分栏视图支持 `Shift + 滚轮` 横向滑动，并在状态栏显示操作提示。
 - 详细信息排序：名称、修改日期、类型、大小、创建日期、扩展名、属性，支持递增/递减。
 - 分组：按类型、大小、修改日期、扩展名分组；组内继续应用当前排序，组头可折叠。
+- Agent 对话：按当前路径创建会话，检查器与独立窗口共享同一状态。
+- Agent 能力：流式回答、停止、重新生成、编辑提问、复制、附件上下文、思考/搜索开关、模型切换和多会话。
+- Agent 为静态交互模拟，不连接真实 API。
 - 紧凑密度：统一压缩窗口 chrome、侧栏、文件行、Inspector、暂存架和编辑器间距。
 - Sidebar 显示用户、各个本地磁盘和网络盘，并显示占用比例与容量提示；底部只保留设置按钮。
 - 路径合并到 Content 头部；项目数、选择数、可用空间和 Git 状态只在底部状态栏显示。
@@ -50,6 +53,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 |---|---|
 | `Command/Ctrl + K` | 打开/关闭命令面板 |
 | `Command/Ctrl + Shift + A` | 把当前选择加入暂存架 |
+| `Command/Ctrl + Option + A` | 打开 Agent 独立窗口 |
 | `Command/Ctrl + T` | 新建文件标签页 |
 | `Command/Ctrl + W` | 关闭当前文件标签页 |
 | `Control + Tab` | 切换到下一个文件标签页 |
@@ -81,6 +85,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-icons.png`：大图标视图
 - `preview-sort-menu.png`：排序方式菜单
 - `preview-grouping.png`：分组与组内排序交集
+- `preview-agent-inspector.png`：检查器内嵌 Agent 对话
+- `preview-agent-window.png`：Agent 独立窗口与路径会话
 - `preview-git.png`：Git 独立窗口
 - `preview-document.png`：Document 独立窗口
 - `preview-mindmap.png`：Mindmap 独立窗口
