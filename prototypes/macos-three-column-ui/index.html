@@ -1731,12 +1731,16 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .context-menu button.danger { color: var(--red); }
 .context-menu button[aria-disabled="true"] { color: var(--text-3); opacity: .52; cursor: default; }
 .context-menu button[aria-disabled="true"]:hover { background: transparent; color: var(--text-3); }
-.context-menu button .shortcut { margin-left: auto; color: var(--text-3); font: 500 8.5px/1 var(--mono); }
+.context-menu button .shortcut { color: var(--text-3); font: 500 8.5px/1 var(--mono); }
 .context-menu button .submenu-arrow { margin-left: auto; color: var(--text-3); }
+.context-action-tail { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+.context-modifier-hint { min-width: 15px; height: 15px; padding: 0 3px; display: inline-grid; place-items: center; border-radius: 4px; color: var(--text-3); background: color-mix(in srgb, var(--surface-active) 76%, transparent); font: 650 8px/1 var(--mono); }
+.context-menu button.modifier-active { background: color-mix(in srgb, var(--menu-accent) 9%, transparent); }
+.context-menu button.modifier-active .context-modifier-hint { color: var(--menu-accent); background: color-mix(in srgb, var(--menu-accent) 14%, transparent); }
 .context-menu button .context-action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.context-menu button .context-reason { margin-left: auto; color: var(--text-3); font-size: 8px; white-space: nowrap; }
+.context-menu button .context-reason { color: var(--text-3); font-size: 8px; white-space: nowrap; }
 .context-menu button .context-check { width: 13px; flex: none; color: var(--menu-accent); font-size: 11px; font-weight: 750; text-align: center; }
-.context-menu button .context-external { margin-left: auto; color: var(--text-3); font-size: 7.5px; letter-spacing: .04em; text-transform: uppercase; }
+.context-menu button .context-external { color: var(--text-3); font-size: 7.5px; letter-spacing: .04em; text-transform: uppercase; }
 .context-submenu-entry { display: block; }
 .context-menu .context-note { margin: 2px 7px 6px; padding: 6px 7px; border-radius: 7px; color: var(--text-3); background: var(--surface); font-size: 8.5px; line-height: 1.45; }
 .context-menu .context-note strong { display: block; margin-bottom: 2px; color: var(--text-2); font-size: 9px; font-weight: 650; }
@@ -2014,11 +2018,11 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 17</div>
+      <div class="brand-kicker">RFC / Review Build 18</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
-  <div class="review-spec">三栏主从 · 胶囊/岛状分组 · 完整对象右键矩阵 · Git / Document / Mindmap 独立窗口</div>
+  <div class="review-spec">三栏主从 · 胶囊/岛状分组 · 完整右键矩阵 · 修饰键动态语义 · 独立编辑器窗口</div>
   <div class="review-controls" aria-label="Demo 显示控制">
     <button class="demo-control" id="themeToggle" type="button"><svg class="icon sm"><use href="#i-star"/></svg><span id="themeLabel">浅色</span></button>
     <button class="demo-control active" id="glassToggle" type="button"><svg class="icon sm"><use href="#i-fit"/></svg><span id="glassLabel">玻璃材质</span></button>
@@ -4712,6 +4716,7 @@ function contextScopeMarkup(scope, hint) {
 let contextSubmenuCloseTimer = null;
 let activeContextHandler = null;
 let activeContextSubmenuTrigger = null;
+const contextModifierState = { shift: false, alt: false };
 
 function contextActionMarkup(action, label, icon, options = {}) {
   const {
@@ -4720,19 +4725,24 @@ function contextActionMarkup(action, label, icon, options = {}) {
     disabled = false,
     reason = "",
     checked = false,
-    external = ""
+    external = "",
+    shift = null,
+    alt = null
   } = options;
   const leading = checked
     ? '<span class="context-check">✓</span>'
     : svg(icon, "icon sm");
-  const trailing = disabled && reason
-    ? `<span class="context-reason">${escapeHtml(reason)}</span>`
-    : external
-      ? `<span class="context-external">${escapeHtml(external)}</span>`
-      : shortcut
-        ? `<span class="shortcut">${escapeHtml(shortcut)}</span>`
-        : "";
-  return `<button type="button" role="menuitem" data-context-action="${escapeHtml(action)}" class="${className}"${disabled ? ` aria-disabled="true" title="${escapeHtml(reason || "当前不可用")}"` : ""}>${leading}<span class="context-action-label">${escapeHtml(label)}</span>${trailing}</button>`;
+  const tail = [];
+  if (disabled && reason) tail.push(`<span class="context-reason">${escapeHtml(reason)}</span>`);
+  else if (external) tail.push(`<span class="context-external">${escapeHtml(external)}</span>`);
+  if (shift) tail.push(`<span class="context-modifier-hint" title="按住 Shift：${escapeHtml(shift.label)}">⇧</span>`);
+  if (alt) tail.push(`<span class="context-modifier-hint" title="按住 Option：${escapeHtml(alt.label)}">⌥</span>`);
+  if (shortcut) tail.push(`<span class="shortcut">${escapeHtml(shortcut)}</span>`);
+  const titleParts = [];
+  if (disabled) titleParts.push(reason || "当前不可用");
+  if (shift) titleParts.push(`按住 Shift：${shift.label}`);
+  if (alt) titleParts.push(`按住 Option：${alt.label}`);
+  return `<button type="button" role="menuitem" data-context-action="${escapeHtml(action)}"${shift ? ` data-shift-action="${escapeHtml(shift.action || action)}" data-shift-label="${escapeHtml(shift.label)}"` : ""}${alt ? ` data-alt-action="${escapeHtml(alt.action || action)}" data-alt-label="${escapeHtml(alt.label)}"` : ""} class="${className}"${titleParts.length ? ` title="${escapeHtml(titleParts.join(" · "))}" aria-description="${escapeHtml(titleParts.join("；"))}"` : ""}${disabled ? ' aria-disabled="true"' : ""}>${leading}<span class="context-action-label" data-default-label="${escapeHtml(label)}">${escapeHtml(label)}</span>${tail.length ? `<span class="context-action-tail">${tail.join("")}</span>` : ""}</button>`;
 }
 
 function contextSubmenuMarkup(id, label, icon, body, options = {}) {
@@ -4763,6 +4773,64 @@ function closeContextSubmenus() {
 function closeContextMenus() {
   closeContextSubmenus();
   byId("fileContextMenu").hidden = true;
+}
+
+function copyPath(pathValue) {
+  navigator.clipboard?.writeText(pathValue).catch(() => {});
+  toast(`已拷贝路径：${pathValue}`);
+}
+
+function navigateFolder(folder) {
+  state.folder = folder;
+  const tab = currentTab();
+  if (tab) {
+    tab.folder = folder;
+    tab.title = folder;
+  }
+  renderTabs();
+  updateBreadcrumb();
+  renderFiles();
+}
+
+function propertyNodeForLabel(label) {
+  const normalized = String(label).toLowerCase();
+  if (normalized.includes("source") || normalized.includes("build")) return "code-build";
+  if (normalized.includes("doc")) return "documents";
+  if (normalized.includes("asset") || normalized.includes("image")) return "images";
+  if (normalized.includes("archive") || normalized.includes("zip")) return "archives";
+  if (normalized.includes("app")) return "applications";
+  if (normalized.includes("audio") || normalized.includes("voice")) return "audio";
+  if (normalized.includes("other") || normalized.includes("cache")) return "other";
+  return "design-system";
+}
+
+function applyContextModifierLabels() {
+  [byId("fileContextMenu"), byId("contextSubmenu")].forEach((root) => {
+    if (!root || root.hidden) return;
+    all("[data-context-action]", root).forEach((button) => {
+      const defaultLabel = button.querySelector(".context-action-label")?.dataset.defaultLabel || "";
+      let nextLabel = defaultLabel;
+      let activeModifier = "";
+      if (contextModifierState.shift && button.dataset.shiftLabel) {
+        nextLabel = button.dataset.shiftLabel;
+        activeModifier = "shift";
+      } else if (contextModifierState.alt && button.dataset.altLabel) {
+        nextLabel = button.dataset.altLabel;
+        activeModifier = "alt";
+      }
+      const label = button.querySelector(".context-action-label");
+      if (label) label.textContent = nextLabel;
+      button.classList.toggle("modifier-active", Boolean(activeModifier));
+      if (nextLabel) button.setAttribute("aria-label", nextLabel);
+      else button.removeAttribute("aria-label");
+    });
+  });
+}
+
+function updateContextModifierState(event) {
+  contextModifierState.shift = Boolean(event.shiftKey);
+  contextModifierState.alt = Boolean(event.altKey);
+  applyContextModifierLabels();
 }
 
 function scheduleContextSubmenuClose() {
@@ -4803,6 +4871,7 @@ function openContextSubmenu(trigger, focusFirst = false) {
   positionContextSubmenu(trigger, submenu);
   bindContextMenu(activeContextHandler, submenu);
   bindContextKeyboard(submenu);
+  applyContextModifierLabels();
   submenu.onmouseenter = () => clearTimeout(contextSubmenuCloseTimer);
   submenu.onmouseleave = scheduleContextSubmenuClose;
   submenu.onkeydown = (keyEvent) => {
@@ -4817,6 +4886,8 @@ function openContextSubmenu(trigger, focusFirst = false) {
 
 function showContextMenu(event, markup, contextKind = "default") {
   const startedAt = performance.now();
+  contextModifierState.shift = Boolean(event.shiftKey);
+  contextModifierState.alt = Boolean(event.altKey);
   event.preventDefault();
   event.stopPropagation();
   closeContextSubmenus();
@@ -4839,6 +4910,7 @@ function showContextMenu(event, markup, contextKind = "default") {
   menu.setAttribute("aria-label", labels[contextKind] || "上下文菜单");
   menu.innerHTML = markup;
   menu.hidden = false;
+  applyContextModifierLabels();
   const width = 276;
   const height = Math.min(menu.offsetHeight || 420, window.innerHeight - 24);
   menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8))}px`;
@@ -4877,7 +4949,9 @@ function bindContextMenu(handler, root = byId("fileContextMenu")) {
     button.dataset.contextBound = "true";
     button.addEventListener("click", () => {
       if (button.getAttribute("aria-disabled") === "true") return;
-      const action = button.dataset.contextAction;
+      let action = button.dataset.contextAction;
+      if (contextModifierState.shift && button.dataset.shiftAction) action = button.dataset.shiftAction;
+      else if (contextModifierState.alt && button.dataset.altAction) action = button.dataset.altAction;
       closeContextMenus();
       if (typeof activeContextHandler === "function") activeContextHandler(action);
     });
@@ -5084,7 +5158,7 @@ function gitMenuMarkup(mode) {
       '<div class="menu-sep"></div>',
       contextActionMarkup("git-pull", "拉取…", "i-down", { disabled: true, reason: "NO_UPSTREAM" }),
       contextActionMarkup("git-push", "推送…", "i-up", { disabled: true, reason: "NO_UPSTREAM" }),
-      contextActionMarkup("git-fetch-current", "获取当前远程", "i-cloud"),
+      contextActionMarkup("git-fetch-current", "获取当前远程", "i-cloud", { shift: { label: "获取全部远程", action: "git-fetch-all" } }),
       contextActionMarkup("git-fetch-all", "获取全部远程", "i-cloud"),
       contextActionMarkup("git-remotes", "管理远程…", "i-link"),
       contextActionMarkup("git-rebase", "交互式 Rebase…", "i-branch", { disabled: true, reason: "工作区未清理" }),
@@ -5178,6 +5252,30 @@ function handleContextAction(action, context) {
     else if (tool === "kite-mindmap") openWindow("mindmapWindow");
     else if (tool === "kite-git") openWindow("gitWindow");
     else toast(`在 ${tool} 中打开：${context.name || state.folder}（模拟）`);
+    return;
+  }
+  if (action === "clipboard-copy-relative") {
+    const relativePaths = files.length
+      ? files.map((file) => file.name)
+      : [context.kind === "background" ? "." : context.name || "."];
+    copyPath(relativePaths.join("\n"));
+    return;
+  }
+  if (action === "system-open-terminal") {
+    toast(`在 Terminal 中打开：${context.name || primary?.name || state.folder}（模拟）`);
+    return;
+  }
+  if (action === "agent-ask-new-session") {
+    const folder = context.name || state.folder;
+    state.agentSelectedFolder = folder;
+    const thread = createAgentThread(folder, "新对话");
+    files.forEach((file) => {
+      if (!thread.contextFiles.some((item) => item.id === file.id)) {
+        thread.contextFiles.push({ id: file.id, name: file.name });
+      }
+    });
+    renderAgent();
+    openWindow("agentWindow");
     return;
   }
   switch (action) {
@@ -5388,7 +5486,7 @@ function openDirectoryContext(event, name, pathValue, source = "sidebar") {
     ${contextHeaderMarkup("i-folder", name, pathValue, "var(--selection)", "文件夹")}
     ${contextScopeMarkup("此文件夹", "一级直达高频操作")}
     ${contextSectionMarkup("打开")}
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
+    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
     ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus", { shortcut: "⌘T" })}
     ${contextActionMarkup("quicklook", "快速查看", "i-search", { shortcut: "Space" })}
     ${contextSubmenuMarkup("directory-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
@@ -5400,11 +5498,11 @@ function openDirectoryContext(event, name, pathValue, source = "sidebar") {
     ${contextActionMarkup("clipboard-cut", "剪切", "i-minus", { shortcut: "⌘X" })}
     ${contextActionMarkup("file-rename", "重命名…", "i-text", { shortcut: "Return" })}
     ${contextActionMarkup("shelf-add", "加入暂存架", "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P" })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P", shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("Agent 与版本")}
-    ${contextActionMarkup("agent-ask", "用 Agent 总结此文件夹…", "i-sparkles", { shortcut: "⌘⌥A" })}
+    ${contextActionMarkup("agent-ask", "用 Agent 总结此文件夹…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话总结此文件夹…", action: "agent-ask-new-session" } })}
     ${contextSubmenuMarkup("directory-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("folder"))}
     ${contextSubmenuMarkup("directory-git", "Git", "i-branch", gitMenuMarkup("folder"))}
     <div class="menu-sep"></div>
@@ -5431,13 +5529,13 @@ function openDiskContext(event, name, pathValue, element) {
   const menu = `
     ${contextHeaderMarkup(isNetwork ? "i-network" : "i-drive", name, `${isNetwork ? "网络磁盘" : "本地磁盘"} · ${meta}`, isNetwork ? "var(--cyan)" : "var(--accent)", "磁盘")}
     ${contextScopeMarkup(isNetwork ? "网络卷" : "整块磁盘", isNetwork ? "连接与访问" : "容量与挂载")}
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
+    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
     ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus", { shortcut: "⌘T" })}
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此磁盘…", "i-sparkles", { shortcut: "⌘⌥A" })}
+    ${contextActionMarkup("agent-ask", "用 Agent 分析此磁盘…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此磁盘…", action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
     ${contextActionMarkup("system-properties", "磁盘容量与简介…", "i-group", { shortcut: "⌘I" })}
     ${contextActionMarkup("clipboard-copy-path", "拷贝设备路径", "i-copy")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     <div class="menu-sep"></div>
     ${contextActionMarkup(isNetwork ? "disconnect" : "eject", isNetwork ? "断开连接" : "推出磁盘", "i-up", { className: "danger" })}
     ${nativePlaneMarkup("disk", 1)}
@@ -5478,15 +5576,15 @@ function openFileContext(event, file, options = {}) {
     ${contextSubmenuMarkup("file-open-with", "打开方式", "i-more", openWithMenuMarkup([file]))}
     ${contextSubmenuMarkup("file-open-in", "在工具中打开", "i-open", openInMenuMarkup("file", [file], { skipPrimaryEditor: true }))}
     ${directEditor}
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件…", "i-sparkles", { shortcut: "⌘⌥A" })}
+    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此文件…", action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("常用操作")}
     ${contextActionMarkup("clipboard-copy", "复制", "i-copy", { shortcut: "⌘C" })}
     ${contextActionMarkup("clipboard-cut", "剪切", "i-minus", { shortcut: "⌘X" })}
     ${contextActionMarkup("file-rename", "重命名…", "i-text", { shortcut: "Return" })}
     ${contextActionMarkup("shelf-add", "加入暂存架", "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P" })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P", shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("更多")}
     ${contextSubmenuMarkup("file-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("file", [file]))}
@@ -5525,11 +5623,11 @@ function openMultiFileContext(event, selected, clicked) {
     ${contextSectionMarkup("批量操作")}
     ${contextActionMarkup("clipboard-copy", `复制 ${selected.length} 项`, "i-copy", { shortcut: "⌘C" })}
     ${contextActionMarkup("clipboard-cut", `剪切 ${selected.length} 项`, "i-minus", { shortcut: "⌘X" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝所选路径", "i-link", { shortcut: "⌥⌘P" })}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝所选路径", "i-link", { shortcut: "⌥⌘P", shift: { label: `复制所选相对路径（${selected.length} 项）`, action: "clipboard-copy-relative" } })}
     ${contextActionMarkup("shelf-add", `加入暂存架（${selected.length} 项）`, "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${contextActionMarkup("system-share", "分享所选…", "i-export")}
-    ${contextActionMarkup("agent-ask", `用 Agent 分析 ${selected.length} 项…`, "i-sparkles", { shortcut: "⌘⌥A" })}
+    ${contextActionMarkup("agent-ask", `用 Agent 分析 ${selected.length} 项…`, "i-sparkles", { shortcut: "⌘⌥A", alt: { label: `在新会话中分析 ${selected.length} 项…`, action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("更多")}
     ${contextSubmenuMarkup("multi-actions", "更多整理", "i-doc", fileActionsMenuMarkup("multi", selected))}
@@ -5562,8 +5660,8 @@ function openSearchResultContext(event, file) {
     ${contextActionMarkup("quicklook", "快速查看", "i-search", { shortcut: "Space" })}
     <div class="menu-sep"></div>
     ${contextActionMarkup("path-parent", "打开所在文件夹", "i-folder")}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${nativePlaneMarkup("search", 1)}
   `;
   showContextMenu(event, menu, "search-result");
@@ -5588,7 +5686,7 @@ function openSidebarLocationContext(event, name, pathValue) {
     ${contextSubmenuMarkup("sidebar-location-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
     ${contextActionMarkup("favorite-add", "添加到收藏", "i-star", { shortcut: "⌘D" })}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${contextActionMarkup("system-properties", "显示简介…", "i-group", { shortcut: "⌘I" })}
     ${nativePlaneMarkup("sidebar-location", 1)}
   `;
@@ -5603,10 +5701,10 @@ function openSidebarFavoriteContext(event, name, pathValue) {
     ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
     ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus")}
     ${contextSubmenuMarkup("sidebar-favorite-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy")}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
     ${contextActionMarkup("favorite-remove", "从收藏移除", "i-minus")}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${contextActionMarkup("system-properties", "显示简介…", "i-group", { shortcut: "⌘I" })}
     ${nativePlaneMarkup("sidebar-favorite", 1)}
   `;
@@ -5645,13 +5743,13 @@ function openWorkspaceContext(event) {
     ${contextSubmenuMarkup("background-open-in", "在工具中打开", "i-open", openInMenuMarkup("background", []))}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("Agent 与版本")}
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件夹…", "i-sparkles", { shortcut: "⌘⌥A" })}
+    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件夹…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此文件夹…", action: "agent-ask-new-session" } })}
     ${contextSubmenuMarkup("background-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("background"))}
     ${contextSubmenuMarkup("background-git", "Git", "i-branch", gitMenuMarkup("background"))}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("更多")}
     ${contextSubmenuMarkup("background-actions", "压缩此文件夹", "i-archive", fileActionsMenuMarkup("background"))}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${contextSubmenuMarkup("background-system", "分享与简介", "i-folder", systemMenuMarkup("background"))}
     <div class="menu-sep"></div>
     ${nativePlaneMarkup("background", 0)}
@@ -5676,9 +5774,9 @@ function openAgentNavContext(event, folder) {
     ${contextActionMarkup("agent-use-folder", "设为当前会话目录", "i-sparkles")}
     ${contextActionMarkup("open", "在主窗口中打开", "i-open")}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy")}
+    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
     ${contextActionMarkup("system-properties", "目录属性…", "i-group")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${nativePlaneMarkup("agent-directory", 1)}
   `;
   showContextMenu(event, menu, "agent-directory");
@@ -5710,7 +5808,7 @@ function openPathContext(event) {
     ${contextActionMarkup("path-edit", "编辑路径…", "i-text", { shortcut: "⌘L", className: "primary" })}
     ${contextActionMarkup("path-copy", "拷贝路径", "i-copy", { shortcut: "⌥⌘P" })}
     ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
     ${nativePlaneMarkup("path", 1)}
   `;
   showContextMenu(event, menu, "path");
@@ -6146,6 +6244,12 @@ function initEvents() {
     if (all(".editor-window.visible").length) byId("desktop").classList.add("has-active-editor");
   });
   document.addEventListener("keydown", handleKeydown);
+  document.addEventListener("keyup", (event) => updateContextModifierState(event));
+  window.addEventListener("blur", () => {
+    contextModifierState.shift = false;
+    contextModifierState.alt = false;
+    applyContextModifierLabels();
+  });
   document.addEventListener("contextmenu", (event) => {
     if (!event.target.closest("[data-file-id]") && !event.target.closest("input, textarea, [contenteditable]")) {
       event.preventDefault();
@@ -6232,6 +6336,7 @@ function setZoom(value) {
 }
 
 function handleKeydown(event) {
+  updateContextModifierState(event);
   const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target.isContentEditable;
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.shiftKey && event.key.toLowerCase() === "a") {

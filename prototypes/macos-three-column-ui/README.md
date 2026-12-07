@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 17
+# Kite macOS 三栏 UI 重构 Demo · Review Build 18
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -39,6 +39,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 根级慢动作进入命名子菜单；二级菜单显示当前对象的完整能力，而不是固定摘要：完整兼容应用列表、完整工具列表、完整 Agent/Git 动作及禁用原因。
 - 子菜单支持 hover、点击、键盘 `→ / ← / Esc`、视口翻转和内部滚动；1440×960 与 1280×800 下完整内容均可到达。
 - 临时不可用动作保留 `aria-disabled`、可见原因码和焦点，不静默隐藏。
+- 修饰键动态语义：菜单打开时按住 `Shift` 可把“拷贝路径”切换为“复制相对路径”；文件夹/磁盘“打开”切换为新标签页，`Option` 可把 Agent 切换为新会话、Finder 切换为 Terminal。
+- 有变体的菜单项显示 `⇧` / `⌥` 提示；按住时标签、强调色、可访问说明与实际执行语义同步，释放后恢复。
 - 多选支持 `Command/Ctrl` 反选、`Shift` 范围选择，状态栏与 Inspector 同步显示批量选择。
 - 系统原生入口 `系统服务…` 固定最后，模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。
 - 打开右键菜单后状态栏显示本次 demo 的 `Context ready` 时间，用于直观区分快速根菜单与异步能力富化。
@@ -119,6 +121,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-submenu.png`：Git 子菜单与禁用原因
 - `preview-context-open-with.png`：完整 LaunchServices 打开方式列表
 - `preview-context-open-in.png`：完整 Tool Registry 工具列表
+- `preview-context-modifiers.png`：按住 Shift 后“复制路径”变为“复制相对路径”
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
