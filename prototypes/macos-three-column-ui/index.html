@@ -1711,7 +1711,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .context-menu[data-context-kind="search-result"], .context-menu[data-context-kind="path"] { --menu-accent: var(--cyan); }
 .context-menu[data-context-kind="sidebar-location"] { --menu-accent: var(--accent); }
 .context-menu[data-context-kind="sidebar-favorite"] { --menu-accent: var(--yellow); }
-.context-menu.context-submenu { z-index: 225; width: 264px; max-height: min(680px, calc(100vh - 24px)); overscroll-behavior: contain; }
+.context-menu.context-submenu { z-index: 225; width: 264px; max-height: min(860px, calc(100vh - 8px)); overscroll-behavior: contain; }
 .context-menu button { width: 100%; min-height: 30px; padding: 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 7px; background: transparent; color: var(--text-2); font-size: 10px; text-align: left; }
 .context-menu button:hover { background: var(--surface-hover); color: var(--text); }
 .context-menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--menu-accent), 0 0 0 2px color-mix(in srgb, var(--menu-accent) 16%, transparent); }
@@ -2008,7 +2008,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 20</div>
+      <div class="brand-kicker">RFC / Review Build 21</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -4744,6 +4744,7 @@ const CONTEXT_ACTION_ATTRIBUTES = Object.freeze({
   "system-reveal": { label: "在 Finder 中显示", icon: "i-folder", alt: { label: "在终端中打开", action: "system-open-terminal" } },
   "system-share": { label: "分享…", icon: "i-export" },
   "system-properties": { label: "显示属性…", icon: "i-group", shortcut: "⌘I" },
+  "system.native-menu": { label: "更多选项", icon: "i-more" },
   "tab-new": { label: "新建标签页", icon: "i-plus", shortcut: "⌘T" },
   "tab-close": { label: "关闭标签页", icon: "i-minus", shortcut: "⌘W" },
   "path-edit": { label: "编辑路径…", icon: "i-text", shortcut: "⌘L" },
@@ -5205,17 +5206,49 @@ function systemMenuMarkup(mode) {
 
 function nativeMenuMarkup(contextKind, count = 1) {
   const target = count > 1 ? `${count} 个项目` : "当前冻结目标";
+  const groups = [
+    ["打开", [
+      ["native-open", "打开", "i-open", "↩"],
+      ["native-open-with", "打开方式", "i-more", ""],
+      ["native-quicklook", "快速查看", "i-search", "Space"]
+    ]],
+    ["编辑", [
+      ["native-copy", "复制", "i-copy", "⌘C"],
+      ["native-cut", "剪切", "i-minus", "⌘X"],
+      ["native-paste", "粘贴", "i-doc", "⌘V"],
+      ["native-rename", "重命名", "i-text", "Return"]
+    ]],
+    ["共享与操作", [
+      ["native-share", "分享…", "i-export", ""],
+      ["native-services", "系统服务", "i-more", ""],
+      ["native-quick-actions", "快速操作", "i-sparkles", ""],
+      ["native-create-pdf", "创建 PDF", "i-doc", ""],
+      ["native-convert-image", "转换图像", "i-image", ""],
+      ["native-compress", "压缩", "i-archive", ""]
+    ]],
+    ["系统", [
+      ["native-properties", "显示属性…", "i-group", "⌘I"],
+      ["native-reveal", "在 Finder 中显示", "i-folder", ""],
+      ["native-tags", "标签…", "i-tag", ""]
+    ]],
+    ["危险", [
+      ["native-trash", "移到废纸篓", "i-trash", "⌘⌫"]
+    ]]
+  ];
   return [
-    contextNoteMarkup("macOS Native Plane", `AppKit Services / Quick Actions<br>目标：<span class="mono">${escapeHtml(target)}</span><br><span class="mono">next main run loop · frozen TargetSet</span>`),
-    contextActionMarkup("native-services", "显示系统服务菜单…", "i-more", { external: "系统" }),
-    contextActionMarkup("native-quick-actions", "快速操作", "i-sparkles", { external: "系统" }),
-    '<div class="menu-sep"></div>',
-    contextActionMarkup("native-diagnostics", "原生平面诊断…", "i-info", { disabled: true, reason: "仅诊断模式" })
+    contextNoteMarkup("系统完整菜单", `以下条目由 macOS / Shell 扩展提供<br>目标：<span class="mono">${escapeHtml(target)}</span><br><span class="mono">next main run loop · frozen TargetSet</span>`),
+    ...groups.flatMap(([label, items], index) => [
+      index ? '<div class="menu-sep"></div>' : '',
+      contextSectionMarkup(label),
+      ...items.map(([action, itemLabel, icon, shortcut]) => contextActionMarkup(action, itemLabel, icon, { shortcut }))
+    ]),
+    contextNoteMarkup("边界", "外部命令由 OS/第三方扩展执行；Kite 只负责入口、冻结目标和启动错误。")
   ].join("");
 }
 
 function nativePlaneMarkup(contextKind, count = 1) {
-  return contextSubmenuMarkup(`native-${contextKind}`, "系统服务…", "i-more", nativeMenuMarkup(contextKind, count), { actionId: "system.native-menu" });
+  const descriptor = CONTEXT_ACTION_ATTRIBUTES["system.native-menu"];
+  return contextSubmenuMarkup(`native-${contextKind}`, descriptor.label, descriptor.icon, nativeMenuMarkup(contextKind, count), { actionId: "system.native-menu" });
 }
 
 function sortMenuMarkup() {
@@ -5514,7 +5547,8 @@ function openDirectoryContext(event, name, pathValue, source = "sidebar") {
     ${contextSubmenuMarkup("directory-git", "Git", "i-branch", gitMenuMarkup("folder"))}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("directory-file-actions", "更多整理", "i-doc", fileActionsMenuMarkup("folder", synthetic ? [synthetic] : []))}
-    ${contextSubmenuMarkup("directory-system", "分享与属性", "i-folder", systemMenuMarkup("folder"))}
+    ${contextAction("system-share")}
+    ${contextAction("system-properties")}
     <div class="menu-sep"></div>
     ${contextAction("file-move-to-trash")}
     ${nativePlaneMarkup("directory", 1)}
@@ -5589,7 +5623,8 @@ function openFileContext(event, file, options = {}) {
     ${contextSubmenuMarkup("file-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("file", [file]))}
     ${contextSubmenuMarkup("file-actions", "更多整理", "i-doc", fileActionsMenuMarkup("file", [file]))}
     ${contextSubmenuMarkup("file-git", "Git", "i-branch", gitMenuMarkup("file"))}
-    ${contextSubmenuMarkup("file-system", "分享与属性", "i-folder", systemMenuMarkup("file"))}
+    ${contextAction("system-share")}
+    ${contextAction("system-properties")}
     <div class="menu-sep"></div>
     ${contextAction("file-move-to-trash")}
     ${nativePlaneMarkup("file", 1)}
@@ -5732,7 +5767,8 @@ function openWorkspaceContext(event) {
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("background-actions", "压缩此文件夹", "i-archive", fileActionsMenuMarkup("background"))}
     ${contextAction("system-reveal")}
-    ${contextSubmenuMarkup("background-system", "分享与属性", "i-folder", systemMenuMarkup("background"))}
+    ${contextAction("system-share")}
+    ${contextAction("system-properties")}
     <div class="menu-sep"></div>
     ${nativePlaneMarkup("background", 0)}
   `;

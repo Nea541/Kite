@@ -340,7 +340,7 @@ macOS 不存在与 Windows `IContextMenu` 等价的开放 Finder 右键菜单。
 
 Kite 自己的高频动作仍由 Plane A（语义菜单）提供。Plane B 只负责系统扩展和 Kite 无法稳定建模的外部能力，不复制 Finder、TortoiseGit 或第三方扩展的命令树。`open.with` 仍由 Kite 通过 LaunchServices 建模，`system.share` 仍由独立的 `NSSharingServicePicker` 动作承载，二者都不放进 `system.native-menu`。
 
-`system.native-menu` 保持稳定 `ActionId`，平台可见文案可以是“系统服务…”。它必须是根级最后一项；不可用时保留禁用态并返回 `NATIVE_PLANE_UNAVAILABLE`。
+`system.native-menu` 保持稳定 `ActionId`，平台可见文案统一为“更多选项”。它必须是根级最后一项，右箭头进入由 OS/扩展提供的完整原生菜单；不可用时保留禁用态并返回 `NATIVE_PLANE_UNAVAILABLE`。
 
 ### 7.2 NativeMenuBridge 契约
 
@@ -389,14 +389,14 @@ Services 依赖 responder chain 和 pasteboard 类型协商。不能只弹出 `N
 
 - `open.with` 不是原生菜单：Kite 通过 LaunchServices 构建、排序并执行应用选择；仍然可以调用系统的“选择其他应用…”。
 - `system.share` 不嵌入 `system.native-menu`：分享是独立 ActionId，使用 `NSSharingServicePicker`。
-- `system.native-menu` 不显示“在 Finder 中显示”“复制路径”等 Kite 已建模动作，避免重复。
+- “更多选项”子菜单是独立的 OS Plane，可以包含与 Kite 语义动作同名的系统条目；这些重复只允许存在于该子菜单内部，不得重新摊平到 Kite 根菜单。
 - 原生菜单中的动作如果由外部执行，帮助文本必须标注来源，不能让用户误认为 Kite 保证其行为或撤销能力。
 
 ### 7.5 原生菜单状态
 
 | 状态 | 菜单表现 |
 |---|---|
-| Services 可用 | “系统服务…”可点击，最后一项 |
+| 原生平面可用 | “更多选项”可点击，固定最后一项 |
 | Services 为空 | 保留禁用项，原因 `NATIVE_PLANE_UNAVAILABLE` |
 | 当前 responder 无目标 | 保留禁用项，原因 `NO_NATIVE_SELECTION` |
 | 系统平面仍在刷新 | 使用缓存可用性；不得阻塞菜单打开 |
@@ -577,7 +577,7 @@ deviceItem(namespaceID)
 
 ## 10. Demo 与生产实现的边界
 
-Review Build 20 已展示：
+Review Build 21 已展示：
 
 - 文件夹背景、文件夹、文件、多选、磁盘、Agent 目录六类主对象菜单；
 - 搜索结果、侧栏位置、侧栏收藏、预览画布、标签栏和路径栏六类辅助 Surface；
@@ -585,7 +585,7 @@ Review Build 20 已展示：
 - `Command/Ctrl` 多选与 `Shift` 范围选择、批量 Inspector 和批量状态；
 - 临时不可用动作的 `aria-disabled`、原因码、焦点与阻止执行；
 - `Shift` / `Option` 按住期间即时切换标签与执行语义，并显示 `⇧` / `⌥` 变体提示；
-- `system.native-menu` 固定最后，并以系统服务子菜单模拟 AppKit 冻结目标与 main run loop 约束；
+- `system.native-menu` 统一显示为“更多选项”并固定最后；二级菜单完整展示系统原生能力，模拟 AppKit 冻结目标与 main run loop 约束；
 - 右键未选中项时显示“命中文件/不改变选择”，视觉选择保持不变；
 - 菜单打开时在状态栏显示本次 `Context ready` 测量值。
 
@@ -778,7 +778,7 @@ Review Build 20 已展示：
 | `system.share` 分享… · L · 本地目标可分享 | ● | ● | ● | ● | — | — |
 | `system.properties` 显示属性… · N · 单项或容器详情 | ○ | ●D | ●D | — | ●D | ●D |
 | `device.delete` 删除设备项目 · H · 命名空间声明可删除 | — | — | — | — | — | — |
-| `system.native-menu` 系统服务… · X · Services/原生平面可用 | ● | ● | ● | ● | ● | ● |
+| `system.native-menu` 更多选项 · X · 完整原生平面可用 | ● | ● | ● | ● | ● | ● |
 | `[新] volume.eject` 推出磁盘 · H · 可卸载卷 | — | — | — | — | ●D | — |
 | `[新] volume.disconnect` 断开连接 · H · 网络卷 | — | — | — | — | ○D | — |
 | `[新] volume.mount` 挂载/连接 · M · 未挂载卷 | — | — | — | — | ○ | — |

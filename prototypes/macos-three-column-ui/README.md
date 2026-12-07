@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 20
+# Kite macOS 三栏 UI 重构 Demo · Review Build 21
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -44,7 +44,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 所有对象统一使用“显示属性… / ⌘I”，不再出现“磁盘容量与简介”“目录属性”“文件简介”等近似变体文案。
 - 有变体的菜单项显示 `⇧` / `⌥` 提示；按住时标签、强调色、可访问说明与实际执行语义同步，释放后恢复。
 - 多选支持 `Command/Ctrl` 反选、`Shift` 范围选择，状态栏与 Inspector 同步显示批量选择。
-- 系统原生入口 `系统服务…` 固定最后，模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。
+- 系统原生入口 `更多选项` 固定最后，展开完整 OS 原生能力菜单，并模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。
 - 打开右键菜单后状态栏显示本次 demo 的 `Context ready` 时间，用于直观区分快速根菜单与异步能力富化。
 - 右键不改变当前视觉选择；未选中项显示“命中文件/不改变选择”。交互细则见 [macOS 右键菜单交互规范](../../docs/design/macos-context-menu-ux.md)。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
@@ -73,7 +73,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 侧栏工作区/收藏/卷：Sidebar 专属菜单。
 - 搜索结果、预览画布、标签栏、路径栏：对应辅助 Surface 菜单。
 - 悬停带 `›` 的根项可展开二级任务菜单；支持 `→` 进入、`←` 返回、`Esc` 关闭。
-- `系统服务…` 固定为最后根项，演示 macOS Native Plane 的目标冻结与线程约束。
+- `更多选项` 固定为最后根项，二级菜单完整展示 macOS Native Plane 的目标冻结与线程约束。
 
 ## 快捷键
 
@@ -124,6 +124,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-open-with.png`：完整 LaunchServices 打开方式列表
 - `preview-context-open-in.png`：完整 Tool Registry 工具列表
 - `preview-context-modifiers.png`：按住 Shift 后“复制路径”变为“复制相对路径”
+- `preview-context-native.png`：更多选项中的完整系统原生菜单
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
