@@ -1066,7 +1066,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   transform: none !important;
 }
 #gitWindow { left: 72px; top: 146px; width: 1050px; height: 690px; }
-#documentWindow { left: 206px; top: 128px; width: 980px; height: 700px; }
+#documentWindow { left: max(20px, calc((100vw - 1280px) / 2)); top: max(72px, calc((100vh - 760px) / 2)); width: min(1280px, calc(100vw - 40px)); height: min(760px, calc(100vh - 140px)); }
 #mindmapWindow { left: 122px; top: 116px; width: 1080px; height: 720px; }
 #agentWindow { left: max(24px, calc((100vw - 1120px) / 2)); top: max(84px, calc((100vh - 720px) / 2)); width: min(1120px, calc(100vw - 48px)); height: min(720px, calc(100vh - 140px)); }
 .editor-window .titlebar { background: color-mix(in srgb, var(--window) 96%, transparent); }
@@ -1242,6 +1242,92 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .doc-tab { height: 29px; padding: 0 10px; border-radius: 8px 8px 0 0; color: var(--text-3); background: transparent; font-size: 10px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .doc-tab.active { color: var(--text); background: var(--canvas-bg); border: 1px solid var(--line); border-bottom-color: var(--canvas-bg); }
 .doc-tab .dirty { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.doc-file-row { width: 100%; min-height: 30px; padding: 0 7px; display: flex; align-items: center; gap: 7px; border-radius: 8px; color: var(--text-2); background: transparent; text-align: left; font-size: 9.5px; }
+.doc-file-row:hover { color: var(--text); background: var(--surface-hover); }
+.doc-file-row.active { color: var(--text); background: var(--selection-soft); }
+.doc-file-row .icon { color: var(--text-3); }
+.doc-file-row.active .icon { color: var(--selection); }
+.doc-file-row > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-file-meta { margin-left: auto; color: var(--text-3); font: 500 7.5px/1 var(--mono); }
+.doc-outline-button { width: 100%; min-height: 25px; padding: 0 8px 0 calc(8px + var(--outline-depth, 0) * 10px); display: flex; align-items: center; gap: 6px; border-radius: 7px; color: var(--text-3); background: transparent; text-align: left; font-size: 8.8px; }
+.doc-outline-button:hover { color: var(--text); background: var(--surface-hover); }
+.doc-outline-button .level { margin-left: auto; font: 500 7.5px/1 var(--mono); }
+.markdown-preview.theme-github { background: color-mix(in srgb, var(--canvas-bg) 94%, white 6%); }
+.markdown-preview.theme-plain { background: var(--canvas-bg); }
+.markdown-preview.theme-plain h1, .markdown-preview.theme-plain h2, .markdown-preview.theme-plain h3 { letter-spacing: 0; }
+.doc-mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
+.doc-mode-switch button { height: 24px; padding: 0 8px; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.8px; font-weight: 620; }
+.doc-mode-switch button:hover { color: var(--text); }
+.doc-mode-switch button.active { color: var(--text); background: var(--surface-active); }
+.doc-format-island { min-height: 30px; }
+.doc-format-island .icon-button { min-width: 26px; height: 26px; padding: 0 6px; }
+.doc-save-state { min-width: 72px; height: 22px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-capsule); color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); font-size: 8px; font-weight: 620; }
+.doc-save-state.dirty { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.doc-workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 260px; background: var(--canvas-bg); }
+.document-canvas { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+.document-canvas.mode-edit { grid-template-columns: minmax(0,1fr); }
+.document-canvas.mode-preview { grid-template-columns: minmax(0,1fr); }
+.doc-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
+.doc-editor-pane { border-right: 1px solid var(--line); }
+.doc-pane-head { flex: none; height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid var(--line); color: var(--text-3); font-size: 8.5px; }
+.doc-pane-head strong { color: var(--text-2); font-size: 9px; font-weight: 650; }
+.doc-pane-head .pill { height: 18px; margin-left: auto; padding: 0 6px; font-size: 7.5px; }
+.live-badge { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-size: 8px; }
+.live-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 12%, transparent); }
+.live-badge.paused { color: var(--yellow); }
+.live-badge.paused::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 12%, transparent); }
+.doc-preview-empty { min-height: 140px; display: grid; place-items: center; color: var(--text-3); font-size: 10px; }
+.markdown-editor-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 38px minmax(0,1fr); background: var(--code-bg); }
+.markdown-editor-grid.no-lines { grid-template-columns: minmax(0,1fr); }
+.markdown-line-numbers { margin: 0; padding: 14px 7px 28px 0; overflow: hidden; color: color-mix(in srgb, var(--text-3) 72%, transparent); border-right: 1px solid var(--line); font: 500 10px/1.65 var(--mono); text-align: right; user-select: none; }
+.markdown-editor-grid.no-lines .markdown-line-numbers { display: none; }
+#markdownEditor { width: 100%; height: 100%; min-height: 0; padding: 14px 16px 28px; resize: none; border: 0; outline: 0; color: var(--text-2); background: transparent; font: 500 11px/1.65 var(--mono); tab-size: 2; }
+#markdownEditor.word-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+#markdownEditor.no-wrap { white-space: pre; overflow: auto; }
+#markdownEditor::selection { background: color-mix(in srgb, var(--selection) 26%, transparent); }
+.document-preview-pane { min-width: 0; }
+.document-canvas.mode-edit .document-preview-pane { display: none; }
+.document-canvas.mode-preview .doc-editor-pane { display: none; }
+.markdown-preview { flex: 1; min-height: 0; overflow: auto; padding: 26px clamp(22px, 3vw, 42px) 56px; color: var(--text-2); font-size: 12px; line-height: 1.75; background: color-mix(in srgb, var(--canvas-bg) 96%, white 4%); }
+.markdown-preview::selection { background: color-mix(in srgb, var(--selection) 26%, transparent); }
+.markdown-preview > :first-child { margin-top: 0; }
+.markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { color: var(--text); letter-spacing: -.025em; scroll-margin-top: 14px; }
+.markdown-preview h1 { margin: 0 0 14px; font-size: 30px; line-height: 1.1; }
+.markdown-preview h2 { margin: 28px 0 9px; padding-top: 4px; font-size: 18px; }
+.markdown-preview h3 { margin: 20px 0 7px; font-size: 14px; }
+.markdown-preview p { margin: 0 0 12px; }
+.markdown-preview blockquote { margin: 16px 0; padding: 3px 0 3px 13px; border-left: 2px solid var(--accent); color: var(--text-2); }
+.markdown-preview code { padding: 1px 5px; border-radius: 5px; color: var(--accent-strong); background: var(--code-bg); font: 500 10px/1.5 var(--mono); }
+.markdown-preview pre { margin: 15px 0; padding: 12px 14px; overflow: auto; border-radius: 10px; border: 1px solid var(--line); background: var(--code-bg); }
+.markdown-preview pre code { padding: 0; color: var(--text-2); background: transparent; }
+.markdown-preview ul, .markdown-preview ol { margin: 9px 0 13px; padding-left: 21px; }
+.markdown-preview li { margin: 4px 0; }
+.markdown-preview li.task { list-style: none; margin-left: -17px; }
+.markdown-preview li.task input { margin-right: 6px; accent-color: var(--selection); }
+.markdown-preview a { color: var(--selection); text-decoration: none; }
+.markdown-preview hr { margin: 20px 0; border: 0; border-top: 1px solid var(--line); }
+.markdown-preview table { width: 100%; margin: 14px 0; border-collapse: collapse; font-size: 10px; }
+.markdown-preview th, .markdown-preview td { padding: 6px 8px; border: 1px solid var(--line); text-align: left; }
+.markdown-preview th { color: var(--text); background: var(--surface); font-weight: 650; }
+.markdown-preview .frontmatter { margin-bottom: 16px; padding: 9px 11px; border-radius: 8px; color: var(--text-3); background: var(--surface); font: 500 9px/1.6 var(--mono); white-space: pre-wrap; }
+.doc-config { min-height: 0; overflow: auto; border-left: 1px solid var(--line); background: var(--inspector-bg); padding: 10px; }
+.doc-config-section + .doc-config-section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.doc-config-label { margin-bottom: 6px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.doc-config .node-field { margin-bottom: 9px; }
+.doc-config .node-field label { font-size: 8px; }
+.doc-setting { width: 100%; min-height: 28px; padding: 0 1px; display: flex; align-items: center; gap: 7px; color: var(--text-2); background: transparent; text-align: left; font-size: 9px; }
+.doc-setting:hover { color: var(--text); }
+.doc-setting > span:first-child { flex: 1; min-width: 0; }
+.doc-switch { width: 26px; height: 15px; padding: 2px; flex: none; border-radius: 999px; background: var(--surface-active); transition: background var(--fast) var(--ease); }
+.doc-switch::before { content: ""; display: block; width: 11px; height: 11px; border-radius: 50%; background: var(--text-3); transition: transform var(--fast) var(--ease), background var(--fast) var(--ease); }
+.doc-setting[aria-pressed="true"] .doc-switch { background: color-mix(in srgb, var(--selection) 28%, transparent); }
+.doc-setting[aria-pressed="true"] .doc-switch::before { transform: translateX(11px); background: var(--selection); }
+.doc-config-stat { display: flex; align-items: baseline; justify-content: space-between; padding: 3px 0; color: var(--text-3); font-size: 8.5px; }
+.doc-config-stat b { color: var(--text-2); font: 600 9px/1 var(--mono); }
+.doc-config-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.doc-statusbar { flex: none; height: 24px; padding: 0 10px; display: flex; align-items: center; gap: 9px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 8.2px; }
+.doc-statusbar .spacer { flex: 1; }
+.doc-statusbar .pill { height: 18px; padding: 0 6px; font-size: 7.5px; }
 
 .mind-toolbar { flex: none; height: 38px; display: flex; align-items: center; gap: 5px; padding: 4px 9px; border-bottom: 1px solid var(--line); background: var(--chrome); }
 .mind-toolbar .toolbar-spacer { flex: 1; }
@@ -2096,7 +2182,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 22</div>
+      <div class="brand-kicker">RFC / Review Build 23</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2513,9 +2599,9 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     </div>
   </section>
 
-  <!-- Document is an independent window, not a main-app tab. -->
-  <section class="app-window editor-window draggable editor-split-window" id="documentWindow" hidden role="dialog" aria-modal="false" aria-label="文档编辑器独立窗口">
-    <aside class="editor-window-sidebar" data-label="DOCUMENT SIDEBAR" aria-label="文档大纲">
+  <!-- Document is an independent Markdown workspace, not a main-app tab. -->
+  <section class="app-window editor-window draggable editor-split-window" id="documentWindow" hidden role="dialog" aria-modal="false" aria-label="Markdown 文档编辑器独立窗口">
+    <aside class="editor-window-sidebar" data-label="DOCUMENT SIDEBAR" aria-label="文档与大纲">
       <header class="titlebar editor-sidebar-header">
         <div class="traffic-lights">
           <button class="traffic close" type="button" data-close-window="documentWindow" aria-label="关闭文档窗口"></button>
@@ -2526,85 +2612,151 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <div class="window-title">Document — README.md</div>
       </header>
       <div class="editor-sidebar-scroll">
-        <div class="editor-section-title">Outline</div>
-        <button class="outline-row doc-outline-row active" type="button"><span>Kite UI Refactor</span><span class="level">H1</span></button>
-        <button class="outline-row doc-outline-row" type="button"><span>Interaction model</span><span class="level">H2</span></button>
-        <button class="outline-row doc-outline-row" type="button"><span>Three columns</span><span class="level">H2</span></button>
-        <button class="outline-row doc-outline-row" type="button"><span>Window routing</span><span class="level">H2</span></button>
-        <button class="outline-row doc-outline-row" type="button"><span>Acceptance</span><span class="level">H2</span></button>
+        <div class="editor-section-title">Documents</div>
+        <button class="doc-file-row active" type="button" data-doc-file="readme"><svg class="icon sm"><use href="#i-doc"/></svg><span>README.md</span><span class="doc-file-meta">MD</span></button>
+        <button class="doc-file-row" type="button" data-doc-file="routing"><svg class="icon sm"><use href="#i-doc"/></svg><span>window-routing.md</span><span class="doc-file-meta">MD</span></button>
+        <button class="doc-file-row" type="button" data-doc-file="release"><svg class="icon sm"><use href="#i-text"/></svg><span>release-notes.md</span><span class="doc-file-meta">MD</span></button>
         <div class="editor-left-section">
-          <div class="editor-section-title">Related</div>
-          <button class="outline-row" type="button"><svg class="icon sm"><use href="#i-image"/></svg><span>preview-main.png</span></button>
-          <button class="outline-row" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg><span>ui-structure.xmind</span></button>
+          <div class="editor-section-title">Outline</div>
+          <div id="docOutlineList"></div>
         </div>
       </div>
-      <div class="editor-sidebar-footer"><span class="pill accent">未保存</span><span>Markdown</span></div>
+      <div class="editor-sidebar-footer"><span class="pill accent" id="docSidebarStatus">未保存</span><span id="docSidebarWords">0 words</span></div>
     </aside>
     <div class="editor-workspace">
       <div class="doc-tabbar">
-        <button class="doc-tab active" type="button"><svg class="icon sm"><use href="#i-doc"/></svg>README.md<span class="dirty"></span></button>
-        <button class="doc-tab" type="button"><svg class="icon sm"><use href="#i-text"/></svg>releases.md</button>
-        <button class="icon-button" style="margin-left:2px" type="button" title="新建文档" aria-label="新建文档" data-toast="新建文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+        <button class="doc-tab active" data-doc-file="readme" type="button"><svg class="icon sm"><use href="#i-doc"/></svg><span>README.md</span><span class="dirty"></span></button>
+        <button class="doc-tab" data-doc-file="routing" type="button"><svg class="icon sm"><use href="#i-doc"/></svg><span>window-routing.md</span><span class="dirty"></span></button>
+        <button class="doc-tab" data-doc-file="release" type="button"><svg class="icon sm"><use href="#i-text"/></svg><span>release-notes.md</span><span class="dirty"></span></button>
+        <button class="icon-button" style="margin-left:2px" type="button" title="新建文档" aria-label="新建文档" data-toast="新建 Markdown 文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
       </div>
-      <div class="editor-shell">
-        <div class="doc-toolbar">
-          <div class="island" style="min-height:30px">
-            <button class="icon-button" type="button" title="撤销" aria-label="撤销"><svg class="icon sm"><use href="#i-undo"/></svg></button>
-            <button class="icon-button" type="button" title="重做" aria-label="重做"><svg class="icon sm"><use href="#i-redo"/></svg></button>
-          </div>
-          <div class="island" style="min-height:30px">
-            <button class="icon-button" type="button" title="粗体" aria-label="粗体"><svg class="icon sm"><use href="#i-bold"/></svg></button>
-            <button class="icon-button" type="button" title="斜体" aria-label="斜体"><svg class="icon sm"><use href="#i-italic"/></svg></button>
-            <button class="icon-button" type="button" title="链接" aria-label="链接"><svg class="icon sm"><use href="#i-link"/></svg></button>
-          </div>
-          <div class="toolbar-spacer"></div>
-          <span class="pill blue">Markdown</span>
-          <button class="icon-button text" type="button" data-toast="已保存 README.md（模拟）"><svg class="icon"><use href="#i-check"/></svg>保存</button>
-          <button class="icon-button" type="button" title="导出" aria-label="导出" data-toast="导出菜单（模拟）"><svg class="icon"><use href="#i-export"/></svg></button>
+      <div class="doc-toolbar">
+        <div class="doc-mode-switch" role="tablist" aria-label="文档视图模式">
+          <button type="button" data-doc-mode="edit" role="tab" aria-selected="false">编辑</button>
+          <button type="button" data-doc-mode="split" role="tab" aria-selected="true" class="active">分栏</button>
+          <button type="button" data-doc-mode="preview" role="tab" aria-selected="false">预览</button>
         </div>
-        <div class="editor-layout">
-          <main class="editor-column editor-main" data-label="DOCUMENT CANVAS" aria-label="文档画布">
-            <div class="document-page">
-              <article class="document-page-inner" contenteditable="true" spellcheck="false" aria-label="可编辑文档内容">
-                <div class="document-meta-line"><span class="pill blue">RFC</span><span>12 min read</span><span>·</span><span>Updated just now</span></div>
-                <h1>Kite UI Refactor</h1>
-                <p>主窗口应该首先是一张导航画布，而不是多个工作区和编辑器的容器。三栏结构把来源、内容与判断放在同一条视觉路径上。</p>
-                <blockquote>胶囊是手，岛是动作组，画布才是内容。编辑器离开主窗口，不等于业务状态离开 Kite。</blockquote>
-                <h2 id="interaction-model">Interaction model</h2>
-                <p>左侧回答“从哪里来”，中间回答“这里有什么”，右侧回答“我正在做什么判断”。工具栏只保留高频操作，让路径和内容获得更多横向空间。</p>
-                <div class="doc-callout"><strong>关键约束：</strong>Git、Document、Mindmap 只通过窗口路由进入。主窗口不得出现它们的编辑 Tab。</div>
-                <h2>Three columns</h2>
-                <p>使用 NavigationSplitView 的 sidebar / content / detail 初始化器。窗口宽度不足时先收起 detail，再收起 sidebar，而不是压缩三栏。</p>
-                <div class="doc-code">NavigationSplitView(columnVisibility: $visibility) {
+        <div class="island doc-format-island" style="min-height:30px" aria-label="Markdown 格式工具栏">
+          <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
+          <button class="icon-button" type="button" title="斜体 ⌘I" aria-label="斜体" data-doc-action="italic"><svg class="icon sm"><use href="#i-italic"/></svg></button>
+          <button class="icon-button" type="button" title="标题" aria-label="插入二级标题" data-doc-action="heading"><span class="mono" style="font-size:9px">H2</span></button>
+          <button class="icon-button" type="button" title="链接 ⌘K" aria-label="插入链接" data-doc-action="link"><svg class="icon sm"><use href="#i-link"/></svg></button>
+          <button class="icon-button" type="button" title="行内代码" aria-label="插入行内代码" data-doc-action="code"><svg class="icon sm"><use href="#i-code"/></svg></button>
+          <button class="icon-button" type="button" title="无序列表" aria-label="插入无序列表" data-doc-action="list"><svg class="icon sm"><use href="#i-list"/></svg></button>
+          <button class="icon-button" type="button" title="引用" aria-label="插入引用" data-doc-action="quote"><svg class="icon sm"><use href="#i-message"/></svg></button>
+          <button class="icon-button" type="button" title="任务列表" aria-label="插入任务列表" data-doc-action="task"><svg class="icon sm"><use href="#i-check"/></svg></button>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <span class="doc-save-state" id="docSaveState">已保存</span>
+        <button class="icon-button text" type="button" data-doc-action="save" aria-label="保存文档"><svg class="icon"><use href="#i-check"/></svg>保存</button>
+        <button class="icon-button" type="button" title="导出" aria-label="导出文档" data-doc-action="export"><svg class="icon"><use href="#i-export"/></svg></button>
+      </div>
+      <div class="doc-workbench">
+        <div class="document-canvas mode-split" id="documentCanvas">
+          <section class="doc-pane doc-editor-pane" aria-label="Markdown 源文档">
+            <div class="doc-pane-head"><strong>Markdown</strong><span>Source</span><span class="pill">UTF-8</span></div>
+            <div class="markdown-editor-grid" id="markdownEditorGrid">
+              <pre class="markdown-line-numbers" id="markdownLineNumbers" aria-hidden="true"></pre>
+              <textarea id="markdownEditor" class="word-wrap" spellcheck="false" aria-label="Markdown 编辑器">---
+title: Kite UI Refactor
+status: Draft
+owner: wyz
+---
+
+# Kite UI Refactor
+
+> 三栏主从结构不是三张卡片，而是一条从位置到内容再到判断的连续路径。
+
+## Interaction model
+
+左侧回答“从哪里来”，中间回答“这里有什么”，右侧回答“我正在做什么判断”。
+
+- 主窗口只负责文件导航
+- Git / Document / Mindmap 作为独立窗口运行
+- 高频操作必须一级直达
+
+### Live editing
+
+编辑与预览保持实时同步，格式化命令作用于当前选区。
+
+```swift
+NavigationSplitView(columnVisibility: $visibility) {
     KiteSidebar()
 } content: {
     KiteContentCanvas()
 } detail: {
     KiteInspector()
-}</div>
-                <h2>Window routing</h2>
-                <p>编辑器窗口以 RepositoryID 或 DocumentID 作为实例键。重复打开时聚焦已有窗口；主窗口关闭不会丢弃未保存内容。</p>
-                <h2>Acceptance</h2>
-                <p>结构、焦点、VoiceOver、IME、Quick Look、拖放和性能必须一起验收。静态 Demo 只验证结构假设，不替代 macOS 真机测试。</p>
-              </article>
+}
+```
+
+## Window routing
+
+| 窗口 | 实例键 | 主要职责 |
+| --- | --- | --- |
+| Git | Repository ID | 提交、变更和 Diff |
+| Document | Document ID | Markdown 编辑与预览 |
+| Mindmap | Document ID | 主题树和画布 |
+
+## Acceptance
+
+- [x] 实时预览
+- [x] 同步滚动
+- [ ] VoiceOver 完整验收
+
+---
+
+> 文档窗口拥有独立命令上下文，主窗口关闭不会丢弃未保存内容。</textarea>
             </div>
-          </main>
-          <aside class="editor-column editor-right" data-label="DOCUMENT PROPERTIES" aria-label="文档属性">
-            <div class="editor-section-title">Document</div>
+          </section>
+          <section class="doc-pane document-preview-pane" aria-label="Markdown 渲染预览">
+            <div class="doc-pane-head"><strong>Preview</strong><span>Rendered</span><span class="live-badge">Live</span></div>
+            <article class="markdown-preview" id="markdownPreview"></article>
+          </section>
+        </div>
+        <aside class="editor-right doc-config" aria-label="Markdown 文档配置">
+          <div class="doc-config-section">
+            <div class="doc-config-label">Document</div>
             <div class="node-field"><label for="docTitle">Title</label><input id="docTitle" value="Kite UI Refactor"></div>
             <div class="node-field"><label for="docStatus">Status</label><select id="docStatus"><option>Draft</option><option>Reviewed</option><option>Accepted</option></select></div>
-            <div class="node-field"><label>Format</label><div class="tag-row"><span class="tag">Markdown</span><span class="tag">UTF-8</span></div></div>
-            <div class="editor-right-section">
-              <div class="inspector-section-title">Publish</div>
-              <div class="meta-list"><div class="meta-row"><dt>Word count</dt><dd>482</dd></div><div class="meta-row"><dt>Headings</dt><dd>5</dd></div><div class="meta-row"><dt>Sync</dt><dd style="color:var(--green)">Local</dd></div></div>
+            <div class="node-field"><label for="docFlavor">Markdown flavor</label><select id="docFlavor"><option>GitHub Flavored</option><option>CommonMark</option><option>Kite</option></select></div>
+            <div class="node-field"><label for="docPreviewTheme">Preview theme</label><select id="docPreviewTheme"><option>Kite</option><option>GitHub</option><option>Plain</option></select></div>
+          </div>
+          <div class="doc-config-section">
+            <div class="doc-config-label">Live editor</div>
+            <button class="doc-setting" type="button" data-doc-setting="live-preview" aria-pressed="true"><span>实时预览</span><span class="doc-switch"></span></button>
+            <button class="doc-setting" type="button" data-doc-setting="sync-scroll" aria-pressed="true"><span>同步滚动</span><span class="doc-switch"></span></button>
+            <button class="doc-setting" type="button" data-doc-setting="line-numbers" aria-pressed="true"><span>显示行号</span><span class="doc-switch"></span></button>
+            <button class="doc-setting" type="button" data-doc-setting="word-wrap" aria-pressed="true"><span>自动换行</span><span class="doc-switch"></span></button>
+            <button class="doc-setting" type="button" data-doc-setting="auto-save" aria-pressed="true"><span>自动保存</span><span class="doc-switch"></span></button>
+          </div>
+          <div class="doc-config-section">
+            <div class="doc-config-label">Document stats</div>
+            <div class="doc-config-stat"><span>字符</span><b id="docConfigChars">0</b></div>
+            <div class="doc-config-stat"><span>行数</span><b id="docConfigLines">0</b></div>
+            <div class="doc-config-stat"><span>标题</span><b id="docConfigHeadings">0</b></div>
+            <div class="doc-config-stat"><span>阅读时间</span><b id="docConfigRead">1 min</b></div>
+            <div class="doc-config-stat"><span>编码</span><b>UTF-8 · LF</b></div>
+          </div>
+          <div class="doc-config-section">
+            <div class="doc-config-label">Export</div>
+            <div class="doc-config-actions">
+              <button class="tag" type="button" data-doc-action="copy-markdown"><svg class="icon sm"><use href="#i-copy"/></svg>Markdown</button>
+              <button class="tag" type="button" data-doc-action="export-html"><svg class="icon sm"><use href="#i-code"/></svg>HTML</button>
+              <button class="tag" type="button" data-doc-action="export-pdf"><svg class="icon sm"><use href="#i-export"/></svg>PDF</button>
             </div>
-            <div class="editor-right-section node-actions">
-              <button class="tag" type="button" data-toast="已插入目录（模拟）"><svg class="icon sm"><use href="#i-list"/></svg>目录</button>
-              <button class="tag" type="button" data-toast="已导出 PDF（模拟）"><svg class="icon sm"><use href="#i-export"/></svg>PDF</button>
-            </div>
-          </aside>
-        </div>
+          </div>
+        </aside>
       </div>
+      <footer class="doc-statusbar">
+        <span id="docLineCol">Ln 1, Col 1</span>
+        <span>UTF-8</span>
+        <span>LF</span>
+        <span class="spacer"></span>
+        <span id="docWordCount">0 words</span>
+        <span id="docCharCount">0 chars</span>
+        <span id="docReadingTime">1 min read</span>
+        <span class="pill blue">GFM</span>
+      </footer>
     </div>
   </section>
 
@@ -5987,6 +6139,572 @@ function addMindChild() {
   toast("已添加子主题；保存由独立 Mindmap 窗口负责");
 }
 
+const documentWorkspaceState = {
+  currentFile: "readme",
+  mode: "split",
+  dirty: false,
+  saveTimer: null,
+  renderFrame: null,
+  scrollLock: false,
+  outline: [],
+  settings: {
+    livePreview: true,
+    syncScroll: true,
+    lineNumbers: true,
+    wordWrap: true,
+    autoSave: true
+  },
+  files: {
+    readme: {
+      name: "README.md",
+      title: "Kite UI Refactor",
+      status: "Draft",
+      source: null
+    },
+    routing: {
+      name: "window-routing.md",
+      title: "Window Routing",
+      status: "Reviewed",
+      source: [
+        "# Window Routing",
+        "",
+        "Kite 的主窗口、编辑器窗口和恢复流程使用稳定实例键去重。",
+        "",
+        "## Rules",
+        "",
+        "- 同一 Repository ID 只保留一个 Git 窗口",
+        "- 同一 Document ID 只保留一个 Document 窗口",
+        "- 主窗口关闭不等于编辑器关闭",
+        "",
+        "## Focus handoff",
+        "",
+        "1. 主窗口冻结目标与工作目录",
+        "2. 路由层查找已有窗口",
+        "3. 已存在则聚焦，不存在则创建",
+        "",
+        "> 窗口路由是 context handoff，不是 UI 嵌入。"
+      ].join("\n")
+    },
+    release: {
+      name: "release-notes.md",
+      title: "Release Notes",
+      status: "Accepted",
+      source: [
+        "# Release Notes",
+        "",
+        "## 0.7.0",
+        "",
+        "- Markdown 实时编辑与预览",
+        "- Git 提交详情与 Diff 共享底部 Dock",
+        "- Document / Mindmap 使用贯穿式左侧栏",
+        "",
+        "| 平台 | 状态 |",
+        "| --- | --- |",
+        "| macOS | Review |",
+        "| Windows | Planned |"
+      ].join("\n")
+    }
+  }
+};
+
+function escapeMarkdownUrl(url) {
+  const decoded = String(url).replace(/&amp;/g, "&").trim();
+  if (/^(https?:\/\/|mailto:|#)/i.test(decoded)) return escapeHtml(decoded);
+  return "#";
+}
+
+function renderMarkdownInline(value) {
+  const codeTokens = [];
+  let text = escapeHtml(value || "").replace(/`([^`]+)`/g, (_, code) => {
+    const token = `@@KITE_CODE_${codeTokens.length}@@`;
+    codeTokens.push(`<code>${code}</code>`);
+    return token;
+  });
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => `<a href="${escapeMarkdownUrl(url)}" target="_blank" rel="noreferrer">${label}</a>`);
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[^\*])\*([^*]+)\*/g, "$1<em>$2</em>");
+  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  codeTokens.forEach((html, index) => {
+    text = text.replace(`@@KITE_CODE_${index}@@`, html);
+  });
+  return text;
+}
+
+function documentSlug(value) {
+  return String(value)
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "") || "section";
+}
+
+function markdownToHtml(source) {
+  const lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
+  const outline = [];
+  const headingIds = new Map();
+  let html = "";
+  let index = 0;
+  let listType = "";
+  let listItems = [];
+  let paragraph = [];
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    html += `<p>${paragraph.map(renderMarkdownInline).join("<br>")}</p>`;
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!listType || !listItems.length) return;
+    html += `<${listType}>${listItems.join("")}</${listType}>`;
+    listType = "";
+    listItems = [];
+  };
+  const isBlockStart = (text, next) => (
+    /^#{1,6}\s+/.test(text)
+    || /^```/.test(text)
+    || /^>\s?/.test(text)
+    || /^\s*[-*+]\s+/.test(text)
+    || /^\s*\d+\.\s+/.test(text)
+    || /^---+$/.test(text.trim())
+    || (text.includes("|") && next && /^\s*\|?\s*:?-{3,}/.test(next))
+  );
+
+  if (lines[0]?.trim() === "---") {
+    const end = lines.slice(1).findIndex((line) => line.trim() === "---");
+    if (end >= 0) {
+      const frontmatter = lines.slice(1, end + 1).join("\n");
+      html += `<div class="frontmatter">${escapeHtml(frontmatter)}</div>`;
+      index = end + 2;
+    }
+  }
+
+  while (index < lines.length) {
+    const line = lines[index];
+    if (/^```/.test(line)) {
+      flushParagraph();
+      flushList();
+      const language = line.slice(3).trim();
+      const code = [];
+      index += 1;
+      while (index < lines.length && !/^```/.test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      index += 1;
+      html += `<pre><code${language ? ` class="language-${escapeHtml(language)}"` : ""}>${escapeHtml(code.join("\n"))}</code></pre>`;
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const level = heading[1].length;
+      const label = heading[2].trim();
+      const base = documentSlug(label);
+      const count = headingIds.get(base) || 0;
+      const id = count ? `${base}-${count + 1}` : base;
+      headingIds.set(base, count + 1);
+      outline.push({ level, label, id });
+      html += `<h${level} id="${id}">${renderMarkdownInline(label)}</h${level}>`;
+      index += 1;
+      continue;
+    }
+    if (/^---+$/.test(line.trim())) {
+      flushParagraph();
+      flushList();
+      html += "<hr>";
+      index += 1;
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      flushParagraph();
+      flushList();
+      const quote = [];
+      while (index < lines.length && /^>\s?/.test(lines[index])) {
+        quote.push(lines[index].replace(/^>\s?/, ""));
+        index += 1;
+      }
+      html += `<blockquote><p>${quote.map(renderMarkdownInline).join("<br>")}</p></blockquote>`;
+      continue;
+    }
+    const nextLine = lines[index + 1] || "";
+    if (line.includes("|") && /^\s*\|?\s*:?-{3,}/.test(nextLine)) {
+      flushParagraph();
+      flushList();
+      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+      const headers = cells(line);
+      index += 2;
+      const body = [];
+      while (index < lines.length && lines[index].includes("|") && lines[index].trim()) {
+        body.push(cells(lines[index]));
+        index += 1;
+      }
+      html += `<table><thead><tr>${headers.map((cell) => `<th>${renderMarkdownInline(cell)}</th>`).join("")}</tr></thead><tbody>${body.map((row) => `<tr>${row.map((cell) => `<td>${renderMarkdownInline(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      continue;
+    }
+    const unordered = line.match(/^\s*[-*+]\s+(.*)$/);
+    const ordered = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (unordered || ordered) {
+      flushParagraph();
+      const nextType = unordered ? "ul" : "ol";
+      if (listType && listType !== nextType) flushList();
+      listType = nextType;
+      const content = (unordered || ordered)[1];
+      const task = content.match(/^\[([ xX])\]\s+(.*)$/);
+      if (task) {
+        listItems.push(`<li class="task"><input type="checkbox" disabled${task[1].toLowerCase() === "x" ? " checked" : ""}>${renderMarkdownInline(task[2])}</li>`);
+      } else {
+        listItems.push(`<li>${renderMarkdownInline(content)}</li>`);
+      }
+      index += 1;
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      index += 1;
+      continue;
+    }
+    flushList();
+    paragraph.push(line);
+    index += 1;
+    while (index < lines.length && lines[index].trim() && !isBlockStart(lines[index], lines[index + 1])) {
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    flushParagraph();
+  }
+  flushParagraph();
+  flushList();
+  return { html, outline };
+}
+
+function documentStats(source) {
+  const cjk = (source.match(/[\u3400-\u9fff]/g) || []).length;
+  const latin = source.replace(/[\u3400-\u9fff]/g, " ").match(/[A-Za-z0-9][A-Za-z0-9'_-]*/g) || [];
+  const words = cjk + latin.length;
+  const chars = source.length;
+  const lines = source ? source.split("\n").length : 1;
+  const minutes = Math.max(1, Math.ceil(words / 260));
+  return { words, chars, lines, minutes };
+}
+
+function updateDocumentLineNumbers() {
+  const editor = byId("markdownEditor");
+  const gutter = byId("markdownLineNumbers");
+  if (!editor || !gutter) return;
+  const count = Math.max(1, editor.value.split("\n").length);
+  gutter.textContent = Array.from({ length: count }, (_, index) => String(index + 1)).join("\n");
+  gutter.scrollTop = editor.scrollTop;
+}
+
+function renderDocumentOutline(outline = []) {
+  const container = byId("docOutlineList");
+  if (!container) return;
+  documentWorkspaceState.outline = outline;
+  container.innerHTML = outline.length ? outline.map((item) => `
+    <button class="doc-outline-button" type="button" data-doc-anchor="${escapeHtml(item.id)}" style="--outline-depth:${Math.max(0, item.level - 1)}">
+      <span>${escapeHtml(item.label)}</span><span class="level">H${item.level}</span>
+    </button>
+  `).join("") : '<div class="editor-section-title" style="padding:4px 8px">No headings</div>';
+}
+
+function updateDocumentStats() {
+  const editor = byId("markdownEditor");
+  if (!editor) return;
+  const stats = documentStats(editor.value);
+  byId("docWordCount").textContent = `${stats.words} words`;
+  byId("docCharCount").textContent = `${stats.chars} chars`;
+  byId("docReadingTime").textContent = `${stats.minutes} min read`;
+  byId("docConfigChars").textContent = String(stats.chars);
+  byId("docConfigLines").textContent = String(stats.lines);
+  byId("docConfigHeadings").textContent = String(documentWorkspaceState.outline.length);
+  byId("docConfigRead").textContent = `${stats.minutes} min`;
+  byId("docSidebarWords").textContent = `${stats.words} words`;
+  updateDocumentLineNumbers();
+  updateDocumentCursor();
+}
+
+function updateDocumentCursor() {
+  const editor = byId("markdownEditor");
+  if (!editor) return;
+  const before = editor.value.slice(0, editor.selectionStart);
+  const line = before.split("\n").length;
+  const column = before.length - before.lastIndexOf("\n");
+  byId("docLineCol").textContent = `Ln ${line}, Col ${column}`;
+}
+
+function renderMarkdownPreview() {
+  const editor = byId("markdownEditor");
+  const preview = byId("markdownPreview");
+  if (!editor || !preview) return;
+  const result = markdownToHtml(editor.value);
+  preview.innerHTML = result.html || '<div class="doc-preview-empty">Markdown 预览为空</div>';
+  renderDocumentOutline(result.outline);
+  updateDocumentStats();
+  updateLivePreviewBadge();
+}
+
+function updateLivePreviewBadge() {
+  const badge = byId("documentWindow")?.querySelector(".live-badge");
+  if (!badge) return;
+  const live = documentWorkspaceState.settings.livePreview;
+  badge.textContent = live ? "Live" : "Paused";
+  badge.classList.toggle("paused", !live);
+}
+
+function scheduleDocumentRender() {
+  const editor = byId("markdownEditor");
+  if (!editor) return;
+  const result = markdownToHtml(editor.value);
+  renderDocumentOutline(result.outline);
+  updateDocumentStats();
+  if (!documentWorkspaceState.settings.livePreview) {
+    updateLivePreviewBadge();
+    return;
+  }
+  cancelAnimationFrame(documentWorkspaceState.renderFrame);
+  documentWorkspaceState.renderFrame = requestAnimationFrame(() => {
+    byId("markdownPreview").innerHTML = result.html || '<div class="doc-preview-empty">Markdown 预览为空</div>';
+    updateLivePreviewBadge();
+  });
+}
+
+function setDocumentDirty(dirty) {
+  documentWorkspaceState.dirty = dirty;
+  const saveState = byId("docSaveState");
+  saveState.textContent = dirty ? "未保存" : "已保存";
+  saveState.classList.toggle("dirty", dirty);
+  const sidebarStatus = byId("docSidebarStatus");
+  sidebarStatus.textContent = dirty ? "未保存" : "已保存";
+  const activeTab = byId("documentWindow")?.querySelector(".doc-tab.active");
+  activeTab?.querySelector(".dirty")?.toggleAttribute("hidden", !dirty);
+}
+
+function saveDocument(announce = false) {
+  const state = documentWorkspaceState;
+  state.files[state.currentFile].source = byId("markdownEditor").value;
+  clearTimeout(state.saveTimer);
+  setDocumentDirty(false);
+  if (announce) toast(`已保存 ${state.files[state.currentFile].name}（模拟）`);
+}
+
+function scheduleDocumentSave() {
+  clearTimeout(documentWorkspaceState.saveTimer);
+  if (!documentWorkspaceState.settings.autoSave) return;
+  documentWorkspaceState.saveTimer = setTimeout(() => saveDocument(false), 650);
+}
+
+function loadDocumentFile(key, announce = true) {
+  const state = documentWorkspaceState;
+  const next = state.files[key];
+  if (!next) return;
+  const editor = byId("markdownEditor");
+  if (editor && state.files[state.currentFile]?.source !== null) {
+    state.files[state.currentFile].source = editor.value;
+  }
+  state.currentFile = key;
+  editor.value = next.source;
+  byId("docTitle").value = next.title;
+  byId("docStatus").value = next.status;
+  all("[data-doc-file]").forEach((button) => button.classList.toggle("active", button.dataset.docFile === key));
+  const windowTitle = byId("documentWindow").querySelector(".window-title");
+  if (windowTitle) {
+    windowTitle.textContent = `Document — ${next.name}`;
+    windowTitle.title = windowTitle.textContent;
+  }
+  renderMarkdownPreview();
+  setDocumentDirty(false);
+  if (announce) toast(`已打开 ${next.name}`);
+}
+
+function setDocumentMode(mode) {
+  if (!["edit", "split", "preview"].includes(mode)) return;
+  documentWorkspaceState.mode = mode;
+  const canvas = byId("documentCanvas");
+  canvas.classList.remove("mode-edit", "mode-split", "mode-preview");
+  canvas.classList.add(`mode-${mode}`);
+  all("[data-doc-mode]").forEach((button) => {
+    const active = button.dataset.docMode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  if (mode !== "preview" && documentWorkspaceState.settings.livePreview) renderMarkdownPreview();
+}
+
+function replaceDocumentSelection(prefix, suffix, placeholder) {
+  const editor = byId("markdownEditor");
+  const start = editor.selectionStart;
+  const end = editor.selectionEnd;
+  const selected = editor.value.slice(start, end) || placeholder;
+  editor.setRangeText(`${prefix}${selected}${suffix}`, start, end, "end");
+  editor.focus();
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function prefixDocumentLines(prefix) {
+  const editor = byId("markdownEditor");
+  const start = editor.value.lastIndexOf("\n", Math.max(0, editor.selectionStart - 1)) + 1;
+  let end = editor.value.indexOf("\n", editor.selectionEnd);
+  if (end < 0) end = editor.value.length;
+  const block = editor.value.slice(start, end);
+  const updated = block.split("\n").map((line) => `${prefix}${line.replace(/^(#{1,6}\s+|[-*+]\s+|>\s+)/, "")}`).join("\n");
+  editor.setRangeText(updated, start, end, "select");
+  editor.focus();
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function downloadDocumentHtml() {
+  const source = byId("markdownEditor").value;
+  const rendered = markdownToHtml(source).html;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(byId("docTitle").value || "Document")}</title><style>body{max-width:760px;margin:48px auto;padding:0 24px;font:16px/1.7 -apple-system,BlinkMacSystemFont,sans-serif;color:#202124}pre{padding:16px;overflow:auto;background:#f4f5f7;border-radius:10px}code{font-family:ui-monospace,SFMono-Regular,monospace}blockquote{border-left:3px solid #cc5e1e;margin-left:0;padding-left:16px;color:#555}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:8px}</style></head><body>${rendered}</body></html>`;
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "kite-document.html";
+  link.click();
+  URL.revokeObjectURL(url);
+  toast("已导出 HTML（示例）");
+}
+
+function performDocumentAction(action) {
+  const editor = byId("markdownEditor");
+  if (action === "bold") replaceDocumentSelection("**", "**", "加粗文字");
+  else if (action === "italic") replaceDocumentSelection("*", "*", "斜体文字");
+  else if (action === "heading") prefixDocumentLines("## ");
+  else if (action === "link") replaceDocumentSelection("[", "](https://)", "链接文字");
+  else if (action === "code") replaceDocumentSelection("`", "`", "code");
+  else if (action === "list") prefixDocumentLines("- ");
+  else if (action === "quote") prefixDocumentLines("> ");
+  else if (action === "task") prefixDocumentLines("- [ ] ");
+  else if (action === "save") saveDocument(true);
+  else if (action === "export") toast("导出：Markdown / HTML / PDF（模拟）");
+  else if (action === "copy-markdown") {
+    navigator.clipboard?.writeText(editor.value).catch(() => {});
+    toast("已复制 Markdown 源文");
+  } else if (action === "export-html") downloadDocumentHtml();
+  else if (action === "export-pdf") toast("已导出 PDF（模拟）");
+}
+
+function updateDocumentSettingsUI() {
+  const settings = documentWorkspaceState.settings;
+  all("[data-doc-setting]").forEach((button) => {
+    const key = {
+      "live-preview": "livePreview",
+      "sync-scroll": "syncScroll",
+      "line-numbers": "lineNumbers",
+      "word-wrap": "wordWrap",
+      "auto-save": "autoSave"
+    }[button.dataset.docSetting];
+    button.setAttribute("aria-pressed", String(Boolean(settings[key])));
+  });
+  byId("markdownEditorGrid").classList.toggle("no-lines", !settings.lineNumbers);
+  byId("markdownEditor").classList.toggle("word-wrap", settings.wordWrap);
+  byId("markdownEditor").classList.toggle("no-wrap", !settings.wordWrap);
+  updateLivePreviewBadge();
+}
+
+function initDocumentWorkspace() {
+  if (documentWorkspaceState.files.readme.source === null) {
+    documentWorkspaceState.files.readme.source = byId("markdownEditor").value.replace(/^\n+|\n+$/g, "");
+    documentWorkspaceState.files.routing.source = documentWorkspaceState.files.routing.source.replace(/^\n+|\n+$/g, "");
+    documentWorkspaceState.files.release.source = documentWorkspaceState.files.release.source.replace(/^\n+|\n+$/g, "");
+  }
+  all("[data-doc-file]").forEach((button) => button.addEventListener("click", () => loadDocumentFile(button.dataset.docFile)));
+  all("[data-doc-mode]").forEach((button) => button.addEventListener("click", () => setDocumentMode(button.dataset.docMode)));
+  all("[data-doc-action]").forEach((button) => button.addEventListener("click", () => performDocumentAction(button.dataset.docAction)));
+  all("[data-doc-setting]").forEach((button) => button.addEventListener("click", () => {
+    const key = {
+      "live-preview": "livePreview",
+      "sync-scroll": "syncScroll",
+      "line-numbers": "lineNumbers",
+      "word-wrap": "wordWrap",
+      "auto-save": "autoSave"
+    }[button.dataset.docSetting];
+    documentWorkspaceState.settings[key] = !documentWorkspaceState.settings[key];
+    updateDocumentSettingsUI();
+    if (key === "livePreview" && documentWorkspaceState.settings.livePreview) renderMarkdownPreview();
+  }));
+  byId("docOutlineList").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-doc-anchor]");
+    if (!button) return;
+    setDocumentMode("split");
+    requestAnimationFrame(() => {
+      const target = byId("markdownPreview").querySelector(`#${CSS.escape(button.dataset.docAnchor)}`);
+      target?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  });
+  byId("docPreviewTheme").addEventListener("change", (event) => {
+    const preview = byId("markdownPreview");
+    preview.classList.remove("theme-github", "theme-plain");
+    const value = event.target.value.toLowerCase();
+    if (value !== "kite") preview.classList.add(`theme-${value}`);
+  });
+  byId("docFlavor").addEventListener("change", (event) => {
+    const label = event.target.value === "GitHub Flavored" ? "GFM" : event.target.value === "CommonMark" ? "CommonMark" : "Kite";
+    byId("documentWindow").querySelector(".doc-statusbar .pill:last-child").textContent = label;
+  });
+  byId("docTitle").addEventListener("input", (event) => {
+    const title = event.target.value || "Untitled";
+    documentWorkspaceState.files[documentWorkspaceState.currentFile].title = title;
+    setDocumentDirty(true);
+    scheduleDocumentSave();
+  });
+  byId("docStatus").addEventListener("change", (event) => {
+    documentWorkspaceState.files[documentWorkspaceState.currentFile].status = event.target.value;
+    setDocumentDirty(true);
+    scheduleDocumentSave();
+  });
+  const editor = byId("markdownEditor");
+  editor.addEventListener("input", () => {
+    documentWorkspaceState.files[documentWorkspaceState.currentFile].source = editor.value;
+    setDocumentDirty(true);
+    scheduleDocumentRender();
+    scheduleDocumentSave();
+  });
+  editor.addEventListener("scroll", () => {
+    byId("markdownLineNumbers").scrollTop = editor.scrollTop;
+    if (!documentWorkspaceState.settings.syncScroll || documentWorkspaceState.scrollLock || documentWorkspaceState.mode !== "split") return;
+    documentWorkspaceState.scrollLock = true;
+    const preview = byId("markdownPreview");
+    const ratio = editor.scrollTop / Math.max(1, editor.scrollHeight - editor.clientHeight);
+    preview.scrollTop = ratio * Math.max(1, preview.scrollHeight - preview.clientHeight);
+    requestAnimationFrame(() => { documentWorkspaceState.scrollLock = false; });
+  });
+  byId("markdownPreview").addEventListener("scroll", () => {
+    if (!documentWorkspaceState.settings.syncScroll || documentWorkspaceState.scrollLock || documentWorkspaceState.mode !== "split") return;
+    documentWorkspaceState.scrollLock = true;
+    const preview = byId("markdownPreview");
+    const ratio = preview.scrollTop / Math.max(1, preview.scrollHeight - preview.clientHeight);
+    editor.scrollTop = ratio * Math.max(1, editor.scrollHeight - editor.clientHeight);
+    requestAnimationFrame(() => { documentWorkspaceState.scrollLock = false; });
+  });
+  editor.addEventListener("click", updateDocumentCursor);
+  editor.addEventListener("keyup", updateDocumentCursor);
+  editor.addEventListener("keydown", (event) => {
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const action = mod && !event.altKey
+      ? ({ b: "bold", i: "italic", k: "link", s: "save" })[event.key.toLowerCase()]
+      : "";
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      performDocumentAction(action);
+    }
+  });
+  byId("docPreviewTheme").dispatchEvent(new Event("change"));
+  updateDocumentSettingsUI();
+  loadDocumentFile("readme", false);
+  setDocumentMode("split");
+}
+
 function initEvents() {
   byId("themeToggle").addEventListener("click", toggleTheme);
   byId("glassToggle").addEventListener("click", toggleGlass);
@@ -6333,12 +7051,6 @@ function initEvents() {
   byId("zoomOut").addEventListener("click", () => setZoom(state.zoom - .1));
   byId("zoomFit").addEventListener("click", () => setZoom(1));
 
-  byId("docTitle").addEventListener("input", (event) => {
-    const title = event.target.value || "Untitled";
-    const activeTab = byId("documentWindow").querySelector(".doc-tab.active");
-    if (activeTab) activeTab.childNodes[1].textContent = title;
-  });
-
   window.addEventListener("scroll", closeContextSubmenus, true);
   window.addEventListener("resize", closeContextMenus);
   document.addEventListener("click", (event) => {
@@ -6549,6 +7261,7 @@ function boot() {
   selectMindNode("root");
   syncWindowState();
   initEvents();
+  initDocumentWorkspace();
   applyResponsiveView();
   window.addEventListener("resize", applyResponsiveView);
   if (params.get("window")) setTimeout(() => openWindow(params.get("window")), 250);
