@@ -1721,7 +1721,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .context-scope-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--menu-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--menu-accent) 12%, transparent); }
 .context-scope strong { color: color-mix(in srgb, var(--menu-accent) 78%, var(--text)); font-size: 9px; font-weight: 680; }
 .context-scope-hint { margin-left: auto; color: var(--text-3); font-size: 8.5px; }
-.context-menu.context-submenu { z-index: 225; width: 252px; max-height: min(480px, calc(100vh - 24px)); }
+.context-menu.context-submenu { z-index: 225; width: 264px; max-height: min(680px, calc(100vh - 24px)); overscroll-behavior: contain; }
 .context-menu button { width: 100%; min-height: 30px; padding: 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 7px; background: transparent; color: var(--text-2); font-size: 10px; text-align: left; }
 .context-menu button:hover { background: var(--surface-hover); color: var(--text); }
 .context-menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--menu-accent), 0 0 0 2px color-mix(in srgb, var(--menu-accent) 16%, transparent); }
@@ -4922,41 +4922,120 @@ function isArchiveFile(file) {
 function openWithMenuMarkup(files) {
   const file = files[0];
   const disabled = !file || file.preview === "folder";
-  return [
-    contextSectionMarkup("LaunchServices"),
-    contextActionMarkup("open-with-default", "默认应用", "i-open", { disabled, reason: "仅文件可用" }),
-    contextActionMarkup("open-with-textedit", "TextEdit", "i-doc", { disabled }),
-    contextActionMarkup("open-with-vscode", "Visual Studio Code", "i-code", { disabled }),
+  const appSets = {
+    markdown: [
+      ["textedit", "TextEdit", "i-doc"],
+      ["vscode", "Visual Studio Code", "i-code"],
+      ["cursor", "Cursor", "i-code"],
+      ["bbedit", "BBEdit", "i-text"],
+      ["nova", "Nova", "i-code"],
+      ["sublime", "Sublime Text", "i-code"],
+      ["xcode", "Xcode", "i-code"]
+    ],
+    code: [
+      ["xcode", "Xcode", "i-code"],
+      ["vscode", "Visual Studio Code", "i-code"],
+      ["cursor", "Cursor", "i-code"],
+      ["nova", "Nova", "i-code"],
+      ["sublime", "Sublime Text", "i-code"],
+      ["bbedit", "BBEdit", "i-text"],
+      ["macvim", "MacVim", "i-code"]
+    ],
+    text: [
+      ["textedit", "TextEdit", "i-doc"],
+      ["bbedit", "BBEdit", "i-text"],
+      ["vscode", "Visual Studio Code", "i-code"],
+      ["cursor", "Cursor", "i-code"],
+      ["sublime", "Sublime Text", "i-code"],
+      ["macvim", "MacVim", "i-code"]
+    ],
+    image: [
+      ["preview", "Preview", "i-image"],
+      ["pixelmator", "Pixelmator Pro", "i-image"],
+      ["photoshop", "Adobe Photoshop", "i-image"],
+      ["affinity", "Affinity Photo", "i-image"],
+      ["figma", "Figma", "i-image"]
+    ],
+    mindmap: [
+      ["xmind", "XMind", "i-mindmap"],
+      ["mindnode", "MindNode", "i-mindmap"],
+      ["curio", "Curio", "i-mindmap"]
+    ],
+    archive: [
+      ["archive-utility", "Archive Utility", "i-archive"],
+      ["keka", "Keka", "i-archive"],
+      ["betterzip", "BetterZip", "i-archive"],
+      ["unarchiver", "The Unarchiver", "i-archive"]
+    ]
+  };
+  const apps = disabled ? [] : (appSets[file.preview] || [["preview", "预览", "i-image"], ["textedit", "TextEdit", "i-doc"]]);
+  const recent = apps.slice(0, 2);
+  const rest = apps.slice(2);
+  const defaultNames = { markdown: "TextEdit", code: "Xcode", text: "TextEdit", image: "Preview", mindmap: "XMind", archive: "Archive Utility" };
+  const rows = [
+    contextSectionMarkup("默认"),
+    contextActionMarkup("open-with-default", `默认应用 · ${defaultNames[file?.preview] || "系统默认"}`, "i-open", { disabled, reason: "仅文件可用" })
+  ];
+  if (recent.length) {
+    rows.push('<div class="menu-sep"></div>', contextSectionMarkup("最近使用"));
+    recent.forEach(([id, label, icon]) => rows.push(contextActionMarkup(`open-with-app:${id}`, label, icon, { disabled })));
+  }
+  if (rest.length) {
+    rows.push('<div class="menu-sep"></div>', contextSectionMarkup("全部兼容应用"));
+    rest.forEach(([id, label, icon]) => rows.push(contextActionMarkup(`open-with-app:${id}`, label, icon, { disabled })));
+  }
+  rows.push(
     '<div class="menu-sep"></div>',
     contextActionMarkup("open-with-choose", "选择其他应用…", "i-more", { disabled }),
-    contextNoteMarkup("打开方式", "应用列表由 LaunchServices 异步生成；不会阻塞菜单打开。")
-  ].join("");
+    contextNoteMarkup("LaunchServices", `共 <span class="mono">${apps.length}</span> 个兼容应用；异步发现，不阻塞菜单。`)
+  );
+  return rows.join("");
 }
 
 function openInMenuMarkup(mode, files, options = {}) {
   const file = files[0];
-  const items = [];
-  if (!options.skipPrimaryEditor && mode === "file" && isTextLikeFile(file)) {
-    items.push(contextActionMarkup("open-in-document", "Kite Document", "i-doc", { shortcut: "⌘⇧E" }));
-  }
-  if (!options.skipPrimaryEditor && mode === "file" && file?.preview === "mindmap") {
-    items.push(contextActionMarkup("open-in-mindmap", "Kite Mindmap", "i-mindmap", { shortcut: "⌘⇧M" }));
-  }
-  items.push(contextActionMarkup("open-in-terminal", "Terminal", "i-code"));
-  items.push(contextActionMarkup("open-in-git", "Kite Git", "i-branch", { disabled: mode === "file" && files.length > 1, reason: "多选时需同仓" }));
+  const fileMode = mode === "file";
+  const kiteTools = [
+    ["kite-document", "Kite Document", "i-doc", !options.skipPrimaryEditor && fileMode && isTextLikeFile(file)],
+    ["kite-mindmap", "Kite Mindmap", "i-mindmap", !options.skipPrimaryEditor && fileMode && file?.preview === "mindmap"],
+    ["kite-git", "Kite Git", "i-branch", mode !== "multi" || files.every((item) => item.preview !== "folder")]
+  ];
+  const externalTools = [
+    ["terminal", "Terminal", "i-code", true],
+    ["iterm2", "iTerm2", "i-code", true],
+    ["vscode", "Visual Studio Code", "i-code", true],
+    ["cursor", "Cursor", "i-code", true],
+    ["xcode", "Xcode", "i-code", fileMode && ["code", "text", "markdown"].includes(file?.preview)],
+    ["nova", "Nova", "i-code", true],
+    ["sublime", "Sublime Text", "i-code", true],
+    ["bbedit", "BBEdit", "i-text", fileMode && isTextLikeFile(file)]
+  ];
+  const renderTool = ([id, label, icon, available]) => contextActionMarkup(
+    `open-in-tool:${id}`,
+    label,
+    icon,
+    available ? {} : { disabled: true, reason: "当前对象形态不支持" }
+  );
+  const availableCount = [...kiteTools, ...externalTools].filter((tool) => tool[3]).length;
   return [
-    contextSectionMarkup("已验证工具"),
-    ...items,
-    contextNoteMarkup("Open In", "工具能力来自 Tool Registry，不经过 shell 字符串拼接。")
+    contextSectionMarkup("Kite"),
+    ...kiteTools.filter((tool) => tool[3] || tool[0] === "kite-git").map(renderTool),
+    '<div class="menu-sep"></div>',
+    contextSectionMarkup("外部工具"),
+    ...externalTools.map(renderTool),
+    '<div class="menu-sep"></div>',
+    contextActionMarkup("open-in-choose", "选择其他已验证工具…", "i-more", { disabled: true, reason: "工具注册表未展开" }),
+    contextNoteMarkup("Tool Registry", `共 <span class="mono">${availableCount}</span> 个可用工具；使用 argv 启动。`)
   ].join("");
 }
 
 function fileActionsMenuMarkup(mode, files = []) {
-  const rows = [contextActionMarkup("clipboard-copy-to", "复制到…", "i-folder", { shortcut: "⌥⌘C" })];
+  const rows = [];
+  if (mode !== "background") rows.push(contextActionMarkup("clipboard-copy-to", "复制到…", "i-folder", { shortcut: "⌥⌘C" }));
   if (mode === "folder") rows.push(contextActionMarkup("file-new-file", "新建文件…", "i-doc", { shortcut: "⌥⌘N" }));
   if (mode !== "multi" && mode !== "background") rows.push(contextActionMarkup("favorite-add", "添加到收藏", "i-star"));
+  if (rows.length) rows.push('<div class="menu-sep"></div>');
   rows.push(
-    '<div class="menu-sep"></div>',
     contextActionMarkup("archive-compress-zip", "压缩为 ZIP", "i-archive"),
     contextActionMarkup("archive-compress-tar", "压缩为 TAR.GZ", "i-archive")
   );
@@ -5014,6 +5093,18 @@ function gitMenuMarkup(mode) {
   }
   if (mode === "file" || mode === "multi") {
     rows.push('<div class="menu-sep"></div>', contextActionMarkup("git-discard", "放弃更改…", "i-undo", { className: "danger" }));
+  }
+  rows.push(
+    '<div class="menu-sep"></div>',
+    contextSectionMarkup("恢复与高级"),
+    contextActionMarkup("git-conflict-resolve", "解决冲突…", "i-branch", { disabled: true, reason: "NO_CONFLICTS" })
+  );
+  if (mode === "folder" || mode === "background") {
+    rows.push(
+      contextActionMarkup("git-operation-continue", "继续当前操作…", "i-right", { disabled: true, reason: "NO_OPERATION" }),
+      contextActionMarkup("git-operation-skip", "跳过当前步骤…", "i-right", { disabled: true, reason: "NO_OPERATION" }),
+      contextActionMarkup("git-operation-abort", "中止当前操作…", "i-undo", { disabled: true, reason: "NO_OPERATION" })
+    );
   }
   return rows.join("");
 }
@@ -5077,6 +5168,18 @@ function handleContextAction(action, context) {
     renderFiles();
     return;
   }
+  if (action.startsWith("open-with-app:")) {
+    toast(`使用 ${action.split(":")[1]} 打开：${primary?.name || "文件"}（模拟）`);
+    return;
+  }
+  if (action.startsWith("open-in-tool:")) {
+    const tool = action.split(":")[1];
+    if (tool === "kite-document") openWindow("documentWindow");
+    else if (tool === "kite-mindmap") openWindow("mindmapWindow");
+    else if (tool === "kite-git") openWindow("gitWindow");
+    else toast(`在 ${tool} 中打开：${context.name || state.folder}（模拟）`);
+    return;
+  }
   switch (action) {
     case "open":
       if (context.kind === "file" || context.kind === "multi") {
@@ -5108,6 +5211,9 @@ function handleContextAction(action, context) {
       break;
     case "open-with-choose":
       toast("LaunchServices 应用选择器（模拟）");
+      break;
+    case "open-in-choose":
+      toast("工具注册表选择器（模拟）");
       break;
     case "open-in-document":
       openWindow("documentWindow");
@@ -5422,12 +5528,12 @@ function openMultiFileContext(event, selected, clicked) {
     ${contextActionMarkup("clipboard-copy-path", "拷贝所选路径", "i-link", { shortcut: "⌥⌘P" })}
     ${contextActionMarkup("shelf-add", `加入暂存架（${selected.length} 项）`, "i-archive", { shortcut: "⌃⇧A" })}
     ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
+    ${contextActionMarkup("system-share", "分享所选…", "i-export")}
     ${contextActionMarkup("agent-ask", `用 Agent 分析 ${selected.length} 项…`, "i-sparkles", { shortcut: "⌘⌥A" })}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("更多")}
     ${contextSubmenuMarkup("multi-actions", "更多整理", "i-doc", fileActionsMenuMarkup("multi", selected))}
     ${contextSubmenuMarkup("multi-git", "Git", "i-branch", gitMenuMarkup("multi"))}
-    ${contextSubmenuMarkup("multi-system", "分享", "i-export", systemMenuMarkup("multi"))}
     <div class="menu-sep"></div>
     ${contextActionMarkup("file-move-to-trash", `移到废纸篓（${selected.length} 项）`, "i-trash", { shortcut: "⌘⌫", className: "danger" })}
     ${nativePlaneMarkup("multi", selected.length)}
@@ -5544,7 +5650,7 @@ function openWorkspaceContext(event) {
     ${contextSubmenuMarkup("background-git", "Git", "i-branch", gitMenuMarkup("background"))}
     <div class="menu-sep"></div>
     ${contextSectionMarkup("更多")}
-    ${contextSubmenuMarkup("background-actions", "更多整理", "i-doc", fileActionsMenuMarkup("background"))}
+    ${contextSubmenuMarkup("background-actions", "压缩此文件夹", "i-archive", fileActionsMenuMarkup("background"))}
     ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder")}
     ${contextSubmenuMarkup("background-system", "分享与简介", "i-folder", systemMenuMarkup("background"))}
     <div class="menu-sep"></div>

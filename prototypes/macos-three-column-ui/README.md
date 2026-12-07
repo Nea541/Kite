@@ -36,7 +36,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Agent 独立窗口采用“磁盘/目录导航 + 当前文件夹会话列表 + Chat 工作区”的三栏结构。
 - 对象化右键菜单：文件夹背景、文件、文件夹、多选、磁盘、Agent 目录、搜索结果、侧栏位置/收藏、预览、标签页与路径栏均使用独立作用域。
 - 右键菜单覆盖 Canonical Action 能力矩阵：打开方式、Open In、文件操作、压缩、Agent、Git/SVN 状态、系统动作、危险组与原生平面。
-- 根级慢动作进入命名子菜单；子菜单支持 hover、点击、键盘 `→ / ← / Esc`、视口翻转和内部滚动。
+- 根级慢动作进入命名子菜单；二级菜单显示当前对象的完整能力，而不是固定摘要：完整兼容应用列表、完整工具列表、完整 Agent/Git 动作及禁用原因。
+- 子菜单支持 hover、点击、键盘 `→ / ← / Esc`、视口翻转和内部滚动；1440×960 与 1280×800 下完整内容均可到达。
 - 临时不可用动作保留 `aria-disabled`、可见原因码和焦点，不静默隐藏。
 - 多选支持 `Command/Ctrl` 反选、`Shift` 范围选择，状态栏与 Inspector 同步显示批量选择。
 - 系统原生入口 `系统服务…` 固定最后，模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。
@@ -116,6 +117,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-file.png`：文件右键菜单与二级任务菜单
 - `preview-context-multi.png`：多选右键菜单与批量能力
 - `preview-context-submenu.png`：Git 子菜单与禁用原因
+- `preview-context-open-with.png`：完整 LaunchServices 打开方式列表
+- `preview-context-open-in.png`：完整 Tool Registry 工具列表
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
