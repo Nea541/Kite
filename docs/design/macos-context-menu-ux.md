@@ -297,11 +297,9 @@ G99  OS Native Plane
 macOS 不存在与 Windows `IContextMenu` 等价的开放 Finder 右键菜单。因此 macOS 的 `system.native-menu` 不得宣称“完整复制 Finder 菜单”，而应打开 **系统实际提供的原生能力平面**：
 
 - AppKit Services / Quick Actions；
-- LaunchServices 提供的应用选择；
-- `NSSharingServicePicker`；
-- 其他经过能力验证的 AppKit / 系统入口。
+- 其他经过能力验证的 AppKit / 系统扩展入口。
 
-Kite 自己的高频动作仍由 Plane A（语义菜单）提供。Plane B 只负责系统扩展和 Kite 无法稳定建模的外部能力，不复制 Finder、TortoiseGit 或第三方扩展的命令树。
+Kite 自己的高频动作仍由 Plane A（语义菜单）提供。Plane B 只负责系统扩展和 Kite 无法稳定建模的外部能力，不复制 Finder、TortoiseGit 或第三方扩展的命令树。`open.with` 仍由 Kite 通过 LaunchServices 建模，`system.share` 仍由独立的 `NSSharingServicePicker` 动作承载，二者都不放进 `system.native-menu`。
 
 `system.native-menu` 保持稳定 `ActionId`，平台可见文案可以是“系统服务…”。它必须是根级最后一项；不可用时保留禁用态并返回 `NATIVE_PLANE_UNAVAILABLE`。
 
@@ -420,6 +418,7 @@ T0 之后
 | `ContextMenuCapabilityStore` actor | fileExists、可读写/可删除能力、类型探测、缓存 | 持有 NSView、NSMenu、SwiftUI state |
 | `VcsSnapshotActor` | Git/SVN 快照、状态 revision、超时 | 回调中直接改 UI |
 | `ToolCatalogActor` | 工具发现、应用关联、策略排序 | 启动第三方进程 |
+| `ContextMenuComposer` executor | 纯 DTO 的过滤、去重、排序、分组与计划校验 | UI 对象、磁盘 I/O、进程等待 |
 | `ActionExecutor` actor | 执行前复核、进程/argv、写操作、反馈事件 | 跨线程持有 UI 对象 |
 
 规则：
@@ -429,6 +428,8 @@ T0 之后
 - 菜单关闭只取消“菜单富化任务”，不得取消已经提交的写操作。
 - 快速连续右键使用 generation/token 合并任务；旧菜单的结果不得注入新菜单。
 - 禁止 `DispatchQueue.main.sync`、在 MainActor 上 `waitUntilExit`、`sleep` 或同步网络调用。
+- QoS：菜单打开后的富化使用 `.userInitiated`；目录/选择变化后的预取使用 `.utility`；VCS/工具子进程最多 2 个并发，避免右键高峰抢占主交互。
+- 如果 Composer 当前通过 FFI 或共享锁调用 Rust，必须在专用串行 executor 上执行；MainActor 只接收最终 `MenuPlan`。
 
 ### 8.4 当前实现必须消除的同步热点
 
@@ -439,6 +440,7 @@ T0 之后
 - LaunchServices 应用枚举；
 - 工具目录重扫；
 - Git/SVN 子进程；
+- Rust/FFI 的类型、文档或能力解析；
 - 原生 Services 菜单的完整遍历；
 - 大目录的逐目标 stat 或类型探测。
 
