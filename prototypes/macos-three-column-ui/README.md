@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 25
+# Kite macOS 三栏 UI 重构 Demo · Review Build 26
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -65,6 +65,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Document 与 Mindmap 窗口采用“贯穿式左侧大纲/sheets + 中间画布 + 右侧属性/主题检查器”的三列结构。
 - Document 是完整 Markdown 工作台：文档列表 + 实时大纲、源码 / 实时 / 分栏 / 预览四模式、格式命令、实时单画布编辑、双栏同步滚动、行号、自动换行、自动保存、统计、Preview Theme、Markdown Flavor 与导出入口。
 - Document 工具栏右侧提供检查器折叠按钮；收起后编辑画布占满工作区，再次点击恢复配置、统计与导出面板。
+- Document 工具栏采用专业编辑器分组：模式切换、文字/行内/块级格式命令、保存状态与文件动作；预览模式会禁用无效格式命令。
 - Document 支持多文档切换，编辑内容、标题、状态与预览在当前 Demo 会话中保留。
 - 文件双击路由：Markdown 进入 Document，`.xmind` 进入 Mindmap。
 - 命令面板与键盘快捷键。

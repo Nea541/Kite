@@ -1224,9 +1224,16 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .editor-right-section { padding: 12px 0; border-top: 1px solid var(--line); }
 .editor-right-section:first-child { padding-top: 0; border-top: 0; }
 
-.doc-toolbar { flex: none; height: 38px; display: flex; align-items: center; gap: 4px; padding: 4px 9px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--chrome) 75%, transparent); }
-.doc-toolbar .icon-button { min-width: 28px; height: 28px; padding: 0 7px; border-radius: 9px; }
+.doc-toolbar { flex: none; height: 40px; display: flex; align-items: center; gap: 6px; padding: 5px 9px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--chrome) 82%, transparent); }
+.doc-toolbar .icon-button { min-width: 27px; height: 27px; padding: 0 6px; border-radius: 7px; }
 .doc-toolbar .toolbar-spacer { flex: 1; }
+.doc-toolbar-rule { width: 1px; height: 18px; flex: none; margin: 0 3px; background: var(--line); }
+.doc-format-group { flex: none; min-width: 0; display: flex; align-items: center; gap: 2px; height: 28px; }
+.doc-format-cluster { display: flex; align-items: center; gap: 1px; }
+.doc-format-group .icon-button { min-width: 26px; height: 26px; padding: 0 5px; border-radius: 6px; color: var(--text-2); }
+.doc-format-group .icon-button:hover { color: var(--text); background: var(--surface-hover); }
+.doc-format-group.is-disabled { opacity: .32; pointer-events: none; }
+.doc-toolbar-actions { flex: none; display: flex; align-items: center; gap: 2px; }
 .document-page { flex: 1; min-height: 0; overflow: auto; padding: 30px clamp(28px, 5vw, 72px) 60px; background: color-mix(in srgb, var(--canvas-bg) 96%, white 4%); }
 .document-page-inner { width: min(100%, 650px); margin: 0 auto; }
 .document-meta-line { display: flex; align-items: center; gap: 7px; color: var(--text-3); font-size: 9.5px; }
@@ -1255,14 +1262,14 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .markdown-preview.theme-github { background: color-mix(in srgb, var(--canvas-bg) 94%, white 6%); }
 .markdown-preview.theme-plain { background: var(--canvas-bg); }
 .markdown-preview.theme-plain h1, .markdown-preview.theme-plain h2, .markdown-preview.theme-plain h3 { letter-spacing: 0; }
-.doc-mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
-.doc-mode-switch button { height: 24px; padding: 0 8px; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.8px; font-weight: 620; }
-.doc-mode-switch button:hover { color: var(--text); }
-.doc-mode-switch button.active { color: var(--text); background: var(--surface-active); }
-.doc-format-island { min-height: 30px; }
-.doc-format-island .icon-button { min-width: 26px; height: 26px; padding: 0 6px; }
-.doc-save-state { min-width: 72px; height: 22px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-capsule); color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); font-size: 8px; font-weight: 620; }
-.doc-save-state.dirty { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.doc-mode-switch { flex: none; display: flex; gap: 1px; padding: 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
+.doc-mode-switch button { height: 24px; padding: 0 9px; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 9px; font-weight: 620; }
+.doc-mode-switch button:hover { color: var(--text); background: var(--surface-hover); }
+.doc-mode-switch button.active { color: var(--text); background: var(--surface-active); box-shadow: 0 1px 2px rgba(0,0,0,.12), inset 0 0 0 1px color-mix(in srgb, var(--line) 72%, transparent); }
+.doc-save-state { min-width: 54px; height: 24px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; color: var(--text-3); font-size: 8.6px; font-weight: 560; white-space: nowrap; }
+.doc-save-state::before { content: ""; width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--green); }
+.doc-save-state.dirty { color: var(--yellow); }
+.doc-save-state.dirty::before { background: var(--yellow); }
 .doc-workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 260px; background: var(--canvas-bg); }
 .doc-workbench.inspector-collapsed { grid-template-columns: minmax(0, 1fr); }
 .doc-workbench.inspector-collapsed .doc-config { display: none; }
@@ -2188,6 +2195,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z"/></symbol>
     <symbol id="i-italic" viewBox="0 0 24 24"><path d="M10 4h8M6 20h8M14 4l-4 16"/></symbol>
     <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M5 13v6h14v-6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12M8 11l4 4 4-4"/><path d="M5 20h14"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h8a6 6 0 0 1 6 6"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 7l5 5-5 5"/><path d="M20 12h-8a6 6 0 0 0-6 6"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></symbol>
@@ -2198,7 +2206,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 25</div>
+      <div class="brand-kicker">RFC / Review Build 26</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2646,28 +2654,40 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <button class="doc-tab" data-doc-file="release" type="button"><svg class="icon sm"><use href="#i-text"/></svg><span>release-notes.md</span><span class="dirty"></span></button>
         <button class="icon-button" style="margin-left:2px" type="button" title="新建文档" aria-label="新建文档" data-toast="新建 Markdown 文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
       </div>
-      <div class="doc-toolbar">
+      <div class="doc-toolbar" role="toolbar" aria-label="Markdown 文档工具栏">
         <div class="doc-mode-switch" role="tablist" aria-label="文档视图模式">
           <button type="button" data-doc-mode="edit" role="tab" aria-selected="false" title="源码：仅 Markdown 文本">源码</button>
           <button type="button" data-doc-mode="live" role="tab" aria-selected="true" class="active" title="实时：单画布直接编辑渲染后的正文">实时</button>
           <button type="button" data-doc-mode="split" role="tab" aria-selected="false" title="分栏：源码与预览并排">分栏</button>
           <button type="button" data-doc-mode="preview" role="tab" aria-selected="false" title="预览：只读渲染结果">预览</button>
         </div>
-        <div class="island doc-format-island" style="min-height:30px" aria-label="Markdown 格式工具栏">
-          <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
-          <button class="icon-button" type="button" title="斜体 ⌘I" aria-label="斜体" data-doc-action="italic"><svg class="icon sm"><use href="#i-italic"/></svg></button>
-          <button class="icon-button" type="button" title="标题" aria-label="插入二级标题" data-doc-action="heading"><span class="mono" style="font-size:9px">H2</span></button>
-          <button class="icon-button" type="button" title="链接 ⌘K" aria-label="插入链接" data-doc-action="link"><svg class="icon sm"><use href="#i-link"/></svg></button>
-          <button class="icon-button" type="button" title="行内代码" aria-label="插入行内代码" data-doc-action="code"><svg class="icon sm"><use href="#i-code"/></svg></button>
-          <button class="icon-button" type="button" title="无序列表" aria-label="插入无序列表" data-doc-action="list"><svg class="icon sm"><use href="#i-list"/></svg></button>
-          <button class="icon-button" type="button" title="引用" aria-label="插入引用" data-doc-action="quote"><svg class="icon sm"><use href="#i-message"/></svg></button>
-          <button class="icon-button" type="button" title="任务列表" aria-label="插入任务列表" data-doc-action="task"><svg class="icon sm"><use href="#i-check"/></svg></button>
+        <span class="doc-toolbar-rule" aria-hidden="true"></span>
+        <div class="doc-format-group" id="docFormatToolbar" role="group" aria-label="Markdown 格式命令">
+          <div class="doc-format-cluster" role="group" aria-label="文字格式">
+            <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
+            <button class="icon-button" type="button" title="斜体 ⌘I" aria-label="斜体" data-doc-action="italic"><svg class="icon sm"><use href="#i-italic"/></svg></button>
+            <button class="icon-button" type="button" title="二级标题" aria-label="插入二级标题" data-doc-action="heading"><span class="mono" style="font-size:9px">H2</span></button>
+          </div>
+          <span class="doc-toolbar-rule" aria-hidden="true"></span>
+          <div class="doc-format-cluster" role="group" aria-label="行内内容">
+            <button class="icon-button" type="button" title="链接 ⌘K" aria-label="插入链接" data-doc-action="link"><svg class="icon sm"><use href="#i-link"/></svg></button>
+            <button class="icon-button" type="button" title="行内代码" aria-label="插入行内代码" data-doc-action="code"><svg class="icon sm"><use href="#i-code"/></svg></button>
+          </div>
+          <span class="doc-toolbar-rule" aria-hidden="true"></span>
+          <div class="doc-format-cluster" role="group" aria-label="块内容">
+            <button class="icon-button" type="button" title="无序列表" aria-label="插入无序列表" data-doc-action="list"><svg class="icon sm"><use href="#i-list"/></svg></button>
+            <button class="icon-button" type="button" title="引用" aria-label="插入引用" data-doc-action="quote"><svg class="icon sm"><use href="#i-message"/></svg></button>
+            <button class="icon-button" type="button" title="任务列表" aria-label="插入任务列表" data-doc-action="task"><svg class="icon sm"><use href="#i-check"/></svg></button>
+          </div>
         </div>
         <div class="toolbar-spacer"></div>
-        <span class="doc-save-state" id="docSaveState">已保存</span>
-        <button class="icon-button text" type="button" data-doc-action="save" aria-label="保存文档"><svg class="icon"><use href="#i-check"/></svg>保存</button>
-        <button class="icon-button" type="button" title="导出" aria-label="导出文档" data-doc-action="export"><svg class="icon"><use href="#i-export"/></svg></button>
-        <button class="icon-button active doc-inspector-toggle" id="docInspectorToggle" type="button" title="隐藏检查器" aria-label="隐藏检查器" aria-controls="docInspector" aria-expanded="true"><svg class="icon"><use href="#i-inspector"/></svg></button>
+        <div class="doc-toolbar-actions">
+          <span class="doc-save-state" id="docSaveState">已保存</span>
+          <span class="doc-toolbar-rule" aria-hidden="true"></span>
+          <button class="icon-button" id="docSaveCommand" type="button" title="保存文档 ⌘S" aria-label="保存文档" data-doc-action="save"><svg class="icon"><use href="#i-save"/></svg></button>
+          <button class="icon-button" type="button" title="导出文档" aria-label="导出文档" data-doc-action="export"><svg class="icon"><use href="#i-export"/></svg></button>
+          <button class="icon-button active doc-inspector-toggle" id="docInspectorToggle" type="button" title="隐藏检查器" aria-label="隐藏检查器" aria-controls="docInspector" aria-expanded="true"><svg class="icon"><use href="#i-inspector"/></svg></button>
+        </div>
       </div>
       <div class="doc-workbench" id="docWorkbench">
         <div class="document-canvas mode-live" id="documentCanvas">
@@ -6607,6 +6627,7 @@ function setDocumentDirty(dirty) {
   const saveState = byId("docSaveState");
   saveState.textContent = dirty ? "未保存" : "已保存";
   saveState.classList.toggle("dirty", dirty);
+  byId("docSaveCommand")?.classList.toggle("active", dirty);
   const sidebarStatus = byId("docSidebarStatus");
   sidebarStatus.textContent = dirty ? "未保存" : "已保存";
   const activeTab = byId("documentWindow")?.querySelector(".doc-tab.active");
@@ -6675,6 +6696,11 @@ function setDocumentMode(mode) {
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
   });
+  const formatToolbar = byId("docFormatToolbar");
+  const formattingEnabled = mode !== "preview";
+  formatToolbar.classList.toggle("is-disabled", !formattingEnabled);
+  formatToolbar.setAttribute("aria-disabled", String(!formattingEnabled));
+  formatToolbar.querySelectorAll("button").forEach((button) => { button.disabled = !formattingEnabled; });
   if (mode === "live") renderLiveMarkdown(byId("markdownEditor").value);
   if (mode === "preview") renderMarkdownPreview();
 }
