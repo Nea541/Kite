@@ -357,9 +357,17 @@ Agent 窗口必须受当前视口约束：
 
 | 窗口 | 实例键 | 默认布局 | 主程序入口 |
 |---|---|---|---|
-| Git | Repository ID | References / Diff-Graph / Commit Inspector | 工具栏 Git、右键、菜单、命令面板 |
-| Document | Document ID 或文档工作区 | Outline / Editor Canvas / Properties | 双击文档、打开方式、文件菜单 |
-| Mindmap | Document ID 或 XMind 工作区 | Sheets+Outline / Mindmap Canvas / Topic Inspector | 双击 `.xmind`、工具栏、右键、菜单 |
+| Git | Repository ID | 贯穿式 References Sidebar / Graph / 共享底部 Dock（Commit Info + Diff） | 工具栏 Git、右键、菜单、命令面板 |
+| Document | Document ID 或文档工作区 | 贯穿式 Outline Sidebar / Editor Canvas / Properties | 双击文档、打开方式、文件菜单 |
+| Mindmap | Document ID 或 XMind 工作区 | 贯穿式 Sheets+Outline Sidebar / Canvas / Topic Inspector | 双击 `.xmind`、工具栏、右键、菜单 |
+
+### 窗口骨架规则
+
+- 三个独立编辑窗口都遵守主窗口的列分布：左侧导航/大纲栏从窗口顶部贯穿到底部，并承载交通灯与窗口标题。
+- 右侧 Workspace 独立承载标签页、工具栏、主画布与属性检查器，不再让全宽 Titlebar/Chrome 横跨左侧栏。
+- Git 主区分为上方提交图与下方共享 Dock；提交信息位于 Dock 左栏，Diff 预览位于右栏，两者共享同一底部分隔与滚动边界。
+- Document 与 Mindmap 在右侧 Workspace 内保持“主画布 + 右侧检查器”，连同贯穿式左栏形成稳定三列。
+- 窗口缩放或最大化只改变列宽和滚动区域，不改变列职责，也不把左栏挤到工具栏下方。
 
 ### 生命周期规则
 

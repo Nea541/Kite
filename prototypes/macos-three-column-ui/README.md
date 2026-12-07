@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 21
+# Kite macOS 三栏 UI 重构 Demo · Review Build 22
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -60,6 +60,9 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Inspector 的 Preview / Details / Agent 模式。
 - 路径胶囊、导航岛、动作岛和打开方式浮层。
 - Git、Document、Mindmap 三个独立窗口的打开、聚焦、拖动、缩放和关闭。
+- 独立窗口沿用主窗口的列结构：左侧栏贯穿整列并承载交通灯，右侧工作区独立承载标签、工具栏与内容。
+- Git 窗口采用“上方提交图 + 下方共享 Dock”：提交信息位于 Dock 左栏，Diff 预览位于右栏。
+- Document 与 Mindmap 窗口采用“贯穿式左侧大纲/sheets + 中间画布 + 右侧属性/主题检查器”的三列结构。
 - 文件双击路由：Markdown 进入 Document，`.xmind` 进入 Mindmap。
 - 命令面板与键盘快捷键。
 - 浅色/深色、玻璃/不透明、布局标注和 Reduce Motion 降级。
