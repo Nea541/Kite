@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 24
+# Kite macOS 三栏 UI 重构 Demo · Review Build 25
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -64,6 +64,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Git 窗口采用“上方提交图 + 下方共享 Dock”：提交信息位于 Dock 左栏，Diff 预览位于右栏。
 - Document 与 Mindmap 窗口采用“贯穿式左侧大纲/sheets + 中间画布 + 右侧属性/主题检查器”的三列结构。
 - Document 是完整 Markdown 工作台：文档列表 + 实时大纲、源码 / 实时 / 分栏 / 预览四模式、格式命令、实时单画布编辑、双栏同步滚动、行号、自动换行、自动保存、统计、Preview Theme、Markdown Flavor 与导出入口。
+- Document 工具栏右侧提供检查器折叠按钮；收起后编辑画布占满工作区，再次点击恢复配置、统计与导出面板。
 - Document 支持多文档切换，编辑内容、标题、状态与预览在当前 Demo 会话中保留。
 - 文件双击路由：Markdown 进入 Document，`.xmind` 进入 Mindmap。
 - 命令面板与键盘快捷键。
@@ -138,6 +139,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-git.png`：Git 独立窗口
 - `preview-document.png`：Document 独立窗口 · 实时单画布模式
 - `preview-document-split.png`：Document 独立窗口 · 源码与预览分栏模式
+- `preview-document-inspector-collapsed.png`：Document 独立窗口 · 检查器折叠状态
 - `preview-mindmap.png`：Mindmap 独立窗口
 - `preview-command-palette.png`：命令面板
 - `preview-main-light.png`：浅色主窗口
