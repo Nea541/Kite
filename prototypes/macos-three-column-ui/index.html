@@ -989,6 +989,35 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .inspector-file-path { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: 500 9.5px/1.4 var(--mono); }
 .inspector-section { padding: 12px 2px; border-top: 1px solid var(--line); }
 .inspector-section-title { margin-bottom: 8px; color: var(--text-3); font-size: 9.5px; font-weight: 700; letter-spacing: .075em; text-transform: uppercase; }
+.inspector-metadata { margin: 0; display: grid; }
+.inspector-metadata-row { min-height: 27px; padding: 5px 1px; display: grid; grid-template-columns: 58px minmax(0,1fr); align-items: center; gap: 9px; border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent); }
+.inspector-metadata-row:last-child { border-bottom: 0; }
+.inspector-metadata-row dt { color: var(--text-3); font-size: 9px; white-space: nowrap; }
+.inspector-metadata-row dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 9.5px; text-align: right; }
+.inspector-metadata-row dd.mono { font: 500 8.8px/1.4 var(--mono); }
+.inspector-action-list { display: grid; gap: 2px; }
+.inspector-action {
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 5px;
+  display: grid;
+  grid-template-columns: 27px minmax(0,1fr) 14px;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.inspector-action:hover { color: var(--text); background: var(--surface-hover); }
+.inspector-action.primary { color: var(--text); background: var(--accent-soft); }
+.inspector-action.primary:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.inspector-action-icon { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; color: var(--text-2); background: var(--surface); }
+.inspector-action.primary .inspector-action-icon { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
+.inspector-action-copy { min-width: 0; }
+.inspector-action-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 650; }
+.inspector-action-copy small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 7.8px; font-weight: 450; }
+.inspector-action > .icon { color: var(--text-3); opacity: .65; }
 .meta-list { display: grid; gap: 7px; }
 .meta-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10.5px; }
 .meta-row dt { width: 66px; flex: none; color: var(--text-3); }
@@ -2317,7 +2346,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 30</div>
+      <div class="brand-kicker">RFC / Review Build 31</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2534,15 +2563,16 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <div class="inspector-file-path" id="inspectorPath">~/repo/kite/design-system/README.md</div>
             </div>
             <div class="inspector-section">
+              <div class="inspector-section-title">文件信息</div>
+              <dl class="inspector-metadata" id="inspectorMetadata"></dl>
+            </div>
+            <div class="inspector-section">
               <div class="inspector-section-title">状态</div>
               <div class="tag-row" id="inspectorTags"><span class="tag"><span class="status-dot" style="color:var(--green)"></span>Clean</span><span class="tag">Markdown</span><span class="tag">UTF-8</span></div>
             </div>
             <div class="inspector-section">
-              <div class="inspector-section-title">动作</div>
-              <div class="tag-row">
-                <button class="tag" type="button" data-open-window="documentWindow"><svg class="icon sm"><use href="#i-doc"/></svg>在文档中打开</button>
-                <button class="tag" type="button" data-toast="已在 Finder 中显示（模拟）"><svg class="icon sm"><use href="#i-folder"/></svg>Finder</button>
-              </div>
+              <div class="inspector-section-title">快捷操作</div>
+              <div class="inspector-action-list" id="inspectorActions"></div>
             </div>
           </section>
 
@@ -2551,14 +2581,11 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <div class="inspector-file-name">文件详情</div>
               <div class="inspector-file-path">由 Core 提供，UI 不复制元数据语义</div>
             </div>
-            <dl class="details-table" id="detailsTable">
-              <div class="details-row"><dt>名称</dt><dd>README.md</dd></div>
-              <div class="details-row"><dt>种类</dt><dd>Markdown</dd></div>
-              <div class="details-row"><dt>大小</dt><dd>8 KB</dd></div>
-              <div class="details-row"><dt>修改时间</dt><dd>今天 10:42</dd></div>
-              <div class="details-row"><dt>Git 状态</dt><dd>Modified</dd></div>
-              <div class="details-row"><dt>编码</dt><dd>UTF-8 · LF</dd></div>
-            </dl>
+            <dl class="details-table" id="detailsTable"></dl>
+            <div class="inspector-section">
+              <div class="inspector-section-title">快捷操作</div>
+              <div class="inspector-action-list" id="detailsActions"></div>
+            </div>
           </section>
 
           <section class="inspector-panel agent-inspector-panel" id="agentPanel" data-panel="agent" role="tabpanel">
@@ -3856,16 +3883,97 @@ function previewMarkup(file) {
   return `<div class="preview-file-glyph" style="--icon-color:${file.color}">${svg(file.icon, "icon lg")}</div>`;
 }
 
+function inspectorFilePath(file) {
+  return file.preview === "folder"
+    ? `~/repo/kite/${file.name === "Design System" ? "design-system" : file.name}`
+    : `~/repo/kite/design-system/${file.name}`;
+}
+
+function inspectorLocation(file) {
+  return file.preview === "folder" ? "~/repo/kite" : "~/repo/kite/design-system";
+}
+
+function inspectorEncoding(file) {
+  if (file.preview === "folder") return "—";
+  if (["image", "archive"].includes(file.preview)) return "Binary";
+  return "UTF-8 · LF";
+}
+
+function inspectorCreatedAt(file) {
+  const created = {
+    design: "11月 21日 09:10",
+    readme: "今天 09:18",
+    "main-window": "昨天 17:42",
+    "content-view": "昨天 17:42",
+    glass: "昨天 17:42",
+    xmind: "昨天 15:58",
+    preview: "11月 29日 15:20",
+    notes: "11月 28日 13:02",
+    archive: "11月 27日 16:10",
+    release: "11月 25日 09:14",
+    acceptance: "11月 24日 11:08"
+  };
+  return created[file.id] || (file.preview === "folder" ? "11月 20日 09:00" : "11月 20日 10:12");
+}
+
+function inspectorMetadata(file) {
+  return [
+    ["类型", file.kind, ""],
+    ["大小", file.size, "mono"],
+    ["创建时间", inspectorCreatedAt(file), ""],
+    ["修改时间", file.modified, ""],
+    ["位置", inspectorLocation(file), "mono"],
+    ["编码", inspectorEncoding(file), ""]
+  ];
+}
+
+function inspectorMetadataMarkup(file) {
+  return inspectorMetadata(file).map(([key, value, className]) => `
+    <div class="inspector-metadata-row">
+      <dt>${escapeHtml(key)}</dt>
+      <dd class="${className}" title="${escapeHtml(value)}">${escapeHtml(value)}</dd>
+    </div>`).join("");
+}
+
+function inspectorPrimaryAction(file) {
+  if (file.preview === "folder") return { label: "打开文件夹", detail: "进入目录继续浏览", icon: "i-folder" };
+  if (file.preview === "mindmap") return { label: "在 Mindmap 中打开", detail: "编辑主题、结构与画布", icon: "i-mindmap" };
+  if (isTextLikeFile(file)) return { label: "用 Document 打开", detail: "编辑源码并实时预览", icon: "i-doc" };
+  return { label: "打开", detail: "使用系统默认应用", icon: "i-open" };
+}
+
+function inspectorActionsMarkup(file) {
+  const primary = inspectorPrimaryAction(file);
+  return `
+    <button class="inspector-action primary" type="button" data-inspector-action="open">
+      <span class="inspector-action-icon">${svg(primary.icon, "icon sm")}</span>
+      <span class="inspector-action-copy"><strong>${escapeHtml(primary.label)}</strong><small>${escapeHtml(primary.detail)}</small></span>
+      ${svg("i-right", "icon sm")}
+    </button>
+    <button class="inspector-action" type="button" data-inspector-action="open-with"${file.preview === "folder" ? ' aria-disabled="true"' : ''}>
+      <span class="inspector-action-icon">${svg("i-open", "icon sm")}</span>
+      <span class="inspector-action-copy"><strong>打开方式</strong><small>${file.preview === "folder" ? "文件夹不支持外部应用" : "选择兼容应用"}</small></span>
+      ${svg("i-right", "icon sm")}
+    </button>
+    <button class="inspector-action" type="button" data-inspector-action="properties">
+      <span class="inspector-action-icon">${svg("i-group", "icon sm")}</span>
+      <span class="inspector-action-copy"><strong>属性</strong><small>${file.preview === "folder" ? "打开目录属性与空间分析" : "查看完整文件属性"}</small></span>
+      ${svg("i-right", "icon sm")}
+    </button>`;
+}
+
 function renderInspector(file) {
   byId("previewStage").innerHTML = previewMarkup(file);
   byId("previewCaption").textContent = `${file.name} · Quick Look`;
   byId("inspectorName").textContent = file.name;
-  byId("inspectorPath").textContent = `~/repo/kite/design-system/${file.name}`;
+  byId("inspectorPath").textContent = inspectorFilePath(file);
   byId("inspectorTags").innerHTML = file.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("");
+  byId("inspectorMetadata").innerHTML = inspectorMetadataMarkup(file);
+  byId("inspectorActions").innerHTML = inspectorActionsMarkup(file);
+  byId("detailsActions").innerHTML = inspectorActionsMarkup(file);
   byId("detailsTable").innerHTML = [
-    ["名称", file.name], ["种类", file.kind], ["大小", file.size], ["修改时间", file.modified],
-    ["Git 状态", file.status || "Clean"], ["编码", file.preview === "image" || file.preview === "archive" ? "Binary" : "UTF-8 · LF"]
-  ].map(([key, value]) => `<div class="details-row"><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+    ["名称", file.name], ...inspectorMetadata(file), ["Git 状态", file.status || "Clean"]
+  ].map(([key, value]) => `<div class="details-row"><dt>${escapeHtml(key)}</dt><dd title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("");
 }
 
 function shelfKey(fileId, folder) {
@@ -4428,7 +4536,11 @@ const editorDirectoryCatalog = {
   "Design System": [
     { name: "README.md", icon: "i-doc", type: "file", docKey: "readme", status: "M" },
     { name: "window-routing.md", icon: "i-doc", type: "file", docKey: "routing" },
-    { name: "ui-structure.xmind", icon: "i-mindmap", type: "file", mindmap: true },
+    { name: "KiteMainWindow.swift", icon: "i-code", type: "file", sourceFileId: "main-window", status: "A" },
+    { name: "ContentView.swift", icon: "i-code", type: "file", sourceFileId: "content-view", status: "M" },
+    { name: "GlassSurface.swift", icon: "i-code", type: "file", sourceFileId: "glass" },
+    { name: "acceptance.md", icon: "i-doc", type: "file", sourceFileId: "acceptance", status: "M" },
+    { name: "ui-structure.xmind", icon: "i-mindmap", type: "file", mindmap: true, sourceFileId: "xmind" },
     { name: "release-notes.txt", icon: "i-text", type: "file", docKey: "release", status: "D" },
     { name: "Sources", icon: "i-code", type: "folder", meta: "3 项" },
     { name: "Assets", icon: "i-folder", type: "folder", meta: "12 项" },
@@ -4495,6 +4607,24 @@ const editorLocationItems = [
 
 const documentFileIdToKey = { readme: "readme", notes: "routing", release: "release" };
 
+function ensureDocumentFileForSource(file) {
+  const existingKey = documentFileIdToKey[file.id];
+  if (existingKey && documentWorkspaceState.files[existingKey]) return existingKey;
+  const key = `source-${file.id}`;
+  if (!documentWorkspaceState.files[key]) {
+    const language = file.preview === "code" ? "swift" : file.preview === "markdown" ? "markdown" : "text";
+    documentWorkspaceState.files[key] = {
+      name: file.name,
+      directory: "Design System",
+      sourceFileId: file.id,
+      title: file.name.replace(/\.[^.]+$/, ""),
+      status: file.status || "Draft",
+      source: `# ${file.name}\n\n> 通过主窗口检查器打开的文件上下文。\n\n\`\`\`${language}\n${file.name}\n\`\`\``
+    };
+  }
+  return key;
+}
+
 function currentEditorWindowContext(windowId) {
   const definition = editorWindowDefinitions[windowId];
   if (!definition) return null;
@@ -4506,6 +4636,7 @@ function currentEditorWindowContext(windowId) {
       directory: file?.directory || "Design System",
       activeFile: file?.name || "README.md",
       docKey: documentWorkspaceState.currentFile,
+      sourceFileId: file?.sourceFileId || null,
       path: agentFolderPath(file?.directory || "Design System")
     };
   }
@@ -4523,13 +4654,15 @@ function currentEditorWindowContext(windowId) {
 
 function editorNavItemMarkup(windowId, item, context) {
   const isActive = item.type === "file"
-    ? ((context.docKey && item.docKey === context.docKey) || (!context.docKey && item.name === context.activeFile))
+    ? ((context.docKey && item.docKey === context.docKey) || item.name === context.activeFile || (context.sourceFileId && item.sourceFileId === context.sourceFileId))
     : item.name === context.folder;
   const attrs = windowId === "agentWindow"
     ? ` data-agent-folder="${escapeHtml(item.name)}"`
     : item.docKey
       ? ` data-editor-doc-file="${escapeHtml(item.docKey)}"`
-      : ` data-toast="定位 ${escapeHtml(item.name)}（模拟）"`;
+      : item.sourceFileId
+        ? ` data-editor-source-file="${escapeHtml(item.sourceFileId)}"`
+        : ` data-toast="定位 ${escapeHtml(item.name)}（模拟）"`;
   const status = item.status ? `<span class="shared-nav-status status-${item.status.toLowerCase()}">${escapeHtml(item.status)}</span>` : "";
   const meta = item.meta ? `<span class="shared-nav-meta">${escapeHtml(item.meta)}</span>` : "";
   return `
@@ -4909,6 +5042,14 @@ function renderSelectionInspector() {
   byId("inspectorName").textContent = `${selected.length} 个项目`;
   byId("inspectorPath").textContent = `~/repo/kite/design-system · ${selected.length} 项`;
   byId("inspectorTags").innerHTML = `<span class="tag">${selected.length} selected</span><span class="tag">Batch safe actions</span>`;
+  byId("inspectorMetadata").innerHTML = [
+    ["选择数量", `${selected.length} 项`, ""],
+    ["类型", kinds.slice(0, 3).join(" · "), ""],
+    ["位置", "~/repo/kite/design-system", "mono"],
+    ["操作范围", "当前选择集", ""]
+  ].map(([key, value, className]) => `<div class="inspector-metadata-row"><dt>${escapeHtml(key)}</dt><dd class="${className}" title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("");
+  byId("inspectorActions").innerHTML = '<button class="inspector-action" type="button" data-toast="批量操作请使用右键选择集"><span class="inspector-action-icon">' + svg("i-more", "icon sm") + '</span><span class="inspector-action-copy"><strong>批量操作</strong><small>右键选择集打开完整操作菜单</small></span>' + svg("i-right", "icon sm") + '</button>';
+  byId("detailsActions").innerHTML = byId("inspectorActions").innerHTML;
   byId("detailsTable").innerHTML = [
     ["选择数量", String(selected.length)],
     ["类型", kinds.join(" · ")],
@@ -4925,8 +5066,8 @@ function routeFile(file) {
     openWindow("mindmapWindow");
     toast(`已在独立 Mindmap 窗口打开 ${file.name}`);
   } else if (["markdown", "code", "text"].includes(file.preview)) {
-    const documentKey = documentFileIdToKey[file.id];
-    if (documentKey) loadDocumentFile(documentKey, false);
+    const documentKey = ensureDocumentFileForSource(file);
+    loadDocumentFile(documentKey, false);
     openWindow("documentWindow");
     toast(`已在独立 Document 窗口打开 ${file.name}`);
   } else if (file.preview === "folder") {
@@ -6865,10 +7006,25 @@ function scheduleDocumentSave() {
   documentWorkspaceState.saveTimer = setTimeout(() => saveDocument(false), 650);
 }
 
+function ensureDocumentTab(key, file) {
+  const tabbar = document.querySelector(".doc-tabbar");
+  if (!tabbar || tabbar.querySelector(`[data-doc-file="${CSS.escape(key)}"]`)) return;
+  const tab = document.createElement("button");
+  tab.className = "doc-tab";
+  tab.type = "button";
+  tab.dataset.docFile = key;
+  const sourcePreview = file.sourceFileId ? fileById(file.sourceFileId)?.preview : file.preview;
+  tab.innerHTML = `${svg(sourcePreview === "code" ? "i-code" : "i-doc", "icon sm")}<span>${escapeHtml(file.name)}</span><span class="dirty" hidden></span>`;
+  tab.addEventListener("click", () => loadDocumentFile(key));
+  const addButton = tabbar.querySelector(".icon-button");
+  addButton ? addButton.before(tab) : tabbar.appendChild(tab);
+}
+
 function loadDocumentFile(key, announce = true) {
   const state = documentWorkspaceState;
   const next = state.files[key];
   if (!next) return;
+  ensureDocumentTab(key, next);
   const editor = byId("markdownEditor");
   if (editor && state.files[state.currentFile]?.source !== null) {
     state.files[state.currentFile].source = editor.value;
@@ -7235,10 +7391,43 @@ function initEvents() {
     }
   });
   document.addEventListener("click", (event) => {
+    const inspectorAction = event.target.closest("[data-inspector-action]");
+    if (inspectorAction) {
+      if (inspectorAction.getAttribute("aria-disabled") === "true") return;
+      const selected = selectedFiles();
+      const file = selected[0] || fileById(state.selectedId);
+      if (!file) return;
+      const action = inspectorAction.dataset.inspectorAction;
+      if (action === "open") {
+        routeFile(file);
+      } else if (action === "open-with" && file.preview !== "folder") {
+        showContextMenu(event, openWithMenuMarkup([file]), "file");
+        bindContextMenu((nextAction) => handleContextAction(nextAction, {
+          kind: "file",
+          name: file.name,
+          path: inspectorFilePath(file),
+          files: [file],
+          primary: file
+        }));
+      } else if (action === "properties") {
+        if (file.preview === "folder") openDirectoryProperties(propertyNodeForLabel(file.name));
+        else {
+          setInspectorMode("details");
+          toast(`已显示 ${file.name} 的属性`);
+        }
+      }
+      return;
+    }
     const editorDocFile = event.target.closest("[data-editor-doc-file]");
     if (editorDocFile) {
       loadDocumentFile(editorDocFile.dataset.editorDocFile, true);
       renderEditorSidebar("documentWindow");
+      return;
+    }
+    const editorSourceFile = event.target.closest("[data-editor-source-file]");
+    if (editorSourceFile) {
+      const sourceFile = fileById(editorSourceFile.dataset.editorSourceFile);
+      if (sourceFile) routeFile(sourceFile);
       return;
     }
     const send = event.target.closest("[data-agent-send]");
@@ -7544,7 +7733,7 @@ function initEvents() {
   document.addEventListener("click", (event) => {
     if (!event.target.closest("#openPopover") && !event.target.closest("#openButton")) closePopover();
     if (!event.target.closest("#sortPopover") && !event.target.closest("#sortButton") && !event.target.closest("#groupPopover") && !event.target.closest("#groupButton")) closeSortGroupPopovers();
-    if (!event.target.closest("#fileContextMenu") && !event.target.closest("#contextSubmenu") && !event.target.closest("[data-file-id]")) closeContextMenus();
+    if (!event.target.closest("#fileContextMenu") && !event.target.closest("#contextSubmenu") && !event.target.closest("[data-file-id]") && !event.target.closest("[data-inspector-action=\"open-with\"]")) closeContextMenus();
     byId("desktop").classList.remove("has-active-editor");
     if (all(".editor-window.visible").length) byId("desktop").classList.add("has-active-editor");
   });
