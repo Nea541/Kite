@@ -1285,12 +1285,25 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 #markdownEditor.word-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 #markdownEditor.no-wrap { white-space: pre; overflow: auto; }
 #markdownEditor::selection { background: color-mix(in srgb, var(--selection) 26%, transparent); }
-.document-preview-pane { min-width: 0; }
-.document-canvas.mode-edit .document-preview-pane { display: none; }
-.document-canvas.mode-preview .doc-editor-pane { display: none; }
+.document-preview-pane, .document-live-pane { min-width: 0; }
+.document-live-pane { display: none; }
+.document-canvas.mode-edit .document-preview-pane,
+.document-canvas.mode-edit .document-live-pane { display: none; }
+.document-canvas.mode-live { grid-template-columns: minmax(0, 1fr); }
+.document-canvas.mode-live .doc-editor-pane,
+.document-canvas.mode-live .document-preview-pane { display: none; }
+.document-canvas.mode-live .document-live-pane { display: flex; }
+.document-canvas.mode-split .document-live-pane { display: none; }
+.document-canvas.mode-preview .doc-editor-pane,
+.document-canvas.mode-preview .document-live-pane { display: none; }
 .markdown-preview { flex: 1; min-height: 0; overflow: auto; padding: 26px clamp(22px, 3vw, 42px) 56px; color: var(--text-2); font-size: 12px; line-height: 1.75; background: color-mix(in srgb, var(--canvas-bg) 96%, white 4%); }
 .markdown-preview::selection { background: color-mix(in srgb, var(--selection) 26%, transparent); }
 .markdown-preview > :first-child { margin-top: 0; }
+.markdown-live-editor { outline: 0; caret-color: var(--selection); }
+.markdown-live-editor:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 24%, transparent); }
+.markdown-live-editor:empty::before { content: "开始输入 Markdown…"; color: var(--text-3); pointer-events: none; }
+.markdown-live-editor .frontmatter { cursor: text; }
+.markdown-live-editor [contenteditable="false"] { cursor: default; }
 .markdown-preview h1, .markdown-preview h2, .markdown-preview h3 { color: var(--text); letter-spacing: -.025em; scroll-margin-top: 14px; }
 .markdown-preview h1 { margin: 0 0 14px; font-size: 30px; line-height: 1.1; }
 .markdown-preview h2 { margin: 28px 0 9px; padding-top: 4px; font-size: 18px; }
@@ -2182,7 +2195,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 23</div>
+      <div class="brand-kicker">RFC / Review Build 24</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2632,9 +2645,10 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </div>
       <div class="doc-toolbar">
         <div class="doc-mode-switch" role="tablist" aria-label="文档视图模式">
-          <button type="button" data-doc-mode="edit" role="tab" aria-selected="false">编辑</button>
-          <button type="button" data-doc-mode="split" role="tab" aria-selected="true" class="active">分栏</button>
-          <button type="button" data-doc-mode="preview" role="tab" aria-selected="false">预览</button>
+          <button type="button" data-doc-mode="edit" role="tab" aria-selected="false" title="源码：仅 Markdown 文本">源码</button>
+          <button type="button" data-doc-mode="live" role="tab" aria-selected="true" class="active" title="实时：单画布直接编辑渲染后的正文">实时</button>
+          <button type="button" data-doc-mode="split" role="tab" aria-selected="false" title="分栏：源码与预览并排">分栏</button>
+          <button type="button" data-doc-mode="preview" role="tab" aria-selected="false" title="预览：只读渲染结果">预览</button>
         </div>
         <div class="island doc-format-island" style="min-height:30px" aria-label="Markdown 格式工具栏">
           <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
@@ -2652,7 +2666,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <button class="icon-button" type="button" title="导出" aria-label="导出文档" data-doc-action="export"><svg class="icon"><use href="#i-export"/></svg></button>
       </div>
       <div class="doc-workbench">
-        <div class="document-canvas mode-split" id="documentCanvas">
+        <div class="document-canvas mode-live" id="documentCanvas">
           <section class="doc-pane doc-editor-pane" aria-label="Markdown 源文档">
             <div class="doc-pane-head"><strong>Markdown</strong><span>Source</span><span class="pill">UTF-8</span></div>
             <div class="markdown-editor-grid" id="markdownEditorGrid">
@@ -2675,9 +2689,9 @@ owner: wyz
 - Git / Document / Mindmap 作为独立窗口运行
 - 高频操作必须一级直达
 
-### Live editing
+### Real-time editing
 
-编辑与预览保持实时同步，格式化命令作用于当前选区。
+实时模式在单画布编辑渲染后的正文；分栏模式同时呈现源码与预览。
 
 ```swift
 NavigationSplitView(columnVisibility: $visibility) {
@@ -2699,8 +2713,8 @@ NavigationSplitView(columnVisibility: $visibility) {
 
 ## Acceptance
 
-- [x] 实时预览
-- [x] 同步滚动
+- [x] 实时单画布编辑
+- [x] 分栏同步滚动
 - [ ] VoiceOver 完整验收
 
 ---
@@ -2708,8 +2722,12 @@ NavigationSplitView(columnVisibility: $visibility) {
 > 文档窗口拥有独立命令上下文，主窗口关闭不会丢弃未保存内容。</textarea>
             </div>
           </section>
+          <section class="doc-pane document-live-pane" aria-label="Markdown 实时编辑">
+            <div class="doc-pane-head"><strong>实时编辑</strong><span>单画布 · 直接编辑渲染后的正文</span><span class="live-badge">Live</span></div>
+            <article class="markdown-preview markdown-live-editor" id="markdownLiveEditor" contenteditable="true" spellcheck="false" aria-label="实时 Markdown 编辑画布"></article>
+          </section>
           <section class="doc-pane document-preview-pane" aria-label="Markdown 渲染预览">
-            <div class="doc-pane-head"><strong>Preview</strong><span>Rendered</span><span class="live-badge">Live</span></div>
+            <div class="doc-pane-head"><strong>预览</strong><span>Rendered · Read only</span></div>
             <article class="markdown-preview" id="markdownPreview"></article>
           </section>
         </div>
@@ -2722,9 +2740,8 @@ NavigationSplitView(columnVisibility: $visibility) {
             <div class="node-field"><label for="docPreviewTheme">Preview theme</label><select id="docPreviewTheme"><option>Kite</option><option>GitHub</option><option>Plain</option></select></div>
           </div>
           <div class="doc-config-section">
-            <div class="doc-config-label">Live editor</div>
-            <button class="doc-setting" type="button" data-doc-setting="live-preview" aria-pressed="true"><span>实时预览</span><span class="doc-switch"></span></button>
-            <button class="doc-setting" type="button" data-doc-setting="sync-scroll" aria-pressed="true"><span>同步滚动</span><span class="doc-switch"></span></button>
+            <div class="doc-config-label">Editor settings</div>
+            <button class="doc-setting" type="button" data-doc-setting="sync-scroll" aria-pressed="true"><span>分栏同步滚动</span><span class="doc-switch"></span></button>
             <button class="doc-setting" type="button" data-doc-setting="line-numbers" aria-pressed="true"><span>显示行号</span><span class="doc-switch"></span></button>
             <button class="doc-setting" type="button" data-doc-setting="word-wrap" aria-pressed="true"><span>自动换行</span><span class="doc-switch"></span></button>
             <button class="doc-setting" type="button" data-doc-setting="auto-save" aria-pressed="true"><span>自动保存</span><span class="doc-switch"></span></button>
@@ -6141,14 +6158,13 @@ function addMindChild() {
 
 const documentWorkspaceState = {
   currentFile: "readme",
-  mode: "split",
+  mode: "live",
   dirty: false,
   saveTimer: null,
   renderFrame: null,
   scrollLock: false,
   outline: [],
   settings: {
-    livePreview: true,
     syncScroll: true,
     lineNumbers: true,
     wordWrap: true,
@@ -6426,8 +6442,18 @@ function updateDocumentStats() {
 
 function updateDocumentCursor() {
   const editor = byId("markdownEditor");
+  const live = byId("markdownLiveEditor");
   if (!editor) return;
-  const before = editor.value.slice(0, editor.selectionStart);
+  const selection = window.getSelection();
+  let before = "";
+  if (documentWorkspaceState.mode === "live" && live && selection?.rangeCount && live.contains(selection.anchorNode)) {
+    const range = selection.getRangeAt(0).cloneRange();
+    range.selectNodeContents(live);
+    range.setEnd(selection.focusNode, selection.focusOffset);
+    before = range.toString();
+  } else {
+    before = editor.value.slice(0, editor.selectionStart);
+  }
   const line = before.split("\n").length;
   const column = before.length - before.lastIndexOf("\n");
   byId("docLineCol").textContent = `Ln ${line}, Col ${column}`;
@@ -6439,33 +6465,135 @@ function renderMarkdownPreview() {
   if (!editor || !preview) return;
   const result = markdownToHtml(editor.value);
   preview.innerHTML = result.html || '<div class="doc-preview-empty">Markdown 预览为空</div>';
-  renderDocumentOutline(result.outline);
-  updateDocumentStats();
-  updateLivePreviewBadge();
 }
 
-function updateLivePreviewBadge() {
-  const badge = byId("documentWindow")?.querySelector(".live-badge");
-  if (!badge) return;
-  const live = documentWorkspaceState.settings.livePreview;
-  badge.textContent = live ? "Live" : "Paused";
-  badge.classList.toggle("paused", !live);
+function renderLiveMarkdown(source = byId("markdownEditor")?.value || "") {
+  const live = byId("markdownLiveEditor");
+  if (!live) return;
+  live.innerHTML = markdownToHtml(source).html || '<div class="doc-preview-empty">Markdown 画布为空</div>';
+  live.querySelectorAll('input[type="checkbox"]').forEach((input) => input.removeAttribute("disabled"));
 }
 
-function scheduleDocumentRender() {
+function inlineMarkdownFromNode(node) {
+  if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue || "").replace(/\u00a0/g, " ");
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const tag = node.tagName.toLowerCase();
+  if (tag === "br") return "\n";
+  if (tag === "input") return "";
+  const content = Array.from(node.childNodes).map(inlineMarkdownFromNode).join("");
+  if (tag === "strong" || tag === "b") return `**${content}**`;
+  if (tag === "em" || tag === "i") return `*${content}*`;
+  if (tag === "del" || tag === "s" || tag === "strike") return `~~${content}~~`;
+  if (tag === "code") return `\`${content.replace(/`/g, "\\`")}\``;
+  if (tag === "a") {
+    const href = node.getAttribute("href") || "";
+    return href && href !== "#" ? `[${content}](${href})` : content;
+  }
+  return content;
+}
+
+function listItemMarkdown(item, ordered, depth = 0) {
+  const nested = [];
+  const contentNodes = [];
+  Array.from(item.childNodes).forEach((node) => {
+    if (node.nodeType === Node.ELEMENT_NODE && ["ul", "ol"].includes(node.tagName.toLowerCase())) nested.push(node);
+    else contentNodes.push(node);
+  });
+  const checkbox = contentNodes.find((node) => node.nodeType === Node.ELEMENT_NODE && node.tagName.toLowerCase() === "input");
+  const content = contentNodes
+    .filter((node) => node !== checkbox)
+    .map(inlineMarkdownFromNode)
+    .join("")
+    .trim();
+  const indent = "  ".repeat(depth);
+  const prefix = ordered ? "1. " : "- ";
+  const task = checkbox ? `[${checkbox.checked ? "x" : " "}] ` : "";
+  const lines = [`${indent}${prefix}${task}${content}`];
+  nested.forEach((list) => {
+    const listOrdered = list.tagName.toLowerCase() === "ol";
+    Array.from(list.children).forEach((child) => {
+      if (child.tagName?.toLowerCase() === "li") lines.push(listItemMarkdown(child, listOrdered, depth + 1));
+    });
+  });
+  return lines.join("\n");
+}
+
+function tableMarkdown(table) {
+  const rows = Array.from(table.querySelectorAll("tr")).map((row) => Array.from(row.children).map((cell) => (
+    inlineMarkdownFromNode(cell).replace(/\|/g, "\\|").replace(/\n/g, "<br>").trim()
+  )));
+  if (!rows.length) return "";
+  const columns = Math.max(...rows.map((row) => row.length));
+  const normalized = rows.map((row) => Array.from({ length: columns }, (_, index) => row[index] || ""));
+  const header = `| ${normalized[0].join(" | ")} |`;
+  const separator = `| ${normalized[0].map(() => "---").join(" | ")} |`;
+  const body = normalized.slice(1).map((row) => `| ${row.join(" | ")} |`);
+  return [header, separator, ...body].join("\n");
+}
+
+function blockMarkdownFromNode(node) {
+  if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue || "").trim();
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const tag = node.tagName.toLowerCase();
+  if (tag === "frontmatter" || node.classList.contains("frontmatter")) return `---\n${node.textContent.trim()}\n---`;
+  if (/^h[1-6]$/.test(tag)) return `${"#".repeat(Number(tag[1]))} ${inlineMarkdownFromNode(node).trim()}`;
+  if (tag === "p") return inlineMarkdownFromNode(node).trim();
+  if (tag === "pre") {
+    const code = node.querySelector("code");
+    const language = Array.from(code?.classList || []).find((name) => name.startsWith("language-"))?.slice(9) || "";
+    return `\`\`\`${language}\n${code?.textContent || node.textContent || ""}\n\`\`\``;
+  }
+  if (tag === "blockquote") {
+    const body = Array.from(node.children).map(blockMarkdownFromNode).filter(Boolean).join("\n");
+    return (body || node.textContent.trim()).split("\n").map((line) => `> ${line}`).join("\n");
+  }
+  if (tag === "ul" || tag === "ol") {
+    return Array.from(node.children)
+      .filter((child) => child.tagName?.toLowerCase() === "li")
+      .map((child) => listItemMarkdown(child, tag === "ol"))
+      .join("\n");
+  }
+  if (tag === "table") return tableMarkdown(node);
+  if (tag === "hr") return "---";
+  if (tag === "br") return "";
+  if (["div", "section", "article", "li"].includes(tag)) {
+    const blocks = Array.from(node.children).map(blockMarkdownFromNode).filter(Boolean);
+    if (blocks.length > 1) return blocks.join("\n\n");
+    return inlineMarkdownFromNode(node).trim();
+  }
+  return inlineMarkdownFromNode(node).trim();
+}
+
+function serializeLiveMarkdown() {
+  const live = byId("markdownLiveEditor");
+  if (!live) return "";
+  return Array.from(live.childNodes)
+    .map(blockMarkdownFromNode)
+    .map((block) => block.replace(/\n{3,}/g, "\n\n").trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function syncLiveEditorToSource() {
+  const editor = byId("markdownEditor");
+  if (!editor) return;
+  editor.value = serializeLiveMarkdown();
+  documentWorkspaceState.files[documentWorkspaceState.currentFile].source = editor.value;
+  setDocumentDirty(true);
+  scheduleDocumentRender({ skipLive: true });
+  scheduleDocumentSave();
+}
+
+function scheduleDocumentRender({ skipLive = false } = {}) {
   const editor = byId("markdownEditor");
   if (!editor) return;
   const result = markdownToHtml(editor.value);
   renderDocumentOutline(result.outline);
   updateDocumentStats();
-  if (!documentWorkspaceState.settings.livePreview) {
-    updateLivePreviewBadge();
-    return;
-  }
+  if (!skipLive && documentWorkspaceState.mode !== "live") renderLiveMarkdown(editor.value);
   cancelAnimationFrame(documentWorkspaceState.renderFrame);
   documentWorkspaceState.renderFrame = requestAnimationFrame(() => {
     byId("markdownPreview").innerHTML = result.html || '<div class="doc-preview-empty">Markdown 预览为空</div>';
-    updateLivePreviewBadge();
   });
 }
 
@@ -6513,22 +6641,26 @@ function loadDocumentFile(key, announce = true) {
     windowTitle.title = windowTitle.textContent;
   }
   renderMarkdownPreview();
+  renderLiveMarkdown(next.source);
+  renderDocumentOutline(markdownToHtml(next.source).outline);
+  updateDocumentStats();
   setDocumentDirty(false);
   if (announce) toast(`已打开 ${next.name}`);
 }
 
 function setDocumentMode(mode) {
-  if (!["edit", "split", "preview"].includes(mode)) return;
+  if (!["edit", "live", "split", "preview"].includes(mode)) return;
   documentWorkspaceState.mode = mode;
   const canvas = byId("documentCanvas");
-  canvas.classList.remove("mode-edit", "mode-split", "mode-preview");
+  canvas.classList.remove("mode-edit", "mode-live", "mode-split", "mode-preview");
   canvas.classList.add(`mode-${mode}`);
   all("[data-doc-mode]").forEach((button) => {
     const active = button.dataset.docMode === mode;
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
   });
-  if (mode !== "preview" && documentWorkspaceState.settings.livePreview) renderMarkdownPreview();
+  if (mode === "live") renderLiveMarkdown(byId("markdownEditor").value);
+  if (mode === "preview") renderMarkdownPreview();
 }
 
 function replaceDocumentSelection(prefix, suffix, placeholder) {
@@ -6567,8 +6699,52 @@ function downloadDocumentHtml() {
   toast("已导出 HTML（示例）");
 }
 
+function applyLiveFormat(action) {
+  const live = byId("markdownLiveEditor");
+  if (!live) return;
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !live.contains(selection.anchorNode)) {
+    live.focus();
+    const range = document.createRange();
+    range.selectNodeContents(live);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  const selectedText = selection?.toString() || "";
+  if (action === "bold") document.execCommand("bold");
+  else if (action === "italic") document.execCommand("italic");
+  else if (action === "heading") document.execCommand("formatBlock", false, "h2");
+  else if (action === "list") document.execCommand("insertUnorderedList");
+  else if (action === "quote") document.execCommand("formatBlock", false, "blockquote");
+  else if (action === "link") {
+    document.execCommand("insertHTML", false, `<a href="https://">${escapeHtml(selectedText || "链接文字")}</a>`);
+  } else if (action === "code") {
+    document.execCommand("insertHTML", false, `<code>${escapeHtml(selectedText || "code")}</code>`);
+  } else if (action === "task") {
+    const item = selection?.anchorNode?.nodeType === Node.ELEMENT_NODE
+      ? selection.anchorNode.closest?.("li")
+      : selection?.anchorNode?.parentElement?.closest?.("li");
+    if (item && item.parentElement?.tagName?.toLowerCase() === "ul") {
+      const checkbox = item.querySelector('input[type="checkbox"]');
+      if (checkbox) checkbox.remove();
+      else item.prepend(Object.assign(document.createElement("input"), { type: "checkbox" }));
+      item.classList.toggle("task", Boolean(item.querySelector('input[type="checkbox"]')));
+    } else {
+      document.execCommand("insertHTML", false, `<ul><li class="task"><input type="checkbox">${escapeHtml(selectedText || "任务")}</li></ul>`);
+    }
+  }
+  syncLiveEditorToSource();
+  updateDocumentCursor();
+}
+
 function performDocumentAction(action) {
   const editor = byId("markdownEditor");
+  const formatActions = ["bold", "italic", "heading", "link", "code", "list", "quote", "task"];
+  if (documentWorkspaceState.mode === "live" && formatActions.includes(action)) {
+    applyLiveFormat(action);
+    return;
+  }
   if (action === "bold") replaceDocumentSelection("**", "**", "加粗文字");
   else if (action === "italic") replaceDocumentSelection("*", "*", "斜体文字");
   else if (action === "heading") prefixDocumentLines("## ");
@@ -6590,7 +6766,6 @@ function updateDocumentSettingsUI() {
   const settings = documentWorkspaceState.settings;
   all("[data-doc-setting]").forEach((button) => {
     const key = {
-      "live-preview": "livePreview",
       "sync-scroll": "syncScroll",
       "line-numbers": "lineNumbers",
       "word-wrap": "wordWrap",
@@ -6601,7 +6776,6 @@ function updateDocumentSettingsUI() {
   byId("markdownEditorGrid").classList.toggle("no-lines", !settings.lineNumbers);
   byId("markdownEditor").classList.toggle("word-wrap", settings.wordWrap);
   byId("markdownEditor").classList.toggle("no-wrap", !settings.wordWrap);
-  updateLivePreviewBadge();
 }
 
 function initDocumentWorkspace() {
@@ -6612,10 +6786,14 @@ function initDocumentWorkspace() {
   }
   all("[data-doc-file]").forEach((button) => button.addEventListener("click", () => loadDocumentFile(button.dataset.docFile)));
   all("[data-doc-mode]").forEach((button) => button.addEventListener("click", () => setDocumentMode(button.dataset.docMode)));
-  all("[data-doc-action]").forEach((button) => button.addEventListener("click", () => performDocumentAction(button.dataset.docAction)));
+  all("[data-doc-action]").forEach((button) => {
+    button.addEventListener("mousedown", (event) => {
+      if (documentWorkspaceState.mode === "live") event.preventDefault();
+    });
+    button.addEventListener("click", () => performDocumentAction(button.dataset.docAction));
+  });
   all("[data-doc-setting]").forEach((button) => button.addEventListener("click", () => {
     const key = {
-      "live-preview": "livePreview",
       "sync-scroll": "syncScroll",
       "line-numbers": "lineNumbers",
       "word-wrap": "wordWrap",
@@ -6623,22 +6801,27 @@ function initDocumentWorkspace() {
     }[button.dataset.docSetting];
     documentWorkspaceState.settings[key] = !documentWorkspaceState.settings[key];
     updateDocumentSettingsUI();
-    if (key === "livePreview" && documentWorkspaceState.settings.livePreview) renderMarkdownPreview();
   }));
   byId("docOutlineList").addEventListener("click", (event) => {
     const button = event.target.closest("[data-doc-anchor]");
     if (!button) return;
-    setDocumentMode("split");
-    requestAnimationFrame(() => {
-      const target = byId("markdownPreview").querySelector(`#${CSS.escape(button.dataset.docAnchor)}`);
-      target?.scrollIntoView({ block: "start", behavior: "smooth" });
-    });
+    const anchor = `#${CSS.escape(button.dataset.docAnchor)}`;
+    const scrollToAnchor = (container) => container?.querySelector(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
+    if (documentWorkspaceState.mode === "live") {
+      scrollToAnchor(byId("markdownLiveEditor"));
+    } else if (documentWorkspaceState.mode === "preview" || documentWorkspaceState.mode === "split") {
+      scrollToAnchor(byId("markdownPreview"));
+    } else {
+      setDocumentMode("split");
+      requestAnimationFrame(() => scrollToAnchor(byId("markdownPreview")));
+    }
   });
   byId("docPreviewTheme").addEventListener("change", (event) => {
-    const preview = byId("markdownPreview");
-    preview.classList.remove("theme-github", "theme-plain");
     const value = event.target.value.toLowerCase();
-    if (value !== "kite") preview.classList.add(`theme-${value}`);
+    [byId("markdownPreview"), byId("markdownLiveEditor")].forEach((surface) => {
+      surface.classList.remove("theme-github", "theme-plain");
+      if (value !== "kite") surface.classList.add(`theme-${value}`);
+    });
   });
   byId("docFlavor").addEventListener("change", (event) => {
     const label = event.target.value === "GitHub Flavored" ? "GFM" : event.target.value === "CommonMark" ? "CommonMark" : "Kite";
@@ -6679,6 +6862,36 @@ function initDocumentWorkspace() {
     editor.scrollTop = ratio * Math.max(1, editor.scrollHeight - editor.clientHeight);
     requestAnimationFrame(() => { documentWorkspaceState.scrollLock = false; });
   });
+  const liveEditor = byId("markdownLiveEditor");
+  liveEditor.addEventListener("input", syncLiveEditorToSource);
+  liveEditor.addEventListener("change", (event) => {
+    if (event.target.matches('input[type="checkbox"]')) syncLiveEditorToSource();
+  });
+  liveEditor.addEventListener("paste", (event) => {
+    event.preventDefault();
+    document.execCommand("insertText", false, event.clipboardData?.getData("text/plain") || "");
+    syncLiveEditorToSource();
+  });
+  liveEditor.addEventListener("click", updateDocumentCursor);
+  liveEditor.addEventListener("keyup", updateDocumentCursor);
+  liveEditor.addEventListener("keydown", (event) => {
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      document.execCommand("insertText", false, "  ");
+      syncLiveEditorToSource();
+      return;
+    }
+    const action = mod && !event.altKey
+      ? ({ b: "bold", i: "italic", k: "link", s: "save" })[event.key.toLowerCase()]
+      : "";
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      performDocumentAction(action);
+    }
+  });
   editor.addEventListener("click", updateDocumentCursor);
   editor.addEventListener("keyup", updateDocumentCursor);
   editor.addEventListener("keydown", (event) => {
@@ -6702,7 +6915,7 @@ function initDocumentWorkspace() {
   byId("docPreviewTheme").dispatchEvent(new Event("change"));
   updateDocumentSettingsUI();
   loadDocumentFile("readme", false);
-  setDocumentMode("split");
+  setDocumentMode("live");
 }
 
 function initEvents() {
