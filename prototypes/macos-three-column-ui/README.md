@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 28
+# Kite macOS 三栏 UI 重构 Demo · Review Build 29
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -59,11 +59,14 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
 - Inspector 的 Preview / Details / Agent 模式。
 - 路径胶囊、导航岛、动作岛和打开方式浮层。
-- Git、Document、Mindmap 三个独立窗口的打开、聚焦、拖动、缩放和关闭。
-- 独立窗口沿用主窗口的列结构：左侧栏贯穿整列并承载交通灯，右侧工作区独立承载标签、工具栏与内容。
-- Git 窗口采用“上方提交图 + 下方共享 Dock”：提交信息位于 Dock 左栏，Diff 预览位于右栏。
-- Document 与 Mindmap 窗口采用“贯穿式左侧大纲/sheets + 中间画布 + 右侧属性/主题检查器”的三列结构。
-- Document 是完整 Markdown 工作台：文档列表 + 实时大纲、源码 / 实时 / 分栏 / 预览四模式、格式命令、实时单画布编辑、双栏同步滚动、行号、自动换行、自动保存、统计、Preview Theme、Markdown Flavor 与导出入口。
+- Git、Document、Mindmap、Agent 与 Directory Properties 独立窗口的打开、聚焦、拖动、缩放和关闭。
+- 五个独立窗口复用同一 Editor Navigator：左侧统一显示位置、磁盘、文件夹和当前目录内容，并承载交通灯与窗口标题；工具差异只存在于右侧工作区。
+- Document 左栏跟随当前文档所在目录，并高亮当前文件；切换 `README.md`、`window-routing.md` 或 `release-notes.txt` 时导航上下文同步更新。
+- Git 窗口采用“共享导航栏 + Git 上下文栏 + 提交图 + 共享 Dock”；Branches、Changes、Stashes 位于右侧工作区二级栏。
+- Mindmap 使用共享导航栏，Sheets 位于工作区标签栏，Outline 与 Topic Inspector 位于右侧检查器。
+- Agent 使用共享导航栏，当前目录会话列表位于工作区二级栏；磁盘和文件夹选择仍可在统一导航中完成。
+- Directory Properties 同样复用共享导航栏，Treemap 与 Selection/Worth a Look 检查器保留在右侧工作区。
+- Document 是完整 Markdown 工作台：目录导航、源码 / 实时 / 分栏 / 预览四模式、格式命令、实时单画布编辑、双栏同步滚动、行号、自动换行、自动保存、统计、Preview Theme、Markdown Flavor 与导出入口。
 - Document 工具栏右侧提供检查器折叠按钮；收起后编辑画布占满工作区，再次点击恢复配置、统计与导出面板。
 - Document 工具栏采用专业编辑器分组：文字/行内/块级格式命令在左侧，视图模式与保存、导出、检查器动作集中在右侧；预览模式会禁用无效格式命令。
 - Document 支持多文档切换，编辑内容、标题、状态与预览在当前 Demo 会话中保留。
@@ -122,7 +125,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-sort-menu.png`：排序方式菜单
 - `preview-grouping.png`：分组与组内排序交集
 - `preview-agent-inspector.png`：检查器内嵌 Agent 对话
-- `preview-agent-window.png`：Agent 独立窗口与路径会话
+- `preview-agent-window.png`：Agent 独立窗口 · 共享目录导航与路径会话
 - `preview-context-directory.png`：目录右键菜单
 - `preview-context-disk.png`：磁盘右键菜单
 - `preview-context-file.png`：文件右键菜单与二级任务菜单
@@ -134,14 +137,14 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-context-native.png`：更多选项中的完整系统原生菜单
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
-- `preview-directory-properties.png`：目录属性块状 Nested Treemap
+- `preview-directory-properties.png`：目录属性窗口 · 共享目录导航与块状 Nested Treemap
 - `preview-directory-properties-columns.png`：目录属性类型列模式
 - `preview-directory-properties-zoom.png`：指针滚轮下钻后的分层预览
-- `preview-git.png`：Git 独立窗口
+- `preview-git.png`：Git 独立窗口 · 共享目录导航
 - `preview-document.png`：Document 独立窗口 · 实时单画布模式
 - `preview-document-split.png`：Document 独立窗口 · 源码与预览分栏模式
 - `preview-document-inspector-collapsed.png`：Document 独立窗口 · 检查器折叠状态
-- `preview-mindmap.png`：Mindmap 独立窗口
+- `preview-mindmap.png`：Mindmap 独立窗口 · 共享目录导航
 - `preview-command-palette.png`：命令面板
 - `preview-main-light.png`：浅色主窗口
 - `preview-layout-annotations.png`：布局标注

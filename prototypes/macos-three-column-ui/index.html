@@ -1110,6 +1110,109 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   font-size: 8.5px;
 }
 .editor-sidebar-footer .pill { height: 19px; padding: 0 7px; font-size: 8px; }
+.shared-editor-sidebar { background: var(--sidebar-bg); }
+.shared-editor-navbar {
+  flex: none;
+  min-height: 38px;
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+.shared-nav-tool { min-width: 24px; height: 24px; padding: 0; border-radius: 7px; color: var(--text-3); }
+.shared-nav-tool:hover { color: var(--text); }
+.shared-editor-path {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-3);
+  background: var(--surface);
+  font: 500 8.5px/1 var(--mono);
+}
+.shared-editor-path span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shared-editor-nav-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 6px 10px; }
+.shared-editor-nav-section + .shared-editor-nav-section { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.shared-editor-locations { display: grid; gap: 1px; }
+.shared-editor-location {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 6px;
+  display: grid;
+  grid-template-columns: 18px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.shared-editor-location:hover { color: var(--text); background: var(--surface-hover); }
+.shared-editor-location.active { color: var(--text); background: var(--selection-soft); }
+.shared-editor-location .icon { color: var(--text-3); }
+.shared-editor-location span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.2px; font-weight: 570; }
+.shared-editor-location small { color: var(--text-3); font: 500 7.5px/1 var(--mono); white-space: nowrap; }
+.shared-editor-folder {
+  width: 100%;
+  min-height: 29px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface-active);
+  font-size: 9.5px;
+  font-weight: 650;
+  text-align: left;
+}
+.shared-editor-folder > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shared-editor-folder small { margin-left: auto; color: var(--text-3); font: 500 8px/1 var(--mono); }
+.shared-chevron { width: 10px; height: 10px; color: var(--text-3); }
+.shared-editor-tree { margin: 3px 0 0 10px; padding: 2px 0 0 8px; border-left: 1px solid var(--line); display: grid; gap: 1px; }
+.shared-editor-nav-item {
+  width: 100%;
+  min-height: 27px;
+  padding: 2px 6px;
+  display: grid;
+  grid-template-columns: 18px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.shared-editor-nav-item:hover { color: var(--text); background: var(--surface-hover); }
+.shared-editor-nav-item.active { color: var(--text); background: var(--selection-soft); box-shadow: inset 2px 0 0 var(--selection); }
+.shared-editor-nav-item .icon { color: var(--text-3); }
+.shared-editor-nav-item.folder .icon { color: var(--accent); }
+.shared-editor-nav-item.active .icon { color: var(--selection); }
+.shared-editor-nav-copy { min-width: 0; }
+.shared-editor-nav-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.2px; }
+.shared-editor-nav-meta { display: block; margin-top: 1px; color: var(--text-3); font-size: 7.2px; }
+.shared-nav-status { min-width: 16px; height: 16px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 5px; font: 650 7.5px/1 var(--mono); }
+.shared-nav-status.status-m { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 12%, transparent); }
+.shared-nav-status.status-a { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent); }
+.shared-nav-status.status-d { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+.shared-editor-nav-footer {
+  flex: none;
+  min-height: 29px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 8px;
+}
+.shared-editor-nav-scope { color: var(--selection); font-weight: 650; }
 .editor-split-window .editor-workspace {
   grid-column: 2;
   min-width: 0;
@@ -1186,6 +1289,9 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .git-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
 .git-tabs button { height: 24px; padding: 0 9px; border-radius: 7px; color: var(--text-3); background: transparent; font-size: 9.5px; font-weight: 630; }
 .git-tabs button.active { color: var(--text); background: var(--surface-active); }
+.git-workspace-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 178px minmax(0, 1fr); }
+.git-context-rail { min-height: 0; overflow: auto; padding: 10px 7px; border-right: 1px solid var(--line); background: var(--sidebar-bg); }
+.git-context-footer { margin-top: 14px; padding: 8px 4px 0; display: flex; align-items: center; gap: 5px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 8.5px; }
 .git-main { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
 .git-content { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(160px, .82fr) minmax(260px, 1.18fr); }
 .git-bottom-dock { min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); border-top: 1px solid var(--line); background: var(--code-bg); }
@@ -1260,6 +1366,8 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .doc-outline-button { width: 100%; min-height: 25px; padding: 0 8px 0 calc(8px + var(--outline-depth, 0) * 10px); display: flex; align-items: center; gap: 6px; border-radius: 7px; color: var(--text-3); background: transparent; text-align: left; font-size: 8.8px; }
 .doc-outline-button:hover { color: var(--text); background: var(--surface-hover); }
 .doc-outline-button .level { margin-left: auto; font: 500 7.5px/1 var(--mono); }
+.doc-outline-inspector { max-height: 156px; overflow: auto; padding-right: 2px; }
+.doc-outline-inspector .doc-outline-button { min-height: 24px; }
 .markdown-preview.theme-github { background: color-mix(in srgb, var(--canvas-bg) 94%, white 6%); }
 .markdown-preview.theme-plain { background: var(--canvas-bg); }
 .markdown-preview.theme-plain h1, .markdown-preview.theme-plain h2, .markdown-preview.theme-plain h3 { letter-spacing: 0; }
@@ -1396,6 +1504,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 #propertyWindow { left: max(24px, calc((100vw - 1060px) / 2)); top: max(72px, calc((100vh - 700px) / 2)); width: min(1060px, calc(100vw - 48px)); height: min(700px, calc(100vh - 130px)); }
 .property-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas-bg); }
 .property-toolbar { flex: none; min-height: 43px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+.property-window-title { flex: none; color: var(--text-2); font-size: 9.5px; font-weight: 650; }
 .property-breadcrumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; color: var(--text-3); font-size: 9.5px; }
 .property-breadcrumb button { height: 23px; padding: 0 5px; border-radius: 6px; color: var(--text-2); background: transparent; font-size: 9.5px; }
 .property-breadcrumb button:hover { color: var(--text); background: var(--surface-hover); }
@@ -1715,8 +1824,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .agent-send-button.stop { color: var(--red); background: color-mix(in srgb, var(--red) 13%, var(--surface)); box-shadow: none; }
 .agent-disclaimer { padding: 4px 2px 0; text-align: center; color: var(--text-3); font-size: 7.5px; }
-.agent-window-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 210px 200px minmax(0, 1fr); }
-.agent-directory-rail,
+.agent-window-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); }
 .agent-session-rail { min-height: 0; display: flex; flex-direction: column; background: var(--sidebar-bg); border-right: 1px solid var(--line); }
 .agent-directory-list { flex: 1; min-height: 0; overflow: auto; padding: 7px 6px; }
 .agent-directory-section + .agent-directory-section { margin-top: 10px; }
@@ -2114,6 +2222,12 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; scroll-behavior: auto !important; }
 }
+@media (max-height: 900px) {
+  #gitWindow, #mindmapWindow, #agentWindow, #propertyWindow {
+    top: max(72px, calc((100vh - 660px) / 2));
+    height: min(660px, calc(100vh - 140px));
+  }
+}
 @media (max-width: 1260px) {
   .main-window { height: 790px; }
   :root { --sidebar: 226px; --inspector: 300px; }
@@ -2203,7 +2317,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 28</div>
+      <div class="brand-kicker">RFC / Review Build 29</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2528,36 +2642,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 
   <!-- Git is an independent window, not a tab in the main app. -->
   <section class="app-window editor-window draggable editor-split-window" id="gitWindow" hidden role="dialog" aria-modal="false" aria-label="Git 独立窗口">
-    <aside class="editor-window-sidebar git-sidebar" data-label="GIT SIDEBAR" aria-label="Git 引用">
-      <header class="titlebar editor-sidebar-header">
-        <div class="traffic-lights">
-          <button class="traffic close" type="button" data-close-window="gitWindow" aria-label="关闭 Git 窗口"></button>
-          <button class="traffic minimize" type="button" data-hide-window="gitWindow" aria-label="最小化 Git 窗口"></button>
-          <button class="traffic zoom" type="button" data-zoom-window="gitWindow" aria-label="缩放 Git 窗口"></button>
-        </div>
-        <span class="editor-title-icon"><svg class="icon sm"><use href="#i-branch"/></svg></span>
-        <div class="window-title">Git — kite</div>
-      </header>
-      <div class="editor-sidebar-scroll">
-        <div class="editor-left-section">
-          <div class="editor-section-title">Branches</div>
-          <button class="repo-row active" type="button"><span class="branch-dot"></span><span>main</span><span class="pill" style="margin-left:auto">HEAD</span></button>
-          <button class="repo-row" type="button"><span class="branch-dot" style="background:var(--selection)"></span><span>ui/three-column</span></button>
-          <button class="repo-row" type="button"><span class="branch-dot" style="background:var(--text-3)"></span><span>origin/main</span></button>
-        </div>
-        <div class="editor-left-section">
-          <div class="editor-section-title">Changes <span style="float:right;color:var(--accent)">3</span></div>
-          <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--yellow)">M</span><span>ContentView.swift</span></button>
-          <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--green)">A</span><span>KiteMainWindow.swift</span></button>
-          <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--red)">D</span><span>WorkbenchTabs.swift</span></button>
-        </div>
-        <div class="editor-left-section">
-          <div class="editor-section-title">Stashes</div>
-          <button class="repo-row" type="button"><svg class="icon sm"><use href="#i-archive"/></svg><span>wip: split view</span></button>
-        </div>
-      </div>
-      <div class="editor-sidebar-footer"><span>3 changes</span><span class="status-dot" style="color:var(--green)"></span><span>main</span></div>
-    </aside>
+    <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="gitWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
       <div class="editor-chrome">
         <div class="island">
@@ -2571,7 +2656,27 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <span class="pill accent">Repository window</span>
         <button class="icon-button" type="button" title="更多 Git 操作" aria-label="更多 Git 操作" data-toast="Rebase、stash、reset 等进入菜单"><svg class="icon"><use href="#i-more"/></svg></button>
       </div>
-      <main class="git-main" data-label="GIT WORKSPACE" aria-label="Git 提交与差异">
+      <div class="git-workspace-body">
+        <aside class="git-context-rail" aria-label="Git 上下文">
+          <div class="editor-left-section">
+            <div class="editor-section-title">Branches</div>
+            <button class="repo-row active" type="button"><span class="branch-dot"></span><span>main</span><span class="pill" style="margin-left:auto">HEAD</span></button>
+            <button class="repo-row" type="button"><span class="branch-dot" style="background:var(--selection)"></span><span>ui/three-column</span></button>
+            <button class="repo-row" type="button"><span class="branch-dot" style="background:var(--text-3)"></span><span>origin/main</span></button>
+          </div>
+          <div class="editor-left-section">
+            <div class="editor-section-title">Changes <span style="float:right;color:var(--accent)">3</span></div>
+            <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--yellow)">M</span><span>ContentView.swift</span></button>
+            <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--green)">A</span><span>KiteMainWindow.swift</span></button>
+            <button class="repo-row" type="button"><span class="status-chip" style="--status-color:var(--red)">D</span><span>WorkbenchTabs.swift</span></button>
+          </div>
+          <div class="editor-left-section">
+            <div class="editor-section-title">Stashes</div>
+            <button class="repo-row" type="button"><svg class="icon sm"><use href="#i-archive"/></svg><span>wip: split view</span></button>
+          </div>
+          <div class="git-context-footer"><span>3 changes</span><span class="status-dot" style="color:var(--green)"></span><span>main</span></div>
+        </aside>
+        <main class="git-main" data-label="GIT WORKSPACE" aria-label="Git 提交与差异">
         <div class="git-main-head">
           <span class="git-main-title">提交图</span>
           <div class="git-tabs" role="tablist">
@@ -2622,28 +2727,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 
   <!-- Document is an independent Markdown workspace, not a main-app tab. -->
   <section class="app-window editor-window draggable editor-split-window" id="documentWindow" hidden role="dialog" aria-modal="false" aria-label="Markdown 文档编辑器独立窗口">
-    <aside class="editor-window-sidebar" data-label="DOCUMENT SIDEBAR" aria-label="文档与大纲">
-      <header class="titlebar editor-sidebar-header">
-        <div class="traffic-lights">
-          <button class="traffic close" type="button" data-close-window="documentWindow" aria-label="关闭文档窗口"></button>
-          <button class="traffic minimize" type="button" data-hide-window="documentWindow" aria-label="最小化文档窗口"></button>
-          <button class="traffic zoom" type="button" data-zoom-window="documentWindow" aria-label="缩放文档窗口"></button>
-        </div>
-        <span class="editor-title-icon" style="color:var(--selection);background:var(--selection-soft)"><svg class="icon sm"><use href="#i-doc"/></svg></span>
-        <div class="window-title">Document — README.md</div>
-      </header>
-      <div class="editor-sidebar-scroll">
-        <div class="editor-section-title">Documents</div>
-        <button class="doc-file-row active" type="button" data-doc-file="readme"><svg class="icon sm"><use href="#i-doc"/></svg><span>README.md</span><span class="doc-file-meta">MD</span></button>
-        <button class="doc-file-row" type="button" data-doc-file="routing"><svg class="icon sm"><use href="#i-doc"/></svg><span>window-routing.md</span><span class="doc-file-meta">MD</span></button>
-        <button class="doc-file-row" type="button" data-doc-file="release"><svg class="icon sm"><use href="#i-text"/></svg><span>release-notes.md</span><span class="doc-file-meta">MD</span></button>
-        <div class="editor-left-section">
-          <div class="editor-section-title">Outline</div>
-          <div id="docOutlineList"></div>
-        </div>
-      </div>
-      <div class="editor-sidebar-footer"><span class="pill accent" id="docSidebarStatus">未保存</span><span id="docSidebarWords">0 words</span></div>
-    </aside>
+    <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="documentWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
       <div class="doc-tabbar">
         <button class="doc-tab active" data-doc-file="readme" type="button"><svg class="icon sm"><use href="#i-doc"/></svg><span>README.md</span><span class="dirty"></span></button>
@@ -2762,6 +2846,10 @@ NavigationSplitView(columnVisibility: $visibility) {
             <div class="node-field"><label for="docPreviewTheme">Preview theme</label><select id="docPreviewTheme"><option>Kite</option><option>GitHub</option><option>Plain</option></select></div>
           </div>
           <div class="doc-config-section">
+            <div class="doc-config-label">Outline</div>
+            <div class="doc-outline-inspector" id="docOutlineList"></div>
+          </div>
+          <div class="doc-config-section">
             <div class="doc-config-label">Editor settings</div>
             <button class="doc-setting" type="button" data-doc-setting="sync-scroll" aria-pressed="true"><span>分栏同步滚动</span><span class="doc-switch"></span></button>
             <button class="doc-setting" type="button" data-doc-setting="line-numbers" aria-pressed="true"><span>显示行号</span><span class="doc-switch"></span></button>
@@ -2801,32 +2889,7 @@ NavigationSplitView(columnVisibility: $visibility) {
 
   <!-- Mindmap is an independent window, not a main-app tab. -->
   <section class="app-window editor-window draggable editor-split-window" id="mindmapWindow" hidden role="dialog" aria-modal="false" aria-label="Mindmap 编辑器独立窗口">
-    <aside class="editor-window-sidebar" data-label="MINDMAP SIDEBAR" aria-label="画布与大纲">
-      <header class="titlebar editor-sidebar-header">
-        <div class="traffic-lights">
-          <button class="traffic close" type="button" data-close-window="mindmapWindow" aria-label="关闭 Mindmap 窗口"></button>
-          <button class="traffic minimize" type="button" data-hide-window="mindmapWindow" aria-label="最小化 Mindmap 窗口"></button>
-          <button class="traffic zoom" type="button" data-zoom-window="mindmapWindow" aria-label="缩放 Mindmap 窗口"></button>
-        </div>
-        <span class="editor-title-icon" style="color:var(--purple);background:color-mix(in srgb,var(--purple) 13%,transparent)"><svg class="icon sm"><use href="#i-mindmap"/></svg></span>
-        <div class="window-title">Mindmap — ui-structure.xmind</div>
-      </header>
-      <div class="editor-sidebar-scroll">
-        <div class="editor-section-title">Sheets</div>
-        <button class="sheet-row active" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg><span>Interaction architecture</span></button>
-        <button class="sheet-row" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg><span>Window routing</span></button>
-        <div class="editor-left-section">
-          <div class="editor-section-title">Outline</div>
-          <button class="outline-row active" type="button" data-outline-node="root"><span>Kite UI Refactor</span></button>
-          <button class="outline-row" type="button" data-outline-node="main"><span>Main window</span></button>
-          <button class="outline-row" type="button" data-outline-node="three"><span>Three-column split</span></button>
-          <button class="outline-row" type="button" data-outline-node="capsule"><span>Capsule / island</span></button>
-          <button class="outline-row" type="button" data-outline-node="canvas"><span>Edge-to-edge</span></button>
-          <button class="outline-row" type="button" data-outline-node="editors"><span>Independent editors</span></button>
-        </div>
-      </div>
-      <div class="editor-sidebar-footer"><span>2 sheets</span><span>·</span><span>XMind compatible</span></div>
-    </aside>
+    <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="mindmapWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
       <div class="mind-tabs">
         <button class="mind-tab active" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg>Interaction architecture</button>
@@ -2889,12 +2952,23 @@ NavigationSplitView(columnVisibility: $visibility) {
             </div>
           </main>
           <aside class="editor-column editor-right" data-label="TOPIC INSPECTOR" aria-label="主题检查器">
+            <div class="editor-right-section">
+            <div class="editor-section-title">Outline</div>
+            <button class="outline-row active" type="button" data-outline-node="root"><span>Kite UI Refactor</span></button>
+            <button class="outline-row" type="button" data-outline-node="main"><span>Main window</span></button>
+            <button class="outline-row" type="button" data-outline-node="three"><span>Three-column split</span></button>
+            <button class="outline-row" type="button" data-outline-node="capsule"><span>Capsule / island</span></button>
+            <button class="outline-row" type="button" data-outline-node="canvas"><span>Edge-to-edge</span></button>
+            <button class="outline-row" type="button" data-outline-node="editors"><span>Independent editors</span></button>
+          </div>
+          <div class="editor-right-section">
             <div class="editor-section-title">Topic</div>
             <div class="node-field"><label for="nodeTitle">Title</label><input id="nodeTitle" value="Kite UI Refactor"></div>
             <div class="node-field"><label for="nodeShape">Shape</label><select id="nodeShape"><option>Rounded rectangle</option><option>Capsule</option><option>Paragraph</option></select></div>
             <div class="node-field"><label>Accent</label><div class="swatch-row" id="swatchRow"><button class="swatch active" type="button" aria-label="橙色" style="--swatch:#ef7730"></button><button class="swatch" type="button" aria-label="蓝色" style="--swatch:#6e9dff"></button><button class="swatch" type="button" aria-label="绿色" style="--swatch:#58cf98"></button><button class="swatch" type="button" aria-label="紫色" style="--swatch:#b598ff"></button></div></div>
-            <div class="editor-right-section">
-              <div class="inspector-section-title">Semantics</div>
+          </div>
+          <div class="editor-right-section">
+            <div class="inspector-section-title">Semantics</div>
               <div class="tag-row"><span class="tag">Sheet 1</span><span class="tag">Root topic</span></div>
             </div>
             <div class="editor-right-section">
@@ -2912,57 +2986,36 @@ NavigationSplitView(columnVisibility: $visibility) {
   </section>
 
   <!-- Agent is an independent window and shares its session with the inspector. -->
-  <section class="app-window editor-window draggable agent-window" id="agentWindow" hidden role="dialog" aria-modal="false" aria-label="Agent 独立窗口">
-    <header class="titlebar">
-      <div class="traffic-lights">
-        <button class="traffic close" type="button" data-close-window="agentWindow" aria-label="关闭 Agent 窗口"></button>
-        <button class="traffic minimize" type="button" data-hide-window="agentWindow" aria-label="最小化 Agent 窗口"></button>
-        <button class="traffic zoom" type="button" data-zoom-window="agentWindow" aria-label="缩放 Agent 窗口"></button>
+  <section class="app-window editor-window draggable editor-split-window" id="agentWindow" hidden role="dialog" aria-modal="false" aria-label="Agent 独立窗口">
+    <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="agentWindow" aria-label="位置导航"></aside>
+    <div class="editor-workspace">
+      <div class="editor-chrome agent-window-chrome">
+        <div class="editor-path"><svg class="icon sm"><use href="#i-sparkles"/></svg><span class="mono" id="agentWindowTitle">Agent — UI 重构优先级</span></div>
+        <span class="pill">Path-scoped session</span>
+        <button class="icon-button" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话"><svg class="icon"><use href="#i-plus"/></svg></button>
       </div>
-      <span class="editor-title-icon" style="color:var(--purple);background:color-mix(in srgb,var(--purple) 13%,transparent)"><svg class="icon sm"><use href="#i-sparkles"/></svg></span>
-      <div class="window-title" id="agentWindowTitle">Agent — Design System</div>
-      <div class="titlebar-spacer"></div>
-      <span class="pill">Path-scoped session</span>
-      <span class="pill accent">Agent window</span>
-    </header>
-    <div class="agent-window-body">
-      <aside class="agent-directory-rail" aria-label="Agent 目录导航">
-        <div class="agent-rail-head">
-          <span>目录</span>
-          <button class="icon-button" type="button" data-agent-locate-current title="定位主窗口当前路径" aria-label="定位主窗口当前路径"><svg class="icon sm"><use href="#i-folder"/></svg></button>
-        </div>
-        <div class="agent-directory-list" id="agentDirectoryList"></div>
-        <div class="agent-rail-note"><svg class="icon sm"><use href="#i-drive"/></svg><span>本机磁盘与文件夹</span></div>
-      </aside>
-      <aside class="agent-session-rail" aria-label="Agent 会话">
-        <div class="agent-rail-head">
-          <span>会话</span>
-          <button class="icon-button" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话"><svg class="icon sm"><use href="#i-plus"/></svg></button>
-        </div>
-        <div class="agent-session-scope" id="agentSessionScope"><svg class="icon sm"><use href="#i-folder"/></svg><span>Design System</span></div>
-        <div class="agent-session-list" id="agentSessionList"></div>
-        <div class="agent-rail-note"><svg class="icon sm"><use href="#i-sparkles"/></svg><span>当前目录的 Agent 会话</span></div>
-      </aside>
-      <main class="agent-window-chat agent-root full" id="agentWindowRoot"></main>
+      <div class="agent-window-body">
+        <aside class="agent-session-rail" aria-label="Agent 会话">
+          <div class="agent-rail-head">
+            <span>会话</span>
+            <button class="icon-button" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="agent-session-scope" id="agentSessionScope"><svg class="icon sm"><use href="#i-folder"/></svg><span>Design System</span></div>
+          <div class="agent-session-list" id="agentSessionList"></div>
+          <div class="agent-rail-note"><svg class="icon sm"><use href="#i-sparkles"/></svg><span>当前目录的 Agent 会话</span></div>
+        </aside>
+        <main class="agent-window-chat agent-root full" id="agentWindowRoot"></main>
+      </div>
     </div>
   </section>
 
   <!-- Directory properties is an independent window with a nested treemap. -->
-  <section class="app-window editor-window draggable property-window" id="propertyWindow" hidden role="dialog" aria-modal="false" aria-label="目录属性窗口">
-    <header class="titlebar">
-      <div class="traffic-lights">
-        <button class="traffic close" type="button" data-close-window="propertyWindow" aria-label="关闭目录属性窗口"></button>
-        <button class="traffic minimize" type="button" data-hide-window="propertyWindow" aria-label="最小化目录属性窗口"></button>
-        <button class="traffic zoom" type="button" data-zoom-window="propertyWindow" aria-label="缩放目录属性窗口"></button>
-      </div>
-      <span class="editor-title-icon" style="color:var(--cyan);background:color-mix(in srgb,var(--cyan) 13%,transparent)"><svg class="icon sm"><use href="#i-group"/></svg></span>
-      <div class="window-title" id="propertyWindowTitle">Directory Properties — Design System</div>
-      <div class="titlebar-spacer"></div>
-      <span class="pill">Nested treemap</span>
-      <span class="pill accent">Properties window</span>
-    </header>
-    <div class="property-shell">
+  <section class="app-window editor-window draggable editor-split-window property-window" id="propertyWindow" hidden role="dialog" aria-modal="false" aria-label="目录属性窗口">
+    <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="propertyWindow" aria-label="位置导航"></aside>
+    <div class="editor-workspace">
+      <div class="property-shell">
       <div class="property-toolbar">
+        <span class="property-window-title" id="propertyWindowTitle">Directory Properties</span>
         <div class="property-breadcrumb" id="propertyBreadcrumb"></div>
         <div class="treemap-mode-switch" role="group" aria-label="Treemap 布局模式">
           <button class="active" type="button" data-treemap-mode="squarified" aria-pressed="true"><svg class="icon sm"><use href="#i-grid"/></svg>块状堆叠</button>
@@ -3012,6 +3065,7 @@ NavigationSplitView(columnVisibility: $visibility) {
             <button type="button" data-property-action="clean"><svg class="icon sm"><use href="#i-trash"/></svg>清理建议</button>
           </div>
         </aside>
+      </div>
       </div>
     </div>
   </section>
@@ -3238,14 +3292,14 @@ const commands = [
   { id: "agent-inspector", title: "在检查器中打开 Agent", desc: "为当前路径打开 Agent 对话", icon: "i-sparkles", shortcut: "", run: () => { byId("mainWindow").classList.remove("inspector-hidden"); setInspectorMode("agent"); } },
   { id: "agent-window", title: "打开 Agent 独立窗口", desc: "检查器与独立窗口共享同一路径会话", icon: "i-sparkles", shortcut: "⌘⌥A", run: () => openWindow("agentWindow") },
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
-  { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => openWindow("documentWindow") },
+  { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => { const file = fileById(state.selectedId); file && file.preview !== "folder" ? routeFile(file) : openWindow("documentWindow"); } },
   { id: "new-tab", title: "新建文件标签页", desc: "在当前目录打开一个新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => newTab() },
   { id: "shelf-add", title: "加入暂存架", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
   { id: "view-details", title: "详细信息视图", desc: "显示可展开的列表树图", icon: "i-list", shortcut: "", run: () => setView("details") },
   { id: "view-columns", title: "分栏视图", desc: "使用 Kite 的横向层级分栏浏览", icon: "i-columns", shortcut: "", run: () => setView("columns") },
   { id: "view-icons", title: "大图标视图", desc: "以大图标网格浏览当前目录", icon: "i-grid", shortcut: "", run: () => setView("icons") },
   { id: "close-tab", title: "关闭当前文件标签页", desc: "只关闭文件浏览会话，不关闭编辑器窗口", icon: "i-minus", shortcut: "⌘W", run: () => closeTab(state.activeTabId) },
-  { id: "mindmap", title: "打开 Mindmap 独立窗口", desc: "XMind 编辑器使用独立画布窗口", icon: "i-mindmap", shortcut: "⌘⇧M", run: () => openWindow("mindmapWindow") },
+  { id: "mindmap", title: "打开 Mindmap 独立窗口", desc: "XMind 编辑器使用独立画布窗口", icon: "i-mindmap", shortcut: "⌘⇧M", run: () => { const file = fileById(state.selectedId); file?.preview === "mindmap" ? routeFile(file) : openWindow("mindmapWindow"); } },
   { id: "sidebar", title: "显示或隐藏 Sidebar", desc: "NavigationSplitView 第一栏", icon: "i-sidebar", shortcut: "⌘⌥S", run: toggleSidebar },
   { id: "inspector", title: "显示或隐藏 Inspector", desc: "NavigationSplitView 第三栏", icon: "i-list", shortcut: "⌘⌥I", run: toggleInspector },
   { id: "theme", title: "切换浅色 / 深色", desc: "保持结构不变，只改变材质和对比", icon: "i-star", shortcut: "", run: toggleTheme },
@@ -4326,44 +4380,9 @@ function selectAgentFolder(folder) {
 }
 
 function renderAgentDirectoryList() {
-  const container = byId("agentDirectoryList");
   const scope = byId("agentSessionScope");
-  if (!container) return;
   if (scope) scope.innerHTML = `${svg("i-folder", "icon sm")}<span>${escapeHtml(state.agentSelectedFolder)}</span>`;
-  const disks = [
-    { name: "Macintosh HD", meta: "58% · 274 GB 可用" },
-    { name: "Kite SSD", meta: "23% · 421 GB 可用" },
-    { name: "Archive", meta: "86% · 183 GB 可用" },
-    { name: "NAS (share.wd.com)", meta: "61% · 3.2 TB 可用", icon: "i-network" }
-  ];
-  const folders = [
-    { name: "Design System", indent: false },
-    { name: "Sources", indent: true },
-    { name: "Docs", indent: true },
-    { name: "Kite", indent: false },
-    { name: "Prototypes", indent: false },
-    { name: "Research", indent: false },
-    { name: "Downloads", indent: false }
-  ];
-  container.innerHTML = `
-    <div class="agent-directory-section">
-      <div class="agent-directory-caption">此电脑</div>
-      ${disks.map((disk) => `
-        <button class="agent-disk-item${disk.name === state.agentSelectedFolder ? " active" : ""}" type="button" data-agent-folder="${escapeHtml(disk.name)}">
-          <span class="agent-avatar">${svg(disk.icon || "i-drive", "icon sm")}</span>
-          <span class="agent-disk-copy"><span class="agent-disk-name">${escapeHtml(disk.name)}</span><span class="agent-disk-meta">${escapeHtml(disk.meta)}</span></span>
-        </button>
-      `).join("")}
-    </div>
-    <div class="agent-directory-section">
-      <div class="agent-directory-caption">文件夹</div>
-      ${folders.map((folder) => `
-        <button class="agent-folder-item${folder.indent ? " indent" : ""}${folder.name === state.agentSelectedFolder ? " active" : ""}" type="button" data-agent-folder="${escapeHtml(folder.name)}">
-          ${svg("i-folder", "icon sm")}<span class="agent-folder-copy"><span class="agent-folder-name">${escapeHtml(folder.name)}</span></span>
-        </button>
-      `).join("")}
-    </div>
-  `;
+  renderEditorSidebar("agentWindow");
 }
 
 function activateAgentForCurrentPath() {
@@ -4390,7 +4409,195 @@ function agentModelLabel(model) {
 
 function agentFolderPath(folder) {
   if (folder === "Design System") return "~/repo/kite/design-system";
+  if (folder === "Macintosh HD") return "/Volumes/Macintosh HD";
+  if (folder === "Kite SSD") return "/Volumes/Kite SSD";
+  if (folder === "Archive") return "/Volumes/Archive";
+  if (folder.startsWith("NAS")) return "//share.wd.com";
   return `~/repo/kite/${folder}`;
+}
+
+const editorWindowDefinitions = {
+  gitWindow: { label: "Git", icon: "i-branch", folder: "Kite", activeFile: "ContentView.swift", kind: "Repository" },
+  documentWindow: { label: "Document", icon: "i-doc", folder: "Design System", kind: "Document" },
+  mindmapWindow: { label: "Mindmap", icon: "i-mindmap", folder: "Design System", activeFile: "ui-structure.xmind", kind: "Mind Map" },
+  agentWindow: { label: "Agent", icon: "i-sparkles", folder: "Design System", kind: "Session" },
+  propertyWindow: { label: "Properties", icon: "i-group", folder: "Design System", activeFile: null, kind: "Inspector" }
+};
+
+const editorDirectoryCatalog = {
+  "Design System": [
+    { name: "README.md", icon: "i-doc", type: "file", docKey: "readme", status: "M" },
+    { name: "window-routing.md", icon: "i-doc", type: "file", docKey: "routing" },
+    { name: "ui-structure.xmind", icon: "i-mindmap", type: "file", mindmap: true },
+    { name: "release-notes.txt", icon: "i-text", type: "file", docKey: "release", status: "D" },
+    { name: "Sources", icon: "i-code", type: "folder", meta: "3 项" },
+    { name: "Assets", icon: "i-folder", type: "folder", meta: "12 项" },
+    { name: "design-assets.zip", icon: "i-archive", type: "file", meta: "3.8 MB" },
+    { name: "preview-main.png", icon: "i-image", type: "file", meta: "1.2 MB" }
+  ],
+  "Kite": [
+    { name: "Sources", icon: "i-code", type: "folder", meta: "8 项" },
+    { name: "ContentView.swift", icon: "i-code", type: "file", status: "M" },
+    { name: "KiteMainWindow.swift", icon: "i-code", type: "file", status: "A" },
+    { name: "GlassSurface.swift", icon: "i-code", type: "file" },
+    { name: "README.md", icon: "i-doc", type: "file" },
+    { name: "Docs", icon: "i-folder", type: "folder", meta: "6 项" }
+  ],
+  "Macintosh HD": [
+    { name: "Applications", icon: "i-grid", type: "folder", meta: "128 项" },
+    { name: "Library", icon: "i-folder", type: "folder" },
+    { name: "System", icon: "i-folder", type: "folder" },
+    { name: "Users", icon: "i-user", type: "folder" },
+    { name: "private", icon: "i-folder", type: "folder" }
+  ],
+  "Kite SSD": [
+    { name: "Projects", icon: "i-folder", type: "folder", meta: "14 项" },
+    { name: "Archive", icon: "i-archive", type: "folder" },
+    { name: "Screenshots", icon: "i-image", type: "folder" }
+  ],
+  "Archive": [
+    { name: "2026", icon: "i-folder", type: "folder" },
+    { name: "2025", icon: "i-folder", type: "folder" },
+    { name: "Exports", icon: "i-export", type: "folder" }
+  ],
+  "NAS (share.wd.com)": [
+    { name: "Team", icon: "i-network", type: "folder" },
+    { name: "Design", icon: "i-folder", type: "folder" },
+    { name: "Research", icon: "i-folder", type: "folder" }
+  ],
+  "Prototypes": [
+    { name: "macos-three-column-ui", icon: "i-folder", type: "folder" },
+    { name: "agent-chat", icon: "i-folder", type: "folder" },
+    { name: "document-lab", icon: "i-folder", type: "folder" }
+  ],
+  "Research": [
+    { name: "macOS HIG", icon: "i-doc", type: "folder" },
+    { name: "Navigation patterns", icon: "i-doc", type: "folder" },
+    { name: "Agent UX", icon: "i-doc", type: "folder" }
+  ],
+  "Downloads": [
+    { name: "Kite-0.8.0.dmg", icon: "i-grid", type: "file", meta: "86 MB" },
+    { name: "design-system.zip", icon: "i-archive", type: "file", meta: "12 MB" },
+    { name: "reference.png", icon: "i-image", type: "file", meta: "820 KB" }
+  ]
+};
+
+const editorLocationItems = [
+  { name: "Macintosh HD", icon: "i-drive", meta: "274 GB 可用" },
+  { name: "Kite SSD", icon: "i-drive", meta: "421 GB 可用" },
+  { name: "Archive", icon: "i-drive", meta: "183 GB 可用" },
+  { name: "NAS (share.wd.com)", icon: "i-network", meta: "3.2 TB 可用" },
+  { name: "Kite", icon: "i-folder", meta: "24 项" },
+  { name: "Prototypes", icon: "i-folder", meta: "8 项" },
+  { name: "Research", icon: "i-folder", meta: "16 项" },
+  { name: "Downloads", icon: "i-folder", meta: "7 项" }
+];
+
+const documentFileIdToKey = { readme: "readme", notes: "routing", release: "release" };
+
+function currentEditorWindowContext(windowId) {
+  const definition = editorWindowDefinitions[windowId];
+  if (!definition) return null;
+  if (windowId === "documentWindow") {
+    const file = documentWorkspaceState.files[documentWorkspaceState.currentFile];
+    return {
+      ...definition,
+      folder: file?.directory || "Design System",
+      directory: file?.directory || "Design System",
+      activeFile: file?.name || "README.md",
+      docKey: documentWorkspaceState.currentFile,
+      path: agentFolderPath(file?.directory || "Design System")
+    };
+  }
+  if (windowId === "agentWindow") {
+    return {
+      ...definition,
+      folder: state.agentSelectedFolder,
+      directory: state.agentSelectedFolder,
+      activeFile: null,
+      path: agentFolderPath(state.agentSelectedFolder)
+    };
+  }
+  return { ...definition, directory: definition.folder, path: agentFolderPath(definition.folder) };
+}
+
+function editorNavItemMarkup(windowId, item, context) {
+  const isActive = item.type === "file"
+    ? ((context.docKey && item.docKey === context.docKey) || (!context.docKey && item.name === context.activeFile))
+    : item.name === context.folder;
+  const attrs = windowId === "agentWindow"
+    ? ` data-agent-folder="${escapeHtml(item.name)}"`
+    : item.docKey
+      ? ` data-editor-doc-file="${escapeHtml(item.docKey)}"`
+      : ` data-toast="定位 ${escapeHtml(item.name)}（模拟）"`;
+  const status = item.status ? `<span class="shared-nav-status status-${item.status.toLowerCase()}">${escapeHtml(item.status)}</span>` : "";
+  const meta = item.meta ? `<span class="shared-nav-meta">${escapeHtml(item.meta)}</span>` : "";
+  return `
+    <button class="shared-editor-nav-item${isActive ? " active" : ""}${item.type === "folder" ? " folder" : ""}" type="button"${attrs}>
+      ${svg(item.icon, "icon sm")}
+      <span class="shared-editor-nav-copy"><span class="shared-editor-nav-name">${escapeHtml(item.name)}</span>${meta}</span>
+      ${status}
+    </button>`;
+}
+
+function renderEditorSidebar(windowId) {
+  const sidebar = document.querySelector(`[data-editor-sidebar="${windowId}"]`);
+  const context = currentEditorWindowContext(windowId);
+  if (!sidebar || !context) return;
+  const items = editorDirectoryCatalog[context.folder] || editorDirectoryCatalog["Design System"];
+  const folderName = context.folder;
+  const locations = editorLocationItems.map((item) => {
+    const active = item.name === context.folder;
+    const attrs = windowId === "agentWindow"
+      ? ` data-agent-folder="${escapeHtml(item.name)}"`
+      : ` data-toast="切换到 ${escapeHtml(item.name)}（模拟）"`;
+    return `<button class="shared-editor-location${active ? " active" : ""}" type="button"${attrs}>${svg(item.icon, "icon sm")}<span>${escapeHtml(item.name)}</span><small>${escapeHtml(item.meta)}</small></button>`;
+  }).join("");
+  const agentAttrs = windowId === "agentWindow"
+    ? ' data-agent-folder="Design System"'
+    : ' data-toast="定位 Design System（模拟）"';
+  const locate = windowId === "agentWindow"
+    ? '<button class="icon-button shared-nav-tool" type="button" data-agent-locate-current title="定位主窗口当前路径" aria-label="定位主窗口当前路径">' + svg("i-folder", "icon sm") + '</button>'
+    : '';
+  sidebar.innerHTML = `
+    <header class="titlebar editor-sidebar-header">
+      <div class="traffic-lights">
+        <button class="traffic close" type="button" data-close-window="${windowId}" aria-label="关闭${context.label}窗口"></button>
+        <button class="traffic minimize" type="button" data-hide-window="${windowId}" aria-label="最小化${context.label}窗口"></button>
+        <button class="traffic zoom" type="button" data-zoom-window="${windowId}" aria-label="缩放${context.label}窗口"></button>
+      </div>
+      <span class="editor-title-icon">${svg(context.icon, "icon sm")}</span>
+      <div class="window-title" title="${escapeHtml(context.label)} — ${escapeHtml(folderName)}">${escapeHtml(context.label)} — ${escapeHtml(folderName)}</div>
+    </header>
+    <div class="shared-editor-navbar">
+      <button class="icon-button shared-nav-tool" type="button" data-toast="返回上一个位置（模拟）" title="返回" aria-label="返回">${svg("i-left", "icon sm")}</button>
+      <button class="icon-button shared-nav-tool" type="button" data-toast="前往上一级目录（模拟）" title="上一级" aria-label="上一级">${svg("i-up", "icon sm")}</button>
+      <div class="shared-editor-path" title="${escapeHtml(context.path)}">${svg("i-folder", "icon sm")}<span>${escapeHtml(context.path)}</span></div>
+      ${locate}
+      <button class="icon-button shared-nav-tool" type="button" data-toast="目录已刷新" title="刷新" aria-label="刷新">${svg("i-refresh", "icon sm")}</button>
+    </div>
+    <div class="shared-editor-nav-scroll"${windowId === "agentWindow" ? ' id="agentDirectoryList"' : ''}>
+      <div class="shared-editor-nav-section">
+        <div class="editor-section-title">Current folder</div>
+        <button class="shared-editor-folder${windowId === "agentWindow" ? " active" : ""}" type="button"${agentAttrs}>
+          ${svg("i-chevron", "icon sm shared-chevron")}${svg("i-folder", "icon sm")}<span>${escapeHtml(folderName)}</span><small>${items.length}</small>
+        </button>
+        <div class="shared-editor-tree">
+          ${items.map((item) => editorNavItemMarkup(windowId, item, context)).join("")}
+        </div>
+      </div>
+      <div class="shared-editor-nav-section">
+        <div class="editor-section-title">Locations</div>
+        <div class="shared-editor-locations">${locations}</div>
+      </div>
+    </div>
+    <footer class="shared-editor-nav-footer">
+      <span>${items.length} items</span><span class="shared-editor-nav-scope">${escapeHtml(context.kind)}</span>
+    </footer>`;
+}
+
+function renderEditorSidebars() {
+  Object.keys(editorWindowDefinitions).forEach(renderEditorSidebar);
 }
 
 function agentRichText(text) {
@@ -4714,9 +4921,12 @@ function renderSelectionInspector() {
 
 function routeFile(file) {
   if (file.preview === "mindmap") {
+    renderEditorSidebar("mindmapWindow");
     openWindow("mindmapWindow");
     toast(`已在独立 Mindmap 窗口打开 ${file.name}`);
   } else if (["markdown", "code", "text"].includes(file.preview)) {
+    const documentKey = documentFileIdToKey[file.id];
+    if (documentKey) loadDocumentFile(documentKey, false);
     openWindow("documentWindow");
     toast(`已在独立 Document 窗口打开 ${file.name}`);
   } else if (file.preview === "folder") {
@@ -4864,6 +5074,9 @@ function openWindow(id) {
     renderAgent();
   } else if (id === "propertyWindow") {
     renderPropertyWindow();
+    renderEditorSidebar("propertyWindow");
+  } else {
+    renderEditorSidebar(id);
   }
   closePopover();
   closePalette();
@@ -5578,10 +5791,15 @@ function handleContextAction(action, context) {
   }
   if (action.startsWith("open-in-tool:")) {
     const tool = action.split(":")[1];
-    if (tool === "kite-document") openWindow("documentWindow");
-    else if (tool === "kite-mindmap") openWindow("mindmapWindow");
-    else if (tool === "kite-git") openWindow("gitWindow");
-    else toast(`在 ${tool} 中打开：${context.name || state.folder}（模拟）`);
+    if (tool === "kite-document") {
+      if (primary) routeFile(primary); else openWindow("documentWindow");
+    } else if (tool === "kite-mindmap") {
+      if (primary?.preview === "mindmap") routeFile(primary); else openWindow("mindmapWindow");
+    } else if (tool === "kite-git") {
+      openWindow("gitWindow");
+    } else {
+      toast(`在 ${tool} 中打开：${context.name || state.folder}（模拟）`);
+    }
     return;
   }
   if (action === "clipboard-copy-relative") {
@@ -5644,10 +5862,10 @@ function handleContextAction(action, context) {
       toast("工具注册表选择器（模拟）");
       break;
     case "open-in-document":
-      openWindow("documentWindow");
+      if (primary) routeFile(primary); else openWindow("documentWindow");
       break;
     case "open-in-mindmap":
-      openWindow("mindmapWindow");
+      if (primary?.preview === "mindmap") routeFile(primary); else openWindow("mindmapWindow");
       break;
     case "open-in-terminal":
       toast(`在 Terminal 中打开：${context.name || state.folder}（模拟）`);
@@ -6196,12 +6414,14 @@ const documentWorkspaceState = {
   files: {
     readme: {
       name: "README.md",
+      directory: "Design System",
       title: "Kite UI Refactor",
       status: "Draft",
       source: null
     },
     routing: {
       name: "window-routing.md",
+      directory: "Design System",
       title: "Window Routing",
       status: "Reviewed",
       source: [
@@ -6226,6 +6446,7 @@ const documentWorkspaceState = {
     },
     release: {
       name: "release-notes.md",
+      directory: "Design System",
       title: "Release Notes",
       status: "Accepted",
       source: [
@@ -6458,7 +6679,8 @@ function updateDocumentStats() {
   byId("docConfigLines").textContent = String(stats.lines);
   byId("docConfigHeadings").textContent = String(documentWorkspaceState.outline.length);
   byId("docConfigRead").textContent = `${stats.minutes} min`;
-  byId("docSidebarWords").textContent = `${stats.words} words`;
+  const sidebarWords = byId("docSidebarWords");
+  if (sidebarWords) sidebarWords.textContent = `${stats.words} words`;
   updateDocumentLineNumbers();
   updateDocumentCursor();
 }
@@ -6627,7 +6849,7 @@ function setDocumentDirty(dirty) {
   saveState.classList.toggle("dirty", dirty);
   byId("docSaveCommand")?.classList.toggle("active", dirty);
   const sidebarStatus = byId("docSidebarStatus");
-  sidebarStatus.textContent = dirty ? "未保存" : "已保存";
+  if (sidebarStatus) sidebarStatus.textContent = dirty ? "未保存" : "已保存";
   const activeTab = byId("documentWindow")?.querySelector(".doc-tab.active");
   activeTab?.querySelector(".dirty")?.toggleAttribute("hidden", !dirty);
 }
@@ -6661,9 +6883,10 @@ function loadDocumentFile(key, announce = true) {
   all("[data-doc-file]").forEach((button) => button.classList.toggle("active", button.dataset.docFile === key));
   const windowTitle = byId("documentWindow").querySelector(".window-title");
   if (windowTitle) {
-    windowTitle.textContent = `Document — ${next.name}`;
+    windowTitle.textContent = `Document — ${next.directory || "Design System"} / ${next.name}`;
     windowTitle.title = windowTitle.textContent;
   }
+  renderEditorSidebar("documentWindow");
   renderMarkdownPreview();
   renderLiveMarkdown(next.source);
   renderDocumentOutline(markdownToHtml(next.source).outline);
@@ -7015,6 +7238,12 @@ function initEvents() {
     }
   });
   document.addEventListener("click", (event) => {
+    const editorDocFile = event.target.closest("[data-editor-doc-file]");
+    if (editorDocFile) {
+      loadDocumentFile(editorDocFile.dataset.editorDocFile, true);
+      renderEditorSidebar("documentWindow");
+      return;
+    }
     const send = event.target.closest("[data-agent-send]");
     if (send) { sendAgentMessage(); return; }
     const stop = event.target.closest("[data-agent-stop]");
@@ -7241,7 +7470,14 @@ function initEvents() {
     if (state.windows[id]) focusWindow(id);
     else openWindow(id);
   }));
-  all("[data-toast]").forEach((button) => button.addEventListener("click", () => toast(button.dataset.toast)));
+  all("[data-toast]").forEach((button) => {
+    if (button.closest("[data-editor-sidebar]")) return;
+    button.addEventListener("click", () => toast(button.dataset.toast));
+  });
+  all("[data-editor-sidebar]").forEach((sidebar) => sidebar.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-toast]");
+    if (target) toast(target.dataset.toast);
+  }));
   all("[data-close-window]").forEach((button) => button.addEventListener("click", () => closeWindow(button.dataset.closeWindow)));
   all("[data-hide-window]").forEach((button) => button.addEventListener("click", () => {
     const id = button.dataset.hideWindow;
@@ -7455,8 +7691,8 @@ function handleKeydown(event) {
     return;
   }
   if (mod && event.shiftKey && event.key.toLowerCase() === "g") { event.preventDefault(); openWindow("gitWindow"); return; }
-  if (mod && event.shiftKey && event.key.toLowerCase() === "e") { event.preventDefault(); openWindow("documentWindow"); return; }
-  if (mod && event.shiftKey && event.key.toLowerCase() === "m") { event.preventDefault(); openWindow("mindmapWindow"); return; }
+  if (mod && event.shiftKey && event.key.toLowerCase() === "e") { event.preventDefault(); const file = fileById(state.selectedId); file && file.preview !== "folder" ? routeFile(file) : openWindow("documentWindow"); return; }
+  if (mod && event.shiftKey && event.key.toLowerCase() === "m") { event.preventDefault(); const file = fileById(state.selectedId); file?.preview === "mindmap" ? routeFile(file) : openWindow("mindmapWindow"); return; }
   if (mod && event.altKey && event.key.toLowerCase() === "s") { event.preventDefault(); toggleSidebar(); return; }
   if (mod && event.altKey && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); return; }
   if (event.key === "Escape") {
@@ -7515,6 +7751,7 @@ function boot() {
   renderMindmap();
   selectMindNode("root");
   syncWindowState();
+  renderEditorSidebars();
   initEvents();
   initDocumentWorkspace();
   applyResponsiveView();

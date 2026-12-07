@@ -357,30 +357,33 @@ Agent 窗口必须受当前视口约束：
 
 | 窗口 | 实例键 | 默认布局 | 主程序入口 |
 |---|---|---|---|
-| Git | Repository ID | 贯穿式 References Sidebar / Graph / 共享底部 Dock（Commit Info + Diff） | 工具栏 Git、右键、菜单、命令面板 |
-| Document | Document ID 或文档工作区 | 贯穿式 Outline Sidebar / Editor Canvas / Properties | 双击文档、打开方式、文件菜单 |
-| Mindmap | Document ID 或 XMind 工作区 | 贯穿式 Sheets+Outline Sidebar / Canvas / Topic Inspector | 双击 `.xmind`、工具栏、右键、菜单 |
+| Git | Repository ID | 共享 Editor Navigator / Git 上下文栏 / Graph / 共享底部 Dock | 工具栏 Git、右键、菜单、命令面板 |
+| Document | Document ID 或文档工作区 | 共享 Editor Navigator / Editor Canvas / Properties + Outline | 双击文档、打开方式、文件菜单 |
+| Mindmap | Document ID 或 XMind 工作区 | 共享 Editor Navigator / Canvas / Topic Inspector + Outline | 双击 `.xmind`、工具栏、右键、菜单 |
+| Agent | Folder ID 或会话工作区 | 共享 Editor Navigator / Session Rail / Chat | 工具栏、右键、命令面板 |
+| Directory Properties | Directory ID | 共享 Editor Navigator / Treemap / Selection 与 Worth a Look | 右键、命令面板 |
 
 ### 窗口骨架规则
 
-- 三个独立编辑窗口都遵守主窗口的列分布：左侧导航/大纲栏从窗口顶部贯穿到底部，并承载交通灯与窗口标题。
-- 右侧 Workspace 独立承载标签页、工具栏、主画布与属性检查器，不再让全宽 Titlebar/Chrome 横跨左侧栏。
-- Git 主区分为上方提交图与下方共享 Dock；提交信息位于 Dock 左栏，Diff 预览位于右栏，两者共享同一底部分隔与滚动边界。
-- Document 与 Mindmap 在右侧 Workspace 内保持“主画布 + 右侧检查器”，连同贯穿式左栏形成稳定三列。
-- 窗口缩放或最大化只改变列宽和滚动区域，不改变列职责，也不把左栏挤到工具栏下方。
+- Git、Document、Mindmap、Agent、Directory Properties 复用同一个 Editor Navigator 组件，而不是各自维护一套左侧信息架构。
+- Editor Navigator 统一承担：交通灯、窗口标题、位置路径、磁盘/网络位置、当前文件夹树、当前目录内容和导航刷新。
+- Document 的 Navigator 上下文来自当前打开文档：显示其所在目录并高亮当前文件；切换文档时路径与高亮同步更新。
+- 右侧 Workspace 独立承载工具标签页、工具栏、主画布和检查器，不再让全宽 Titlebar/Chrome 横跨左侧栏。
+- Git 的 Branches、Changes、Stashes 位于 Workspace 二级栏；Document Outline 与 Mindmap Outline 位于右侧检查器；Agent Session Rail 位于 Chat 左侧。
+- 窗口缩放或最大化只改变列宽和滚动区域，不改变共享导航与工具工作区的职责边界。
 
 ### Document / Markdown 工作台
 
 Document 窗口不是阅读器外壳，而是完整的 Markdown 工作台：
 
-- 左侧为文档列表与实时大纲；
+- 左侧复用共享 Editor Navigator，显示当前文档所在目录、磁盘位置和同目录文件，并高亮当前文档；
 - 中央提供四个互斥模式：源码、实时、分栏、预览；
 - “实时”是单画布所见即所得编辑，不显示源码列或只读预览列；“分栏”才同时显示源码与预览；
 - 四个模式共享同一 Markdown source，实时模式的 DOM 编辑结果会序列化回 source；
 - 工具栏提供粗体、斜体、标题、链接、行内代码、列表、引用与任务列表命令；
 - 预览实时渲染标题、列表、任务、引用、代码块、表格、链接和 frontmatter；
 - 分栏模式支持编辑器与预览双向比例滚动同步，其他模式不启用双窗格滚动跟随；
-- 右侧配置区提供 Markdown Flavor、Preview Theme、同步滚动、行号、自动换行与自动保存；
+- 右侧检查器提供实时大纲、Markdown Flavor、Preview Theme、同步滚动、行号、自动换行与自动保存；
 - 工具栏右侧提供检查器折叠按钮；收起后画布占满工作区，配置状态不销毁，再次点击恢复；
 - 工具栏左侧承载格式命令，右侧集中视图模式、保存状态、保存/导出与检查器动作；格式命令按文字、行内与块级分组，预览模式禁用编辑命令；
 - 状态栏显示光标行列、字数、字符数、阅读时间、编码和行尾；
@@ -564,6 +567,9 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 - [ ] Document 的“分栏”模式同时显示 Markdown 源码与预览，并支持双向比例滚动同步。
 - [ ] 实时模式的正文修改、任务勾选和格式命令会序列化回同一 Markdown source，且不因更新而重置光标。
 - [ ] Document 检查器可由工具栏右侧按钮折叠/展开；折叠后画布扩展且不丢失配置状态。
+- [ ] Git、Document、Mindmap、Agent、Directory Properties 复用同一 Editor Navigator 结构与交互语义。
+- [ ] Document 打开不同文件时，左侧导航路径、当前目录内容和活动文件高亮同步更新。
+- [ ] 工具专属内容不在共享导航栏中堆叠：Git 上下文、Document/Mindmap Outline、Agent Session 均位于右侧工作区。
 
 ### 性能与可访问性
 
