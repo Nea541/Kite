@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 19
+# Kite macOS 三栏 UI 重构 Demo · Review Build 20
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -40,6 +40,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 子菜单支持 hover、点击、键盘 `→ / ← / Esc`、视口翻转和内部滚动；1440×960 与 1280×800 下完整内容均可到达。
 - 临时不可用动作保留 `aria-disabled`、可见原因码和焦点，不静默隐藏。
 - 修饰键动态语义：菜单打开时按住 `Shift` 可把“拷贝路径”切换为“复制相对路径”；文件夹/磁盘“打开”切换为新标签页，`Option` 可把 Agent 切换为新会话、Finder 切换为 Terminal。
+- 统一 Action Descriptor：文案、图标、快捷键、风险和修饰键变体只在 `CONTEXT_ACTION_ATTRIBUTES` 中定义，菜单通过稳定动作 ID 引用。
+- 所有对象统一使用“显示属性… / ⌘I”，不再出现“磁盘容量与简介”“目录属性”“文件简介”等近似变体文案。
 - 有变体的菜单项显示 `⇧` / `⌥` 提示；按住时标签、强调色、可访问说明与实际执行语义同步，释放后恢复。
 - 多选支持 `Command/Ctrl` 反选、`Shift` 范围选择，状态栏与 Inspector 同步显示批量选择。
 - 系统原生入口 `系统服务…` 固定最后，模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。

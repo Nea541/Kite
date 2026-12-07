@@ -2008,7 +2008,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 19</div>
+      <div class="brand-kicker">RFC / Review Build 20</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -4723,6 +4723,41 @@ function contextActionMarkup(action, label, icon, options = {}) {
   return `<button type="button" role="menuitem" data-context-action="${escapeHtml(action)}"${shift ? ` data-shift-action="${escapeHtml(shift.action || action)}" data-shift-label="${escapeHtml(shift.label)}"` : ""}${alt ? ` data-alt-action="${escapeHtml(alt.action || action)}" data-alt-label="${escapeHtml(alt.label)}"` : ""} class="${className}"${titleParts.length ? ` title="${escapeHtml(titleParts.join(" · "))}" aria-description="${escapeHtml(titleParts.join("；"))}"` : ""}${disabled ? ' aria-disabled="true"' : ""}>${leading}<span class="context-action-label" data-default-label="${escapeHtml(label)}">${escapeHtml(label)}</span>${tail.length ? `<span class="context-action-tail">${tail.join("")}</span>` : ""}</button>`;
 }
 
+const CONTEXT_ACTION_ATTRIBUTES = Object.freeze({
+  "open": { label: "打开", icon: "i-open", shortcut: "⌘O" },
+  "open-tab": { label: "在新标签页中打开", icon: "i-plus", shortcut: "⌘T" },
+  "quicklook": { label: "快速查看", icon: "i-search", shortcut: "Space" },
+  "clipboard-copy": { label: "复制", icon: "i-copy", shortcut: "⌘C" },
+  "clipboard-cut": { label: "剪切", icon: "i-minus", shortcut: "⌘X" },
+  "clipboard-paste": { label: "粘贴到此处", icon: "i-doc", shortcut: "⌘V" },
+  "clipboard-copy-to": { label: "复制到…", icon: "i-folder", shortcut: "⌥⌘C" },
+  "clipboard-copy-path": { label: "拷贝路径", icon: "i-link", shortcut: "⌥⌘P", shift: { label: "复制相对路径", action: "clipboard-copy-relative" } },
+  "file-new-folder": { label: "新建文件夹…", icon: "i-plus", shortcut: "⇧⌘N" },
+  "file-new-file": { label: "新建文件…", icon: "i-doc", shortcut: "⌥⌘N" },
+  "file-rename": { label: "重命名…", icon: "i-text", shortcut: "Return" },
+  "file-move-to-trash": { label: "移到废纸篓", icon: "i-trash", shortcut: "⌘⌫", className: "danger" },
+  "favorite-add": { label: "添加到收藏", icon: "i-star", shortcut: "⌘D" },
+  "favorite-remove": { label: "从收藏移除", icon: "i-minus" },
+  "shelf-add": { label: "加入暂存架", icon: "i-archive", shortcut: "⌃⇧A" },
+  "agent-ask": { label: "询问 Agent…", icon: "i-sparkles", shortcut: "⌘⌥A", alt: { label: "用新会话询问 Agent…", action: "agent-ask-new-session" } },
+  "agent-configure": { label: "配置 Agent…", icon: "i-settings" },
+  "system-reveal": { label: "在 Finder 中显示", icon: "i-folder", alt: { label: "在终端中打开", action: "system-open-terminal" } },
+  "system-share": { label: "分享…", icon: "i-export" },
+  "system-properties": { label: "显示属性…", icon: "i-group", shortcut: "⌘I" },
+  "tab-new": { label: "新建标签页", icon: "i-plus", shortcut: "⌘T" },
+  "tab-close": { label: "关闭标签页", icon: "i-minus", shortcut: "⌘W" },
+  "path-edit": { label: "编辑路径…", icon: "i-text", shortcut: "⌘L" },
+  "path-copy": { label: "拷贝路径", icon: "i-copy", shortcut: "⌥⌘P" }
+});
+
+function contextAction(action, options = {}) {
+  const descriptor = CONTEXT_ACTION_ATTRIBUTES[action] || { label: action, icon: "i-more" };
+  const merged = { ...descriptor, ...options };
+  const label = options.label ?? descriptor.label ?? action;
+  const icon = options.icon ?? descriptor.icon ?? "i-more";
+  return contextActionMarkup(action, label, icon, merged);
+}
+
 function contextSubmenuMarkup(id, label, icon, body, options = {}) {
   const { disabled = false, reason = "", actionId = "" } = options;
   return `<div class="context-submenu-entry">
@@ -5083,9 +5118,9 @@ function openInMenuMarkup(mode, files, options = {}) {
 
 function fileActionsMenuMarkup(mode, files = []) {
   const rows = [];
-  if (mode !== "background") rows.push(contextActionMarkup("clipboard-copy-to", "复制到…", "i-folder", { shortcut: "⌥⌘C" }));
-  if (mode === "folder") rows.push(contextActionMarkup("file-new-file", "新建文件…", "i-doc", { shortcut: "⌥⌘N" }));
-  if (mode !== "multi" && mode !== "background") rows.push(contextActionMarkup("favorite-add", "添加到收藏", "i-star"));
+  if (mode !== "background") rows.push(contextAction("clipboard-copy-to"));
+  if (mode === "folder") rows.push(contextAction("file-new-file"));
+  if (mode !== "multi" && mode !== "background") rows.push(contextAction("favorite-add"));
   if (rows.length) rows.push('<div class="menu-sep"></div>');
   rows.push(
     contextActionMarkup("archive-compress-zip", "压缩为 ZIP", "i-archive"),
@@ -5118,7 +5153,7 @@ function agentMenuMarkup(mode, files = []) {
     );
   }
   if (rows.length) rows.push('<div class="menu-sep"></div>');
-  rows.push(contextActionMarkup("agent-configure", "配置 Agent…", "i-settings"));
+  rows.push(contextAction("agent-configure"));
   return rows.join("");
 }
 
@@ -5163,8 +5198,8 @@ function gitMenuMarkup(mode) {
 
 function systemMenuMarkup(mode) {
   const rows = [];
-  if (mode !== "disk") rows.push(contextActionMarkup("system-share", "分享…", "i-export"));
-  if (mode !== "multi") rows.push(contextActionMarkup("system-properties", "显示简介…", "i-group", { shortcut: "⌘I" }));
+  if (mode !== "disk") rows.push(contextAction("system-share"));
+  if (mode !== "multi") rows.push(contextAction("system-properties"));
   return rows.join("");
 }
 
@@ -5419,8 +5454,7 @@ function handleContextAction(action, context) {
       toast(`打开系统分享：${Math.max(1, files.length)} 项（模拟）`);
       break;
     case "system-properties":
-      if (context.kind === "disk") toast(`磁盘容量与简介：${context.name}（模拟）`);
-      else if (context.kind === "file" && primary && files.length === 1) toast(`文件简介：${primary.name}（模拟）`);
+      if (context.kind === "file" && primary && files.length === 1) toast(`显示属性：${primary.name}（模拟）`);
       else openDirectoryProperties(propertyNodeForLabel(context.name || state.folder));
       break;
     case "native-services":
@@ -5461,28 +5495,28 @@ function handleContextAction(action, context) {
 function openDirectoryContext(event, name, pathValue, source = "sidebar") {
   const synthetic = files.find((entry) => entry.name === name && entry.preview === "folder") || null;
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
-    ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus", { shortcut: "⌘T" })}
-    ${contextActionMarkup("quicklook", "快速查看", "i-search", { shortcut: "Space" })}
+    ${contextAction("open", { className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
+    ${contextAction("open-tab")}
+    ${contextAction("quicklook")}
     ${contextSubmenuMarkup("directory-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("file-new-folder", "新建文件夹", "i-plus", { shortcut: "⇧⌘N" })}
-    ${contextActionMarkup("clipboard-paste", "粘贴到此处", "i-doc", { shortcut: "⌘V" })}
-    ${contextActionMarkup("clipboard-copy", "复制", "i-copy", { shortcut: "⌘C" })}
-    ${contextActionMarkup("clipboard-cut", "剪切", "i-minus", { shortcut: "⌘X" })}
-    ${contextActionMarkup("file-rename", "重命名…", "i-text", { shortcut: "Return" })}
-    ${contextActionMarkup("shelf-add", "加入暂存架", "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P", shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("file-new-folder")}
+    ${contextAction("clipboard-paste")}
+    ${contextAction("clipboard-copy")}
+    ${contextAction("clipboard-cut")}
+    ${contextAction("file-rename")}
+    ${contextAction("shelf-add")}
+    ${contextAction("clipboard-copy-path")}
+    ${contextAction("system-reveal")}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("agent-ask", "用 Agent 总结此文件夹…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话总结此文件夹…", action: "agent-ask-new-session" } })}
+    ${contextAction("agent-ask", { label: "用 Agent 总结此文件夹…", alt: { label: "用新会话总结此文件夹…", action: "agent-ask-new-session" } })}
     ${contextSubmenuMarkup("directory-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("folder"))}
     ${contextSubmenuMarkup("directory-git", "Git", "i-branch", gitMenuMarkup("folder"))}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("directory-file-actions", "更多整理", "i-doc", fileActionsMenuMarkup("folder", synthetic ? [synthetic] : []))}
-    ${contextSubmenuMarkup("directory-system", "分享与简介", "i-folder", systemMenuMarkup("folder"))}
+    ${contextSubmenuMarkup("directory-system", "分享与属性", "i-folder", systemMenuMarkup("folder"))}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("file-move-to-trash", "移到废纸篓", "i-trash", { shortcut: "⌘⌫", className: "danger" })}
+    ${contextAction("file-move-to-trash")}
     ${nativePlaneMarkup("directory", 1)}
   `;
   showContextMenu(event, menu, source === "sidebar" ? "sidebar-location" : "directory");
@@ -5499,13 +5533,13 @@ function openDiskContext(event, name, pathValue, element) {
   const isNetwork = /NAS|share|iCloud/i.test(name) || element.querySelector(".device-icon.network");
   const meta = element.getAttribute("title")?.replace(`${name} · `, "") || element.querySelector(".device-value")?.textContent || (isNetwork ? "网络磁盘" : "本地磁盘");
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
-    ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus", { shortcut: "⌘T" })}
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此磁盘…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此磁盘…", action: "agent-ask-new-session" } })}
+    ${contextAction("open", { className: "primary", shift: { label: "在新标签页中打开", action: "open-tab" } })}
+    ${contextAction("open-tab")}
+    ${contextAction("agent-ask", { label: "用 Agent 分析此磁盘…", alt: { label: "用新会话分析此磁盘…", action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("system-properties", "磁盘容量与简介…", "i-group", { shortcut: "⌘I" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝设备路径", "i-copy")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("system-properties")}
+    ${contextAction("clipboard-copy-path", { label: "拷贝设备路径", icon: "i-copy", shift: null })}
+    ${contextAction("system-reveal")}
     <div class="menu-sep"></div>
     ${contextActionMarkup(isNetwork ? "disconnect" : "eject", isNetwork ? "断开连接" : "推出磁盘", "i-up", { className: "danger" })}
     ${nativePlaneMarkup("disk", 1)}
@@ -5538,26 +5572,26 @@ function openFileContext(event, file, options = {}) {
       ? contextActionMarkup("open-in-mindmap", "在 Mindmap 中编辑", "i-mindmap", { shortcut: "⌘⇧M" })
       : "";
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
-    ${contextActionMarkup("quicklook", "快速查看", "i-search", { shortcut: "Space" })}
+    ${contextAction("open", { className: "primary" })}
+    ${contextAction("quicklook")}
     ${contextSubmenuMarkup("file-open-with", "打开方式", "i-more", openWithMenuMarkup([file]))}
     ${contextSubmenuMarkup("file-open-in", "在工具中打开", "i-open", openInMenuMarkup("file", [file], { skipPrimaryEditor: true }))}
     ${directEditor}
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此文件…", action: "agent-ask-new-session" } })}
+    ${contextAction("agent-ask", { label: "用 Agent 分析此文件…", alt: { label: "用新会话分析此文件…", action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("clipboard-copy", "复制", "i-copy", { shortcut: "⌘C" })}
-    ${contextActionMarkup("clipboard-cut", "剪切", "i-minus", { shortcut: "⌘X" })}
-    ${contextActionMarkup("file-rename", "重命名…", "i-text", { shortcut: "Return" })}
-    ${contextActionMarkup("shelf-add", "加入暂存架", "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-link", { shortcut: "⌥⌘P", shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("clipboard-copy")}
+    ${contextAction("clipboard-cut")}
+    ${contextAction("file-rename")}
+    ${contextAction("shelf-add")}
+    ${contextAction("clipboard-copy-path")}
+    ${contextAction("system-reveal")}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("file-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("file", [file]))}
     ${contextSubmenuMarkup("file-actions", "更多整理", "i-doc", fileActionsMenuMarkup("file", [file]))}
     ${contextSubmenuMarkup("file-git", "Git", "i-branch", gitMenuMarkup("file"))}
-    ${contextSubmenuMarkup("file-system", "分享与简介", "i-folder", systemMenuMarkup("file"))}
+    ${contextSubmenuMarkup("file-system", "分享与属性", "i-folder", systemMenuMarkup("file"))}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("file-move-to-trash", "移到废纸篓", "i-trash", { shortcut: "⌘⌫", className: "danger" })}
+    ${contextAction("file-move-to-trash")}
     ${nativePlaneMarkup("file", 1)}
   `;
   showContextMenu(event, menu, isPreview ? "preview" : "file");
@@ -5576,24 +5610,24 @@ function openMultiFileContext(event, selected, clicked) {
   const title = `${selected.length} 个项目`;
   const types = [...new Set(selected.map((file) => file.kind))].slice(0, 2).join(" · ");
   const menu = `
-    ${contextActionMarkup("open", `打开 ${selected.length} 项`, "i-open", { shortcut: "⌘O", className: "primary" })}
-    ${contextActionMarkup("quicklook", "快速查看", "i-search", { disabled: !allFiles, reason: "仅文件选择" })}
+    ${contextAction("open", { label: `打开 ${selected.length} 项`, className: "primary" })}
+    ${contextAction("quicklook", { disabled: !allFiles, reason: "仅文件选择" })}
     ${contextSubmenuMarkup("multi-open-with", "打开方式", "i-more", openWithMenuMarkup(selected), { disabled: !allFiles, reason: "混合选择" })}
     ${contextSubmenuMarkup("multi-open-in", "在工具中打开", "i-open", openInMenuMarkup("multi", selected))}
     ${contextActionMarkup("compare", "比较…", "i-columns", { disabled: !twoFiles, reason: "需要恰好 2 个文件" })}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("clipboard-copy", `复制 ${selected.length} 项`, "i-copy", { shortcut: "⌘C" })}
-    ${contextActionMarkup("clipboard-cut", `剪切 ${selected.length} 项`, "i-minus", { shortcut: "⌘X" })}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝所选路径", "i-link", { shortcut: "⌥⌘P", shift: { label: `复制所选相对路径（${selected.length} 项）`, action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("shelf-add", `加入暂存架（${selected.length} 项）`, "i-archive", { shortcut: "⌃⇧A" })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
-    ${contextActionMarkup("system-share", "分享所选…", "i-export")}
-    ${contextActionMarkup("agent-ask", `用 Agent 分析 ${selected.length} 项…`, "i-sparkles", { shortcut: "⌘⌥A", alt: { label: `在新会话中分析 ${selected.length} 项…`, action: "agent-ask-new-session" } })}
+    ${contextAction("clipboard-copy", { label: `复制 ${selected.length} 项` })}
+    ${contextAction("clipboard-cut", { label: `剪切 ${selected.length} 项` })}
+    ${contextAction("clipboard-copy-path", { label: "拷贝所选路径", shift: { label: `复制所选相对路径（${selected.length} 项）`, action: "clipboard-copy-relative" } })}
+    ${contextAction("shelf-add", { label: `加入暂存架（${selected.length} 项）` })}
+    ${contextAction("system-reveal")}
+    ${contextAction("system-share", { label: "分享所选…" })}
+    ${contextAction("agent-ask", { label: `用 Agent 分析 ${selected.length} 项…`, alt: { label: `在新会话中分析 ${selected.length} 项…`, action: "agent-ask-new-session" } })}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("multi-actions", "更多整理", "i-doc", fileActionsMenuMarkup("multi", selected))}
     ${contextSubmenuMarkup("multi-git", "Git", "i-branch", gitMenuMarkup("multi"))}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("file-move-to-trash", `移到废纸篓（${selected.length} 项）`, "i-trash", { shortcut: "⌘⌫", className: "danger" })}
+    ${contextAction("file-move-to-trash", { label: `移到废纸篓（${selected.length} 项）` })}
     ${nativePlaneMarkup("multi", selected.length)}
   `;
   showContextMenu(event, menu, "multi-file");
@@ -5612,14 +5646,14 @@ function openSearchResultContext(event, file) {
     ? ""
     : contextSubmenuMarkup("search-open-with", "打开方式", "i-more", openWithMenuMarkup([file]));
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
+    ${contextAction("open", { className: "primary" })}
     ${openWithItem}
     ${contextSubmenuMarkup("search-open-in", "在工具中打开", "i-open", openInMenuMarkup(file.preview === "folder" ? "folder" : "file", [file]))}
-    ${contextActionMarkup("quicklook", "快速查看", "i-search", { shortcut: "Space" })}
+    ${contextAction("quicklook")}
     <div class="menu-sep"></div>
     ${contextActionMarkup("path-parent", "打开所在文件夹", "i-folder")}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("clipboard-copy-path", { icon: "i-copy" })}
+    ${contextAction("system-reveal")}
     ${nativePlaneMarkup("search", 1)}
   `;
   showContextMenu(event, menu, "search-result");
@@ -5637,13 +5671,13 @@ function openSearchResultContext(event, file) {
 
 function openSidebarLocationContext(event, name, pathValue) {
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
-    ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus")}
+    ${contextAction("open", { className: "primary" })}
+    ${contextAction("open-tab")}
     ${contextSubmenuMarkup("sidebar-location-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
-    ${contextActionMarkup("favorite-add", "添加到收藏", "i-star", { shortcut: "⌘D" })}
+    ${contextAction("favorite-add")}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
-    ${contextActionMarkup("system-properties", "显示简介…", "i-group", { shortcut: "⌘I" })}
+    ${contextAction("system-reveal")}
+    ${contextAction("system-properties")}
     ${nativePlaneMarkup("sidebar-location", 1)}
   `;
   showContextMenu(event, menu, "sidebar-location");
@@ -5652,14 +5686,14 @@ function openSidebarLocationContext(event, name, pathValue) {
 
 function openSidebarFavoriteContext(event, name, pathValue) {
   const menu = `
-    ${contextActionMarkup("open", "打开", "i-open", { shortcut: "⌘O", className: "primary" })}
-    ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus")}
+    ${contextAction("open", { className: "primary" })}
+    ${contextAction("open-tab")}
     ${contextSubmenuMarkup("sidebar-favorite-open-in", "在工具中打开", "i-open", openInMenuMarkup("folder", []))}
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("favorite-remove", "从收藏移除", "i-minus")}
+    ${contextAction("clipboard-copy-path", { icon: "i-copy" })}
+    ${contextAction("favorite-remove")}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
-    ${contextActionMarkup("system-properties", "显示简介…", "i-group", { shortcut: "⌘I" })}
+    ${contextAction("system-reveal")}
+    ${contextAction("system-properties")}
     ${nativePlaneMarkup("sidebar-favorite", 1)}
   `;
   showContextMenu(event, menu, "sidebar-favorite");
@@ -5681,10 +5715,10 @@ function openWorkspaceContext(event) {
   const pathValue = `~/repo/kite/design-system`;
   const synthetic = files.find((entry) => entry.name === state.folder && entry.preview === "folder") || null;
   const menu = `
-    ${contextActionMarkup("file-new-folder", "新建文件夹", "i-plus", { shortcut: "⇧⌘N", className: "primary" })}
-    ${contextActionMarkup("file-new-file", "新建文件", "i-doc", { shortcut: "⌥⌘N" })}
-    ${contextActionMarkup("clipboard-paste", "粘贴到此处", "i-doc", { shortcut: "⌘V" })}
-    ${contextActionMarkup("favorite-add", "添加到收藏", "i-star")}
+    ${contextAction("file-new-folder", { className: "primary" })}
+    ${contextAction("file-new-file")}
+    ${contextAction("clipboard-paste")}
+    ${contextAction("favorite-add")}
     ${contextActionMarkup("navigation-refresh", "重新载入", "i-refresh", { shortcut: "⌘R" })}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("background-sort", "排序方式", "i-list", sortMenuMarkup())}
@@ -5692,13 +5726,13 @@ function openWorkspaceContext(event) {
     ${contextActionMarkup("view-options", "显示视图选项…", "i-settings")}
     ${contextSubmenuMarkup("background-open-in", "在工具中打开", "i-open", openInMenuMarkup("background", []))}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("agent-ask", "用 Agent 分析此文件夹…", "i-sparkles", { shortcut: "⌘⌥A", alt: { label: "用新会话分析此文件夹…", action: "agent-ask-new-session" } })}
+    ${contextAction("agent-ask", { label: "用 Agent 分析此文件夹…", alt: { label: "用新会话分析此文件夹…", action: "agent-ask-new-session" } })}
     ${contextSubmenuMarkup("background-agent-more", "Agent 更多操作", "i-sparkles", agentMenuMarkup("background"))}
     ${contextSubmenuMarkup("background-git", "Git", "i-branch", gitMenuMarkup("background"))}
     <div class="menu-sep"></div>
     ${contextSubmenuMarkup("background-actions", "压缩此文件夹", "i-archive", fileActionsMenuMarkup("background"))}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
-    ${contextSubmenuMarkup("background-system", "分享与简介", "i-folder", systemMenuMarkup("background"))}
+    ${contextAction("system-reveal")}
+    ${contextSubmenuMarkup("background-system", "分享与属性", "i-folder", systemMenuMarkup("background"))}
     <div class="menu-sep"></div>
     ${nativePlaneMarkup("background", 0)}
   `;
@@ -5718,11 +5752,11 @@ function openAgentNavContext(event, folder) {
   const menu = `
     ${contextActionMarkup("agent-new-session", "在此目录新建 Agent 会话", "i-plus", { className: "primary" })}
     ${contextActionMarkup("agent-use-folder", "设为当前会话目录", "i-sparkles")}
-    ${contextActionMarkup("open", "在主窗口中打开", "i-open")}
+    ${contextAction("open", { label: "在主窗口中打开" })}
     <div class="menu-sep"></div>
-    ${contextActionMarkup("clipboard-copy-path", "拷贝路径", "i-copy", { shift: { label: "复制相对路径", action: "clipboard-copy-relative" } })}
-    ${contextActionMarkup("system-properties", "目录属性…", "i-group")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("clipboard-copy-path", { icon: "i-copy" })}
+    ${contextAction("system-properties")}
+    ${contextAction("system-reveal")}
     ${nativePlaneMarkup("agent-directory", 1)}
   `;
   showContextMenu(event, menu, "agent-directory");
@@ -5736,8 +5770,8 @@ function openAgentNavContext(event, folder) {
 function openTabContext(event, tabId) {
   const tab = state.tabs.find((item) => item.id === tabId) || currentTab();
   const menu = `
-    ${contextActionMarkup("tab-new", "新建标签页", "i-plus", { shortcut: "⌘T", className: "primary" })}
-    ${contextActionMarkup("tab-close", "关闭标签页", "i-minus", { shortcut: "⌘W" })}
+    ${contextAction("tab-new", { className: "primary" })}
+    ${contextAction("tab-close")}
     ${nativePlaneMarkup("tab", 1)}
   `;
   showContextMenu(event, menu, "tab");
@@ -5747,10 +5781,10 @@ function openTabContext(event, tabId) {
 function openPathContext(event) {
   const pathValue = `~/repo/kite/${state.folder}`;
   const menu = `
-    ${contextActionMarkup("path-edit", "编辑路径…", "i-text", { shortcut: "⌘L", className: "primary" })}
-    ${contextActionMarkup("path-copy", "拷贝路径", "i-copy", { shortcut: "⌥⌘P" })}
-    ${contextActionMarkup("open-tab", "在新标签页中打开", "i-plus")}
-    ${contextActionMarkup("system-reveal", "在 Finder 中显示", "i-folder", { alt: { label: "在终端中打开", action: "system-open-terminal" } })}
+    ${contextAction("path-edit", { className: "primary" })}
+    ${contextAction("path-copy")}
+    ${contextAction("open-tab")}
+    ${contextAction("system-reveal")}
     ${nativePlaneMarkup("path", 1)}
   `;
   showContextMenu(event, menu, "path");

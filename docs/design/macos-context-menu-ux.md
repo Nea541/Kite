@@ -553,6 +553,15 @@ ContextSnapshot（冻结目标/能力/仓库状态）
 
 UI 层不得自行拼接业务动作。对象菜单、工具栏、菜单栏和命令面板必须复用同一 `ActionId` 与 Command Bus。新增“在新窗口打开”“Agent 审查所选文件”等入口只能扩展 Provider 和动作目录，不得复制业务处理。
 
+### 9.1 Action 属性目录
+
+菜单文案、图标、快捷键、风险、修饰键变体和可访问描述必须由同一个 Action Descriptor 目录提供，视图只按 `ActionId` 引用。禁止为同一动作在不同对象上另写“磁盘容量与简介”“目录属性”“文件简介”等近似文案。
+
+- `system.properties` 在所有对象上统一显示为“显示属性…”，图标固定为 information/property 图标，快捷键固定为 `⌘I`。
+- 动态数量、文件名等只允许通过描述符的参数覆盖，不改变动作身份、图标和快捷键。
+- 修饰键变体也属于描述符，不允许只在渲染函数中改一个字符串。
+- “分享”与“属性”可以组成同一个命名子菜单，但子菜单内的 Action Descriptor 仍保持独立。
+
 右键菜单的 `ContextMenuTarget` 至少覆盖：
 
 ```text
@@ -568,7 +577,7 @@ deviceItem(namespaceID)
 
 ## 10. Demo 与生产实现的边界
 
-Review Build 19 已展示：
+Review Build 20 已展示：
 
 - 文件夹背景、文件夹、文件、多选、磁盘、Agent 目录六类主对象菜单；
 - 搜索结果、侧栏位置、侧栏收藏、预览画布、标签栏和路径栏六类辅助 Surface；
@@ -622,6 +631,8 @@ Review Build 19 已展示：
 ### 工程
 
 - [ ] 根级和叶子动作全部来自稳定 `ActionId`。
+- [x] 文案、图标、快捷键和修饰键变体来自统一 Action Descriptor。
+- [x] `system.properties` 在文件、文件夹、磁盘、背景和 Agent 目录中统一为“显示属性… / ⌘I”。
 - [ ] 每个对象上下文有 Composer golden fixture。
 - [ ] 分发前重新校验目标存在性、类型和 `state_revision`。
 - [ ] 菜单打开不触发 Selection、Preview、Navigation 变更。
@@ -765,7 +776,7 @@ Review Build 19 已展示：
 |---|:---:|:---:|:---:|:---:|:---:|:---:|
 | `system.reveal` 在 Finder 中显示 · L · 本地路径存在 | ●D | ●D | ●D | ● | ●D | ●D |
 | `system.share` 分享… · L · 本地目标可分享 | ● | ● | ● | ● | — | — |
-| `system.properties` 显示简介/目录属性 · N · 单项或容器详情 | ○ | ●D | ●D | — | ●D | ●D |
+| `system.properties` 显示属性… · N · 单项或容器详情 | ○ | ●D | ●D | — | ●D | ●D |
 | `device.delete` 删除设备项目 · H · 命名空间声明可删除 | — | — | — | — | — | — |
 | `system.native-menu` 系统服务… · X · Services/原生平面可用 | ● | ● | ● | ● | ● | ● |
 | `[新] volume.eject` 推出磁盘 · H · 可卸载卷 | — | — | — | — | ●D | — |
