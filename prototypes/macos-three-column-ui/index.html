@@ -995,29 +995,39 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .inspector-metadata-row dt { color: var(--text-3); font-size: 9px; white-space: nowrap; }
 .inspector-metadata-row dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 9.5px; text-align: right; }
 .inspector-metadata-row dd.mono { font: 500 8.8px/1.4 var(--mono); }
-.inspector-action-list { display: grid; gap: 2px; }
-.inspector-action {
-  width: 100%;
-  min-height: 38px;
-  padding: 4px 5px;
-  display: grid;
-  grid-template-columns: 27px minmax(0,1fr) 14px;
+.inspector-action-list { display: grid; gap: 4px; }
+.inspector-action-bar { display: grid; gap: 4px; }
+.inspector-primary-action,
+.inspector-secondary-action {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  gap: 6px;
   border-radius: 8px;
-  color: var(--text-2);
-  background: transparent;
-  text-align: left;
+  font-size: 9.2px;
+  font-weight: 620;
+  white-space: nowrap;
 }
-.inspector-action:hover { color: var(--text); background: var(--surface-hover); }
-.inspector-action.primary { color: var(--text); background: var(--accent-soft); }
-.inspector-action.primary:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.inspector-action-icon { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; color: var(--text-2); background: var(--surface); }
-.inspector-action.primary .inspector-action-icon { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
-.inspector-action-copy { min-width: 0; }
-.inspector-action-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 650; }
-.inspector-action-copy small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 7.8px; font-weight: 450; }
-.inspector-action > .icon { color: var(--text-3); opacity: .65; }
+.inspector-primary-action {
+  height: 31px;
+  padding: 0 9px;
+  color: var(--text);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+.inspector-primary-action:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.inspector-primary-action .icon { color: var(--accent); }
+.inspector-secondary-actions { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px; }
+.inspector-secondary-action {
+  height: 28px;
+  padding: 0 6px;
+  color: var(--text-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.inspector-secondary-action:hover { color: var(--text); background: var(--surface-hover); }
+.inspector-secondary-action[disabled] { opacity: .42; pointer-events: none; }
+.inspector-secondary-action .icon { color: var(--text-3); }
 .meta-list { display: grid; gap: 7px; }
 .meta-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10.5px; }
 .meta-row dt { width: 66px; flex: none; color: var(--text-3); }
@@ -2346,7 +2356,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 31</div>
+      <div class="brand-kicker">RFC / Review Build 32</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -3945,21 +3955,19 @@ function inspectorPrimaryAction(file) {
 function inspectorActionsMarkup(file) {
   const primary = inspectorPrimaryAction(file);
   return `
-    <button class="inspector-action primary" type="button" data-inspector-action="open">
-      <span class="inspector-action-icon">${svg(primary.icon, "icon sm")}</span>
-      <span class="inspector-action-copy"><strong>${escapeHtml(primary.label)}</strong><small>${escapeHtml(primary.detail)}</small></span>
-      ${svg("i-right", "icon sm")}
-    </button>
-    <button class="inspector-action" type="button" data-inspector-action="open-with"${file.preview === "folder" ? ' aria-disabled="true"' : ''}>
-      <span class="inspector-action-icon">${svg("i-open", "icon sm")}</span>
-      <span class="inspector-action-copy"><strong>打开方式</strong><small>${file.preview === "folder" ? "文件夹不支持外部应用" : "选择兼容应用"}</small></span>
-      ${svg("i-right", "icon sm")}
-    </button>
-    <button class="inspector-action" type="button" data-inspector-action="properties">
-      <span class="inspector-action-icon">${svg("i-group", "icon sm")}</span>
-      <span class="inspector-action-copy"><strong>属性</strong><small>${file.preview === "folder" ? "打开目录属性与空间分析" : "查看完整文件属性"}</small></span>
-      ${svg("i-right", "icon sm")}
-    </button>`;
+    <div class="inspector-action-bar">
+      <button class="inspector-primary-action" type="button" data-inspector-action="open" title="${escapeHtml(primary.detail)}">
+        ${svg(primary.icon, "icon sm")}<span>${escapeHtml(primary.label)}</span>
+      </button>
+      <div class="inspector-secondary-actions">
+        <button class="inspector-secondary-action" type="button" data-inspector-action="open-with" title="${file.preview === "folder" ? "文件夹不支持外部应用" : "选择兼容应用"}"${file.preview === "folder" ? " disabled" : ""}>
+          ${svg("i-open", "icon sm")}<span>打开方式</span>
+        </button>
+        <button class="inspector-secondary-action" type="button" data-inspector-action="properties" title="${file.preview === "folder" ? "打开目录属性与空间分析" : "查看完整文件属性"}">
+          ${svg("i-group", "icon sm")}<span>属性</span>
+        </button>
+      </div>
+    </div>`;
 }
 
 function renderInspector(file) {
@@ -5048,7 +5056,7 @@ function renderSelectionInspector() {
     ["位置", "~/repo/kite/design-system", "mono"],
     ["操作范围", "当前选择集", ""]
   ].map(([key, value, className]) => `<div class="inspector-metadata-row"><dt>${escapeHtml(key)}</dt><dd class="${className}" title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("");
-  byId("inspectorActions").innerHTML = '<button class="inspector-action" type="button" data-toast="批量操作请使用右键选择集"><span class="inspector-action-icon">' + svg("i-more", "icon sm") + '</span><span class="inspector-action-copy"><strong>批量操作</strong><small>右键选择集打开完整操作菜单</small></span>' + svg("i-right", "icon sm") + '</button>';
+  byId("inspectorActions").innerHTML = '<button class="inspector-secondary-action" type="button" data-inspector-action="batch">' + svg("i-more", "icon sm") + '<span>批量操作</span></button>';
   byId("detailsActions").innerHTML = byId("inspectorActions").innerHTML;
   byId("detailsTable").innerHTML = [
     ["选择数量", String(selected.length)],
@@ -7415,6 +7423,8 @@ function initEvents() {
           setInspectorMode("details");
           toast(`已显示 ${file.name} 的属性`);
         }
+      } else if (action === "batch") {
+        toast("批量操作请使用右键选择集");
       }
       return;
     }
