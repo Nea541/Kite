@@ -1282,10 +1282,6 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .doc-pane-head { flex: none; height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid var(--line); color: var(--text-3); font-size: 8.5px; }
 .doc-pane-head strong { color: var(--text-2); font-size: 9px; font-weight: 650; }
 .doc-pane-head .pill { height: 18px; margin-left: auto; padding: 0 6px; font-size: 7.5px; }
-.live-badge { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-size: 8px; }
-.live-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 12%, transparent); }
-.live-badge.paused { color: var(--yellow); }
-.live-badge.paused::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 12%, transparent); }
 .doc-preview-empty { min-height: 140px; display: grid; place-items: center; color: var(--text-3); font-size: 10px; }
 .markdown-editor-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 38px minmax(0,1fr); background: var(--code-bg); }
 .markdown-editor-grid.no-lines { grid-template-columns: minmax(0,1fr); }
@@ -2207,7 +2203,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 27</div>
+      <div class="brand-kicker">RFC / Review Build 28</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2750,7 +2746,6 @@ NavigationSplitView(columnVisibility: $visibility) {
             </div>
           </section>
           <section class="doc-pane document-live-pane" aria-label="Markdown 实时编辑">
-            <div class="doc-pane-head"><strong>实时编辑</strong><span>单画布 · 直接编辑渲染后的正文</span><span class="live-badge">Live</span></div>
             <article class="markdown-preview markdown-live-editor" id="markdownLiveEditor" contenteditable="true" spellcheck="false" aria-label="实时 Markdown 编辑画布"></article>
           </section>
           <section class="doc-pane document-preview-pane" aria-label="Markdown 渲染预览">
