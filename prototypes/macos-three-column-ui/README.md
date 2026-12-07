@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 15
+# Kite macOS 三栏 UI 重构 Demo · Review Build 16
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -34,7 +34,14 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 分组：按类型、大小、修改日期、扩展名分组；组内继续应用当前排序，组头可折叠。
 - Agent 对话：按当前路径创建会话，检查器与独立窗口共享同一状态。
 - Agent 独立窗口采用“磁盘/目录导航 + 当前文件夹会话列表 + Chat 工作区”的三栏结构。
-- 对象化右键菜单：目录、磁盘、文件分别使用不同动作结构；目录空白处右键明确显示“文件夹背景”作用域，并提供新建、粘贴、排序、分组，与已选文件菜单的打开、预览、编辑动作形成区分。右键不改变当前视觉选择；未选中项显示“命中文件/不改变选择”。交互细则见 [macOS 右键菜单交互规范](../../docs/design/macos-context-menu-ux.md)。另外覆盖目录工作区与 Agent 目录导航。
+- 对象化右键菜单：文件夹背景、文件、文件夹、多选、磁盘、Agent 目录、搜索结果、侧栏位置/收藏、预览、标签页与路径栏均使用独立作用域。
+- 右键菜单覆盖 Canonical Action 能力矩阵：打开方式、Open In、文件操作、压缩、Agent、Git/SVN 状态、系统动作、危险组与原生平面。
+- 根级慢动作进入命名子菜单；子菜单支持 hover、点击、键盘 `→ / ← / Esc`、视口翻转和内部滚动。
+- 临时不可用动作保留 `aria-disabled`、可见原因码和焦点，不静默隐藏。
+- 多选支持 `Command/Ctrl` 反选、`Shift` 范围选择，状态栏与 Inspector 同步显示批量选择。
+- 系统原生入口 `系统服务…` 固定最后，模拟 AppKit Services/Quick Actions 的冻结目标与下一轮 main run loop 约束。
+- 打开右键菜单后状态栏显示本次 demo 的 `Context ready` 时间，用于直观区分快速根菜单与异步能力富化。
+- 右键不改变当前视觉选择；未选中项显示“命中文件/不改变选择”。交互细则见 [macOS 右键菜单交互规范](../../docs/design/macos-context-menu-ux.md)。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
 - Treemap 支持两种布局：默认 squarified 块状堆叠，以及共享统一 Y 轴容量刻度的类型列堆叠。
 - Treemap 支持指针位置滚轮分层缩放：上滚放大所在范围，下滚返回上级；并提供缩放百分比和层级状态。
@@ -52,6 +59,16 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 命令面板与键盘快捷键。
 - 浅色/深色、玻璃/不透明、布局标注和 Reduce Motion 降级。
 - 右键文件菜单与 Demo 提示。
+
+## 右键 Review 路径
+
+- 文件列表空白：文件夹背景菜单。
+- 文件行：单个文件/命中文件菜单；`Command/Ctrl` 多选后右键已选项：批量菜单。
+- 文件夹行、磁盘、Agent 目录：各自对象菜单。
+- 侧栏工作区/收藏/卷：Sidebar 专属菜单。
+- 搜索结果、预览画布、标签栏、路径栏：对应辅助 Surface 菜单。
+- 悬停带 `›` 的根项可展开二级任务菜单；支持 `→` 进入、`←` 返回、`Esc` 关闭。
+- `系统服务…` 固定为最后根项，演示 macOS Native Plane 的目标冻结与线程约束。
 
 ## 快捷键
 
@@ -76,6 +93,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 ## 边界
 
+- 当前 Demo 数据是 Git 仓库，SVN 子菜单按上下文规则隐藏；设备/MTP 命名空间也因没有对应演示数据而不出现，二者仍保留在完整能力矩阵中作为生产验收项。
 - 不连接真实文件系统、Git 仓库或 XMind 文件。
 - 不实现真实保存、未保存确认、外部修改检测或窗口恢复。
 - 展示的是信息架构和交互路由，不是 SwiftUI 生产实现。
@@ -95,7 +113,9 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-agent-window.png`：Agent 独立窗口与路径会话
 - `preview-context-directory.png`：目录右键菜单
 - `preview-context-disk.png`：磁盘右键菜单
-- `preview-context-file.png`：文件右键菜单
+- `preview-context-file.png`：文件右键菜单与二级任务菜单
+- `preview-context-multi.png`：多选右键菜单与批量能力
+- `preview-context-submenu.png`：Git 子菜单与禁用原因
 - `preview-context-workspace.png`：目录详情工作区右键菜单
 - `preview-context-agent-nav.png`：Agent 目录导航右键菜单
 - `preview-directory-properties.png`：目录属性块状 Nested Treemap
