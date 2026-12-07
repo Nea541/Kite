@@ -290,7 +290,214 @@ G99  OS Native Plane
 - 类型徽章不能是唯一差异表达；读屏顺序为：对象名称 → 类型 → 作用域 → 菜单项。
 - 对比度满足 macOS 高对比模式；减少透明度、Increase Contrast、Reduce Motion 下保持结构与可点击区域不变。
 
-## 7. 实现边界
+## 7. 系统原生菜单兼容
+
+### 7.1 双平面边界
+
+macOS 不存在与 Windows `IContextMenu` 等价的开放 Finder 右键菜单。因此 macOS 的 `system.native-menu` 不得宣称“完整复制 Finder 菜单”，而应打开 **系统实际提供的原生能力平面**：
+
+- AppKit Services / Quick Actions；
+- LaunchServices 提供的应用选择；
+- `NSSharingServicePicker`；
+- 其他经过能力验证的 AppKit / 系统入口。
+
+Kite 自己的高频动作仍由 Plane A（语义菜单）提供。Plane B 只负责系统扩展和 Kite 无法稳定建模的外部能力，不复制 Finder、TortoiseGit 或第三方扩展的命令树。
+
+`system.native-menu` 保持稳定 `ActionId`，平台可见文案可以是“系统服务…”。它必须是根级最后一项；不可用时保留禁用态并返回 `NATIVE_PLANE_UNAVAILABLE`。
+
+### 7.2 NativeMenuBridge 契约
+
+macOS 投影需要一个主线程隔离的桥接接口：
+
+```swift
+@MainActor
+struct NativeMenuPresentation {
+    let targetURLs: [URL]
+    let containerURL: URL?
+    let surface: String
+    let anchorRect: NSRect?
+    let focusToken: UUID
+}
+
+@MainActor
+protocol NativeMenuBridge {
+    func availability(for request: NativeMenuPresentation) -> NativePlaneAvailability
+    func present(_ request: NativeMenuPresentation) -> NativeMenuPresentResult
+}
+```
+
+约束：
+
+- `availability` 只能读取主线程缓存；不得在此处启动 Finder、AppleScript、LaunchServices 枚举或同步进程。
+- `present` 必须在主线程执行，且从父菜单 action 返回后的下一轮 main run loop 再打开，避免嵌套菜单事件循环。
+- 无指针锚点时，使用当前键盘焦点行的 `anchorRect`，不能复用最后鼠标位置。
+- 展示失败不能 crash；回写可读错误并记录 `NativeMenuPresentResult.failed`。
+- 菜单关闭后恢复 `focusToken` 对应的列表行或侧栏项。
+
+### 7.3 选择集如何交给系统服务
+
+Services 依赖 responder chain 和 pasteboard 类型协商。不能只弹出 `NSApp.servicesMenu` 就假设系统知道 Kite 当前选择。
+
+推荐实现：
+
+1. 在窗口层安装一个 `NSViewRepresentable` 的 `NativeServicesResponder`；
+2. 展开系统服务前，把蕴含冻结 `TargetSet` 的 responder 临时置为 first responder；
+3. responder 实现 `validRequestor(forSendType:returnType:)` 与 `NSServicesMenuRequestor` 的 selection read/write；
+4. 单项、多选、背景容器分别输出 file URL 数组、目录 URL 或明确的空选择；
+5. 菜单关闭后恢复原 first responder。
+
+禁止为了适配 Services 直接覆盖用户的通用剪贴板。若某服务只能通过 pasteboard 工作，必须使用隔离 pasteboard，并在完整调用结束后恢复原内容与 change count。
+
+### 7.4 与 Open With / Share 的关系
+
+- `open.with` 不是原生菜单：Kite 通过 LaunchServices 构建、排序并执行应用选择；仍然可以调用系统的“选择其他应用…”。
+- `system.share` 不嵌入 `system.native-menu`：分享是独立 ActionId，使用 `NSSharingServicePicker`。
+- `system.native-menu` 不显示“在 Finder 中显示”“复制路径”等 Kite 已建模动作，避免重复。
+- 原生菜单中的动作如果由外部执行，帮助文本必须标注来源，不能让用户误认为 Kite 保证其行为或撤销能力。
+
+### 7.5 原生菜单状态
+
+| 状态 | 菜单表现 |
+|---|---|
+| Services 可用 | “系统服务…”可点击，最后一项 |
+| Services 为空 | 保留禁用项，原因 `NATIVE_PLANE_UNAVAILABLE` |
+| 当前 responder 无目标 | 保留禁用项，原因 `NO_NATIVE_SELECTION` |
+| 系统平面仍在刷新 | 使用缓存可用性；不得阻塞菜单打开 |
+| 原生弹出失败 | Kite 菜单已关闭，显示非阻塞错误，焦点恢复 |
+
+## 8. 性能预算与线程模型
+
+### 8.1 交互性能预算
+
+以 M 系列 Mac、Release 构建、100 个可见项目及 1–100 个选中目标为基线：
+
+| 指标 | P50 | P95 | P99 / 硬边界 |
+|---|---:|---:|---:|
+| pointer-down 视觉反馈 | ≤8 ms | ≤16 ms | ≤33 ms |
+| 冻结内存目标快照 | ≤1 ms | ≤2 ms | ≤5 ms |
+| `ContextMenuComposer` 生成计划 | ≤2 ms | ≤5 ms | ≤10 ms |
+| Kite 根菜单可交互 | ≤50 ms | ≤90 ms | P99 ≤150 ms；250 ms 进入安全回退 |
+| 菜单打开期间主线程连续阻塞 | 0 | <8 ms | 禁止 >16 ms |
+| 缓存命中的原生平面可用性检查 | <0.5 ms | ≤1 ms | ≤2 ms |
+| 首次 VCS 富化 | — | ≤150 ms | 超时显示加载/禁用，不阻塞根菜单 |
+| 子菜单展开 | ≤30 ms | ≤70 ms | ≤120 ms |
+
+关键原则：**先显示核心菜单，再补充慢信息。** Git/SVN、Open With、工具发现、Services 等动态数据不得进入打开菜单前的同步关键路径。
+
+### 8.2 打开菜单的时间线
+
+```text
+T0  pointer-down
+    MainActor: 记录命中行、焦点 token，读取当前选择 ID，只做内存快照
+
+T0 + ≤2 ms
+    ContextMenuCapabilityStore: 返回已有 capability/selection revision
+
+T0 + ≤5 ms
+    ContextMenuComposer: 纯 DTO 计算 MenuPlan
+
+T0 + ≤50 ms（P95 ≤90 ms）
+    MainActor: SwiftUI / AppKit 投影菜单，键盘可交互
+
+T0 之后
+    Secondary actor: 按需刷新 VCS、工具目录、LaunchServices、原生平面可用性
+    MainActor: 仅接收 Sendable、带 revision 的结果；过期结果丢弃
+```
+
+任何 Provider 超过 50 ms 仍未返回，根菜单必须使用：
+
+- 已缓存结果；
+- “正在载入…”禁用项；
+- 或完全省略该动态组。
+
+禁止用转圈阻塞整个菜单，禁止为了补齐 Git 子菜单而延迟右键响应。
+
+### 8.3 MainActor 与后台 Actor 划分
+
+| 执行域 | 允许做 | 禁止做 |
+|---|---|---|
+| `MainActor` | UI 状态、命中快照、MenuPlan 投影、NSMenu/SwiftUI、焦点恢复 | 文件 stat、LaunchServices 枚举、VCS 命令、工具进程、网络、sleep |
+| `ContextMenuCapabilityStore` actor | fileExists、可读写/可删除能力、类型探测、缓存 | 持有 NSView、NSMenu、SwiftUI state |
+| `VcsSnapshotActor` | Git/SVN 快照、状态 revision、超时 | 回调中直接改 UI |
+| `ToolCatalogActor` | 工具发现、应用关联、策略排序 | 启动第三方进程 |
+| `ActionExecutor` actor | 执行前复核、进程/argv、写操作、反馈事件 | 跨线程持有 UI 对象 |
+
+规则：
+
+- 所有跨 actor DTO 必须 `Sendable`；`NSMenu`、`NSView`、SwiftUI `@State` 不得进入后台。
+- 后台结果回到 `MainActor` 时必须携带 `menuSessionID`、`selectionRevision`、`capabilityEpoch` 与 `vcsRevision`；不匹配即丢弃。
+- 菜单关闭只取消“菜单富化任务”，不得取消已经提交的写操作。
+- 快速连续右键使用 generation/token 合并任务；旧菜单的结果不得注入新菜单。
+- 禁止 `DispatchQueue.main.sync`、在 MainActor 上 `waitUntilExit`、`sleep` 或同步网络调用。
+
+### 8.4 当前实现必须消除的同步热点
+
+菜单打开前不得在 MainActor 上直接执行：
+
+- `FileManager.fileExists` / `isReadableFile`；
+- `KitePlatform.canModify`，尤其是网络卷和不可达挂载点；
+- LaunchServices 应用枚举；
+- 工具目录重扫；
+- Git/SVN 子进程；
+- 原生 Services 菜单的完整遍历；
+- 大目录的逐目标 stat 或类型探测。
+
+这些能力应在目录加载、选择变化或菜单关闭后的后台任务中预取，并以 `path + revision + TTL` 缓存。右键只读取缓存。
+
+### 8.5 缓存与失效
+
+| 数据 | 建议 TTL / 失效条件 |
+|---|---|
+| 目标类型与 ACL 能力 | 选择 revision；目录刷新；文件 mtime/flag 变化 |
+| Open With 应用目录 | 60 s；应用安装/卸载通知；LaunchServices 变化 |
+| 工具目录 | 会话内；设置修改、工具失效 |
+| VCS 快照 | 2 s 可用旧值；写操作后主动失效；`state_revision` 变化 |
+| 原生 Services 可用性 | 会话缓存；Services 菜单变化通知后失效 |
+| 文件图标 | UTI/类型级缓存；不在菜单打开时解码大图标 |
+
+网络卷、离线卷和超时路径必须使用明确的 stale 状态，不得把“不可访问”误判为“不可创建/不可删除”的永久能力。
+
+### 8.6 动作执行线程
+
+```text
+Menu item selected
+    → MainActor: close menu, freeze action payload, restore focus
+    → ActionExecutor: validate target + type + revision
+    → actor / detached task: perform filesystem / VCS / process work
+    → MainActor: publish progress / success / failure
+```
+
+- 打开、定位、分享：可在轻量目标复核后直接进入系统 UI。
+- 重命名、压缩、复制、删除：先异步复核，再执行。
+- Git/SVN 写操作：必须在后台复核 `state_revision` 后执行。
+- 失败与超时只更新操作反馈，不得把用户重新拉回已关闭的菜单。
+- 每个执行任务拥有独立 ID；菜单 session 关闭不影响 action task，但用户取消时显式取消对应任务。
+
+### 8.7 性能观测
+
+必须用 `os_signpost` 和 XCTest performance tests 记录：
+
+- `contextmenu.snapshot`
+- `contextmenu.capability_cache`
+- `contextmenu.compose`
+- `contextmenu.render`
+- `contextmenu.hydrate`
+- `contextmenu.native_probe`
+- `contextmenu.action_validate`
+- `contextmenu.action_execute`
+
+基准矩阵至少包含：
+
+- 1 / 10 / 100 选中目标；
+- 本地 SSD、不可达网络卷、已知离线卷；
+- Git clean / dirty / conflicted / rebase in progress；
+- Open With 缓存命中 / 冷启动 / LaunchServices 慢响应；
+- Services 可用 / 空 / 动态变化；
+- 连续右键 20 次、快速打开/关闭、菜单打开时目录刷新；
+- VoiceOver 与键盘遍历下的主线程帧时间。
+
+## 9. 实现边界
+
 
 macOS 投影继续使用现有 Composer：
 
@@ -318,7 +525,7 @@ searchResult(resultID)
 deviceItem(namespaceID)
 ```
 
-## 8. Demo 与生产实现的边界
+## 10. Demo 与生产实现的边界
 
 当前静态 Demo 已展示：
 
@@ -338,7 +545,7 @@ deviceItem(namespaceID)
 - 长菜单滚动、子菜单翻转和多显示器坐标；
 - Reduce Motion、高对比度与 UI 首帧延迟。
 
-## 9. 验收清单
+## 11. 验收清单
 
 ### 语义
 
@@ -369,3 +576,21 @@ deviceItem(namespaceID)
 - [ ] 每个对象上下文有 Composer golden fixture。
 - [ ] 分发前重新校验目标存在性、类型和 `state_revision`。
 - [ ] 菜单打开不触发 Selection、Preview、Navigation 变更。
+
+### 系统原生菜单
+
+- [ ] `system.native-menu` 在所有受支持上下文存在、可解释且固定为最后根项。
+- [ ] Services 不可用、目标无有效选择、原生弹出失败分别返回稳定原因。
+- [ ] 多选通过 responder chain 提供完整冻结选择集，不依赖通用剪贴板副作用。
+- [ ] 无指针锚点时使用键盘焦点行的锚点，菜单关闭后恢复 first responder。
+- [ ] 原生菜单从父菜单 action 返回后的下一轮 main run loop 展示，无嵌套事件循环崩溃。
+
+### 性能与线程
+
+- [ ] MainActor 上菜单打开路径没有文件 stat、LaunchServices、VCS、网络或进程等待。
+- [ ] 根菜单可交互 P95 ≤90 ms；二次富化不阻塞根菜单。
+- [ ] MainActor 连续阻塞 P99 <8 ms，硬边界不超过 16 ms。
+- [ ] 过期富化结果通过 `menuSessionID` / revision 丢弃，不注入新菜单。
+- [ ] 菜单关闭取消富化任务，但不取消已提交的动作执行。
+- [ ] os_signpost 覆盖 snapshot、compose、render、hydrate、native probe 和 action validate。
+- [ ] 本地 SSD、离线网络卷、慢 VCS、空 Services、连续右键压力矩阵通过。
