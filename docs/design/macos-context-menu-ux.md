@@ -144,6 +144,8 @@ G99  OS Native Plane
 
 ## 4. 对象动作矩阵
 
+完整 Canonical Action × 对象矩阵见 [Appendix A](#appendix-a-完整能力矩阵)。本节保留主窗口设计摘要；Appendix A 是评审与实现使用的完整动作清单。
+
 ### 4.1 目录空白 / 文件夹背景
 
 **目标：** 当前 container，`cardinality = 0`。
@@ -596,3 +598,151 @@ deviceItem(namespaceID)
 - [ ] 菜单关闭取消富化任务，但不取消已提交的动作执行。
 - [ ] os_signpost 覆盖 snapshot、compose、render、hydrate、native probe 和 action validate。
 - [ ] 本地 SSD、离线网络卷、慢 VCS、空 Services、连续右键压力矩阵通过。
+
+## Appendix A · 完整能力矩阵
+
+以下矩阵同时覆盖 Kite Canonical Action 与 macOS UI 投影。`[新]` 表示本轮 macOS UI 结构中需要新增并先并入 Canonical 动作目录的 ActionId，不能由视图层临时拼接。
+
+图例：
+
+- `★` 当前对象的主安全动作
+- `●` 根级直接动作
+- `○` 条件动作：类型或能力不适用时隐藏；临时不可用时保留并显示原因
+- `—` 当前对象不得出现
+- `N/L/M/H/X` = 无风险 / 低 / 中 / 高 / 外部未知
+- `D` = Review Build 15 Demo 已展示
+
+### 3.1 导航与打开
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `navigation.refresh` 刷新 · N · 容器可刷新 | ●D | — | ● | — | ○ | — |
+| `navigation.open-parent` 打开所在文件夹 · N · 搜索结果 | — | — | — | — | — | — |
+| `navigation.edit-path` 编辑路径 · N · 工具栏/路径 Surface | — | — | — | — | — | — |
+| `tab.new` 新建页签 · L · Workspace Surface | — | — | — | — | — | — |
+| `tab.close` 关闭页签 · L · Workspace Surface | — | — | — | — | — | — |
+| `open.default` 打开 · L · 目标存在且可激活 | — | ★D | ★D | ○ | ★D | ● |
+| `open.with` 打开方式… · L · 单文件/全部文件 | — | ●D | — | ○ | — | — |
+| `open.in` 在工具中打开 · L · 工具声明支持目标形态 | ● | ●D | ● | ● | — | — |
+| `open.quick-look` 快速查看 · N · 可读取 | — | ●D | ● | ○ | — | — |
+| `compare.with` 比较… · L · 单文件或恰好两个文件 | — | ○ | — | ○ | — | — |
+| `[新] tab.open-target` 在新标签页中打开 · L · 目标可作为浏览位置 | — | — | ●D | — | ●D | — |
+| `[新] view.sort` 排序方式 · N · 浏览容器 | ●D | — | — | — | — | — |
+| `[新] view.group` 分组方式 · N · 浏览容器 | ●D | — | — | — | — | — |
+| `[新] view.options` 显示视图选项… · N · 浏览容器 | ○ | — | — | — | — | — |
+
+### 3.2 剪贴板与路径
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `clipboard.copy` 复制 · L · 文件对象可复制 | — | ● | ● | ● | — | — |
+| `clipboard.cut` 剪切 · L · 目标可移动 | — | ● | ● | ● | — | — |
+| `clipboard.paste` 粘贴到此处 · M · 容器可写 | ●D | — | ● | — | — | — |
+| `clipboard.copy-to` 复制到… · M · 选择集可复制 | — | ● | ● | ● | — | — |
+| `clipboard.copy-path` 拷贝路径 · N · 路径可表示 | — | ●D | ●D | ● | ●D | ●D |
+
+### 3.3 文件、收藏与暂存架
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `file.new-folder` 新建文件夹 · M · 容器可写 | ★D | — | ● | — | — | — |
+| `file.new-file` 新建文件 · M · 容器可写 | ○ | — | ○ | — | — | — |
+| `file.rename` 重命名… · M · 单项且可写 | — | ●D | ●D | — | — | — |
+| `file.move-to-trash` 移到废纸篓 · M→H · 本地可写 | — | ●D | ●D | ○ | — | — |
+| `favorite.add` 添加到收藏 · L · 可收藏 | ○ | ● | ●D | — | — | — |
+| `favorite.remove` 从收藏移除 · L · 收藏条目 | — | — | — | — | — | — |
+| `[新] shelf.add` 加入暂存架 · L · 可选择目标 | — | ●D | ●D | ○ | — | — |
+| `[新] shelf.remove` 移出暂存架 · L · 当前在暂存架 | — | — | — | — | — | — |
+
+### 3.4 压缩包
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `archive.compress.zip` 压缩为 ZIP · M · 全部目标可压缩 | ○ | ○ | ○ | ○ | — | — |
+| `archive.compress.tar-gz` 压缩为 TAR.GZ · M · 全部目标可压缩 | ○ | ○ | ○ | ○ | — | — |
+| `archive.extract-here` 解压到当前文件夹 · M · 受支持压缩包 | — | ○ | — | — | — | — |
+| `archive.extract-to` 解压到… · M · 受支持压缩包 | — | ○ | — | — | — | — |
+
+### 3.5 Agent
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `agent.ask` 询问 Agent… · N · Agent 已配置 | ○ | ●D | ●D | ○ | ○ | — |
+| `agent.explain-file` 解释此文件… · N · 文本文件 | — | ○ | — | — | — | — |
+| `agent.summarize-folder` 总结此文件夹… · N · 目录/有界集合 | ○ | — | ●D | — | ○ | — |
+| `agent.review-changes` 审查选中变更… · N · VCS 可用 | ○ | ○ | ○ | ○ | — | — |
+| `agent.generate-commit-message` 生成提交说明… · N · VCS 可用 | ○ | ○ | ○ | ○ | — | — |
+| `agent.configure` 配置 Agent… · N · 设置可用 | ● | ○ | ○ | ○ | — | — |
+| `[新] agent.session.new` 在此目录新建会话 · N · 路径可访问 | — | — | — | — | — | ★D |
+| `[新] agent.session.activate` 设为当前会话目录 · N · 路径可访问 | — | — | — | — | — | ●D |
+
+### 3.6 Git
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `git.add` 暂存 · M · worktree 内且可添加 | — | ○ | ○ | ○ | — | — |
+| `git.unstage` 取消暂存 · M · 有暂存内容 | — | ○ | ○ | ○ | — | — |
+| `git.commit` 提交… · M · 暂存区非空且无冲突 | ○ | — | ○ | — | — | — |
+| `git.pull` 拉取… · M · clean、有上游、在线、无进行中操作 | ○ | — | ○ | — | — | — |
+| `git.push` 推送… · M · 有上游、ahead>0、在线 | ○ | — | ○ | — | — | — |
+| `git.fetch-current` 获取当前远程 · L · 在线 | ○ | — | ○ | — | — | — |
+| `git.fetch-all` 获取全部远程 · L · 在线 | ○ | — | ○ | — | — | — |
+| `git.remotes.manage` 管理远程… · M · 仓库存在 | ○ | — | ○ | — | — | — |
+| `git.clone` 克隆仓库… · M · 非仓库可写容器、在线 | ○ | — | ○ | — | — | — |
+| `git.init` 初始化仓库 · M · 非仓库可写容器 | ○ | — | ○ | — | — | — |
+| `git.diff` 显示差异 · L · 有可比较内容 | ○ | ○ | ○ | ○ | — | — |
+| `git.log` 查看历史 · N · 目标位于仓库 | ○ | ○ | ○ | — | — | — |
+| `git.rebase.interactive` 交互式 Rebase… · H · clean、无进行中操作 | ○ | — | ○ | — | — | — |
+| `git.discard` 放弃更改… · H · 已跟踪且有变更 | — | ○ | ○ | ○ | — | — |
+| `git.clean-untracked` 清理未跟踪文件… · H · 存在未跟踪项 | ○ | — | ○ | — | — | — |
+| `git.conflict.resolve` 解决冲突… · M · 存在冲突 | ○ | ○ | ○ | ○ | — | — |
+| `git.operation.continue` 继续操作… · M · 操作可继续且冲突已解决 | ○ | — | ○ | — | — | — |
+| `git.operation.skip` 跳过当前步骤… · H · 当前操作支持 skip | ○ | — | ○ | — | — | — |
+| `git.operation.abort` 中止操作… · H · 当前操作支持 abort | ○ | — | ○ | — | — | — |
+
+### 3.7 SVN
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `svn.update` 更新 · M · 工作副本正常、在线 | ○ | — | ○ | — | — | — |
+| `svn.add` 添加 · M · 未版本化路径 | — | ○ | ○ | ○ | — | — |
+| `svn.commit` 提交… · M · 有可提交变更 | ○ | — | ○ | — | — | — |
+| `svn.lock` 锁定 · M · 目标可锁定 | — | ○ | ○ | ○ | — | — |
+| `svn.unlock` 解锁 · M · 目标已锁定 | — | ○ | ○ | ○ | — | — |
+| `svn.diff` 显示差异 · L · 有可比较内容 | ○ | ○ | ○ | ○ | — | — |
+| `svn.log` 显示日志 · N · 工作副本存在 | ○ | ○ | ○ | — | — | — |
+| `svn.revert` 还原… · H · 有可还原变更 | — | ○ | ○ | ○ | — | — |
+| `svn.cleanup` 清理工作副本 · M · 锁或中断状态可提升 | ○ | — | ○ | — | — | — |
+
+### 3.8 系统、磁盘与原生平面
+
+| ActionId · 菜单文案 · 风险 · 条件 | 背景 | 文件 | 文件夹 | 多选 | 磁盘 | Agent 目录 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| `system.reveal` 在 Finder 中显示 · L · 本地路径存在 | ●D | ●D | ●D | ● | ●D | ●D |
+| `system.share` 分享… · L · 本地目标可分享 | ● | ● | ● | ● | — | — |
+| `system.properties` 显示简介/目录属性 · N · 单项或容器详情 | ○ | ●D | ●D | — | ●D | ●D |
+| `device.delete` 删除设备项目 · H · 命名空间声明可删除 | — | — | — | — | — | — |
+| `system.native-menu` 系统服务… · X · Services/原生平面可用 | ● | ● | ● | ● | ● | ● |
+| `[新] volume.eject` 推出磁盘 · H · 可卸载卷 | — | — | — | — | ●D | — |
+| `[新] volume.disconnect` 断开连接 · H · 网络卷 | — | — | — | — | ○D | — |
+| `[新] volume.mount` 挂载/连接 · M · 未挂载卷 | — | — | — | — | ○ | — |
+
+### 3.9 辅助 Surface 矩阵
+
+| Surface | 允许 | 必须禁止 |
+|---|---|---|
+| 搜索结果 | `open.default`、`open.with`、`open.in`、`open.quick-look`、`navigation.open-parent`、`clipboard.copy-path`、`system.reveal`、`system.native-menu` | 新建、粘贴、重命名、删除、压缩、Git/SVN 写操作 |
+| 侧栏位置 | `open.default`、`open.in`、`favorite.add`、`system.reveal`、`system.properties`、`system.native-menu` | 文件内容写操作、压缩、VCS 批量动作 |
+| 侧栏收藏目录/文件 | `open.default`、目录 `open.in`、`clipboard.copy-path`、`favorite.remove`、`system.reveal`、`system.properties`、`system.native-menu` | 重命名、删除、粘贴、压缩、内容级 VCS |
+| 侧栏卷/设备 | `open.default`、`system.reveal`、`system.properties`、`system.native-menu`；提案 `volume.eject/disconnect/mount` | 收藏、重命名、粘贴、压缩、废纸篓 |
+| 预览更多菜单 | 与当前预览目标相同的文件动作、压缩/解压、Agent、文件级 VCS、系统动作、删除 | `navigation.refresh`、`clipboard.paste`、`file.new-folder`、`file.new-file`、目录容器动作 |
+| 设备子项 | `open.default`、条件 `clipboard.copy`、条件 `clipboard.copy-path`、条件 `device.delete`、`system.properties`、`system.native-menu` | `open.with`、`open.in`、`compare.with`、普通文件语义、Git/SVN |
+| 设备容器 | `navigation.refresh`、条件 `open.default`、条件 `clipboard.paste`、条件新建、`system.native-menu` | 普通文件路径假设、Git/SVN、重命名、回收站 |
+| 标签栏 / 路径栏 | `tab.new`、`tab.close`、`navigation.edit-path` 及其辅助变体 | 文件内容写操作、压缩、Agent、VCS 写操作 |
+
+### 3.10 矩阵补充说明
+
+- `system.properties` 在文件夹背景上使用 `container_fallback = true`，用于打开当前目录属性窗口；该投影需同步补入 Canonical 矩阵。
+- `agent.ask`/`agent.summarize-folder` 在磁盘列表示“卷根作为有界目录工作区”的 macOS 提案，必须显式限制索引范围并提供取消。
+- `view.*`、`tab.open-target`、`shelf.*`、`volume.*`、`agent.session.*` 是当前 macOS UI 需要的新稳定动作，不能以临时菜单文字代替。
+- 未出现的动作不是“禁用”，而是当前对象永久不适用；临时不可用动作必须保留禁用态和原因。
