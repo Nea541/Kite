@@ -1233,6 +1233,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .doc-format-group .icon-button { min-width: 26px; height: 26px; padding: 0 5px; border-radius: 6px; color: var(--text-2); }
 .doc-format-group .icon-button:hover { color: var(--text); background: var(--surface-hover); }
 .doc-format-group.is-disabled { opacity: .32; pointer-events: none; }
+.doc-toolbar-right { flex: none; display: flex; align-items: center; gap: 5px; }
 .doc-toolbar-actions { flex: none; display: flex; align-items: center; gap: 2px; }
 .document-page { flex: 1; min-height: 0; overflow: auto; padding: 30px clamp(28px, 5vw, 72px) 60px; background: color-mix(in srgb, var(--canvas-bg) 96%, white 4%); }
 .document-page-inner { width: min(100%, 650px); margin: 0 auto; }
@@ -2206,7 +2207,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 26</div>
+      <div class="brand-kicker">RFC / Review Build 27</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2655,13 +2656,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <button class="icon-button" style="margin-left:2px" type="button" title="新建文档" aria-label="新建文档" data-toast="新建 Markdown 文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
       </div>
       <div class="doc-toolbar" role="toolbar" aria-label="Markdown 文档工具栏">
-        <div class="doc-mode-switch" role="tablist" aria-label="文档视图模式">
-          <button type="button" data-doc-mode="edit" role="tab" aria-selected="false" title="源码：仅 Markdown 文本">源码</button>
-          <button type="button" data-doc-mode="live" role="tab" aria-selected="true" class="active" title="实时：单画布直接编辑渲染后的正文">实时</button>
-          <button type="button" data-doc-mode="split" role="tab" aria-selected="false" title="分栏：源码与预览并排">分栏</button>
-          <button type="button" data-doc-mode="preview" role="tab" aria-selected="false" title="预览：只读渲染结果">预览</button>
-        </div>
-        <span class="doc-toolbar-rule" aria-hidden="true"></span>
         <div class="doc-format-group" id="docFormatToolbar" role="group" aria-label="Markdown 格式命令">
           <div class="doc-format-cluster" role="group" aria-label="文字格式">
             <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
@@ -2681,12 +2675,21 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </div>
         </div>
         <div class="toolbar-spacer"></div>
-        <div class="doc-toolbar-actions">
+        <div class="doc-toolbar-right">
+          <div class="doc-mode-switch" role="tablist" aria-label="文档视图模式">
+            <button type="button" data-doc-mode="edit" role="tab" aria-selected="false" title="源码：仅 Markdown 文本">源码</button>
+            <button type="button" data-doc-mode="live" role="tab" aria-selected="true" class="active" title="实时：单画布直接编辑渲染后的正文">实时</button>
+            <button type="button" data-doc-mode="split" role="tab" aria-selected="false" title="分栏：源码与预览并排">分栏</button>
+            <button type="button" data-doc-mode="preview" role="tab" aria-selected="false" title="预览：只读渲染结果">预览</button>
+          </div>
+          <span class="doc-toolbar-rule" aria-hidden="true"></span>
+          <div class="doc-toolbar-actions">
           <span class="doc-save-state" id="docSaveState">已保存</span>
           <span class="doc-toolbar-rule" aria-hidden="true"></span>
           <button class="icon-button" id="docSaveCommand" type="button" title="保存文档 ⌘S" aria-label="保存文档" data-doc-action="save"><svg class="icon"><use href="#i-save"/></svg></button>
           <button class="icon-button" type="button" title="导出文档" aria-label="导出文档" data-doc-action="export"><svg class="icon"><use href="#i-export"/></svg></button>
-          <button class="icon-button active doc-inspector-toggle" id="docInspectorToggle" type="button" title="隐藏检查器" aria-label="隐藏检查器" aria-controls="docInspector" aria-expanded="true"><svg class="icon"><use href="#i-inspector"/></svg></button>
+            <button class="icon-button active doc-inspector-toggle" id="docInspectorToggle" type="button" title="隐藏检查器" aria-label="隐藏检查器" aria-controls="docInspector" aria-expanded="true"><svg class="icon"><use href="#i-inspector"/></svg></button>
+          </div>
         </div>
       </div>
       <div class="doc-workbench" id="docWorkbench">
