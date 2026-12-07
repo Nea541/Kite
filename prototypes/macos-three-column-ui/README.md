@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 08
+# Kite macOS 三栏 UI 重构 Demo · Review Build 15
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -34,7 +34,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 分组：按类型、大小、修改日期、扩展名分组；组内继续应用当前排序，组头可折叠。
 - Agent 对话：按当前路径创建会话，检查器与独立窗口共享同一状态。
 - Agent 独立窗口采用“磁盘/目录导航 + 当前文件夹会话列表 + Chat 工作区”的三栏结构。
-- 对象化右键菜单：目录、磁盘、文件分别使用不同动作结构；另外覆盖目录工作区与 Agent 目录导航。
+- 对象化右键菜单：目录、磁盘、文件分别使用不同动作结构；目录空白处右键明确显示“文件夹背景”作用域，并提供新建、粘贴、排序、分组，与已选文件菜单的打开、预览、编辑动作形成区分。右键不改变当前视觉选择；未选中项显示“命中文件/不改变选择”。交互细则见 [macOS 右键菜单交互规范](../../docs/design/macos-context-menu-ux.md)。另外覆盖目录工作区与 Agent 目录导航。
 - 独立目录属性窗口：Nested Treemap、低认知文件类型分类（代码与构建、图片、文档、压缩包、应用程序、音频、其他）、紧凑 Selection 数据账本、微图表、Worth a Look 和可释放空间分析。
 - Treemap 支持两种布局：默认 squarified 块状堆叠，以及共享统一 Y 轴容量刻度的类型列堆叠。
 - Treemap 支持指针位置滚轮分层缩放：上滚放大所在范围，下滚返回上级；并提供缩放百分比和层级状态。
