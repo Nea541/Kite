@@ -1028,6 +1028,12 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .inspector-secondary-action:hover { color: var(--text); background: var(--surface-hover); }
 .inspector-secondary-action[disabled] { opacity: .42; pointer-events: none; }
 .inspector-secondary-action .icon { color: var(--text-3); }
+.inspector-status-line { min-height: 34px; padding: 5px 7px; display: flex; align-items: center; gap: 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
+.inspector-status-line .status-dot { width: 6px; height: 6px; flex: none; }
+.inspector-status-copy { flex: 1; min-width: 0; }
+.inspector-status-copy strong { display: block; color: var(--text-2); font-size: 9.5px; font-weight: 650; }
+.inspector-status-copy small { display: block; margin-top: 1px; color: var(--text-3); font-size: 8px; }
+.inspector-status-code { min-width: 18px; height: 18px; padding: 0 4px; display: grid; place-items: center; border-radius: 5px; color: var(--status-color, var(--text-3)); background: color-mix(in srgb, var(--status-color, var(--text-3)) 11%, transparent); font: 650 8px/1 var(--mono); }
 .meta-list { display: grid; gap: 7px; }
 .meta-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10.5px; }
 .meta-row dt { width: 66px; flex: none; color: var(--text-3); }
@@ -2356,7 +2362,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 32</div>
+      <div class="brand-kicker">RFC / Review Build 33</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2577,8 +2583,8 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <dl class="inspector-metadata" id="inspectorMetadata"></dl>
             </div>
             <div class="inspector-section">
-              <div class="inspector-section-title">状态</div>
-              <div class="tag-row" id="inspectorTags"><span class="tag"><span class="status-dot" style="color:var(--green)"></span>Clean</span><span class="tag">Markdown</span><span class="tag">UTF-8</span></div>
+              <div class="inspector-section-title">Git 状态</div>
+              <div class="inspector-status-line" id="inspectorTags"></div>
             </div>
             <div class="inspector-section">
               <div class="inspector-section-title">快捷操作</div>
@@ -3975,7 +3981,12 @@ function renderInspector(file) {
   byId("previewCaption").textContent = `${file.name} · Quick Look`;
   byId("inspectorName").textContent = file.name;
   byId("inspectorPath").textContent = inspectorFilePath(file);
-  byId("inspectorTags").innerHTML = file.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join("");
+  const statusInfo = {
+    M: { label: "已修改", detail: "Git · 工作区未暂存", color: "var(--yellow)", code: "M" },
+    A: { label: "已添加", detail: "Git · 等待提交", color: "var(--green)", code: "A" },
+    D: { label: "已删除", detail: "Git · 等待提交", color: "var(--red)", code: "D" }
+  }[file.status] || { label: "无变更", detail: file.preview === "folder" ? "文件夹 · 当前目录" : "Git · 工作区正常", color: "var(--green)", code: "—" };
+  byId("inspectorTags").innerHTML = `<span class="status-dot" style="color:${statusInfo.color}"></span><span class="inspector-status-copy"><strong>${statusInfo.label}</strong><small>${statusInfo.detail}</small></span><span class="inspector-status-code" style="--status-color:${statusInfo.color}">${statusInfo.code}</span>`;
   byId("inspectorMetadata").innerHTML = inspectorMetadataMarkup(file);
   byId("inspectorActions").innerHTML = inspectorActionsMarkup(file);
   byId("detailsActions").innerHTML = inspectorActionsMarkup(file);
@@ -5049,7 +5060,7 @@ function renderSelectionInspector() {
   byId("previewCaption").textContent = `${selected.length} 个项目 · 多选`;
   byId("inspectorName").textContent = `${selected.length} 个项目`;
   byId("inspectorPath").textContent = `~/repo/kite/design-system · ${selected.length} 项`;
-  byId("inspectorTags").innerHTML = `<span class="tag">${selected.length} selected</span><span class="tag">Batch safe actions</span>`;
+  byId("inspectorTags").innerHTML = `<span class="status-dot" style="color:var(--selection)"></span><span class="inspector-status-copy"><strong>已选择 ${selected.length} 个项目</strong><small>批量操作仅作用于当前选择集</small></span><span class="inspector-status-code" style="--status-color:var(--selection)">${selected.length}</span>`;
   byId("inspectorMetadata").innerHTML = [
     ["选择数量", `${selected.length} 项`, ""],
     ["类型", kinds.slice(0, 3).join(" · "), ""],
