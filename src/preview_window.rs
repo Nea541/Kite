@@ -1,12 +1,18 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Local};
 
 use crate::actions::SaveEditor;
 use crate::app::{
-    is_image_preview_entry, is_text_preview_entry, read_log_preview, read_text_preview,
+    is_editor_preview_entry, is_image_preview_entry, is_raster_image_preview_entry,
+    is_text_preview_entry, read_log_preview,
 };
-use crate::fs::FileEntry;
-use crate::shell_fs;
+use crate::fs::{FileEntry, VcsStatus};
+use crate::table::vcs_status_color;
 use crate::text_editor::{self, TextDocument};
+use crate::vcs::{GitPreviewSummary, dir_git_summary, file_git_summary};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,6 +24,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::preview::{PreviewImageData, is_raster_image_preview_path, load_image_preview};
+
+const PREVIEW_WINDOW_IMAGE_MAX_WIDTH: u32 = 1_920;
+const PREVIEW_WINDOW_IMAGE_MAX_HEIGHT: u32 = 1_440;
+const MARKDOWN_PREVIEW_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
@@ -32,6 +43,7 @@ pub(crate) struct PreviewWindow {
     name: SharedString,
     path_label: SharedString,
     kind: PreviewKind,
+    is_directory: bool,
     loading: bool,
     saving: bool,
     dirty: bool,
@@ -39,26 +51,28 @@ pub(crate) struct PreviewWindow {
     document: Option<TextDocument>,
     editor: Option<Entity<EditorState>>,
     text_view: Option<Entity<TextViewState>>,
+    markdown_preview_visible: bool,
+    image: Option<Arc<RenderImage>>,
     scroll: ScrollHandle,
     message: Option<SharedString>,
+    git: Option<GitPreviewSummary>,
+    git_error: Option<SharedString>,
     word_wrap: bool,
     line_numbers: bool,
     show_whitespace: bool,
     _editor_subscription: Option<Subscription>,
     _load_task: Task<()>,
     _save_task: Task<()>,
+    _markdown_preview_task: Task<()>,
+    _git_task: Task<()>,
 }
 
 impl PreviewWindow {
     pub(crate) fn new(entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let shell_path = shell_fs::is_shell_namespace_path(&entry.path);
-        let kind = if is_image_preview_entry(&entry) {
-            PreviewKind::Image
-        } else if !shell_path
-            && text_editor::is_text_path(&entry.path)
-            && entry.size <= text_editor::MAX_TEXT_FILE_BYTES
-        {
+        let kind = if is_editor_preview_entry(&entry) {
             PreviewKind::Editor
+        } else if is_image_preview_entry(&entry) {
+            PreviewKind::Image
         } else if is_text_preview_entry(&entry) {
             PreviewKind::ReadOnlyText
         } else {
@@ -72,34 +86,49 @@ impl PreviewWindow {
                     .language(language)
             })
         });
-        let text_view = (kind == PreviewKind::ReadOnlyText).then(|| {
+        let live_markdown =
+            kind == PreviewKind::Editor && text_editor::is_markdown_path(&entry.path);
+        let text_view = (kind == PreviewKind::ReadOnlyText || live_markdown).then(|| {
             cx.new(|cx| {
                 TextViewState::markdown("正在加载文件…", cx)
                     .selectable(true)
                     .scrollable(false)
             })
         });
+        let raster_image = kind == PreviewKind::Image && is_raster_image_preview_entry(&entry);
+        let is_directory = entry.is_dir();
         let mut this = Self {
             path: entry.path.clone(),
             name: entry.name.into(),
             path_label: entry.path.display().to_string().into(),
             kind,
-            loading: editor.is_some() || text_view.is_some(),
+            is_directory,
+            loading: editor.is_some() || text_view.is_some() || raster_image,
             saving: false,
             dirty: false,
             allow_close: false,
             document: None,
             editor,
             text_view,
+            markdown_preview_visible: live_markdown,
+            image: None,
             scroll: ScrollHandle::new(),
             message: None,
+            git: None,
+            git_error: None,
             word_wrap: false,
             line_numbers: true,
             show_whitespace: false,
             _editor_subscription: None,
             _load_task: Task::ready(()),
             _save_task: Task::ready(()),
+            _markdown_preview_task: Task::ready(()),
+            _git_task: Task::ready(()),
         };
+        if live_markdown && let Some(editor) = &this.editor {
+            this.word_wrap = true;
+            editor.update(cx, |editor, cx| editor.set_soft_wrap(true, window, cx));
+        }
         if let Some(editor) = this.editor.clone() {
             this._editor_subscription = Some(cx.subscribe_in(
                 &editor,
@@ -107,6 +136,7 @@ impl PreviewWindow {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.dirty = true;
+                        this.schedule_markdown_preview(cx);
                         this.update_window_title(window);
                         cx.notify();
                     }
@@ -116,6 +146,7 @@ impl PreviewWindow {
         if this.loading {
             this.start_load(cx);
         }
+        this.start_git_load(cx);
         this.install_close_guard(window, cx);
         this
     }
@@ -125,8 +156,44 @@ impl PreviewWindow {
         match self.kind {
             PreviewKind::Editor => self.start_editor_load(path, cx),
             PreviewKind::ReadOnlyText => self.start_text_preview(path, cx),
-            PreviewKind::Image | PreviewKind::Other => {}
+            PreviewKind::Image => self.start_image_load(path, cx),
+            PreviewKind::Other => {}
         }
+    }
+
+    fn start_git_load(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let is_directory = self.is_directory;
+        self.git = None;
+        self.git_error = None;
+        self._git_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if is_directory {
+                        dir_git_summary(&path)
+                    } else {
+                        file_git_summary(&path)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(summary)) => {
+                        this.git = Some(summary);
+                        this.git_error = None;
+                    }
+                    Ok(None) => {
+                        this.git = None;
+                        this.git_error = None;
+                    }
+                    Err(error) => {
+                        this.git = None;
+                        this.git_error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        });
     }
 
     fn start_editor_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -135,7 +202,7 @@ impl PreviewWindow {
         };
         self._load_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { TextDocument::open(&path) })
+                .background_spawn(async move { TextDocument::open_editable(&path) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading = false;
@@ -147,6 +214,7 @@ impl PreviewWindow {
                             editor.focus(window, cx);
                         });
                         this.document = Some(document);
+                        this.update_markdown_preview(cx);
                         this.message = None;
                         this.dirty = false;
                         this.update_window_title(window);
@@ -167,7 +235,7 @@ impl PreviewWindow {
             .map(|value| value.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let log_preview = extension.eq_ignore_ascii_case("log");
-        let markdown = is_markdown_path(&path);
+        let markdown = extension == "txt" || text_editor::is_markdown_path(&path);
         let Some(text_view) = self.text_view.clone() else {
             return;
         };
@@ -177,7 +245,7 @@ impl PreviewWindow {
                     if log_preview {
                         read_log_preview(&path)
                     } else {
-                        read_text_preview(&path)
+                        text_editor::read_preview_text(&path)
                     }
                 })
                 .await;
@@ -189,6 +257,34 @@ impl PreviewWindow {
                     Err(error) => format!("**无法预览文件**\n\n{error}"),
                 };
                 text_view.update(cx, |view, cx| view.set_text(&source, cx));
+                cx.notify();
+            });
+        });
+    }
+
+    fn start_image_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !is_raster_image_preview_path(&path) {
+            return;
+        }
+        self._load_task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    load_image_preview(
+                        &path,
+                        PREVIEW_WINDOW_IMAGE_MAX_WIDTH,
+                        PREVIEW_WINDOW_IMAGE_MAX_HEIGHT,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.loading = false;
+                match result {
+                    Ok(image) => {
+                        this.image = Some(preview_render_image(image));
+                        this.message = None;
+                    }
+                    Err(error) => this.message = Some(error.into()),
+                }
                 cx.notify();
             });
         });
@@ -261,10 +357,18 @@ impl PreviewWindow {
                 this.saving = false;
                 match result {
                     Ok(document) => {
+                        this.dirty = editor.read(cx).value().as_ref() != document.text;
                         this.document = Some(document);
-                        this.dirty = false;
-                        this.message = Some("已保存".into());
+                        this.message = Some(
+                            if this.dirty {
+                                "还有未保存的更改"
+                            } else {
+                                "已保存"
+                            }
+                            .into(),
+                        );
                         this.update_window_title(window);
+                        this.start_git_load(cx);
                         editor.update(cx, |editor, cx| editor.focus(window, cx));
                     }
                     Err(error) => {
@@ -274,6 +378,39 @@ impl PreviewWindow {
                 cx.notify();
             });
         });
+    }
+
+    fn schedule_markdown_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.markdown_preview_visible {
+            return;
+        }
+        self._markdown_preview_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MARKDOWN_PREVIEW_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.update_markdown_preview(cx));
+        });
+    }
+
+    fn update_markdown_preview(&self, cx: &mut Context<Self>) {
+        if !self.markdown_preview_visible {
+            return;
+        }
+        if let (Some(editor), Some(preview)) = (&self.editor, &self.text_view) {
+            let source = editor.read(cx).value();
+            preview.update(cx, |view, cx| {
+                view.set_text(
+                    kite_core::preview::markdown_preview_source(source.as_ref()),
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.markdown_preview_visible = !self.markdown_preview_visible;
+        self._markdown_preview_task = Task::ready(());
+        self.update_markdown_preview(cx);
+        self.focus_editor(window, cx);
+        cx.notify();
     }
 
     fn open_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,6 +589,20 @@ impl PreviewWindow {
                         this.toggle_whitespace(window, cx)
                     })),
             )
+            .when(self.text_view.is_some(), |bar| {
+                bar.child(
+                    Button::new("editor-markdown-preview")
+                        .ghost()
+                        .compact()
+                        .icon(IconName::PanelRightOpen)
+                        .label("实时预览")
+                        .selected(self.markdown_preview_visible)
+                        .disabled(self.document.is_none())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_markdown_preview(window, cx);
+                        })),
+                )
+            })
             .child(
                 div()
                     .ml_auto()
@@ -522,15 +673,29 @@ impl PreviewWindow {
                     .track_scroll(&self.scroll)
                     .px_8()
                     .py_6()
-                    .child(
-                        div().w_full().max_w(px(920.)).mx_auto().child(
+                    .child(div().w_full().max_w(px(920.)).mx_auto().child(
+                        if self.kind == PreviewKind::Editor {
+                            gpui_kit::base::TextView::new(text_view)
+                                .w_full()
+                                .text_sm()
+                                .selectable(true)
+                                .scrollable(false)
+                                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                                .on_link_click(|url, _, _, cx| {
+                                    if url.starts_with("https://") || url.starts_with("http://") {
+                                        cx.open_url(url);
+                                    }
+                                })
+                                .into_any_element()
+                        } else {
                             TextView::new(text_view)
                                 .w_full()
                                 .text_sm()
                                 .selectable(true)
-                                .scrollable(false),
-                        ),
-                    ),
+                                .scrollable(false)
+                                .into_any_element()
+                        },
+                    )),
             )
             .child(
                 div().absolute().inset_0().child(
@@ -551,6 +716,263 @@ impl PreviewWindow {
                         .viewport_from_layout(),
                 ),
             )
+            .into_any_element()
+    }
+
+    fn render_markdown_workspace(&self, cx: &App) -> AnyElement {
+        let editor = self.render_editor_body(cx);
+        if !self.markdown_preview_visible || self.document.is_none() {
+            return editor;
+        }
+        let heading = |label: &'static str| {
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(label)
+        };
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(heading("Markdown 源码"))
+                    .child(editor),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .child(heading("实时预览"))
+                    .child(self.render_read_only_text_body(cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_git_summary(&self, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        if let Some(error) = self.git_error.as_ref() {
+            return h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .px_4()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary.opacity(0.18))
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child("Git 状态不可用")
+                .child(div().min_w_0().flex_1().truncate().child(error.clone()))
+                .into_any_element();
+        }
+        let Some(summary) = self.git.as_ref() else {
+            return div().into_any_element();
+        };
+
+        let upstream = summary
+            .repo
+            .upstream
+            .as_ref()
+            .map(|upstream| {
+                format!(
+                    "{upstream}  ↑{} ↓{}",
+                    summary.repo.ahead, summary.repo.behind
+                )
+            })
+            .unwrap_or_else(|| "未设置上游".to_string());
+        let operation = summary
+            .repo
+            .operation
+            .as_ref()
+            .map(|operation| git_operation_label(operation))
+            .unwrap_or_default();
+        let header = h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .child(Icon::new(IconName::GitBranch).size_4().text_color(muted))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_full()
+                    .bg(cx.theme().accent.opacity(0.12))
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().accent)
+                    .child(summary.repo.branch.clone()),
+            )
+            .child(div().text_xs().text_color(muted).child(upstream))
+            .when(!operation.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_full()
+                        .bg(cx.theme().warning.opacity(0.12))
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(operation),
+                )
+            })
+            .child(
+                div()
+                    .ml_auto()
+                    .max_w(px(220.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(summary.repo.root.display().to_string()),
+            );
+
+        let mut status_row = h_flex().w_full().gap_2().items_center().flex_wrap();
+        let clean = if summary.is_directory {
+            status_row = status_row
+                .when(summary.changes.modified > 0, |this| {
+                    this.child(git_count_badge(
+                        "修改",
+                        summary.changes.modified,
+                        VcsStatus::Modified,
+                        cx,
+                    ))
+                })
+                .when(summary.changes.added > 0, |this| {
+                    this.child(git_count_badge(
+                        "新增",
+                        summary.changes.added,
+                        VcsStatus::Added,
+                        cx,
+                    ))
+                })
+                .when(summary.changes.deleted > 0, |this| {
+                    this.child(git_count_badge(
+                        "删除",
+                        summary.changes.deleted,
+                        VcsStatus::Deleted,
+                        cx,
+                    ))
+                })
+                .when(summary.changes.renamed > 0, |this| {
+                    this.child(git_count_badge(
+                        "重命名",
+                        summary.changes.renamed,
+                        VcsStatus::Renamed,
+                        cx,
+                    ))
+                })
+                .when(summary.changes.untracked > 0, |this| {
+                    this.child(git_count_badge(
+                        "未跟踪",
+                        summary.changes.untracked,
+                        VcsStatus::Untracked,
+                        cx,
+                    ))
+                })
+                .when(summary.changes.conflicted > 0, |this| {
+                    this.child(git_count_badge(
+                        "冲突",
+                        summary.changes.conflicted,
+                        VcsStatus::Conflicted,
+                        cx,
+                    ))
+                });
+            summary.changes.is_clean()
+        } else {
+            let mut has_status = false;
+            if let Some(status) = summary.staged_status {
+                has_status = true;
+                status_row = status_row.child(git_status_badge("暂存", status, cx));
+            }
+            if let Some(status) = summary.unstaged_status {
+                has_status = true;
+                status_row = status_row.child(git_status_badge("工作区", status, cx));
+            }
+            !has_status
+        };
+        if clean {
+            status_row = status_row.child(div().text_xs().text_color(muted).child("工作区干净"));
+        }
+        status_row = status_row
+            .child(
+                div()
+                    .ml_auto()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(vcs_status_color(VcsStatus::Added))
+                    .child(format!("+{}", summary.added_lines)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(vcs_status_color(VcsStatus::Deleted))
+                    .child(format!("-{}", summary.deleted_lines)),
+            );
+
+        let commit = summary.last_commit.as_ref().map(|commit| {
+            let timestamp = DateTime::<Local>::from(
+                std::time::UNIX_EPOCH
+                    + std::time::Duration::from_millis(commit.timestamp_unix_ms.max(0) as u64),
+            );
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    Icon::new(IconName::GitCommitHorizontal)
+                        .size(px(14.))
+                        .text_color(muted),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_xs()
+                        .child(commit.subject.clone()),
+                )
+                .child(
+                    div()
+                        .max_w(px(360.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!(
+                            "{} · {} · {}",
+                            commit.author,
+                            timestamp.format("%Y/%m/%d %H:%M"),
+                            commit.short_hash
+                        )),
+                )
+                .into_any_element()
+        });
+
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .px_4()
+            .py_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary.opacity(0.18))
+            .child(header)
+            .child(status_row)
+            .children(commit)
             .into_any_element()
     }
 
@@ -599,23 +1021,49 @@ impl Render for PreviewWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let body = match self.kind {
-            PreviewKind::Editor => self.render_editor_body(cx),
+            PreviewKind::Editor => self.render_markdown_workspace(cx),
             PreviewKind::ReadOnlyText => self.render_read_only_text_body(cx),
-            PreviewKind::Image => h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .p_6()
-                .child(
-                    img(self.path.clone())
-                        .max_w_full()
-                        .max_h_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
+            PreviewKind::Image => {
+                if let Some(image) = self.image.clone() {
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .p_6()
+                        .child(
+                            img(image)
+                                .id("preview-window-image")
+                                .max_w_full()
+                                .max_h_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element()
+                } else if self.loading {
+                    centered_message("正在生成图片预览…", cx)
+                } else if let Some(message) = self.message.clone() {
+                    centered_message(&message, cx)
+                } else {
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .p_6()
+                        .child(
+                            img(self.path.clone())
+                                .id("preview-window-source-image")
+                                .max_w_full()
+                                .max_h_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element()
+                }
+            }
             PreviewKind::Other => v_flex()
                 .flex_1()
                 .min_h_0()
@@ -684,8 +1132,63 @@ impl Render for PreviewWindow {
             )
             .child(self.render_toolbar(cx))
             .child(body)
+            .child(self.render_git_summary(cx))
             .child(self.render_status_bar(cx))
     }
+}
+
+pub(crate) fn preview_render_image(data: PreviewImageData) -> Arc<RenderImage> {
+    let buffer = image::RgbaImage::from_raw(data.width, data.height, data.bgra)
+        .expect("preview image dimensions must match its BGRA buffer");
+    Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+fn git_status_badge(label: &str, status: VcsStatus, cx: &App) -> AnyElement {
+    let color = vcs_status_color(status);
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_full()
+        .bg(color.opacity(0.12))
+        .text_xs()
+        .child(div().font_medium().text_color(color).child(status.code()))
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_string()),
+        )
+        .into_any_element()
+}
+
+fn git_count_badge(label: &str, count: usize, status: VcsStatus, cx: &App) -> AnyElement {
+    let color = vcs_status_color(status);
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_full()
+        .bg(color.opacity(0.12))
+        .text_xs()
+        .child(div().text_color(color).child(count.to_string()))
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_string()),
+        )
+        .into_any_element()
+}
+
+fn git_operation_label(operation: &str) -> String {
+    let label = match operation {
+        "rebase" => "Rebase",
+        "merge" => "Merge",
+        "cherry-pick" => "Cherry-pick",
+        "revert" => "Revert",
+        "bisect" => "Bisect",
+        other => other,
+    };
+    format!("{label} 进行中")
 }
 
 fn centered_message(message: &str, cx: &App) -> AnyElement {
@@ -739,15 +1242,6 @@ fn display_language(language: &str) -> &'static str {
     }
 }
 
-fn is_markdown_path(path: &std::path::Path) -> bool {
-    matches!(
-        path.extension()
-            .map(|value| value.to_string_lossy().to_ascii_lowercase())
-            .as_deref(),
-        Some("txt" | "md" | "markdown")
-    )
-}
-
 fn plain_text_markdown(text: &str, extension: &str) -> String {
     let max_backticks = text
         .split(|character| character != '`')
@@ -778,5 +1272,123 @@ mod tests {
     fn editor_language_labels_are_stable() {
         assert_eq!(display_language("rust"), "Rust");
         assert_eq!(display_language("unknown"), "纯文本");
+    }
+
+    #[test]
+    #[ignore = "opens a Markdown editor window on the Windows desktop"]
+    fn live_markdown_follows_unsaved_edits_and_catches_up_when_reopened() {
+        use super::{MARKDOWN_PREVIEW_DELAY, PreviewWindow};
+        use crate::fs::{EntryKind, FileEntry};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("kite-live-markdown-{stamp}.mk"));
+        let original = "# Initial heading\n";
+        std::fs::write(&path, original).expect("write Markdown fixture");
+        let entry = FileEntry {
+            path: path.clone(),
+            name: "Live Markdown fixture.mk".to_string(),
+            kind: EntryKind::File,
+            size: original.len() as u64,
+            modified: None,
+            extension: "mk".to_string(),
+            git_status: None,
+            svn_status: None,
+        };
+        let (observed, result) = std::sync::mpsc::channel();
+        gpui_kit::application()
+            .with_assets(gpui_kit::assets::AllAssets)
+            .run(move |cx| {
+                gpui_kit::init(cx);
+                let (window, view) =
+                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                        cx.new(|cx| PreviewWindow::new(entry, window, cx))
+                    })
+                    .expect("open Markdown test window");
+                cx.spawn(async move |cx| {
+                    let check = async {
+                        let rendered = || {
+                            cx.update(|cx| {
+                                view.read(cx)
+                                    .text_view
+                                    .as_ref()
+                                    .map(|preview| {
+                                        preview.read(cx).rendered_text().as_str().to_string()
+                                    })
+                                    .unwrap_or_default()
+                            })
+                        };
+                        for (expected, next) in [
+                            ("Initial heading", Some((false, "# Updated heading\n"))),
+                            ("Updated heading", Some((true, "# Hidden edit\n"))),
+                            ("Hidden edit", None),
+                        ] {
+                            if expected == "Hidden edit" {
+                                if !rendered().contains("Updated heading") {
+                                    return Err("hidden preview was updated");
+                                }
+                                cx.update(|cx| {
+                                    window.update(cx, |_, window, cx| {
+                                        view.update(cx, |editor, cx| {
+                                            editor.toggle_markdown_preview(window, cx)
+                                        });
+                                    })
+                                })
+                                .map_err(|_| "show preview")?;
+                            }
+                            for _ in 0..50 {
+                                if rendered().contains(expected) {
+                                    break;
+                                }
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(30))
+                                    .await;
+                            }
+                            if !rendered().contains(expected) {
+                                return Err(expected);
+                            }
+                            if let Some((hide, next)) = next {
+                                cx.update(|cx| {
+                                    window.update(cx, |_, window, cx| {
+                                        view.update(cx, |editor, cx| {
+                                            if hide {
+                                                editor.toggle_markdown_preview(window, cx);
+                                            }
+                                            editor.editor.as_ref().unwrap().update(
+                                                cx,
+                                                |state, cx| {
+                                                    state.replace_all(next, window, cx);
+                                                },
+                                            );
+                                        });
+                                    })
+                                })
+                                .map_err(|_| "edit fixture")?;
+                                if hide {
+                                    cx.background_executor()
+                                        .timer(MARKDOWN_PREVIEW_DELAY * 2)
+                                        .await;
+                                }
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    let _ = observed.send(check);
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        let unchanged = std::fs::read_to_string(&path).expect("read fixture after editing");
+        std::fs::remove_file(path).expect("remove test fixture");
+        result
+            .try_recv()
+            .expect("observe Markdown window")
+            .expect("live preview state");
+        assert_eq!(unchanged, original);
     }
 }

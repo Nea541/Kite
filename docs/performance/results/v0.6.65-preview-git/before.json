@@ -1,0 +1,1229 @@
+{
+  "schema_version": 1,
+  "generated_at_unix_ms": 1795405547644,
+  "kite_version": "0.6.65",
+  "git_commit": "da9a74b636fa8b13b61f7a6271fa80641dbf7844",
+  "profile": "smoke",
+  "build_profile": "release",
+  "host": {
+    "os": "windows",
+    "os_version": "Windows 11 Enterprise",
+    "architecture": "x86_64",
+    "cpu_model": "Intel(R) Core(TM) i5-14600KF",
+    "logical_cores": 20,
+    "memory_bytes": 68498673664,
+    "fixture_filesystem": "NTFS",
+    "fixture_disk_kind": "SSD",
+    "fixture_disk_total_bytes": 536873005056,
+    "fixture_disk_available_bytes": 20006203392
+  },
+  "method": {
+    "timer": "std::time::Instant (monotonic)",
+    "percentile": "linear interpolation over sorted samples",
+    "rss": "sysinfo resident memory sampled every 10 ms; peak is max of sampler and post-sample RSS",
+    "cache_control": "fixtures are generated locally; the harness does not purge OS caches",
+    "interactive_samples": 5,
+    "cold_samples": 5
+  },
+  "fixtures": [
+    {
+      "name": "directories/flat-1000",
+      "kind": "flat_directory",
+      "entries": 1000,
+      "bytes": 64000,
+      "description": "Flat directory used for load and sort measurements"
+    },
+    {
+      "name": "trees/tree-5000",
+      "kind": "nested_tree",
+      "entries": 5000,
+      "bytes": 320000,
+      "description": "Nested tree used for column and global name search"
+    },
+    {
+      "name": "content",
+      "kind": "text_corpus",
+      "entries": 250,
+      "bytes": 386890,
+      "description": "UTF-8 corpus used for content indexing and incremental updates"
+    },
+    {
+      "name": "copy/copy-source",
+      "kind": "copy_source",
+      "entries": 250,
+      "bytes": 16000,
+      "description": "Small-file tree used for copy operations"
+    },
+    {
+      "name": "copy/move-sources",
+      "kind": "move_sources",
+      "entries": 500,
+      "bytes": 32000,
+      "description": "Precreated sources used for move measurements"
+    },
+    {
+      "name": "archive/source",
+      "kind": "archive_source",
+      "entries": 250,
+      "bytes": 386890,
+      "description": "Compressible text tree used for archive measurements"
+    },
+    {
+      "name": "large/large-32.bin",
+      "kind": "large_file",
+      "entries": 1,
+      "bytes": 33554432,
+      "description": "Deterministic binary file used for I/O, hash, and copy measurements"
+    },
+    {
+      "name": "text/text-1mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 1048576,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "text/text-8mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 8388608,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "text/text-100mib.txt",
+      "kind": "text_file",
+      "entries": 1,
+      "bytes": 104857600,
+      "description": "Deterministic UTF-8 file used for preview and editor measurements"
+    },
+    {
+      "name": "vcs/git",
+      "kind": "git_worktree",
+      "entries": 1000,
+      "bytes": 64000,
+      "description": "Git worktree used for clean and dirty VCS status measurements"
+    }
+  ],
+  "summary": {
+    "measured_scenarios": 31,
+    "not_automated_scenarios": 22,
+    "errors": 0,
+    "slowest_scenarios": [
+      {
+        "area": "Archive operations",
+        "scenario": "compress_large_file_zip",
+        "p95_ms": 12191.285520000001,
+        "sample_count": 5
+      },
+      {
+        "area": "VCS and context menus",
+        "scenario": "git_clean_status",
+        "p95_ms": 11934.41206,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "copy_small_file_tree",
+        "p95_ms": 5848.465919999999,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "extract_zip",
+        "p95_ms": 5408.99648,
+        "sample_count": 5
+      },
+      {
+        "area": "VCS and context menus",
+        "scenario": "git_dirty_status_100_files",
+        "p95_ms": 5271.617679999999,
+        "sample_count": 5
+      },
+      {
+        "area": "Update path",
+        "scenario": "sha256_verify_large_file",
+        "p95_ms": 3292.82094,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "extract_tar_gz",
+        "p95_ms": 2852.1404199999997,
+        "sample_count": 5
+      },
+      {
+        "area": "Preview and editor",
+        "scenario": "image_preview_3200x2000_thumbnail",
+        "p95_ms": 2712.78944,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_zip",
+        "p95_ms": 1264.30054,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "create_100_files",
+        "p95_ms": 1006.75634,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_tar_gz",
+        "p95_ms": 677.92558,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "copy_large_file",
+        "p95_ms": 312.1843799999999,
+        "sample_count": 5
+      }
+    ],
+    "highest_variance_scenarios": [
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_1000_size",
+        "p95_to_p50_ratio": 16.042571912013532,
+        "sample_count": 5
+      },
+      {
+        "area": "VCS and context menus",
+        "scenario": "apply_vcs_statuses",
+        "p95_to_p50_ratio": 14.063639322916663,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "load_directory_1000_name_sort",
+        "p95_to_p50_ratio": 4.443923857162706,
+        "sample_count": 5
+      },
+      {
+        "area": "Directory watch and refresh",
+        "scenario": "windows_notify_create_latency",
+        "p95_to_p50_ratio": 3.9394467213114748,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_1000_name",
+        "p95_to_p50_ratio": 3.466280107047279,
+        "sample_count": 5
+      },
+      {
+        "area": "Sidebar and devices",
+        "scenario": "volume_enumeration",
+        "p95_to_p50_ratio": 3.208223410064086,
+        "sample_count": 5
+      },
+      {
+        "area": "File operations",
+        "scenario": "rename_file",
+        "p95_to_p50_ratio": 2.8350777946720545,
+        "sample_count": 5
+      },
+      {
+        "area": "Preview and editor",
+        "scenario": "text_open_1mib",
+        "p95_to_p50_ratio": 2.355823758617244,
+        "sample_count": 5
+      }
+    ],
+    "highest_memory_scenarios": [
+      {
+        "area": "Preview and editor",
+        "scenario": "image_preview_3200x2000_thumbnail",
+        "peak_rss_delta_bytes": 47513600,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_zip",
+        "peak_rss_delta_bytes": 626688,
+        "sample_count": 5
+      },
+      {
+        "area": "Column search",
+        "scenario": "search_directory_5000",
+        "peak_rss_delta_bytes": 491520,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_large_file_zip",
+        "peak_rss_delta_bytes": 397312,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "compress_tar_gz",
+        "peak_rss_delta_bytes": 393216,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_1000_vcs",
+        "peak_rss_delta_bytes": 233472,
+        "sample_count": 5
+      },
+      {
+        "area": "Archive operations",
+        "scenario": "extract_zip",
+        "peak_rss_delta_bytes": 225280,
+        "sample_count": 5
+      },
+      {
+        "area": "Column navigation",
+        "scenario": "sort_entries_1000_name",
+        "peak_rss_delta_bytes": 221184,
+        "sample_count": 5
+      }
+    ]
+  },
+  "results": [
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_1mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 12.7036,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 78.71784376082371,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18247680,
+          "peak_rss_bytes": 18276352,
+          "peak_rss_delta_bytes": 28672,
+          "cpu_ms": 156,
+          "read_bytes": 1048576,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 8.1342,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 122.93771975117406,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18264064,
+          "peak_rss_bytes": 18288640,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 1048576,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 4.7010000000000005,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 212.72069772388852,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18276352,
+          "peak_rss_bytes": 18300928,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 93,
+          "read_bytes": 1048576,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 5.0045,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 199.8201618543311,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18255872,
+          "peak_rss_bytes": 18268160,
+          "peak_rss_delta_bytes": 12288,
+          "cpu_ms": 109,
+          "read_bytes": 1048576,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 4.358899999999999,
+          "items": null,
+          "bytes": 1048576,
+          "throughput_per_second": 229.41567826745282,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18247680,
+          "peak_rss_bytes": 18272256,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 125,
+          "read_bytes": 1048576,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 4.358899999999999,
+        "p50_ms": 5.0045,
+        "p95_ms": 11.789719999999999,
+        "max_ms": 12.7036,
+        "mean_ms": 6.98044,
+        "throughput_p50": 199.8201618543311,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 28672,
+        "cpu_ms_p50": 109
+      },
+      "details": {
+        "language": "text",
+        "line_ending": "lf"
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "Native preview and editor rendering are excluded."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_8mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 42.2183,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 189.49128695376174,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18264064,
+          "peak_rss_bytes": 18284544,
+          "peak_rss_delta_bytes": 20480,
+          "cpu_ms": 172,
+          "read_bytes": 8388608,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 130.37869999999998,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 61.3597159658748,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18268160,
+          "peak_rss_bytes": 18292736,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 8388608,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 52.9276,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 151.1498726562323,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18280448,
+          "peak_rss_bytes": 18305024,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 141,
+          "read_bytes": 8388608,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 70.5992,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 113.31573162302122,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18292736,
+          "peak_rss_bytes": 18317312,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 141,
+          "read_bytes": 8388608,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 44.1795,
+          "items": null,
+          "bytes": 8388608,
+          "throughput_per_second": 181.07945993051078,
+          "throughput_unit": "MiB/s",
+          "baseline_rss_bytes": 18305024,
+          "peak_rss_bytes": 18329600,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 125,
+          "read_bytes": 8388608,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 42.2183,
+        "p50_ms": 52.9276,
+        "p95_ms": 118.42279999999997,
+        "max_ms": 130.37869999999998,
+        "mean_ms": 68.06066,
+        "throughput_p50": 151.1498726562323,
+        "throughput_unit": "MiB/s",
+        "peak_rss_delta_bytes_max": 24576,
+        "cpu_ms_p50": 141
+      },
+      "details": {
+        "language": "text",
+        "line_ending": "lf"
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "Native preview and editor rendering are excluded."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_open_100mib",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.1447,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 6910.850034554251,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18259968,
+          "peak_rss_bytes": 18284544,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.1847,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 5414.185165132648,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18272256,
+          "peak_rss_bytes": 18296832,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 234,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.0996,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 10040.160642570281,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18284544,
+          "peak_rss_bytes": 18309120,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.10060000000000001,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 9940.357852882704,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18292736,
+          "peak_rss_bytes": 18317312,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 110,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.2961,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 3377.2374197906115,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18305024,
+          "peak_rss_bytes": 18329600,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.0996,
+        "p50_ms": 0.1447,
+        "p95_ms": 0.27381999999999995,
+        "max_ms": 0.2961,
+        "mean_ms": 0.16513999999999998,
+        "throughput_p50": 6910.850034554251,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 24576,
+        "cpu_ms_p50": 78
+      },
+      "details": {
+        "declared_file_bytes": 104857600,
+        "expected_result": "rejected"
+      },
+      "notes": [
+        "Measures Core file read, UTF-8 decoding, language detection, and SHA-256.",
+        "The editor deliberately rejects files larger than 8 MiB."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "text_preview_100mib_prefix",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.24420000000000003,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 24574119.57411957,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18432000,
+          "peak_rss_bytes": 18460672,
+          "peak_rss_delta_bytes": 28672,
+          "cpu_ms": 79,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.25339999999999996,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 23681925.808997635,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18448384,
+          "peak_rss_bytes": 18472960,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 109,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.2068,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 29018375.241779495,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18460672,
+          "peak_rss_bytes": 18530304,
+          "peak_rss_delta_bytes": 69632,
+          "cpu_ms": 125,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.2707,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 22168452.161063906,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18513920,
+          "peak_rss_bytes": 18542592,
+          "peak_rss_delta_bytes": 28672,
+          "cpu_ms": 94,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.2884,
+          "items": 6001,
+          "bytes": null,
+          "throughput_per_second": 20807905.686546467,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18522112,
+          "peak_rss_bytes": 18546688,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 109,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.2068,
+        "p50_ms": 0.25339999999999996,
+        "p95_ms": 0.28486,
+        "max_ms": 0.2884,
+        "mean_ms": 0.25270000000000004,
+        "throughput_p50": 23681925.808997635,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 69632,
+        "cpu_ms_p50": 109
+      },
+      "details": {
+        "preview_chars": 6001,
+        "source_bytes": 104857600
+      },
+      "notes": [
+        "Measures the bounded text-preview read, binary check, UTF-8 decoding, and excerpt construction.",
+        "Only the first 64 KiB is read even when the source file is 100 MiB."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "log_preview_100mib_tail",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.8328,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 7214217.098943324,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18546688,
+          "peak_rss_bytes": 18571264,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 125,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 0.3469,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 17319112.13606227,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18350080,
+          "peak_rss_bytes": 18448384,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 125,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.4396,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 13666969.972702457,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18440192,
+          "peak_rss_bytes": 18468864,
+          "peak_rss_delta_bytes": 28672,
+          "cpu_ms": 157,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.2595,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 23152215.79961464,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18444288,
+          "peak_rss_bytes": 18468864,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 141,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.49379999999999996,
+          "items": 6008,
+          "bytes": null,
+          "throughput_per_second": 12166869.17780478,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18337792,
+          "peak_rss_bytes": 18436096,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 157,
+          "read_bytes": 65536,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.2595,
+        "p50_ms": 0.4396,
+        "p95_ms": 0.7649999999999999,
+        "max_ms": 0.8328,
+        "mean_ms": 0.47452000000000005,
+        "throughput_p50": 13666969.972702457,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 98304,
+        "cpu_ms_p50": 141
+      },
+      "details": {
+        "preview_chars": 6008,
+        "source_bytes": 104857600
+      },
+      "notes": [
+        "Measures seeking to the log tail and constructing a bounded final excerpt.",
+        "Only the final 64 KiB is read."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "image_preview_3200x2000_thumbnail",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 1836.5605,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 0.5444960838480409,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19619840,
+          "peak_rss_bytes": 27422720,
+          "peak_rss_delta_bytes": 7802880,
+          "cpu_ms": 328,
+          "read_bytes": 8813207,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 2435.9700000000003,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 0.4105140867908882,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18599936,
+          "peak_rss_bytes": 39682048,
+          "peak_rss_delta_bytes": 21082112,
+          "cpu_ms": 250,
+          "read_bytes": 8813207,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 2781.9943,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 0.3594543669625779,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18604032,
+          "peak_rss_bytes": 52244480,
+          "peak_rss_delta_bytes": 33640448,
+          "cpu_ms": 500,
+          "read_bytes": 8813207,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 1532.6795,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 0.6524521271407362,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18604032,
+          "peak_rss_bytes": 66109440,
+          "peak_rss_delta_bytes": 47505408,
+          "cpu_ms": 766,
+          "read_bytes": 8813207,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 2202.0717,
+          "items": 1,
+          "bytes": null,
+          "throughput_per_second": 0.4541178200510002,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 18604032,
+          "peak_rss_bytes": 66117632,
+          "peak_rss_delta_bytes": 47513600,
+          "cpu_ms": 1469,
+          "read_bytes": 8813207,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 1532.6795,
+        "p50_ms": 2202.0717,
+        "p95_ms": 2712.78944,
+        "max_ms": 2781.9943,
+        "mean_ms": 2157.8552,
+        "throughput_p50": 0.4541178200510002,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 47513600,
+        "cpu_ms_p50": 500
+      },
+      "details": {
+        "preview_bytes": 1024000,
+        "preview_height": 400,
+        "preview_width": 640,
+        "source_bytes": 8805015,
+        "source_height": 2000,
+        "source_width": 3200
+      },
+      "notes": [
+        "Measures first-frame decode, bounded resize, and BGRA conversion for the preview pane.",
+        "Animated images intentionally keep only the first frame."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "GPUI image validation, layout, paint, and scroll-stall measurement",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "Preview and editor",
+      "scenario": "Quick Look, SwiftUI preview, NSTextView, and scroll-stall measurement",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "git_clean_status",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 5999.8651,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 166.67041397314082,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19214336,
+          "peak_rss_bytes": 19218432,
+          "peak_rss_delta_bytes": 4096,
+          "cpu_ms": 4609,
+          "read_bytes": 1161,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 9040.9691,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 110.60761174374548,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19156992,
+          "peak_rss_bytes": 19226624,
+          "peak_rss_delta_bytes": 69632,
+          "cpu_ms": 6078,
+          "read_bytes": 1161,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 12657.7728,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 79.00284005729665,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19156992,
+          "peak_rss_bytes": 19243008,
+          "peak_rss_delta_bytes": 86016,
+          "cpu_ms": 6453,
+          "read_bytes": 1161,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 4319.2639,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 231.52093114755039,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19161088,
+          "peak_rss_bytes": 19226624,
+          "peak_rss_delta_bytes": 65536,
+          "cpu_ms": 1234,
+          "read_bytes": 1161,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 6228.0232,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 160.56459134577406,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19156992,
+          "peak_rss_bytes": 19263488,
+          "peak_rss_delta_bytes": 106496,
+          "cpu_ms": 1828,
+          "read_bytes": 1161,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 4319.2639,
+        "p50_ms": 6228.0232,
+        "p95_ms": 11934.41206,
+        "max_ms": 12657.7728,
+        "mean_ms": 7649.178819999999,
+        "throughput_p50": 160.56459134577406,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 106496,
+        "cpu_ms_p50": 4609
+      },
+      "details": {
+        "git_statuses": 0,
+        "svn_available": false,
+        "svn_statuses": 0
+      },
+      "notes": [
+        "Measures git and SVN discovery plus Git porcelain status."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "git_dirty_status_100_files",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 5676.4622,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 176.16606343296007,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19333120,
+          "peak_rss_bytes": 19431424,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 1625,
+          "read_bytes": 3061,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 1923.5429000000001,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 519.8740303634506,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19234816,
+          "peak_rss_bytes": 19402752,
+          "peak_rss_delta_bytes": 167936,
+          "cpu_ms": 375,
+          "read_bytes": 3061,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 3652.2396000000003,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 273.8045992382318,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19312640,
+          "peak_rss_bytes": 19410944,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 750,
+          "read_bytes": 3061,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 3001.8932,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 333.12311044243677,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19202048,
+          "peak_rss_bytes": 19374080,
+          "peak_rss_delta_bytes": 172032,
+          "cpu_ms": 203,
+          "read_bytes": 3061,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 3171.7472,
+          "items": 1000,
+          "bytes": null,
+          "throughput_per_second": 315.28363925094664,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19288064,
+          "peak_rss_bytes": 19386368,
+          "peak_rss_delta_bytes": 98304,
+          "cpu_ms": 406,
+          "read_bytes": 3061,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 1923.5429000000001,
+        "p50_ms": 3171.7472,
+        "p95_ms": 5271.617679999999,
+        "max_ms": 5676.4622,
+        "mean_ms": 3485.17702,
+        "throughput_p50": 315.28363925094664,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 172032,
+        "cpu_ms_p50": 406
+      },
+      "details": {
+        "git_statuses": 100
+      },
+      "notes": [
+        "Measures Git status after 100 tracked files change."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "apply_vcs_statuses",
+      "boundary": "core",
+      "status": "measured",
+      "unit": "ms",
+      "samples": [
+        {
+          "iteration": 0,
+          "duration_ms": 0.5976,
+          "items": 1001,
+          "bytes": null,
+          "throughput_per_second": 1675033.4672021419,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19951616,
+          "peak_rss_bytes": 19996672,
+          "peak_rss_delta_bytes": 45056,
+          "cpu_ms": 125,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 1,
+          "duration_ms": 10.6421,
+          "items": 1001,
+          "bytes": null,
+          "throughput_per_second": 94060.38281918042,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19984384,
+          "peak_rss_bytes": 20008960,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 78,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 2,
+          "duration_ms": 0.6144,
+          "items": 1001,
+          "bytes": null,
+          "throughput_per_second": 1629231.7708333335,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19787776,
+          "peak_rss_bytes": 19959808,
+          "peak_rss_delta_bytes": 172032,
+          "cpu_ms": 140,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 3,
+          "duration_ms": 0.6351,
+          "items": 1001,
+          "bytes": null,
+          "throughput_per_second": 1576129.7433475044,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19947520,
+          "peak_rss_bytes": 20000768,
+          "peak_rss_delta_bytes": 53248,
+          "cpu_ms": 125,
+          "read_bytes": 0,
+          "written_bytes": 0
+        },
+        {
+          "iteration": 4,
+          "duration_ms": 0.5839000000000001,
+          "items": 1001,
+          "bytes": null,
+          "throughput_per_second": 1714334.6463435518,
+          "throughput_unit": "items/s",
+          "baseline_rss_bytes": 19984384,
+          "peak_rss_bytes": 20008960,
+          "peak_rss_delta_bytes": 24576,
+          "cpu_ms": 171,
+          "read_bytes": 0,
+          "written_bytes": 0
+        }
+      ],
+      "summary": {
+        "sample_count": 5,
+        "min_ms": 0.5839000000000001,
+        "p50_ms": 0.6144,
+        "p95_ms": 8.640699999999997,
+        "max_ms": 10.6421,
+        "mean_ms": 2.61462,
+        "throughput_p50": 1629231.7708333335,
+        "throughput_unit": "items/s",
+        "peak_rss_delta_bytes_max": 172032,
+        "cpu_ms_p50": 125
+      },
+      "details": null,
+      "notes": [
+        "Measures status indexing and assignment to loaded directory entries."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "Windows native Shell context-menu and third-party extension latency",
+      "boundary": "windows_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    },
+    {
+      "area": "VCS and context menus",
+      "scenario": "AppKit menu latency and SVN fixture when svn is unavailable",
+      "boundary": "macos_runtime",
+      "status": "not_automated",
+      "unit": "none",
+      "samples": [],
+      "summary": null,
+      "details": null,
+      "notes": [
+        "This boundary requires a native UI runner or a controlled external device."
+      ]
+    }
+  ]
+}

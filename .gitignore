@@ -11,3 +11,10 @@ cargo-check.log
 
 /vendor/kensaku/
 __pycache__/
+
+
+/.claude/
+/target-content-ui-301/
+/--clobber/
+/tmp-mindmap-preview.*.log
+/tmp-mindmap-screens/

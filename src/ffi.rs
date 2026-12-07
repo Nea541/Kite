@@ -14,7 +14,13 @@ use crate::platform::{HostPlatform, default_root_path, host_platform};
 use crate::session::{self as session_store, SessionStateDto};
 use crate::text_editor::{self, TextDocument, TextLineEnding};
 use crate::updater::{self, UpdateInfo};
-use crate::vcs::{apply_statuses, load_vcs_snapshot};
+use crate::vcs::{apply_statuses, git_preview_summary, load_vcs_snapshot};
+
+#[cfg(target_os = "macos")]
+#[uniffi::export]
+pub fn render_live_markdown(source: String) -> String {
+    crate::preview::render_markdown_preview_html(&source)
+}
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DirectoryEntryDto {
@@ -151,6 +157,43 @@ pub struct ContentIndexStatusDto {
     pub message: Option<String>,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GitChangeCountsDto {
+    pub modified: u64,
+    pub added: u64,
+    pub deleted: u64,
+    pub renamed: u64,
+    pub untracked: u64,
+    pub conflicted: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GitCommitSummaryDto {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub timestamp_unix_ms: i64,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GitPreviewSummaryDto {
+    pub path: String,
+    pub is_directory: bool,
+    pub repo_root: String,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub operation: Option<String>,
+    pub staged_status: Option<String>,
+    pub unstaged_status: Option<String>,
+    pub last_commit: Option<GitCommitSummaryDto>,
+    pub added_lines: u64,
+    pub deleted_lines: u64,
+    pub changes: GitChangeCountsDto,
+}
+
 #[derive(Clone, Debug, thiserror::Error, uniffi::Error)]
 pub enum KiteError {
     #[error("{message}")]
@@ -231,6 +274,15 @@ impl KiteCore {
             git_available: vcs.git_available(),
             svn_available: vcs.svn_available(),
         })
+    }
+
+    pub fn git_preview_summary(
+        &self,
+        path: String,
+    ) -> Result<Option<GitPreviewSummaryDto>, KiteError> {
+        git_preview_summary(&PathBuf::from(path))
+            .map(|summary| summary.map(git_preview_summary_dto))
+            .map_err(KiteError::operation)
     }
 
     pub fn search_directory(
@@ -463,6 +515,12 @@ impl KiteCore {
             .map_err(KiteError::operation)
     }
 
+    pub fn extract_archive_here(&self, path: String) -> Result<String, KiteError> {
+        archive::extract_here(&PathBuf::from(path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(KiteError::operation)
+    }
+
     pub fn save_text_document(
         &self,
         path: String,
@@ -594,6 +652,38 @@ fn content_line_match_dto(line: &ContentLineMatch) -> ContentLineMatchDto {
         column_start: line.column_start,
         column_end: line.column_end,
         text: line.text.clone(),
+    }
+}
+
+fn git_preview_summary_dto(summary: crate::vcs::GitPreviewSummary) -> GitPreviewSummaryDto {
+    GitPreviewSummaryDto {
+        path: summary.path.to_string_lossy().into_owned(),
+        is_directory: summary.is_directory,
+        repo_root: summary.repo.root.to_string_lossy().into_owned(),
+        branch: summary.repo.branch,
+        upstream: summary.repo.upstream,
+        ahead: summary.repo.ahead.min(u32::MAX as usize) as u32,
+        behind: summary.repo.behind.min(u32::MAX as usize) as u32,
+        operation: summary.repo.operation,
+        staged_status: summary.staged_status.map(vcs_status_text),
+        unstaged_status: summary.unstaged_status.map(vcs_status_text),
+        last_commit: summary.last_commit.map(|commit| GitCommitSummaryDto {
+            hash: commit.hash,
+            short_hash: commit.short_hash,
+            author: commit.author,
+            timestamp_unix_ms: commit.timestamp_unix_ms,
+            subject: commit.subject,
+        }),
+        added_lines: summary.added_lines,
+        deleted_lines: summary.deleted_lines,
+        changes: GitChangeCountsDto {
+            modified: summary.changes.modified as u64,
+            added: summary.changes.added as u64,
+            deleted: summary.changes.deleted as u64,
+            renamed: summary.changes.renamed as u64,
+            untracked: summary.changes.untracked as u64,
+            conflicted: summary.changes.conflicted as u64,
+        },
     }
 }
 

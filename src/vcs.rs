@@ -90,6 +90,86 @@ impl VcsQuery {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitChangeCounts {
+    pub modified: usize,
+    pub added: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
+}
+
+impl GitChangeCounts {
+    pub fn is_clean(&self) -> bool {
+        self.modified == 0
+            && self.added == 0
+            && self.deleted == 0
+            && self.renamed == 0
+            && self.untracked == 0
+            && self.conflicted == 0
+    }
+
+    fn record(&mut self, status: VcsStatus) {
+        match status {
+            VcsStatus::Modified | VcsStatus::PropertyModified => self.modified += 1,
+            VcsStatus::Added => self.added += 1,
+            VcsStatus::Deleted | VcsStatus::Missing => self.deleted += 1,
+            VcsStatus::Renamed => self.renamed += 1,
+            VcsStatus::Untracked => self.untracked += 1,
+            VcsStatus::Conflicted => self.conflicted += 1,
+            VcsStatus::Ignored | VcsStatus::External => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitCommitSummary {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub timestamp_unix_ms: i64,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRepoSummary {
+    pub root: PathBuf,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub operation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitPreviewSummary {
+    pub path: PathBuf,
+    pub is_directory: bool,
+    pub repo: GitRepoSummary,
+    pub staged_status: Option<VcsStatus>,
+    pub unstaged_status: Option<VcsStatus>,
+    pub last_commit: Option<GitCommitSummary>,
+    pub added_lines: u64,
+    pub deleted_lines: u64,
+    pub changes: GitChangeCounts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitLineChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitLineStatus {
+    pub kind: GitLineChangeKind,
+    /// Gutter line in the current worktree. For deletions this is the insertion point.
+    pub line_number: u32,
+    pub old_line_number: Option<u32>,
+}
+
 pub fn load_vcs_snapshot(view_root: &Path) -> VcsSnapshot {
     let (git_available, git) = git_statuses(view_root);
     let (svn_available, svn) = svn_statuses(view_root);
@@ -330,6 +410,484 @@ fn path_key(path: &Path) -> String {
     {
         value.into_owned()
     }
+}
+
+trait GitCommandRunner {
+    fn output(&self, current_dir: &Path, args: &[&str]) -> Option<Output>;
+}
+
+struct SystemGitCommandRunner;
+
+impl GitCommandRunner for SystemGitCommandRunner {
+    fn output(&self, current_dir: &Path, args: &[&str]) -> Option<Output> {
+        run_command("git", current_dir, args)
+    }
+}
+
+pub fn git_preview_summary(path: &Path) -> Result<Option<GitPreviewSummary>, String> {
+    if path.is_dir() {
+        dir_git_summary(path)
+    } else {
+        file_git_summary(path)
+    }
+}
+
+pub fn file_git_summary(path: &Path) -> Result<Option<GitPreviewSummary>, String> {
+    load_git_preview_summary_with(path, false, &SystemGitCommandRunner)
+}
+
+pub fn dir_git_summary(path: &Path) -> Result<Option<GitPreviewSummary>, String> {
+    load_git_preview_summary_with(path, true, &SystemGitCommandRunner)
+}
+
+fn load_git_preview_summary_with(
+    path: &Path,
+    is_directory: bool,
+    runner: &dyn GitCommandRunner,
+) -> Result<Option<GitPreviewSummary>, String> {
+    let path = preview_absolute_path(path);
+    let Some(root) = detect_git_repository_root(&path, is_directory) else {
+        return Ok(None);
+    };
+    let relative = git_relative_path(&root, &path);
+    let repo = load_git_repo_summary(&root, runner)?;
+    let status_output = required_git_output(
+        runner,
+        &root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            relative.as_str(),
+        ],
+    )?;
+    if !status_output.status.success() {
+        return Err(output_error("Git 状态", &status_output));
+    }
+    let statuses = parse_git_preview_status(&status_output.stdout, &root);
+    let selected = if is_directory {
+        None
+    } else {
+        statuses
+            .iter()
+            .find(|record| path_key(&record.path) == path_key(&path))
+    };
+    let mut changes = GitChangeCounts::default();
+    for record in &statuses {
+        changes.record(record.status);
+    }
+    let (added_lines, deleted_lines) = load_git_diff_stats(&root, &relative, runner);
+    let last_commit = load_git_last_commit(&root, &relative, runner);
+
+    Ok(Some(GitPreviewSummary {
+        path,
+        is_directory,
+        repo,
+        staged_status: selected.and_then(|record| record.staged_status),
+        unstaged_status: selected.and_then(|record| record.unstaged_status),
+        last_commit,
+        added_lines,
+        deleted_lines,
+        changes,
+    }))
+}
+
+pub fn file_line_status(path: &Path) -> Result<Option<Vec<GitLineStatus>>, String> {
+    load_git_line_status_with(path, &SystemGitCommandRunner)
+}
+
+fn load_git_line_status_with(
+    path: &Path,
+    runner: &dyn GitCommandRunner,
+) -> Result<Option<Vec<GitLineStatus>>, String> {
+    let path = preview_absolute_path(path);
+    let Some(root) = detect_git_repository_root(&path, false) else {
+        return Ok(None);
+    };
+    let relative = git_relative_path(&root, &path);
+    let output = required_git_output(
+        runner,
+        &root,
+        &[
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "HEAD",
+            "--",
+            relative.as_str(),
+        ],
+    )?;
+    if !output.status.success() {
+        return Ok(Some(Vec::new()));
+    }
+    Ok(Some(parse_git_line_status(&String::from_utf8_lossy(
+        &output.stdout,
+    ))))
+}
+
+fn preview_absolute_path(path: &Path) -> PathBuf {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|current| current.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    dunce::canonicalize(&path).unwrap_or(path)
+}
+
+fn detect_git_repository_root(path: &Path, is_directory: bool) -> Option<PathBuf> {
+    let start = if is_directory { path } else { path.parent()? };
+    start
+        .ancestors()
+        .find(|candidate| candidate.join(".git").exists())
+        .map(|candidate| dunce::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf()))
+}
+
+fn git_relative_path(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(Path::new("."));
+    if relative.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        relative.to_string_lossy().into_owned()
+    }
+}
+
+fn required_git_output(
+    runner: &dyn GitCommandRunner,
+    current_dir: &Path,
+    args: &[&str],
+) -> Result<Output, String> {
+    runner
+        .output(current_dir, args)
+        .ok_or_else(|| "未找到 Git。请确认 Git 已安装并位于 PATH 中。".to_string())
+}
+
+fn load_git_repo_summary(
+    root: &Path,
+    runner: &dyn GitCommandRunner,
+) -> Result<GitRepoSummary, String> {
+    let mut branch = runner
+        .output(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default();
+    if branch.is_empty() {
+        branch = runner
+            .output(root, &["rev-parse", "--short", "HEAD"])
+            .filter(|output| output.status.success())
+            .map(|output| {
+                format!(
+                    "detached @ {}",
+                    String::from_utf8_lossy(&output.stdout).trim()
+                )
+            })
+            .filter(|value| !value.ends_with("@ "))
+            .unwrap_or_else(|| "尚无提交".to_string());
+    }
+
+    let upstream = runner
+        .output(
+            root,
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
+        )
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|value| !value.is_empty());
+    let (ahead, behind) = upstream
+        .as_ref()
+        .and_then(|_| {
+            runner
+                .output(
+                    root,
+                    &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+                )
+                .filter(|output| output.status.success())
+        })
+        .map(|output| parse_git_ahead_behind(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or((0, 0));
+
+    let operation = git_directory(root).and_then(|directory| git_operation(&directory));
+    Ok(GitRepoSummary {
+        root: root.to_path_buf(),
+        branch,
+        upstream,
+        ahead,
+        behind,
+        operation,
+    })
+}
+
+fn git_directory(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    if marker.is_dir() {
+        return Some(marker);
+    }
+    if !marker.is_file() {
+        return None;
+    }
+    let contents = std::fs::read_to_string(marker).ok()?;
+    let value = contents
+        .lines()
+        .next()?
+        .trim()
+        .strip_prefix("gitdir:")?
+        .trim();
+    let directory = PathBuf::from(value);
+    Some(if directory.is_absolute() {
+        directory
+    } else {
+        root.join(directory)
+    })
+}
+
+fn git_operation(git_dir: &Path) -> Option<String> {
+    let operation =
+        if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+            "rebase"
+        } else if git_dir.join("MERGE_HEAD").exists() {
+            "merge"
+        } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+            "cherry-pick"
+        } else if git_dir.join("REVERT_HEAD").exists() {
+            "revert"
+        } else if git_dir.join("BISECT_LOG").exists() {
+            "bisect"
+        } else {
+            return None;
+        };
+    Some(operation.to_string())
+}
+
+fn parse_git_ahead_behind(output: &str) -> (usize, usize) {
+    let mut values = output
+        .split_whitespace()
+        .filter_map(|value| value.parse().ok());
+    (values.next().unwrap_or(0), values.next().unwrap_or(0))
+}
+
+#[derive(Clone, Debug)]
+struct GitPreviewStatusRecord {
+    path: PathBuf,
+    staged_status: Option<VcsStatus>,
+    unstaged_status: Option<VcsStatus>,
+    status: VcsStatus,
+}
+
+fn parse_git_preview_status(output: &[u8], root: &Path) -> Vec<GitPreviewStatusRecord> {
+    let mut records = Vec::new();
+    let mut values = output.split(|byte| *byte == 0);
+    while let Some(record) = values.next() {
+        if record.len() < 4 || record.get(2) != Some(&b' ') {
+            continue;
+        }
+        let index_code = record[0];
+        let worktree_code = record[1];
+        let path = root.join(String::from_utf8_lossy(&record[3..]).into_owned());
+        if matches!(index_code, b'R' | b'C') || matches!(worktree_code, b'R' | b'C') {
+            let _ = values.next();
+        }
+
+        let conflicted = index_code == b'U'
+            || worktree_code == b'U'
+            || (index_code == b'A' && worktree_code == b'A')
+            || (index_code == b'D' && worktree_code == b'D');
+        let status = if conflicted {
+            VcsStatus::Conflicted
+        } else if let Some(status) = git_status_from_code(&[index_code, worktree_code]) {
+            status
+        } else {
+            continue;
+        };
+        records.push(GitPreviewStatusRecord {
+            path,
+            staged_status: if conflicted {
+                Some(VcsStatus::Conflicted)
+            } else {
+                git_status_from_side(index_code)
+            },
+            unstaged_status: if conflicted {
+                None
+            } else {
+                git_status_from_side(worktree_code)
+            },
+            status,
+        });
+    }
+    records
+}
+
+fn git_status_from_side(code: u8) -> Option<VcsStatus> {
+    match code {
+        b'M' | b'T' => Some(VcsStatus::Modified),
+        b'A' | b'C' => Some(VcsStatus::Added),
+        b'D' => Some(VcsStatus::Deleted),
+        b'R' => Some(VcsStatus::Renamed),
+        b'?' => Some(VcsStatus::Untracked),
+        b'!' => Some(VcsStatus::Ignored),
+        b'U' => Some(VcsStatus::Conflicted),
+        _ => None,
+    }
+}
+
+fn load_git_diff_stats(root: &Path, relative: &str, runner: &dyn GitCommandRunner) -> (u64, u64) {
+    let Some(output) = runner.output(
+        root,
+        &[
+            "diff",
+            "--numstat",
+            "--no-ext-diff",
+            "--no-renames",
+            "HEAD",
+            "--",
+            relative,
+        ],
+    ) else {
+        return (0, 0);
+    };
+    if !output.status.success() {
+        return (0, 0);
+    }
+    parse_git_numstat(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_git_numstat(output: &str) -> (u64, u64) {
+    let mut added = 0u64;
+    let mut deleted = 0u64;
+    for line in output.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let Some(added_value) = fields.next() else {
+            continue;
+        };
+        let Some(deleted_value) = fields.next() else {
+            continue;
+        };
+        if let Ok(value) = added_value.parse::<u64>() {
+            added = added.saturating_add(value);
+        }
+        if let Ok(value) = deleted_value.parse::<u64>() {
+            deleted = deleted.saturating_add(value);
+        }
+    }
+    (added, deleted)
+}
+
+fn load_git_last_commit(
+    root: &Path,
+    relative: &str,
+    runner: &dyn GitCommandRunner,
+) -> Option<GitCommitSummary> {
+    let output = runner.output(
+        root,
+        &[
+            "log",
+            "-1",
+            "--format=%H%x00%h%x00%an%x00%at%x00%s",
+            "--",
+            relative,
+        ],
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_git_last_commit(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_git_last_commit(output: &str) -> Option<GitCommitSummary> {
+    let output = output.trim_end_matches(['\r', '\n']);
+    let mut fields = output.splitn(5, '\0');
+    let hash = fields.next()?.to_string();
+    let short_hash = fields.next()?.to_string();
+    let author = fields.next()?.to_string();
+    let timestamp = fields.next()?.parse::<i64>().ok()?.checked_mul(1000)?;
+    let subject = fields.next()?.to_string();
+    if hash.is_empty() || short_hash.is_empty() {
+        return None;
+    }
+    Some(GitCommitSummary {
+        hash,
+        short_hash,
+        author,
+        timestamp_unix_ms: timestamp,
+        subject,
+    })
+}
+
+fn parse_git_line_status(output: &str) -> Vec<GitLineStatus> {
+    const MAX_LINE_STATUSES: usize = 100_000;
+    let mut statuses = Vec::new();
+    for line in output.lines() {
+        if statuses.len() >= MAX_LINE_STATUSES {
+            break;
+        }
+        if !line.starts_with("@@ ") {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        if tokens.next() != Some("@@") {
+            continue;
+        }
+        let Some(old_range) = tokens
+            .next()
+            .and_then(|value| parse_git_hunk_range(value, '-'))
+        else {
+            continue;
+        };
+        let Some(new_range) = tokens
+            .next()
+            .and_then(|value| parse_git_hunk_range(value, '+'))
+        else {
+            continue;
+        };
+        let (old_start, old_count) = old_range;
+        let (new_start, new_count) = new_range;
+        if new_count == 0 {
+            statuses.push(GitLineStatus {
+                kind: GitLineChangeKind::Deleted,
+                line_number: new_start.saturating_add(1),
+                old_line_number: Some(old_start),
+            });
+            continue;
+        }
+        for offset in 0..new_count {
+            if statuses.len() >= MAX_LINE_STATUSES {
+                break;
+            }
+            statuses.push(GitLineStatus {
+                kind: if old_count == 0 {
+                    GitLineChangeKind::Added
+                } else {
+                    GitLineChangeKind::Modified
+                },
+                line_number: new_start.saturating_add(offset),
+                old_line_number: (offset < old_count).then_some(old_start.saturating_add(offset)),
+            });
+        }
+        if old_count > new_count && statuses.len() < MAX_LINE_STATUSES {
+            statuses.push(GitLineStatus {
+                kind: GitLineChangeKind::Deleted,
+                line_number: new_start.saturating_add(new_count).saturating_add(1),
+                old_line_number: Some(old_start.saturating_add(new_count)),
+            });
+        }
+    }
+    statuses
+}
+
+fn parse_git_hunk_range(value: &str, prefix: char) -> Option<(u32, u32)> {
+    let value = value.strip_prefix(prefix)?;
+    let (start, count) = value.split_once(',').unwrap_or((value, "1"));
+    Some((start.parse().ok()?, count.parse().ok()?))
 }
 
 pub fn run_vcs_operation(
@@ -805,6 +1363,94 @@ mod tests {
         assert_eq!(entries[0].git_status, Some(VcsStatus::Modified));
         assert_eq!(entries[1].git_status, Some(VcsStatus::Untracked));
         assert_eq!(entries[2].git_status, None);
+    }
+
+    struct PanicGitRunner;
+
+    impl GitCommandRunner for PanicGitRunner {
+        fn output(&self, _current_dir: &Path, _args: &[&str]) -> Option<Output> {
+            panic!("git must not run outside a repository");
+        }
+    }
+
+    #[test]
+    fn preview_does_not_start_git_outside_a_repository() {
+        let root = unique_temp_dir("git-preview-non-repository");
+        std::fs::create_dir_all(&root).expect("create non-repository root");
+        let file = root.join("note.txt");
+        std::fs::write(&file, b"content").expect("write regular file");
+
+        let summary = load_git_preview_summary_with(&file, false, &PanicGitRunner)
+            .expect("non-repository lookup succeeds");
+        assert!(summary.is_none());
+
+        std::fs::remove_dir_all(root).expect("clean non-repository root");
+    }
+
+    #[test]
+    fn preview_summaries_include_repository_commit_and_change_details() {
+        if !command_available("git", &["--version"]) {
+            return;
+        }
+        let root = init_git_preview_repo("preview-summary");
+        let tracked = root.join("tracked.txt");
+        let staged = root.join("staged.txt");
+        std::fs::write(&tracked, b"one\ntwo\nthree\n").expect("write tracked file");
+        std::fs::write(&staged, b"before\n").expect("write staged file");
+        command_ok("git", &root, &["add", "tracked.txt", "staged.txt"]);
+        command_ok(
+            "git",
+            &root,
+            &["commit", "--quiet", "-m", "initial preview"],
+        );
+        std::fs::write(&tracked, b"one\nchanged\nthree\n").expect("modify tracked file");
+        std::fs::write(&staged, b"after\n").expect("modify staged file");
+        command_ok("git", &root, &["add", "staged.txt"]);
+        std::fs::write(root.join("new.txt"), b"new\n").expect("write untracked file");
+
+        let summary = file_git_summary(&tracked)
+            .expect("read file summary")
+            .expect("tracked file is in a repository");
+        assert_eq!(summary.unstaged_status, Some(VcsStatus::Modified));
+        assert_eq!(summary.staged_status, None);
+        assert_eq!(summary.added_lines, 1);
+        assert_eq!(summary.deleted_lines, 1);
+        let commit = summary.last_commit.expect("last commit");
+        assert_eq!(commit.subject, "initial preview");
+        assert_eq!(commit.author, "Kite Test");
+        assert!(!commit.short_hash.is_empty());
+        assert!(!summary.repo.branch.is_empty());
+
+        let directory = dir_git_summary(&root)
+            .expect("read directory summary")
+            .expect("repository root has a summary");
+        assert!(directory.is_directory);
+        assert!(directory.changes.modified >= 2);
+        assert_eq!(directory.changes.untracked, 1);
+
+        let line_status = file_line_status(&tracked)
+            .expect("read line status")
+            .expect("tracked file is in a repository");
+        assert!(line_status.iter().any(|line| {
+            line.kind == GitLineChangeKind::Modified
+                && line.line_number == 2
+                && line.old_line_number == Some(2)
+        }));
+
+        std::fs::remove_dir_all(root).expect("clean preview summary root");
+    }
+
+    fn init_git_preview_repo(label: &str) -> PathBuf {
+        let root = unique_temp_dir(label);
+        std::fs::create_dir_all(&root).expect("create preview repository");
+        command_ok("git", &root, &["init", "--quiet"]);
+        command_ok(
+            "git",
+            &root,
+            &["config", "user.email", "kite@example.invalid"],
+        );
+        command_ok("git", &root, &["config", "user.name", "Kite Test"]);
+        root
     }
 
     fn command_available(program: &str, args: &[&str]) -> bool {

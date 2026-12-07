@@ -40,6 +40,7 @@ grep-matcher = "0.1.9"
 grep-regex = "0.1.14"
 grep-searcher = "0.1.17"
 ignore = "0.4.33"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 notify = "8.2.0"
 open = "5"
 regex = "1"
@@ -69,7 +70,10 @@ windows = { version = "0.62.2", features = [
     "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_Security",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
     "Win32_System_Ole",
     "Win32_System_Power",
     "Win32_System_Search",
@@ -93,6 +97,12 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+markdown = "1.0.0"
+
+[dev-dependencies]
+markdown = "1.0.0"
 
 [profile.dev]
 opt-level = 1
