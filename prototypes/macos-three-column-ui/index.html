@@ -2317,7 +2317,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 29</div>
+      <div class="brand-kicker">RFC / Review Build 30</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -5702,7 +5702,6 @@ function systemMenuMarkup(mode) {
 }
 
 function nativeMenuMarkup(contextKind, count = 1) {
-  const target = count > 1 ? `${count} 个项目` : "当前冻结目标";
   const groups = [
     ["打开", [
       ["native-open", "打开", "i-open", "↩"],
@@ -5733,13 +5732,11 @@ function nativeMenuMarkup(contextKind, count = 1) {
     ]]
   ];
   return [
-    contextNoteMarkup("系统完整菜单", `以下条目由 macOS / Shell 扩展提供<br>目标：<span class="mono">${escapeHtml(target)}</span><br><span class="mono">next main run loop · frozen TargetSet</span>`),
     ...groups.flatMap(([label, items], index) => [
       index ? '<div class="menu-sep"></div>' : '',
       contextSectionMarkup(label),
       ...items.map(([action, itemLabel, icon, shortcut]) => contextActionMarkup(action, itemLabel, icon, { shortcut }))
-    ]),
-    contextNoteMarkup("边界", "外部命令由 OS/第三方扩展执行；Kite 只负责入口、冻结目标和启动错误。")
+    ])
   ].join("");
 }
 
