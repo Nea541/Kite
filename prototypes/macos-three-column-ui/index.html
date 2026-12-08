@@ -418,8 +418,6 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .tab-curtain-close { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; color: var(--text-3); background: transparent; }
 .tab-curtain-close:hover { color: var(--text); background: var(--surface-hover); }
 .tab-curtain-list { padding: 5px; }
-.tab-curtain-section { padding: 2px 6px 3px; color: var(--text-3); font-size: 7.8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
-.tab-curtain-row + .tab-curtain-section { margin-top: 5px; padding-top: 6px; border-top: 1px solid var(--line); }
 .tab-curtain-row {
   width: 100%;
   height: 32px;
@@ -435,7 +433,9 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 }
 .tab-curtain-row:hover,
 .tab-curtain-row:focus-visible { color: var(--text); background: var(--surface-hover); outline: 0; }
-.tab-curtain-row.current { color: var(--text); background: var(--selection-soft); box-shadow: inset 2px 0 0 var(--selection); }
+.tab-curtain-row.current { color: var(--text); background: var(--selection-soft); }
+.tab-curtain-row.keyboard-active { color: var(--text); background: var(--surface-active); box-shadow: inset 2px 0 0 var(--selection), inset 0 0 0 1px color-mix(in srgb, var(--selection) 22%, transparent); }
+.tab-curtain-row.current.keyboard-active { background: var(--selection-soft); }
 .tab-curtain-folder-icon { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; color: var(--selection); background: var(--selection-soft); }
 .tab-curtain-name { min-width: 0; display: flex; align-items: center; gap: 5px; }
 .tab-curtain-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 620; }
@@ -444,8 +444,6 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .tab-curtain-meta { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 7.3px; white-space: nowrap; }
 .tab-curtain-count { min-width: 17px; height: 17px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 5px; background: var(--surface); font: 600 7.5px/1 var(--mono); }
 .tab-curtain-empty { padding: 16px 8px; text-align: center; color: var(--text-3); font-size: 8.5px; }
-.tab-curtain-footer { min-height: 30px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 8px; }
-.tab-curtain-footer .spacer { flex: 1; }
 .browser-tab {
   height: 30px;
   min-width: 96px;
@@ -2548,12 +2546,11 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       <section class="tab-curtain-panel" role="dialog" aria-modal="false" aria-label="打开新标签页">
         <div class="tab-curtain-search">
           <svg class="icon sm"><use href="#i-search"/></svg>
-          <input id="tabCurtainSearch" type="search" placeholder="搜索磁盘、目录或文件" autocomplete="off" aria-label="搜索磁盘、目录或文件">
+          <input id="tabCurtainSearch" type="search" placeholder="搜索磁盘、目录或文件" autocomplete="off" aria-label="搜索磁盘、目录或文件" aria-controls="tabCurtainList" aria-activedescendant="">
           <span class="keycap">Esc</span>
           <button class="tab-curtain-close" id="tabCurtainClose" type="button" aria-label="关闭近期目录面板" title="关闭"><svg class="icon sm"><use href="#i-x"/></svg></button>
         </div>
-        <div class="tab-curtain-list" id="tabCurtainList"></div>
-        <footer class="tab-curtain-footer"><span>↑↓ 选择</span><span>↵ 打开</span><span class="spacer"></span><span>⌘T</span></footer>
+        <div class="tab-curtain-list" id="tabCurtainList" role="listbox" aria-label="目录和文件结果"></div>
       </section>
     </div>
 
@@ -3419,6 +3416,7 @@ const commands = [
 ];
 
 let paletteIndex = 0;
+let tabCurtainActiveIndex = 0;
 let toastTimer = null;
 let dragState = null;
 let agentMessageSeq = 1;
@@ -3529,11 +3527,9 @@ function tabCurtainFolderPath(folder) {
 function tabCurtainDirectoryRowMarkup(entry, current = false) {
   const count = tabCountForFolder(entry.folder);
   const path = tabCurtainFolderPath(entry.folder);
-  const meta = current
-    ? `<em>当前</em>${count ? `<span class="tab-curtain-count">${count}</span>` : ""}`
-    : `${formatRecentDirectoryAge(entry.lastOpenedAt)}${count ? `<span class="tab-curtain-count">${count}</span>` : ""}`;
+  const meta = `${formatRecentDirectoryAge(entry.lastOpenedAt)}${count ? `<span class="tab-curtain-count">${count}</span>` : ""}`;
   return `
-    <button class="tab-curtain-row${current ? " current" : ""}" type="button" data-tab-curtain-folder="${escapeHtml(entry.folder)}">
+    <button class="tab-curtain-row${current ? " current" : ""}" type="button" role="option" aria-selected="false" data-tab-curtain-folder="${escapeHtml(entry.folder)}">
       <span class="tab-curtain-folder-icon">${svg("i-folder", "icon sm")}</span>
       <span class="tab-curtain-name"><strong>${escapeHtml(entry.folder)}</strong></span>
       <span class="tab-curtain-path" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
@@ -3545,7 +3541,7 @@ function tabCurtainFileRowMarkup(file) {
   const folder = file.directory || "Design System";
   const path = `${tabCurtainFolderPath(folder)}/${file.name}`;
   return `
-    <button class="tab-curtain-row" type="button" data-tab-curtain-folder="${escapeHtml(folder)}" data-tab-curtain-file="${escapeHtml(file.id)}">
+    <button class="tab-curtain-row" type="button" role="option" aria-selected="false" data-tab-curtain-folder="${escapeHtml(folder)}" data-tab-curtain-file="${escapeHtml(file.id)}">
       <span class="tab-curtain-folder-icon">${svg(file.icon, "icon sm")}</span>
       <span class="tab-curtain-name"><strong>${escapeHtml(file.name)}</strong></span>
       <span class="tab-curtain-path" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
@@ -3580,6 +3576,24 @@ function tabCurtainSearchResults(query) {
     .slice(0, 14);
 }
 
+function activateTabCurtainRow(index, scroll = false) {
+  const rows = [...byId("tabCurtainList")?.querySelectorAll("[data-tab-curtain-folder]") || []];
+  if (!rows.length) {
+    byId("tabCurtainSearch")?.removeAttribute("aria-activedescendant");
+    return;
+  }
+  tabCurtainActiveIndex = Math.max(0, Math.min(rows.length - 1, index));
+  rows.forEach((row, rowIndex) => {
+    row.id = `tab-curtain-option-${rowIndex}`;
+    const active = rowIndex === tabCurtainActiveIndex;
+    row.classList.toggle("keyboard-active", active);
+    row.setAttribute("aria-selected", String(active));
+  });
+  const activeRow = rows[tabCurtainActiveIndex];
+  byId("tabCurtainSearch")?.setAttribute("aria-activedescendant", activeRow.id);
+  if (scroll) activeRow.scrollIntoView({ block: "nearest" });
+}
+
 function renderTabCurtainList() {
   const list = byId("tabCurtainList");
   if (!list) return;
@@ -3587,8 +3601,9 @@ function renderTabCurtainList() {
   if (query) {
     const results = tabCurtainSearchResults(query);
     list.innerHTML = results.length
-      ? `<div class="tab-curtain-section">搜索结果 · ${results.length}</div>${results.map((entry) => entry.type === "file" ? tabCurtainFileRowMarkup(entry.file) : tabCurtainDirectoryRowMarkup({ folder: entry.folder })).join("")}`
+      ? results.map((entry) => entry.type === "file" ? tabCurtainFileRowMarkup(entry.file) : tabCurtainDirectoryRowMarkup({ folder: entry.folder, lastOpenedAt: entry.lastOpenedAt })).join("")
       : '<div class="tab-curtain-empty">没有匹配的磁盘、目录或文件</div>';
+    activateTabCurtainRow(0);
     return;
   }
   const currentFolder = state.folder;
@@ -3597,16 +3612,13 @@ function renderTabCurtainList() {
   const recent = state.recentDirectories
     .filter((entry) => entry.folder !== currentFolder)
     .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
-  list.innerHTML = `
-    <div class="tab-curtain-section">当前聚焦目录</div>
-    ${tabCurtainDirectoryRowMarkup(current, true)}
-    <div class="tab-curtain-section">最近打开</div>
-    ${recent.length ? recent.map((entry) => tabCurtainDirectoryRowMarkup(entry)).join("") : '<div class="tab-curtain-empty">暂无其他近期目录</div>'}
-  `;
+  list.innerHTML = [current, ...recent].map((entry, index) => tabCurtainDirectoryRowMarkup(entry, index === 0)).join("");
+  activateTabCurtainRow(0);
 }
 
 function renderTabCurtain() {
   byId("tabCurtainSearch").value = "";
+  tabCurtainActiveIndex = 0;
   renderTabCurtainList();
 }
 
@@ -7758,26 +7770,31 @@ function initEvents() {
     if (byId("tabCurtain").hidden) openTabCurtain(); else closeTabCurtain();
   });
   byId("tabCurtainClose").addEventListener("click", closeTabCurtain);
-  byId("tabCurtainSearch").addEventListener("input", renderTabCurtainList);
+  byId("tabCurtainSearch").addEventListener("input", () => {
+    tabCurtainActiveIndex = 0;
+    renderTabCurtainList();
+  });
   byId("tabCurtainList").addEventListener("click", (event) => {
     const row = event.target.closest("[data-tab-curtain-folder]");
     if (!row) return;
     newTab(row.dataset.tabCurtainFolder, row.dataset.tabCurtainFile || null);
   });
+  byId("tabCurtainList").addEventListener("mouseover", (event) => {
+    const row = event.target.closest("[data-tab-curtain-folder]");
+    if (!row) return;
+    const rows = [...byId("tabCurtainList").querySelectorAll("[data-tab-curtain-folder]")];
+    activateTabCurtainRow(rows.indexOf(row));
+  });
   byId("tabCurtain").addEventListener("keydown", (event) => {
     const rows = [...byId("tabCurtainList").querySelectorAll("[data-tab-curtain-folder]")];
-    const index = rows.indexOf(document.activeElement);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
-      const next = index < 0
-        ? (direction > 0 ? 0 : rows.length - 1)
-        : Math.max(0, Math.min(rows.length - 1, index + direction));
-      rows[next]?.focus();
-    } else if (event.key === "Enter") {
-      const row = index >= 0 ? rows[index] : rows[0];
-      if (!row) return;
+      activateTabCurtainRow(tabCurtainActiveIndex + direction, true);
+      byId("tabCurtainSearch").focus();
+    } else if (event.key === "Enter" && rows.length) {
       event.preventDefault();
+      const row = rows[tabCurtainActiveIndex] || rows[0];
       newTab(row.dataset.tabCurtainFolder, row.dataset.tabCurtainFile || null);
     }
   });
