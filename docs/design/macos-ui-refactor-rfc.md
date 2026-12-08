@@ -53,7 +53,7 @@ Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **Na
 
 ```text
 ┌────────────┬──────────────┬──────────────────────────────┬──────────────┐
-│ ● ● ●      │ [暂存] [活动] │ [Design System ×] [Kite ×] + │ Inspector    │
+│ ● ● ●      │ 暂存 3   + < │ [Design System ×] [Kite ×] + │ Inspector    │
 │ Sidebar    │ Extension    ├──────────────────────────────┤ Preview      │
 │            │              │ [导航]        [打开] [搜索]  │ Details      │
 │ 工作区      │ 暂存文件列表  ├──────────────────────┬───────┤ Agent        │
@@ -69,7 +69,7 @@ Kite 主窗口收敛为一个纯粹的 macOS 三栏文件导航器，采用 **Na
 | 栏 | 职责 | 不承担 |
 |---|---|---|
 | Sidebar | 工作区、收藏、设备与网络、已打开编辑器、设置 | 暂存内容；展开无限层目录树；重复文件会话列表 |
-| Extension Workspace | 暂存、活动及其他可切换的辅助工作区 | 文件主浏览；第二套 Sidebar |
+| Extension Workspace | 暂存工作区；未来只接入具备独立任务的辅助模块 | 文件主浏览；第二套 Sidebar |
 | Content | 当前目录文件列表；必要时内部横向承载多级文件分栏 | 编辑器宿主 |
 | Detail | Preview / Details / Agent | 第二套文件导航 |
 
@@ -203,10 +203,9 @@ Content 画布提供三种一等视图：
 主窗口在 Sidebar 与 Content 之间提供独立的 Extension Workspace，不再把暂存区放在 Sidebar：
 
 - 扩展区是独立列，默认宽约 204pt，收起后释放全部宽度给 Workspace；
-- 顶部模式导航承载“暂存 / 活动”等身份，可继续扩展到其他辅助工作区；
+- 当前只承载暂存工作区；以后新增扩展模块必须有独立任务和状态，不展示空壳模式；
 - 暂存模式支持跨目录拖放、通过 `Command/Ctrl + Shift + A` 收集当前选择、单项移除、复制全部、移动全部和清空；
 - 暂存文件名在窄列内最多换行两行，来源目录与类型保持单行；
-- 活动模式按最近访问时间展示目录上下文；
 - 扩展区内容属于主窗口会话，不随文件标签页切换而丢失；
 - 复制/移动目标使用当前标签页目录，并在执行前保持目标可见；
 - 暂存区只保存引用和待执行动作，不复制业务状态。
@@ -524,7 +523,7 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 
 - [ ] 启动后只出现一条导航带，不出现 Git / Documents 顶层 Tab。
 - [ ] Sidebar、Extension Workspace、Content、Inspector 的职责和焦点顺序稳定。
-- [ ] Extension Workspace 位于 Sidebar 与 Workspace 之间，可切换暂存/活动模式并独立收起。
+- [ ] Extension Workspace 位于 Sidebar 与 Workspace 之间，展示暂存工作区并独立收起。
 - [ ] 暂存窄列中的文件名最多换行两行，批量动作固定在扩展区底部。
 - [ ] 1000 / 1280 / 1440 / 1920 宽度下自动收栏，不出现内容互相压盖。
 - [ ] 点击文件夹推进文件画布；返回、前进、上级、Command+L 和搜索无回归。

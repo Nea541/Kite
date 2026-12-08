@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 42
+# Kite macOS 三栏 UI 重构 Demo · Review Build 43
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -27,9 +27,9 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - 主从架构：Sidebar / Extension Workspace / Content + Inspector。
 - Toolbar 上方的独立文件标签页栏：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
 - 新建标签页先展开居中的挂帘式浮层：搜索框保持输入焦点，顶部结果同时默认高亮；搜索为空时 `Enter` 打开当前目录，有内容时列表即时过滤，单行结果覆盖磁盘、目录和文件。
-- Extension Workspace：位于 Sidebar 与 Workspace 之间，可切换“暂存 / 活动”等身份，并可独立收起。
+- Extension Workspace：位于 Sidebar 与 Workspace 之间，当前承载暂存工作区，并可独立收起；其他模块需有真实任务后再接入。
 - 暂存模式支持跨目录收集、拖放、快捷键加入、批量复制/移动/清空；窄列中的文件名最多显示两行。
-- 扩展区导航采用单一工作区选择器：顶部只显示当前模式，点击后展开“暂存 / 最近活动”等模式菜单，并保留添加与收起动作。
+- 扩展区导航保持单一职责：顶部显示暂存工作区、数量和添加入口，右侧提供收起动作。
 - 三种视图模式：详细信息树图、Kite 分栏、大图标网格。
 - 分栏模式最后一列支持列内详细信息，可展开/收起名称、修改日期、类型和大小。
 - 分栏视图支持 `Shift + 滚轮` 横向滑动，并在状态栏显示操作提示。
@@ -126,7 +126,6 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 - `preview-main.png`：主窗口
 - `preview-shelf.png`：Sidebar 与 Workspace 之间的暂存扩展列
-- `preview-extension-activity.png`：扩展区的最近活动模式
 - `preview-tab-curtain.png`：新建标签页的近期目录挂帘
 - `preview-details.png`：详细信息树图
 - `preview-columns.png`：Kite 分栏视图
