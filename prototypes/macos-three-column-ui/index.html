@@ -998,39 +998,28 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .inspector-metadata-row dt { color: var(--text-3); font-size: 9px; white-space: nowrap; }
 .inspector-metadata-row dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 9.5px; text-align: right; }
 .inspector-metadata-row dd.mono { font: 500 8.8px/1.4 var(--mono); }
-.inspector-action-list { display: grid; gap: 4px; }
-.inspector-action-bar { display: grid; gap: 4px; }
-.inspector-primary-action,
-.inspector-secondary-action {
+.inspector-actions-slot { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); }
+.inspector-action-row { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 3px; }
+.inspector-action-row.single { grid-template-columns: minmax(0,1fr); }
+.inspector-action-button {
+  height: 27px;
+  padding: 0 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  border-radius: 8px;
-  font-size: 9.2px;
-  font-weight: 620;
-  white-space: nowrap;
-}
-.inspector-primary-action {
-  height: 31px;
-  padding: 0 9px;
-  color: var(--text);
-  background: var(--accent-soft);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
-}
-.inspector-primary-action:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.inspector-primary-action .icon { color: var(--accent); }
-.inspector-secondary-actions { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px; }
-.inspector-secondary-action {
-  height: 28px;
-  padding: 0 6px;
+  gap: 4px;
+  border-radius: 7px;
   color: var(--text-3);
   background: var(--surface);
   border: 1px solid var(--line);
+  font-size: 8.3px;
+  font-weight: 610;
+  white-space: nowrap;
 }
-.inspector-secondary-action:hover { color: var(--text); background: var(--surface-hover); }
-.inspector-secondary-action[disabled] { opacity: .42; pointer-events: none; }
-.inspector-secondary-action .icon { color: var(--text-3); }
+.inspector-action-button:hover { color: var(--text); background: var(--surface-hover); }
+.inspector-action-button.primary { color: var(--text); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 22%, var(--line)); }
+.inspector-action-button.primary .icon { color: var(--accent); }
+.inspector-action-button[disabled] { opacity: .42; pointer-events: none; }
 .meta-list { display: grid; gap: 7px; }
 .meta-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 10.5px; }
 .meta-row dt { width: 66px; flex: none; color: var(--text-3); }
@@ -2359,7 +2348,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 34</div>
+      <div class="brand-kicker">RFC / Review Build 35</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2581,10 +2570,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
             <div class="inspector-section">
               <div class="inspector-section-title">文件信息</div>
               <dl class="inspector-metadata" id="inspectorMetadata"></dl>
-            </div>
-            <div class="inspector-section">
-              <div class="inspector-section-title">快捷操作</div>
-              <div class="inspector-action-list" id="inspectorActions"></div>
+              <div class="inspector-actions-slot" id="inspectorActions"></div>
             </div>
           </section>
 
@@ -2594,10 +2580,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
               <div class="inspector-file-path">由 Core 提供，UI 不复制元数据语义</div>
             </div>
             <dl class="details-table" id="detailsTable"></dl>
-            <div class="inspector-section">
-              <div class="inspector-section-title">快捷操作</div>
-              <div class="inspector-action-list" id="detailsActions"></div>
-            </div>
+            <div class="inspector-actions-slot" id="detailsActions"></div>
           </section>
 
           <section class="inspector-panel agent-inspector-panel" id="agentPanel" data-panel="agent" role="tabpanel">
@@ -3948,27 +3931,25 @@ function inspectorMetadataMarkup(file) {
 }
 
 function inspectorPrimaryAction(file) {
-  if (file.preview === "folder") return { label: "打开文件夹", detail: "进入目录继续浏览", icon: "i-folder" };
-  if (file.preview === "mindmap") return { label: "在 Mindmap 中打开", detail: "编辑主题、结构与画布", icon: "i-mindmap" };
-  if (isTextLikeFile(file)) return { label: "用 Document 打开", detail: "编辑源码并实时预览", icon: "i-doc" };
+  if (file.preview === "folder") return { label: "打开", detail: "打开文件夹并进入目录", icon: "i-folder" };
+  if (file.preview === "mindmap") return { label: "打开", detail: "在 Mindmap 中编辑结构与画布", icon: "i-mindmap" };
+  if (isTextLikeFile(file)) return { label: "打开", detail: "用 Document 编辑源码并实时预览", icon: "i-doc" };
   return { label: "打开", detail: "使用系统默认应用", icon: "i-open" };
 }
 
 function inspectorActionsMarkup(file) {
   const primary = inspectorPrimaryAction(file);
   return `
-    <div class="inspector-action-bar">
-      <button class="inspector-primary-action" type="button" data-inspector-action="open" title="${escapeHtml(primary.detail)}">
+    <div class="inspector-action-row">
+      <button class="inspector-action-button primary" type="button" data-inspector-action="open" title="${escapeHtml(primary.detail)}" aria-label="${escapeHtml(primary.detail)}">
         ${svg(primary.icon, "icon sm")}<span>${escapeHtml(primary.label)}</span>
       </button>
-      <div class="inspector-secondary-actions">
-        <button class="inspector-secondary-action" type="button" data-inspector-action="open-with" title="${file.preview === "folder" ? "文件夹不支持外部应用" : "选择兼容应用"}"${file.preview === "folder" ? " disabled" : ""}>
-          ${svg("i-open", "icon sm")}<span>打开方式</span>
-        </button>
-        <button class="inspector-secondary-action" type="button" data-inspector-action="properties" title="${file.preview === "folder" ? "打开目录属性与空间分析" : "查看完整文件属性"}">
-          ${svg("i-group", "icon sm")}<span>属性</span>
-        </button>
-      </div>
+      <button class="inspector-action-button" type="button" data-inspector-action="open-with" title="${file.preview === "folder" ? "文件夹不支持外部应用" : "选择兼容应用"}"${file.preview === "folder" ? " disabled" : ""}>
+        ${svg("i-open", "icon sm")}<span>打开方式</span>
+      </button>
+      <button class="inspector-action-button" type="button" data-inspector-action="properties" title="${file.preview === "folder" ? "打开目录属性与空间分析" : "查看完整文件属性"}">
+        ${svg("i-group", "icon sm")}<span>属性</span>
+      </button>
     </div>`;
 }
 
@@ -5069,7 +5050,7 @@ function renderSelectionInspector() {
     ["位置", "~/repo/kite/design-system", "mono"],
     ["操作范围", "当前选择集", ""]
   ].map(([key, value, className]) => `<div class="inspector-metadata-row"><dt>${escapeHtml(key)}</dt><dd class="${className}" title="${escapeHtml(value)}">${escapeHtml(value)}</dd></div>`).join("");
-  byId("inspectorActions").innerHTML = '<button class="inspector-secondary-action" type="button" data-inspector-action="batch">' + svg("i-more", "icon sm") + '<span>批量操作</span></button>';
+  byId("inspectorActions").innerHTML = '<div class="inspector-action-row single"><button class="inspector-action-button" type="button" data-inspector-action="batch">' + svg("i-more", "icon sm") + '<span>批量操作</span></button></div>';
   byId("detailsActions").innerHTML = byId("inspectorActions").innerHTML;
   byId("detailsTable").innerHTML = [
     ["选择数量", String(selected.length)],

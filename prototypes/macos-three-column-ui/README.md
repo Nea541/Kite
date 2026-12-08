@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 34
+# Kite macOS 三栏 UI 重构 Demo · Review Build 35
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -57,7 +57,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Sidebar 显示用户、各个本地磁盘和网络盘，并显示占用比例与容量提示；底部只保留设置按钮。
 - 路径合并到 Content 头部；项目数、选择数、可用空间和 Git 状态只在底部状态栏显示。
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
-- Inspector 的 Preview / Details / Agent 模式；文件预览页显示类型、大小、创建时间、修改时间、位置和编码，并以紧凑动作条提供“用 Document 打开 / 打开方式 / 属性”。
+- Inspector 的 Preview / Details / Agent 模式；文件预览页显示类型、大小、创建时间、修改时间、位置和编码，并以一行动作条提供“打开 / 打开方式 / 属性”。
 - 文本与代码文件通过 Inspector 打开时进入对应 Document 标签，并同步共享 Editor Navigator 的活动文件。
 - Inspector 的 Git 状态收敛为文件名行内徽标，仅表达版本状态；详细暂存语义放在 tooltip，占用一个独立状态分区。
 - 路径胶囊、导航岛、动作岛和打开方式浮层。
