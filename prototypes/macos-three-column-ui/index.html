@@ -15,6 +15,7 @@
   --r-capsule: 999px;
   --r-row: 7px;
   --sidebar: 232px;
+  --extension: 204px;
   --inspector: 306px;
   --titlebar: 44px;
   --chrome: 48px;
@@ -251,11 +252,11 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   height: 820px;
   margin: 26px auto 0;
   display: grid;
-  grid-template-columns: var(--sidebar) minmax(0, 1fr);
-  transition: transform var(--base) var(--ease), filter var(--base) var(--ease), opacity var(--base) var(--ease);
+  grid-template-columns: var(--sidebar) var(--extension) minmax(0, 1fr);
+  transition: grid-template-columns var(--base) var(--ease), transform var(--base) var(--ease), filter var(--base) var(--ease), opacity var(--base) var(--ease);
 }
 .workspace {
-  grid-column: 2;
+  grid-column: 3;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -573,9 +574,12 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .open-button .chevron { opacity: .7; transition: transform var(--fast) var(--ease); }
 .open-button[aria-expanded="true"] .chevron { transform: rotate(180deg); }
 
-.main-window.sidebar-hidden { grid-template-columns: 0 minmax(0, 1fr); }
+.main-window.sidebar-hidden { grid-template-columns: 0 var(--extension) minmax(0, 1fr); }
 .main-window.sidebar-hidden .sidebar { display: none; }
 .main-window.sidebar-hidden .sidebar-reveal { display: grid; }
+.main-window.extension-hidden { grid-template-columns: var(--sidebar) 0 minmax(0, 1fr); }
+.main-window.extension-hidden .extension-workspace { display: none; }
+.main-window.sidebar-hidden.extension-hidden { grid-template-columns: 0 0 minmax(0, 1fr); }
 .split-view {
   flex: 1;
   min-height: 0;
@@ -755,129 +759,92 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .empty-state { display: grid; min-height: 260px; place-items: center; padding: 32px; text-align: center; color: var(--text-3); }
 .empty-state strong { display: block; margin-bottom: 4px; color: var(--text-2); font-size: 13px; }
 
-.shelf {
-  margin: 4px 4px 15px;
-  border-radius: 14px;
+.extension-workspace {
+  grid-column: 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--sidebar-bg) 78%, var(--canvas-bg) 22%);
+  border-right: 1px solid var(--line);
   overflow: hidden;
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
-  border: 1px solid var(--line);
 }
-.shelf-header {
-  width: 100%;
-  min-height: 38px;
-  padding: 0 9px;
+.extension-header {
+  flex: none;
+  height: var(--titlebar);
+  padding: 0 6px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--text-2);
-  background: transparent;
-  text-align: left;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
 }
-.shelf-header:hover { color: var(--text); background: var(--surface-hover); }
-.shelf-icon {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.shelf-title { flex: 1; font-size: 11.5px; font-weight: 660; }
-.shelf-count {
-  min-width: 19px;
-  height: 19px;
+.extension-mode-switch { flex: 1; min-width: 0; display: flex; gap: 1px; padding: 2px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
+.extension-mode-button {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
   padding: 0 5px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--r-capsule);
-  color: var(--text-3);
-  background: var(--surface-active);
-  font: 650 9px/1 var(--mono);
-}
-.shelf-chevron { color: var(--text-3); transition: transform var(--fast) var(--ease); }
-.shelf.collapsed .shelf-chevron { transform: rotate(-90deg); }
-.shelf.collapsed .shelf-body { display: none; }
-.shelf.drag-over { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.shelf-body { padding: 0 8px 8px; }
-.shelf-empty {
-  padding: 11px;
-  border-radius: 10px;
-  border: 1px dashed var(--line-strong);
-  background: color-mix(in srgb, var(--code-bg) 58%, transparent);
-  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
-}
-.shelf-empty.drag-over {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.shelf-empty-title { color: var(--text-2); font-size: 10.5px; font-weight: 650; }
-.shelf-empty p { margin: 4px 0 9px; color: var(--text-3); font-size: 9.5px; line-height: 1.55; }
-.shelf-empty .keycap { min-width: 0; height: 18px; padding: 0 5px; }
-.shelf-add-selection {
-  height: 25px;
-  padding: 0 8px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  border-radius: 8px;
-  color: var(--text-2);
-  background: var(--surface-hover);
-  border: 1px solid var(--line);
-  font-size: 9.5px;
-  font-weight: 600;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 7px;
+  color: var(--text-3);
+  background: transparent;
+  font-size: 8.8px;
+  font-weight: 610;
 }
-.shelf-add-selection:hover { color: var(--text); background: var(--surface-active); }
-.shelf-list { display: grid; gap: 3px; }
-.shelf-item {
-  min-height: 35px;
-  padding: 3px 4px 3px 6px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.extension-mode-button:hover { color: var(--text); background: var(--surface-hover); }
+.extension-mode-button.active { color: var(--text); background: var(--surface-active); }
+.extension-collapse-button { width: 25px; height: 25px; flex: none; display: grid; place-items: center; border-radius: 7px; color: var(--text-3); background: transparent; }
+.extension-collapse-button:hover { color: var(--text); background: var(--surface-hover); }
+.extension-body { flex: 1; min-height: 0; display: flex; }
+.extension-pane { flex: 1; min-width: 0; min-height: 0; display: none; flex-direction: column; }
+.extension-pane.active { display: flex; }
+.extension-pane-tools { flex: none; min-height: 33px; padding: 3px 6px; display: flex; align-items: center; justify-content: flex-end; border-bottom: 1px solid var(--line); }
+.extension-add-selection { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); }
+.extension-add-selection:hover { color: var(--text); background: var(--surface-active); }
+.shelf-empty {
+  margin: 8px 7px;
+  padding: 13px 10px;
   border-radius: 9px;
+  border: 1px dashed var(--line-strong);
+  background: color-mix(in srgb, var(--code-bg) 52%, transparent);
+  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
+}
+.extension-pane.drag-over .shelf-empty { border-color: var(--accent); background: var(--accent-soft); }
+.shelf-empty-title { color: var(--text-2); font-size: 9.8px; font-weight: 650; }
+.shelf-empty p { margin: 4px 0 0; color: var(--text-3); font-size: 8.5px; line-height: 1.5; }
+.shelf-empty .keycap { min-width: 0; height: 17px; padding: 0 4px; }
+.shelf-list { flex: 1; min-height: 0; overflow: auto; padding: 5px 6px; display: grid; align-content: start; gap: 2px; scrollbar-width: thin; }
+.shelf-item {
+  min-height: 42px;
+  padding: 5px 3px 5px 5px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: 8px;
   color: var(--text-2);
 }
 .shelf-item:hover { background: var(--surface-hover); color: var(--text); }
-.shelf-item .file-icon { width: 23px; height: 23px; border-radius: 7px; }
+.shelf-item .file-icon { width: 22px; height: 22px; flex: none; border-radius: 6px; }
 .shelf-item-copy { flex: 1; min-width: 0; }
-.shelf-item-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 560; }
-.shelf-item-path { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 8.5px; }
-.shelf-remove {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border-radius: 6px;
-  display: grid;
-  place-items: center;
-  color: var(--text-3);
-  background: transparent;
-  font-size: 12px;
-}
+.shelf-item-name { display: -webkit-box; overflow: hidden; white-space: normal; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 9.3px; font-weight: 590; line-height: 1.35; }
+.shelf-item-path { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 7.8px; }
+.shelf-remove { width: 19px; height: 19px; flex: none; border-radius: 5px; display: grid; place-items: center; color: var(--text-3); background: transparent; font-size: 12px; }
 .shelf-remove:hover { color: var(--text); background: var(--surface-active); }
-.shelf-actions {
-  margin-top: 5px;
-  padding-top: 6px;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  border-top: 1px solid var(--line);
-}
-.shelf-actions button {
-  height: 25px;
-  padding: 0 7px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-radius: 8px;
-  color: var(--text-3);
-  background: transparent;
-  font-size: 9px;
-  font-weight: 600;
-}
+.shelf-actions { flex: none; min-height: 34px; padding: 4px 6px; display: flex; align-items: center; gap: 3px; border-top: 1px solid var(--line); }
+.shelf-actions button { height: 25px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; border-radius: 7px; color: var(--text-3); background: transparent; font-size: 8.5px; font-weight: 600; }
 .shelf-actions button:hover { color: var(--text); background: var(--surface-hover); }
-.shelf-actions .shelf-clear { margin-left: auto; padding: 0 6px; }
+.shelf-actions .shelf-clear { margin-left: auto; padding: 0 5px; }
+.extension-activity-list { flex: 1; min-height: 0; overflow: auto; padding: 6px; display: grid; align-content: start; gap: 2px; }
+.extension-activity-item { width: 100%; min-height: 38px; padding: 4px 6px; display: grid; grid-template-columns: 22px minmax(0,1fr); align-items: center; gap: 7px; border-radius: 8px; color: var(--text-2); background: transparent; text-align: left; }
+.extension-activity-item:hover { color: var(--text); background: var(--surface-hover); }
+.extension-activity-item .icon { color: var(--selection); }
+.extension-activity-copy { min-width: 0; }
+.extension-activity-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; font-weight: 600; }
+.extension-activity-meta { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 7.5px; }
+
 .file-grid, .columns-view { display: none; }
 .content-canvas.mode-icons .file-table,
 .content-canvas.mode-icons .columns-view { display: none; }
@@ -2281,6 +2248,7 @@ body.annotate .split-view > *,
 body.annotate .editor-layout > * { outline: 1px dashed color-mix(in srgb, var(--selection) 60%, transparent); outline-offset: -1px; }
 body.annotate .island { outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 2px; }
 body.annotate .sidebar::before,
+body.annotate .extension-workspace::before,
 body.annotate .workspace-toolbar::before,
 body.annotate .content-canvas::before,
 body.annotate .content-tab-bar::before,
@@ -2297,7 +2265,7 @@ body.annotate .git-diff-pane::before {
 body.annotate .sidebar::before {
   top: calc(var(--titlebar) + 7px) !important;
 }
-body.annotate .workspace-toolbar, body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
+body.annotate .extension-workspace, body.annotate .workspace-toolbar, body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
 body.annotate .status-bar,
 body.annotate .editor-split-window > *, body.annotate .git-main, body.annotate .git-commit-pane, body.annotate .git-diff-pane { position: relative; }
 body.annotate .island[data-label]::after {
@@ -2327,7 +2295,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 }
 @media (max-width: 1260px) {
   .main-window { height: 790px; }
-  :root { --sidebar: 226px; --inspector: 300px; }
+  :root { --sidebar: 226px; --extension: 188px; --inspector: 300px; }
   .review-spec { display: none; }
   .search-island { min-width: 174px; }
   .search-shell { min-width: 120px; }
@@ -2336,7 +2304,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 @media (max-width: 1040px) {
   .main-window { height: 760px; }
   .path-hint { display: none; }
-  :root { --sidebar: 218px; --inspector: 284px; }
+  :root { --sidebar: 218px; --extension: 174px; --inspector: 284px; }
   .search-island { min-width: 146px; }
   .search-island .search-shell { min-width: 100px; }
   .browser-tab { min-width: 68px; max-width: 112px; flex-basis: 112px; }
@@ -2415,7 +2383,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 41</div>
+      <div class="brand-kicker">RFC / Review Build 42</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2456,29 +2424,6 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
             </nav>
           </div>
 
-          <section class="shelf" id="shelfPanel" aria-label="暂存架">
-            <button class="shelf-header" id="shelfToggle" type="button" aria-expanded="true">
-              <span class="shelf-icon"><svg class="icon sm"><use href="#i-archive"/></svg></span>
-              <span class="shelf-title">暂存架</span>
-              <span class="shelf-count" id="shelfCount">0</span>
-              <svg class="icon sm shelf-chevron"><use href="#i-chevron"/></svg>
-            </button>
-            <div class="shelf-body" id="shelfBody">
-              <div class="shelf-empty" id="shelfEmpty">
-                <div class="shelf-empty-title">收集不同文件夹的文件</div>
-                <p>把文件拖到这里，或按 <span class="keycap">⌃⇧A</span> 收集当前选择。</p>
-                <button class="shelf-add-selection" id="addSelectionToShelf" type="button">
-                  <svg class="icon sm"><use href="#i-plus"/></svg>添加当前选择
-                </button>
-              </div>
-              <div class="shelf-list" id="shelfList" aria-live="polite"></div>
-              <div class="shelf-actions" id="shelfActions" hidden>
-                <button type="button" id="shelfCopyAll"><svg class="icon sm"><use href="#i-doc"/></svg>复制全部</button>
-                <button type="button" id="shelfMoveAll"><svg class="icon sm"><use href="#i-open"/></svg>移动全部</button>
-                <button class="shelf-clear" type="button" id="shelfClear" title="清空暂存架" aria-label="清空暂存架"><svg class="icon sm"><use href="#i-trash"/></svg></button>
-              </div>
-            </div>
-          </section>
 
           <div class="sidebar-section">
             <div class="section-caption">收藏</div>
@@ -2537,6 +2482,36 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
       </aside>
 
+    <aside class="extension-workspace" id="extensionWorkspace" data-label="EXTENSION WORKSPACE" aria-label="扩展工作区">
+      <header class="extension-header">
+        <div class="extension-mode-switch" role="tablist" aria-label="扩展工作区模式">
+          <button class="extension-mode-button active" type="button" role="tab" aria-selected="true" data-extension-mode="shelf"><svg class="icon sm"><use href="#i-archive"/></svg><span>暂存</span><span class="shelf-count" id="shelfCount">0</span></button>
+          <button class="extension-mode-button" type="button" role="tab" aria-selected="false" data-extension-mode="activity"><svg class="icon sm"><use href="#i-clock"/></svg><span>活动</span></button>
+        </div>
+        <button class="extension-collapse-button" id="extensionCollapse" type="button" title="收起扩展工作区" aria-label="收起扩展工作区"><svg class="icon sm"><use href="#i-left"/></svg></button>
+      </header>
+      <div class="extension-body">
+        <section class="extension-pane active" id="shelfPanel" data-extension-pane="shelf" aria-label="暂存工作区">
+          <div class="extension-pane-tools">
+            <button class="extension-add-selection" id="addSelectionToShelf" type="button" title="添加当前选择" aria-label="添加当前选择"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="shelf-empty" id="shelfEmpty">
+            <div class="shelf-empty-title">暂无暂存项</div>
+            <p>拖入文件，或使用上方 + 添加当前选择。</p>
+          </div>
+          <div class="shelf-list" id="shelfList" aria-live="polite"></div>
+          <div class="shelf-actions" id="shelfActions" hidden>
+            <button type="button" id="shelfCopyAll"><svg class="icon sm"><use href="#i-doc"/></svg>复制</button>
+            <button type="button" id="shelfMoveAll"><svg class="icon sm"><use href="#i-open"/></svg>移动</button>
+            <button class="shelf-clear" type="button" id="shelfClear" title="清空暂存区" aria-label="清空暂存区"><svg class="icon sm"><use href="#i-trash"/></svg></button>
+          </div>
+        </section>
+        <section class="extension-pane" id="extensionActivityPane" data-extension-pane="activity" aria-label="最近活动">
+          <div class="extension-activity-list" id="extensionActivityList"></div>
+        </section>
+      </div>
+    </aside>
+
     <section class="workspace">
             <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
       <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
@@ -2568,6 +2543,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 
         <div class="island action-island" data-label="ACTION ISLAND">
           <button class="icon-button" type="button" id="agentButton" title="在检查器中打开 Agent" aria-label="在检查器中打开 Agent"><svg class="icon"><use href="#i-sparkles"/></svg></button>
+          <button class="icon-button active" type="button" id="extensionToggle" title="显示或隐藏扩展工作区" aria-label="显示或隐藏扩展工作区"><svg class="icon"><use href="#i-archive"/></svg></button>
           <button class="icon-button" type="button" id="inspectorToggle" title="显示或隐藏检查器" aria-label="显示或隐藏检查器"><svg class="icon"><use href="#i-list"/></svg></button>
           <button class="icon-button text open-button" type="button" id="openButton" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-open"/></svg><span>打开</span><svg class="icon sm chevron"><use href="#i-chevron"/></svg></button>
         </div>
@@ -3218,7 +3194,8 @@ const state = {
     { folder: "Downloads", lastOpenedAt: Date.now() - 26 * 60 * 60 * 1000 }
   ],
   shelf: [],
-  shelfOpen: true,
+  extensionOpen: true,
+  extensionMode: "shelf",
   dragFileId: null,
   windows: { propertyWindow: false, agentWindow: false, gitWindow: false, documentWindow: false, mindmapWindow: false },
   activeWindow: null,
@@ -3240,7 +3217,7 @@ const state = {
       contextFiles: [{ id: "readme", name: "README.md" }],
       messages: [
         { id: "agent-u-seed", role: "user", text: "检查当前目录，给出 UI 重构优先级。", attachments: [{ id: "readme", name: "README.md" }] },
-        { id: "agent-a-seed", role: "assistant", text: "已把 **Design System** 作为会话工作目录。\n\n建议按以下顺序推进：\n1. 先收敛主窗口三栏与独立窗口边界。\n2. 用紧凑密度统一工具栏、标签页和文件列表。\n3. 最后补齐 Agent、暂存架和排序分组的组合状态。", status: "done", thinking: true, sources: [{ title: "Kite UI RFC" }, { title: "macOS HIG" }] }
+        { id: "agent-a-seed", role: "assistant", text: "已把 **Design System** 作为会话工作目录。\n\n建议按以下顺序推进：\n1. 先收敛主窗口三栏与独立窗口边界。\n2. 用紧凑密度统一工具栏、标签页和文件列表。\n3. 最后补齐 Agent、暂存区和排序分组的组合状态。", status: "done", thinking: true, sources: [{ title: "Kite UI RFC" }, { title: "macOS HIG" }] }
       ]
     }
   ],
@@ -3401,7 +3378,7 @@ const commands = [
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
   { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => { const file = fileById(state.selectedId); file && file.preview !== "folder" ? routeFile(file) : openWindow("documentWindow"); } },
   { id: "new-tab", title: "新建文件标签页", desc: "从当前或近期目录打开新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => openTabCurtain() },
-  { id: "shelf-add", title: "加入暂存架", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
+  { id: "shelf-add", title: "加入暂存区", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
   { id: "view-details", title: "详细信息视图", desc: "显示可展开的列表树图", icon: "i-list", shortcut: "", run: () => setView("details") },
   { id: "view-columns", title: "分栏视图", desc: "使用 Kite 的横向层级分栏浏览", icon: "i-columns", shortcut: "", run: () => setView("columns") },
   { id: "view-icons", title: "大图标视图", desc: "以大图标网格浏览当前目录", icon: "i-grid", shortcut: "", run: () => setView("icons") },
@@ -3462,6 +3439,7 @@ function renderTabs() {
       <button class="tab-close" type="button" data-close-tab="${escapeHtml(tab.id)}" title="关闭 ${escapeHtml(tab.title)}" aria-label="关闭 ${escapeHtml(tab.title)}">×</button>
     </div>
   `).join("");
+  renderExtensionWorkspace();
 }
 
 function activateTab(id, announce = true) {
@@ -3477,7 +3455,6 @@ function activateTab(id, announce = true) {
   state.selectionAnchorId = state.selectedId;
   byId("fileSearch").value = state.query;
   renderTabs();
-  renderShelf();
   renderAgent();
   renderPropertyWindow();
   renderSortGroupMenus();
@@ -4220,7 +4197,7 @@ function addToShelf(fileId) {
   const folder = currentTab()?.folder || state.folder;
   const key = shelfKey(file.id, folder);
   if (state.shelf.some((item) => item.key === key)) {
-    toast(`“${file.name}”已在暂存架中`);
+    toast(`“${file.name}”已在暂存区中`);
     return;
   }
   state.shelf.push({
@@ -4232,9 +4209,10 @@ function addToShelf(fileId) {
     color: file.color,
     folder
   });
-  state.shelfOpen = true;
-  renderShelf();
-  toast(`已加入暂存架：${file.name}`);
+  state.extensionOpen = true;
+  state.extensionMode = "shelf";
+  renderExtensionWorkspace();
+  toast(`已加入暂存区：${file.name}`);
 }
 
 function addSelectionToShelf() {
@@ -4245,18 +4223,15 @@ function removeFromShelf(key) {
   const item = state.shelf.find((entry) => entry.key === key);
   state.shelf = state.shelf.filter((entry) => entry.key !== key);
   renderShelf();
-  if (item) toast(`已从暂存架移除：${item.name}`);
+  if (item) toast(`已从暂存区移除：${item.name}`);
 }
 
 function renderShelf() {
-  const panel = byId("shelfPanel");
   const list = byId("shelfList");
   const empty = byId("shelfEmpty");
   const actions = byId("shelfActions");
-  if (!panel || !list || !empty || !actions) return;
+  if (!list || !empty || !actions) return;
   byId("shelfCount").textContent = String(state.shelf.length);
-  panel.classList.toggle("collapsed", !state.shelfOpen);
-  byId("shelfToggle").setAttribute("aria-expanded", String(state.shelfOpen));
   empty.hidden = state.shelf.length > 0;
   actions.hidden = state.shelf.length === 0;
   list.innerHTML = state.shelf.map((item) => `
@@ -4266,9 +4241,47 @@ function renderShelf() {
         <span class="shelf-item-name">${escapeHtml(item.name)}</span>
         <span class="shelf-item-path">${escapeHtml(item.folder)} · ${escapeHtml(item.kind)}</span>
       </span>
-      <button class="shelf-remove" type="button" data-remove-shelf="${escapeHtml(item.key)}" title="从暂存架移除" aria-label="从暂存架移除 ${escapeHtml(item.name)}">×</button>
+      <button class="shelf-remove" type="button" data-remove-shelf="${escapeHtml(item.key)}" title="从暂存区移除" aria-label="从暂存区移除 ${escapeHtml(item.name)}">×</button>
     </div>
   `).join("");
+}
+
+function renderExtensionActivity() {
+  const list = byId("extensionActivityList");
+  if (!list) return;
+  list.innerHTML = state.recentDirectories.slice(0, 8).map((entry) => `
+    <button class="extension-activity-item" type="button" data-extension-folder="${escapeHtml(entry.folder)}">
+      ${svg("i-folder", "icon sm")}
+      <span class="extension-activity-copy"><span class="extension-activity-name">${escapeHtml(entry.folder)}</span><span class="extension-activity-meta">${escapeHtml(tabCurtainFolderPath(entry.folder))} · ${formatRecentDirectoryAge(entry.lastOpenedAt)}</span></span>
+    </button>
+  `).join("");
+}
+
+function setExtensionOpen(open, announce = false) {
+  state.extensionOpen = open;
+  byId("mainWindow").classList.toggle("extension-hidden", !open);
+  byId("extensionToggle").classList.toggle("active", open);
+  if (announce) toast(open ? "扩展工作区已展开" : "扩展工作区已收起");
+}
+
+function renderExtensionWorkspace() {
+  byId("mainWindow").classList.toggle("extension-hidden", !state.extensionOpen);
+  byId("extensionToggle").classList.toggle("active", state.extensionOpen);
+  all("[data-extension-mode]").forEach((button) => {
+    const active = button.dataset.extensionMode === state.extensionMode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  all("[data-extension-pane]").forEach((pane) => pane.classList.toggle("active", pane.dataset.extensionPane === state.extensionMode));
+  renderShelf();
+  renderExtensionActivity();
+}
+
+function setExtensionMode(mode) {
+  if (!["shelf", "activity"].includes(mode)) return;
+  state.extensionMode = mode;
+  state.extensionOpen = true;
+  renderExtensionWorkspace();
 }
 
 function treemapSize(node) {
@@ -5615,7 +5628,7 @@ const CONTEXT_ACTION_ATTRIBUTES = Object.freeze({
   "file-move-to-trash": { label: "移到废纸篓", icon: "i-trash", shortcut: "⌘⌫", className: "danger" },
   "favorite-add": { label: "添加到收藏", icon: "i-star", shortcut: "⌘D" },
   "favorite-remove": { label: "从收藏移除", icon: "i-minus" },
-  "shelf-add": { label: "加入暂存架", icon: "i-archive", shortcut: "⌃⇧A" },
+  "shelf-add": { label: "加入暂存区", icon: "i-archive", shortcut: "⌃⇧A" },
   "agent-ask": { label: "询问 Agent…", icon: "i-sparkles", shortcut: "⌘⌥A", alt: { label: "用新会话询问 Agent…", action: "agent-ask-new-session" } },
   "agent-configure": { label: "配置 Agent…", icon: "i-settings" },
   "system-reveal": { label: "在 Finder 中显示", icon: "i-folder", alt: { label: "在终端中打开", action: "system-open-terminal" } },
@@ -6287,7 +6300,7 @@ function handleContextAction(action, context) {
     case "shelf-add": {
       const entries = files.length ? files : (primary ? [primary] : []);
       entries.forEach((file) => addToShelf(file.id));
-      if (!entries.length) toast("当前对象已准备加入暂存架（模拟）");
+      if (!entries.length) toast("当前对象已准备加入暂存区（模拟）");
       break;
     }
     case "archive-compress-zip":
@@ -6534,7 +6547,7 @@ function openMultiFileContext(event, selected, clicked) {
     ${contextAction("clipboard-copy", { label: `复制 ${selected.length} 项` })}
     ${contextAction("clipboard-cut", { label: `剪切 ${selected.length} 项` })}
     ${contextAction("clipboard-copy-path", { label: "拷贝所选路径", shift: { label: `复制所选相对路径（${selected.length} 项）`, action: "clipboard-copy-relative" } })}
-    ${contextAction("shelf-add", { label: `加入暂存架（${selected.length} 项）` })}
+    ${contextAction("shelf-add", { label: `加入暂存区（${selected.length} 项）` })}
     ${contextAction("system-reveal")}
     ${contextAction("system-share", { label: "分享所选…" })}
     ${contextAction("agent-ask", { label: `用 Agent 分析 ${selected.length} 项…`, alt: { label: `在新会话中分析 ${selected.length} 项…`, action: "agent-ask-new-session" } })}
@@ -7606,6 +7619,8 @@ function initEvents() {
     state.sortDirection = "ascending";
     state.groupKey = "none";
     state.collapsedGroups = new Set();
+    state.extensionOpen = true;
+    state.extensionMode = "shelf";
     renderTabs();
     setView("details");
     selectFile("readme");
@@ -7836,11 +7851,15 @@ function initEvents() {
     renderFiles();
   });
   byId("breadcrumbs").addEventListener("dblclick", beginPathEditing);
-  byId("shelfToggle").addEventListener("click", () => {
-    state.shelfOpen = !state.shelfOpen;
-    renderShelf();
-  });
+  all("[data-extension-mode]").forEach((button) => button.addEventListener("click", () => setExtensionMode(button.dataset.extensionMode)));
+  byId("extensionToggle").addEventListener("click", () => setExtensionOpen(!state.extensionOpen, true));
+  byId("extensionCollapse").addEventListener("click", () => setExtensionOpen(false, true));
   byId("addSelectionToShelf").addEventListener("click", addSelectionToShelf);
+  byId("extensionActivityList").addEventListener("click", (event) => {
+    const row = event.target.closest("[data-extension-folder]");
+    if (!row) return;
+    navigateFolder(row.dataset.extensionFolder);
+  });
   byId("shelfList").addEventListener("click", (event) => {
     const remove = event.target.closest("[data-remove-shelf]");
     if (remove) removeFromShelf(remove.dataset.removeShelf);
@@ -7860,7 +7879,7 @@ function initEvents() {
     const count = state.shelf.length;
     state.shelf = [];
     renderShelf();
-    toast(`已清空暂存架（${count} 个项目）`);
+    toast(`已清空暂存区（${count} 个项目）`);
   });
   const shelfPanel = byId("shelfPanel");
   shelfPanel.addEventListener("dragover", (event) => {

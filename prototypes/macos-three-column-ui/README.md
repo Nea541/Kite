@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 41
+# Kite macOS 三栏 UI 重构 Demo · Review Build 42
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -24,10 +24,12 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 ## 覆盖的交互
 
-- 三栏主从：Sidebar / Content / Inspector。
+- 主从架构：Sidebar / Extension Workspace / Content + Inspector。
 - Toolbar 上方的独立文件标签页栏：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
 - 新建标签页先展开居中的挂帘式浮层：搜索框保持输入焦点，顶部结果同时默认高亮；搜索为空时 `Enter` 打开当前目录，有内容时列表即时过滤，单行结果覆盖磁盘、目录和文件。
-- Sidebar 暂存架：跨目录收集文件，支持拖放、快捷键加入、批量复制/移动/清空。
+- Extension Workspace：位于 Sidebar 与 Workspace 之间，可切换“暂存 / 活动”等身份，并可独立收起。
+- 暂存模式支持跨目录收集、拖放、快捷键加入、批量复制/移动/清空；窄列中的文件名最多显示两行。
+- 扩展区导航采用紧凑模式切换与图标动作，不把暂存内容重新塞回 Sidebar。
 - 三种视图模式：详细信息树图、Kite 分栏、大图标网格。
 - 分栏模式最后一列支持列内详细信息，可展开/收起名称、修改日期、类型和大小。
 - 分栏视图支持 `Shift + 滚轮` 横向滑动，并在状态栏显示操作提示。
@@ -54,7 +56,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - Agent 能力：流式回答、停止、重新生成、编辑提问、复制、附件上下文、思考/搜索开关、模型切换和多会话。
 - Agent 为静态交互模拟，不连接真实 API。
 - Agent 独立窗口受视口约束，消息区内部滚动，不产生页面级溢出滚动。
-- 紧凑密度：统一压缩窗口 chrome、侧栏、文件行、Inspector、暂存架和编辑器间距。
+- 紧凑密度：统一压缩窗口 chrome、侧栏、文件行、Inspector、暂存区和编辑器间距。
 - Sidebar 显示用户、各个本地磁盘和网络盘，并显示占用比例与容量提示；底部只保留设置按钮。
 - 路径合并到 Content 头部；项目数、选择数、可用空间和 Git 状态只在底部状态栏显示。
 - 侧栏导航、文件选择、搜索筛选、列表与网格切换。
@@ -93,7 +95,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 | 快捷键 | 动作 |
 |---|---|
 | `Command/Ctrl + K` | 打开/关闭命令面板 |
-| `Command/Ctrl + Shift + A` | 把当前选择加入暂存架 |
+| `Command/Ctrl + Shift + A` | 把当前选择加入暂存区 |
 | `Command/Ctrl + Option + A` | 打开 Agent 独立窗口 |
 | `Command/Ctrl + T` | 打开近期目录面板并新建标签页 |
 | `Command/Ctrl + W` | 关闭当前文件标签页 |
@@ -123,7 +125,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 ## 预览
 
 - `preview-main.png`：主窗口
-- `preview-shelf.png`：跨标签页暂存架
+- `preview-shelf.png`：Sidebar 与 Workspace 之间的暂存扩展列
+- `preview-extension-activity.png`：扩展区的最近活动模式
 - `preview-tab-curtain.png`：新建标签页的近期目录挂帘
 - `preview-details.png`：详细信息树图
 - `preview-columns.png`：Kite 分栏视图
