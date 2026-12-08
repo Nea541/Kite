@@ -378,10 +378,10 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
 .tab-curtain {
   position: absolute;
   top: var(--titlebar);
-  left: 0;
-  right: 0;
+  right: 10px;
   z-index: 30;
-  padding: 0 10px 10px;
+  width: min(520px, calc(100% - 20px));
+  padding: 0 0 10px;
   background: linear-gradient(180deg, color-mix(in srgb, var(--window) 90%, transparent), color-mix(in srgb, var(--window) 72%, transparent));
   backdrop-filter: blur(28px) saturate(1.3);
   -webkit-backdrop-filter: blur(28px) saturate(1.3);
@@ -2416,7 +2416,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 38</div>
+      <div class="brand-kicker">RFC / Review Build 39</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
