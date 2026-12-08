@@ -778,30 +778,47 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   gap: 4px;
   border-bottom: 1px solid var(--line);
 }
-.extension-mode-switch { flex: 1; min-width: 0; display: flex; gap: 1px; padding: 2px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
-.extension-mode-button {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 5px;
-  display: inline-flex;
+.extension-mode-wrap { flex: 1; min-width: 0; position: relative; }
+.extension-mode-trigger {
+  width: 100%;
+  height: 29px;
+  padding: 0 6px;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  border-radius: 7px;
-  color: var(--text-3);
-  background: transparent;
-  font-size: 8.8px;
-  font-weight: 610;
+  gap: 5px;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-align: left;
+  font-size: 9px;
+  font-weight: 620;
 }
-.extension-mode-button:hover { color: var(--text); background: var(--surface-hover); }
-.extension-mode-button.active { color: var(--text); background: var(--surface-active); }
+.extension-mode-trigger:hover { color: var(--text); background: var(--surface-hover); }
+.extension-mode-trigger .shelf-count { margin-left: auto; }
+.extension-mode-trigger .chevron { width: 10px; height: 10px; color: var(--text-3); transition: transform var(--fast) var(--ease); }
+.extension-mode-trigger[aria-expanded="true"] .chevron { transform: rotate(180deg); }
+.extension-mode-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 45;
+  width: 184px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--window) 97%, transparent);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: blur(20px) saturate(1.25);
+}
+.extension-mode-option { width: 100%; height: 30px; padding: 0 7px; display: flex; align-items: center; gap: 6px; border-radius: 6px; color: var(--text-2); background: transparent; text-align: left; font-size: 9px; }
+.extension-mode-option:hover { color: var(--text); background: var(--surface-hover); }
+.extension-mode-option.active { color: var(--text); background: var(--selection-soft); }
 .extension-collapse-button { width: 25px; height: 25px; flex: none; display: grid; place-items: center; border-radius: 7px; color: var(--text-3); background: transparent; }
 .extension-collapse-button:hover { color: var(--text); background: var(--surface-hover); }
 .extension-body { flex: 1; min-height: 0; display: flex; }
 .extension-pane { flex: 1; min-width: 0; min-height: 0; display: none; flex-direction: column; }
 .extension-pane.active { display: flex; }
-.extension-pane-tools { flex: none; min-height: 33px; padding: 3px 6px; display: flex; align-items: center; justify-content: flex-end; border-bottom: 1px solid var(--line); }
 .extension-add-selection { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); }
 .extension-add-selection:hover { color: var(--text); background: var(--surface-active); }
 .shelf-empty {
@@ -2484,17 +2501,23 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 
     <aside class="extension-workspace" id="extensionWorkspace" data-label="EXTENSION WORKSPACE" aria-label="扩展工作区">
       <header class="extension-header">
-        <div class="extension-mode-switch" role="tablist" aria-label="扩展工作区模式">
-          <button class="extension-mode-button active" type="button" role="tab" aria-selected="true" data-extension-mode="shelf"><svg class="icon sm"><use href="#i-archive"/></svg><span>暂存</span><span class="shelf-count" id="shelfCount">0</span></button>
-          <button class="extension-mode-button" type="button" role="tab" aria-selected="false" data-extension-mode="activity"><svg class="icon sm"><use href="#i-clock"/></svg><span>活动</span></button>
+        <div class="extension-mode-wrap">
+          <button class="extension-mode-trigger" id="extensionModeTrigger" type="button" aria-haspopup="menu" aria-expanded="false">
+            <span id="extensionModeIcon"><svg class="icon sm"><use href="#i-archive"/></svg></span>
+            <span id="extensionModeLabel">暂存</span>
+            <span class="shelf-count" id="shelfCount">0</span>
+            <svg class="icon sm chevron"><use href="#i-chevron"/></svg>
+          </button>
+          <div class="extension-mode-menu" id="extensionModeMenu" role="menu" hidden>
+            <button class="extension-mode-option active" type="button" role="menuitemradio" aria-checked="true" data-extension-mode="shelf"><svg class="icon sm"><use href="#i-archive"/></svg><span>暂存工作区</span></button>
+            <button class="extension-mode-option" type="button" role="menuitemradio" aria-checked="false" data-extension-mode="activity"><svg class="icon sm"><use href="#i-clock"/></svg><span>最近活动</span></button>
+          </div>
         </div>
+        <button class="extension-add-selection" id="addSelectionToShelf" type="button" title="添加当前选择" aria-label="添加当前选择"><svg class="icon sm"><use href="#i-plus"/></svg></button>
         <button class="extension-collapse-button" id="extensionCollapse" type="button" title="收起扩展工作区" aria-label="收起扩展工作区"><svg class="icon sm"><use href="#i-left"/></svg></button>
       </header>
       <div class="extension-body">
         <section class="extension-pane active" id="shelfPanel" data-extension-pane="shelf" aria-label="暂存工作区">
-          <div class="extension-pane-tools">
-            <button class="extension-add-selection" id="addSelectionToShelf" type="button" title="添加当前选择" aria-label="添加当前选择"><svg class="icon sm"><use href="#i-plus"/></svg></button>
-          </div>
           <div class="shelf-empty" id="shelfEmpty">
             <div class="shelf-empty-title">暂无暂存项</div>
             <p>拖入文件，或使用上方 + 添加当前选择。</p>
@@ -4257,20 +4280,43 @@ function renderExtensionActivity() {
   `).join("");
 }
 
+function closeExtensionModeMenu() {
+  const menu = byId("extensionModeMenu");
+  if (menu) menu.hidden = true;
+  byId("extensionModeTrigger")?.setAttribute("aria-expanded", "false");
+}
+
+function toggleExtensionModeMenu() {
+  const menu = byId("extensionModeMenu");
+  if (!menu) return;
+  const opening = menu.hidden;
+  menu.hidden = !opening;
+  byId("extensionModeTrigger").setAttribute("aria-expanded", String(opening));
+}
+
 function setExtensionOpen(open, announce = false) {
   state.extensionOpen = open;
   byId("mainWindow").classList.toggle("extension-hidden", !open);
   byId("extensionToggle").classList.toggle("active", open);
+  if (!open) closeExtensionModeMenu();
   if (announce) toast(open ? "扩展工作区已展开" : "扩展工作区已收起");
 }
 
 function renderExtensionWorkspace() {
   byId("mainWindow").classList.toggle("extension-hidden", !state.extensionOpen);
   byId("extensionToggle").classList.toggle("active", state.extensionOpen);
+  const modeMeta = {
+    shelf: { label: "暂存", icon: "i-archive" },
+    activity: { label: "活动", icon: "i-clock" }
+  }[state.extensionMode];
+  byId("extensionModeIcon").innerHTML = svg(modeMeta.icon, "icon sm");
+  byId("extensionModeLabel").textContent = modeMeta.label;
+  byId("shelfCount").hidden = state.extensionMode !== "shelf";
+  byId("addSelectionToShelf").hidden = state.extensionMode !== "shelf";
   all("[data-extension-mode]").forEach((button) => {
     const active = button.dataset.extensionMode === state.extensionMode;
     button.classList.toggle("active", active);
-    button.setAttribute("aria-selected", String(active));
+    button.setAttribute("aria-checked", String(active));
   });
   all("[data-extension-pane]").forEach((pane) => pane.classList.toggle("active", pane.dataset.extensionPane === state.extensionMode));
   renderShelf();
@@ -4281,6 +4327,7 @@ function setExtensionMode(mode) {
   if (!["shelf", "activity"].includes(mode)) return;
   state.extensionMode = mode;
   state.extensionOpen = true;
+  closeExtensionModeMenu();
   renderExtensionWorkspace();
 }
 
@@ -7852,6 +7899,10 @@ function initEvents() {
   });
   byId("breadcrumbs").addEventListener("dblclick", beginPathEditing);
   all("[data-extension-mode]").forEach((button) => button.addEventListener("click", () => setExtensionMode(button.dataset.extensionMode)));
+  byId("extensionModeTrigger").addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleExtensionModeMenu();
+  });
   byId("extensionToggle").addEventListener("click", () => setExtensionOpen(!state.extensionOpen, true));
   byId("extensionCollapse").addEventListener("click", () => setExtensionOpen(false, true));
   byId("addSelectionToShelf").addEventListener("click", addSelectionToShelf);
@@ -8033,6 +8084,7 @@ function initEvents() {
   window.addEventListener("scroll", closeContextSubmenus, true);
   window.addEventListener("resize", closeContextMenus);
   document.addEventListener("click", (event) => {
+    if (!event.target.closest("#extensionModeMenu") && !event.target.closest("#extensionModeTrigger")) closeExtensionModeMenu();
     if (!event.target.closest("#tabCurtain") && !event.target.closest("#newTabButton")) closeTabCurtain();
     if (!event.target.closest("#openPopover") && !event.target.closest("#openButton")) closePopover();
     if (!event.target.closest("#sortPopover") && !event.target.closest("#sortButton") && !event.target.closest("#groupPopover") && !event.target.closest("#groupButton")) closeSortGroupPopovers();
@@ -8191,6 +8243,7 @@ function handleKeydown(event) {
   if (mod && event.altKey && event.key.toLowerCase() === "s") { event.preventDefault(); toggleSidebar(); return; }
   if (mod && event.altKey && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); return; }
   if (event.key === "Escape") {
+    if (!byId("extensionModeMenu").hidden) { closeExtensionModeMenu(); byId("extensionModeTrigger").focus(); return; }
     if (!byId("tabCurtain").hidden) { closeTabCurtain(); byId("newTabButton").focus(); return; }
     if (!byId("paletteOverlay").hidden) { closePalette(); return; }
     if (!byId("openPopover").hidden) { closePopover(); return; }
