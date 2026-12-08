@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 43
+# Kite macOS 三栏 UI 重构 Demo · Review Build 44
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -17,7 +17,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 - `?theme=light`：浅色外观
 - `?glass=off`：不透明材质降级
-- `?annotate=1`：显示三栏、胶囊、岛与画布标注
+- `?annotate=1`：显示导航、扩展区、文件工作区、检查器、标签页/工具栏、状态栏和独立窗口内部标注
 - `?window=gitWindow`：启动后打开 Git 窗口
 - `?window=documentWindow`：启动后打开 Document 窗口
 - `?window=mindmapWindow`：启动后打开 Mindmap 窗口
@@ -155,5 +155,5 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `preview-mindmap.png`：Mindmap 独立窗口 · 共享目录导航
 - `preview-command-palette.png`：命令面板
 - `preview-main-light.png`：浅色主窗口
-- `preview-layout-annotations.png`：布局标注
+- `preview-layout-annotations.png`：Review Build 44 四区与窗口内部布局标注
 - `preview-sidebar-collapsed.png`：Sidebar 收起状态

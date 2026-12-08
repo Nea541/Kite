@@ -2221,34 +2221,68 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 /* End compact density pass */
 
 /* Layout annotations */
-body.annotate .split-view > *,
-body.annotate .editor-layout > * { outline: 1px dashed color-mix(in srgb, var(--selection) 60%, transparent); outline-offset: -1px; }
-body.annotate .island { outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent); outline-offset: 2px; }
-body.annotate .sidebar::before,
-body.annotate .extension-workspace::before,
-body.annotate .workspace-toolbar::before,
-body.annotate .content-canvas::before,
-body.annotate .content-tab-bar::before,
-body.annotate .inspector::before,
-body.annotate .status-bar::before,
-body.annotate .editor-window-sidebar::before,
-body.annotate .git-main::before,
-body.annotate .git-commit-pane::before,
-body.annotate .git-diff-pane::before {
-  content: attr(data-label); position: absolute; z-index: 20; left: 9px; top: 7px;
-  padding: 4px 6px; border-radius: 6px; background: var(--selection); color: white;
-  font: 700 8px/1 var(--mono); letter-spacing: .08em; pointer-events: none;
+body.annotate .sidebar { --annotation-color: #6e9dff; }
+body.annotate .extension-workspace { --annotation-color: #ef7730; }
+body.annotate .workspace { --annotation-color: #58cf98; }
+body.annotate .inspector,
+body.annotate .editor-right { --annotation-color: #b598ff; }
+body.annotate .editor-window-sidebar,
+body.annotate [data-editor-sidebar] { --annotation-color: #6e9dff; }
+body.annotate .editor-workspace { --annotation-color: #58cf98; }
+body.annotate [data-label]:not(.island) {
+  position: relative;
+  outline: 1px dashed color-mix(in srgb, var(--annotation-color, var(--selection)) 72%, transparent);
+  outline-offset: -1px;
 }
-body.annotate .sidebar::before {
-  top: calc(var(--titlebar) + 7px) !important;
+body.annotate [data-label]:not(.island)::before {
+  content: attr(data-label);
+  position: absolute;
+  z-index: 30;
+  left: 6px;
+  top: 2px;
+  max-width: calc(100% - 12px);
+  padding: 2px 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  color: var(--annotation-color, var(--selection));
+  background: color-mix(in srgb, var(--annotation-color, var(--selection)) 16%, var(--window));
+  border: 1px solid color-mix(in srgb, var(--annotation-color, var(--selection)) 42%, transparent);
+  font: 700 6.2px/1.1 var(--mono);
+  letter-spacing: .04em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }
-body.annotate .extension-workspace, body.annotate .workspace-toolbar, body.annotate .content-canvas, body.annotate .content-tab-bar, body.annotate .inspector,
-body.annotate .status-bar,
-body.annotate .editor-split-window > *, body.annotate .git-main, body.annotate .git-commit-pane, body.annotate .git-diff-pane { position: relative; }
+body.annotate .sidebar[data-label]::before { top: auto; left: 6px; bottom: 32px; }
+body.annotate .extension-workspace[data-label]::before { top: auto; left: 6px; bottom: 6px; }
+body.annotate .workspace[data-label]::before { top: auto; left: 7px; bottom: 26px; }
+body.annotate .content-tab-bar[data-label]::before { top: 2px; left: auto; right: 7px; }
+body.annotate .workspace-toolbar[data-label]::before { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+body.annotate .content-canvas[data-label]::before { top: auto; left: 6px; bottom: 6px; }
+body.annotate .inspector[data-label]::before { top: auto; left: auto; right: 7px; bottom: 6px; }
+body.annotate .status-bar[data-label]::before { top: 2px; left: auto; right: 7px; }
+body.annotate .editor-window-sidebar[data-label]::before { top: auto; left: 6px; bottom: 31px; }
+body.annotate .editor-workspace[data-label]::before { top: auto; left: auto; right: 7px; bottom: 25px; }
+body.annotate .doc-tabbar[data-label]::before,
+body.annotate .mind-tabs[data-label]::before { top: 2px; left: auto; right: 7px; }
+body.annotate .doc-toolbar[data-label]::before,
+body.annotate .mind-toolbar[data-label]::before { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+body.annotate .doc-workbench[data-label]::before { top: auto; left: 6px; bottom: 6px; }
+body.annotate .island {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: 2px;
+}
 body.annotate .island[data-label]::after {
-  content: attr(data-label); position: absolute; left: 10px; top: calc(100% + 4px);
-  color: var(--accent); font: 700 7.5px/1 var(--mono); letter-spacing: .08em; pointer-events: none;
+  content: attr(data-label);
+  position: absolute;
+  left: 9px;
+  top: calc(100% + 3px);
+  color: var(--accent);
+  font: 700 6.2px/1 var(--mono);
+  letter-spacing: .04em;
+  pointer-events: none;
 }
+
 
 body.glass-off .app-window,
 body.glass-off .island,
@@ -2360,7 +2394,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 43</div>
+      <div class="brand-kicker">RFC / Review Build 44</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2377,7 +2411,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 <main class="desktop" id="desktop">
   <div class="window-label">Main window · 01</div>
 
-  <section class="app-window main-window" id="mainWindow" role="application" aria-label="Kite 主窗口"><aside class="sidebar" id="mainSidebar" data-label="SIDEBAR / MASTER" aria-label="侧边栏">
+  <section class="app-window main-window" id="mainWindow" role="application" aria-label="Kite 主窗口"><aside class="sidebar" id="mainSidebar" data-label="NAVIGATION SIDEBAR" aria-label="侧边栏">
       <header class="sidebar-header">
         <div class="traffic-lights" aria-label="窗口控制">
           <button class="traffic close" type="button" title="关闭 Demo" aria-label="关闭 Demo"></button>
@@ -2459,7 +2493,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
       </aside>
 
-    <aside class="extension-workspace" id="extensionWorkspace" data-label="EXTENSION WORKSPACE" aria-label="扩展工作区">
+    <aside class="extension-workspace" id="extensionWorkspace" data-label="EXTENSION / STAGING" aria-label="扩展工作区">
       <header class="extension-header">
         <div class="extension-workspace-label"><svg class="icon sm"><use href="#i-archive"/></svg><span>暂存</span><span class="shelf-count" id="shelfCount">0</span></div>
         <button class="extension-add-selection" id="addSelectionToShelf" type="button" title="添加当前选择" aria-label="添加当前选择"><svg class="icon sm"><use href="#i-plus"/></svg></button>
@@ -2481,12 +2515,12 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </div>
     </aside>
 
-    <section class="workspace">
+    <section class="workspace" data-label="FILE WORKSPACE">
             <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
       <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
       <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页" aria-haspopup="dialog" aria-expanded="false"><svg class="icon sm"><use href="#i-plus"/></svg></button>
     </div>
-    <div class="tab-curtain" id="tabCurtain" hidden>
+    <div class="tab-curtain" id="tabCurtain" data-label="TAB CURTAIN" hidden>
       <section class="tab-curtain-panel" role="dialog" aria-modal="false" aria-label="打开新标签页">
         <div class="tab-curtain-search">
           <svg class="icon sm"><use href="#i-search"/></svg>
@@ -2498,7 +2532,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       </section>
     </div>
 
-            <header class="workspace-toolbar" data-label="TOOLBAR" id="mainToolbar">
+            <header class="workspace-toolbar" data-label="WORKSPACE TOOLBAR" id="mainToolbar">
       <button class="sidebar-reveal" type="button" id="sidebarReveal" title="显示侧边栏" aria-label="显示侧边栏"><svg class="icon"><use href="#i-sidebar"/></svg></button>
         <div class="titlebar-content-tools">
         <div class="island nav-island" data-label="NAVIGATION ISLAND" aria-label="导航">
@@ -2530,7 +2564,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
       <div class="split-view">
 
 
-      <section class="content-canvas mode-details" id="contentCanvas" data-label="PATH + CONTENT" aria-label="文件画布">
+      <section class="content-canvas mode-details" id="contentCanvas" data-label="PATH + FILE CANVAS" aria-label="文件画布">
         <header class="canvas-header path-header">
           <div class="canvas-path">
             <svg class="icon sm path-symbol"><use href="#i-folder"/></svg>
@@ -2562,7 +2596,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         </div>
       </section>
 
-      <aside class="inspector" data-label="DETAIL / INSPECTOR" aria-label="检查器">
+      <aside class="inspector" data-label="INSPECTOR" aria-label="检查器">
         <div class="inspector-head">
           <div class="inspector-title">检查器</div>
           <div class="segmented" role="tablist" aria-label="检查器模式">
@@ -2614,7 +2648,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     </div>
 
           <div class="bottom-dock">
-      <footer class="status-bar" data-label="STATUS BAR">
+      <footer class="status-bar" data-label="STATUS">
         <span><span class="status-dot" style="display:inline-block;color:var(--green)"></span> <span id="statusItemCount">12 个项目</span></span>
         <span id="statusSelection">1 已选择</span>
         <span>·</span>
@@ -2701,7 +2735,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
         <span class="pill accent">Repository window</span>
         <button class="icon-button" type="button" title="更多 Git 操作" aria-label="更多 Git 操作" data-toast="Rebase、stash、reset 等进入菜单"><svg class="icon"><use href="#i-more"/></svg></button>
       </div>
-      <div class="git-workspace-body">
+      <div class="git-workspace-body" data-label="GIT WORKSPACE + CONTEXT">
         <aside class="git-context-rail" aria-label="Git 上下文">
           <div class="editor-left-section">
             <div class="editor-section-title">Branches</div>
@@ -2774,13 +2808,13 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <section class="app-window editor-window draggable editor-split-window" id="documentWindow" hidden role="dialog" aria-modal="false" aria-label="Markdown 文档编辑器独立窗口">
     <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="documentWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
-      <div class="doc-tabbar">
+      <div class="doc-tabbar" data-label="DOCUMENT TABS">
         <button class="doc-tab active" data-doc-file="readme" type="button"><svg class="icon sm"><use href="#i-doc"/></svg><span>README.md</span><span class="dirty"></span></button>
         <button class="doc-tab" data-doc-file="routing" type="button"><svg class="icon sm"><use href="#i-doc"/></svg><span>window-routing.md</span><span class="dirty"></span></button>
         <button class="doc-tab" data-doc-file="release" type="button"><svg class="icon sm"><use href="#i-text"/></svg><span>release-notes.md</span><span class="dirty"></span></button>
         <button class="icon-button" style="margin-left:2px" type="button" title="新建文档" aria-label="新建文档" data-toast="新建 Markdown 文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
       </div>
-      <div class="doc-toolbar" role="toolbar" aria-label="Markdown 文档工具栏">
+      <div class="doc-toolbar" data-label="DOCUMENT TOOLBAR" role="toolbar" aria-label="Markdown 文档工具栏">
         <div class="doc-format-group" id="docFormatToolbar" role="group" aria-label="Markdown 格式命令">
           <div class="doc-format-cluster" role="group" aria-label="文字格式">
             <button class="icon-button" type="button" title="粗体 ⌘B" aria-label="粗体" data-doc-action="bold"><svg class="icon sm"><use href="#i-bold"/></svg></button>
@@ -2817,7 +2851,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
           </div>
         </div>
       </div>
-      <div class="doc-workbench" id="docWorkbench">
+      <div class="doc-workbench" id="docWorkbench" data-label="CANVAS + INSPECTOR">
         <div class="document-canvas mode-live" id="documentCanvas">
           <section class="doc-pane doc-editor-pane" aria-label="Markdown 源文档">
             <div class="doc-pane-head"><strong>Markdown</strong><span>Source</span><span class="pill">UTF-8</span></div>
@@ -2936,13 +2970,13 @@ NavigationSplitView(columnVisibility: $visibility) {
   <section class="app-window editor-window draggable editor-split-window" id="mindmapWindow" hidden role="dialog" aria-modal="false" aria-label="Mindmap 编辑器独立窗口">
     <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="mindmapWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
-      <div class="mind-tabs">
+      <div class="mind-tabs" data-label="SHEET TABS">
         <button class="mind-tab active" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg>Interaction architecture</button>
         <button class="mind-tab" type="button"><svg class="icon sm"><use href="#i-mindmap"/></svg>Window routing</button>
         <button class="icon-button" style="margin-left:2px" type="button" title="新建导图" aria-label="新建导图" data-toast="新建 XMind 文档（模拟）"><svg class="icon sm"><use href="#i-plus"/></svg></button>
       </div>
       <div class="editor-shell">
-        <div class="mind-toolbar">
+        <div class="mind-toolbar" data-label="MINDMAP TOOLBAR">
           <div class="island" style="min-height:30px">
             <button class="icon-button" type="button" title="添加子主题" aria-label="添加子主题" id="addMindNode"><svg class="icon sm"><use href="#i-plus"/></svg></button>
             <button class="icon-button" type="button" title="删除主题" aria-label="删除主题" data-toast="删除主题（模拟）"><svg class="icon sm"><use href="#i-trash"/></svg></button>
@@ -3039,7 +3073,7 @@ NavigationSplitView(columnVisibility: $visibility) {
         <span class="pill">Path-scoped session</span>
         <button class="icon-button" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话"><svg class="icon"><use href="#i-plus"/></svg></button>
       </div>
-      <div class="agent-window-body">
+      <div class="agent-window-body" data-label="SESSIONS + CHAT">
         <aside class="agent-session-rail" aria-label="Agent 会话">
           <div class="agent-rail-head">
             <span>会话</span>
@@ -3058,7 +3092,7 @@ NavigationSplitView(columnVisibility: $visibility) {
   <section class="app-window editor-window draggable editor-split-window property-window" id="propertyWindow" hidden role="dialog" aria-modal="false" aria-label="目录属性窗口">
     <aside class="editor-window-sidebar shared-editor-sidebar" data-editor-sidebar="propertyWindow" aria-label="位置导航"></aside>
     <div class="editor-workspace">
-      <div class="property-shell">
+      <div class="property-shell" data-label="TREEMAP + SELECTION">
       <div class="property-toolbar">
         <span class="property-window-title" id="propertyWindowTitle">Directory Properties</span>
         <div class="property-breadcrumb" id="propertyBreadcrumb"></div>
@@ -3356,7 +3390,7 @@ const commands = [
   { id: "inspector", title: "显示或隐藏 Inspector", desc: "NavigationSplitView 第三栏", icon: "i-list", shortcut: "⌘⌥I", run: toggleInspector },
   { id: "theme", title: "切换浅色 / 深色", desc: "保持结构不变，只改变材质和对比", icon: "i-star", shortcut: "", run: toggleTheme },
   { id: "glass", title: "切换玻璃 / 不透明", desc: "验证 Reduced Transparency 降级", icon: "i-fit", shortcut: "", run: toggleGlass },
-  { id: "annotation", title: "显示布局标注", desc: "标出三栏、胶囊、岛与画布边界", icon: "i-grid", shortcut: "", run: toggleAnnotation },
+  { id: "annotation", title: "显示布局标注", desc: "标出导航、扩展区、文件工作区、检查器与工具内部边界", icon: "i-grid", shortcut: "", run: toggleAnnotation },
   { id: "readme", title: "选中 README.md", desc: "更新 Inspector，不打开主窗口 Tab", icon: "i-doc", shortcut: "", run: () => selectFile("readme") }
 ];
 
@@ -4867,6 +4901,7 @@ function renderEditorSidebar(windowId) {
   const sidebar = document.querySelector(`[data-editor-sidebar="${windowId}"]`);
   const context = currentEditorWindowContext(windowId);
   if (!sidebar || !context) return;
+  sidebar.dataset.label = "EDITOR NAVIGATOR";
   const items = editorDirectoryCatalog[context.folder] || editorDirectoryCatalog["Design System"];
   const folderName = context.folder;
   const locations = editorLocationItems.map((item) => {
@@ -4921,6 +4956,16 @@ function renderEditorSidebar(windowId) {
 
 function renderEditorSidebars() {
   Object.keys(editorWindowDefinitions).forEach(renderEditorSidebar);
+  const workspaceLabels = {
+    gitWindow: "GIT WORKSPACE",
+    documentWindow: "DOCUMENT WORKSPACE",
+    mindmapWindow: "MINDMAP WORKSPACE",
+    agentWindow: "AGENT WORKSPACE",
+    propertyWindow: "PROPERTIES WORKSPACE"
+  };
+  Object.entries(workspaceLabels).forEach(([windowId, label]) => {
+    document.querySelector(`#${windowId} .editor-workspace`)?.setAttribute("data-label", label);
+  });
 }
 
 function agentRichText(text) {
@@ -5347,7 +5392,7 @@ function toggleAnnotation() {
   state.annotate = !state.annotate;
   document.body.classList.toggle("annotate", state.annotate);
   byId("annotationToggle").classList.toggle("active", state.annotate);
-  toast(state.annotate ? "已显示三栏、胶囊、岛和画布标注" : "已隐藏布局标注");
+  toast(state.annotate ? "已显示导航、扩展区、文件工作区、检查器与窗口内部标注" : "已隐藏布局标注");
 }
 
 function positionPopover(popover, anchor) {
