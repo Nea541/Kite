@@ -289,14 +289,33 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
         let normalized = uniqueCanonicalPaths(paths)
         guard !normalized.isEmpty else { return false }
 
-        guard let host = currentHost ?? visibleHost, let documentsWorkspace = host.documentsWorkspace else {
+        if let host = currentHost ?? visibleHost,
+           let documentsWorkspace = host.documentsWorkspace {
+            host.shellModel?.selectMode(.documents, in: host.window)
+            return documentsWorkspace.open(paths: normalized)
+        }
+
+        let integration = KiteInteractionV2Integration.shared
+        guard integration.isInstalled else {
             guard queueIfUnavailable else { return false }
             pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
             return true
         }
 
-        host.shellModel?.selectMode(.documents, in: host.window)
-        return documentsWorkspace.open(paths: normalized)
+        var opened = false
+        for path in normalized {
+            if KitePlatform.isMindmapFile(path) {
+                KiteMindmapWindowController.open(path: path)
+                opened = true
+            } else {
+                opened = integration.openDocument(path: path, queueIfUnavailable: false) || opened
+            }
+        }
+        if opened { return true }
+
+        guard queueIfUnavailable else { return false }
+        pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
+        return true
     }
 
     @discardableResult

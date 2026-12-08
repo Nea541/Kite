@@ -218,7 +218,19 @@ struct KiteColumnBrowser: View {
                 showsPreview = false
             }
         case .preview:
-            if let selectedEntry = model.selectedColumnEntry {
+            let selectedEntries = model.selectedColumnEntries
+            if selectedEntries.count > 1 {
+                KiteMultiSelectionPreviewPane(
+                    model: model,
+                    entries: selectedEntries,
+                    onShowAgent: {
+                        rightPaneMode = .agent
+                    },
+                    onClose: {
+                        showsPreview = false
+                    }
+                )
+            } else if let selectedEntry = model.selectedColumnEntry {
                 KitePreviewPane(
                     model: model,
                     entry: selectedEntry,

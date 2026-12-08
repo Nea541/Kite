@@ -2292,6 +2292,15 @@ body.glass-off .context-menu,
 body.glass-off .map-zoom,
 body.glass-off .demo-control { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 body.glass-off { --window: color-mix(in srgb, var(--canvas-bg) 96%, black 4%); --chrome: var(--sidebar-bg); --island: var(--surface-active); }
+@media (prefers-reduced-transparency: reduce) {
+  .app-window,
+  .island,
+  .popover,
+  .palette,
+  .context-menu,
+  .map-zoom,
+  .demo-control { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+}
 body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after {
   animation-duration: 0ms !important; transition-duration: 0ms !important;
 }
@@ -7213,7 +7222,7 @@ function scheduleDocumentRender({ skipLive = false } = {}) {
   const result = markdownToHtml(editor.value);
   renderDocumentOutline(result.outline);
   updateDocumentStats();
-  if (!skipLive && documentWorkspaceState.mode !== "live") renderLiveMarkdown(editor.value);
+  if (!skipLive) renderLiveMarkdown(editor.value);
   cancelAnimationFrame(documentWorkspaceState.renderFrame);
   documentWorkspaceState.renderFrame = requestAnimationFrame(() => {
     byId("markdownPreview").innerHTML = result.html || '<div class="doc-preview-empty">Markdown 预览为空</div>';

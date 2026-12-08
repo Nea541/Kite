@@ -10,6 +10,7 @@ final class TextEditorDocumentModel: ObservableObject {
     private var session: KiteDocumentSession
     private var sessionOpen = true
     private var statusTask: Task<Void, Never>?
+    private var autosaveTask: Task<Void, Never>?
     private(set) var document: TextDocumentDto
     weak var textView: NSTextView?
 
@@ -22,6 +23,10 @@ final class TextEditorDocumentModel: ObservableObject {
     @Published private(set) var column = 1
     @Published private(set) var lineCount = 1
     @Published private(set) var markdownSource = ""
+    @Published private(set) var markdownOutline: [KiteMarkdownOutlineItem] = []
+    @Published private(set) var markdownStatistics = KiteMarkdownStatistics.empty
+    @Published private(set) var lastSavedAt: Date?
+    @Published var autosaveEnabled = true
 
     init(
         path: String,
@@ -53,6 +58,7 @@ final class TextEditorDocumentModel: ObservableObject {
             byteLen: content?.byteLen ?? 0
         )
         markdownSource = descriptor.contentClass == "markdown" ? document.text : ""
+        refreshMarkdownAnalysis()
         apply(session)
     }
 
@@ -61,6 +67,13 @@ final class TextEditorDocumentModel: ObservableObject {
     var isMarkdown: Bool { session.descriptor.contentClass == "markdown" }
     var fileName: String { session.descriptor.displayName }
     var canSaveAs: Bool { session.descriptor.canSaveAs }
+
+    /// The editable model buffer is authoritative in every presentation mode.
+    /// The source NSTextView can be absent in live/preview modes, so save and
+    /// status operations must never depend on a mounted source-surface view.
+    var currentText: String {
+        isMarkdown ? markdownSource : (textView?.string ?? document.text)
+    }
 
     var languageLabel: String {
         switch document.language {
@@ -110,20 +123,141 @@ final class TextEditorDocumentModel: ObservableObject {
 
     func markChanged() {
         guard let textView else { return }
-        let text = textView.string
-        document = projectedDocument(text: text, session: session)
-        isDirty = capability.logicalContentSHA256(text) != session.state.baselineLogicalSHA256
-        message = isDirty ? "未保存" : "已保存"
-        if isMarkdown {
-            markdownSource = text
-        }
-        updateStatistics()
+        applyBuffer(textView.string)
         textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
-        scheduleStatusUpdate(text: text)
+    }
+
+    /// Receives the serialized Markdown from the live contenteditable surface.
+    /// The web view owns its DOM between `input` events; updating the model
+    /// here must not force the live DOM to reload or the caret would jump.
+    func updateMarkdownSourceFromLiveEditor(_ source: String) {
+        guard isMarkdown, source != markdownSource else { return }
+        markdownSource = source
+        applyBuffer(source)
+    }
+
+    func focusSourceLine(_ targetLine: Int) {
+        guard let textView else { return }
+        let value = textView.string as NSString
+        var line = 1
+        var location = 0
+        while location < value.length && line < max(targetLine, 1) {
+            let range = value.lineRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(range)
+            line += 1
+        }
+        let range = value.lineRange(for: NSRange(location: min(location, value.length), length: 0))
+        textView.setSelectedRange(NSRange(location: range.location, length: 0))
+        textView.scrollRangeToVisible(range)
+        textView.window?.makeFirstResponder(textView)
     }
 
     func updateCursor() {
         updateStatistics()
+    }
+
+    func updateLiveCursor(line: Int) {
+        self.line = max(line, 1)
+        column = 1
+        lineCount = max(markdownStatistics.lines, self.line)
+    }
+
+    func applyFormatting(_ command: KiteMarkdownFormattingCommand) {
+        guard !isReadOnly, let textView else { return }
+        let selectedRange = textView.selectedRange()
+        let value = textView.string as NSString
+        let selectedText = value.substring(with: selectedRange)
+
+        switch command {
+        case .bold:
+            wrapSourceSelection(textView, selectedRange: selectedRange, selectedText: selectedText,
+                                prefix: "**", suffix: "**", placeholder: "粗体")
+        case .italic:
+            wrapSourceSelection(textView, selectedRange: selectedRange, selectedText: selectedText,
+                                prefix: "*", suffix: "*", placeholder: "斜体")
+        case .inlineCode:
+            wrapSourceSelection(textView, selectedRange: selectedRange, selectedText: selectedText,
+                                prefix: "`", suffix: "`", placeholder: "代码")
+        case .link:
+            let text = selectedText.isEmpty ? "链接" : selectedText
+            let replacement = "[\(text)](https://)"
+            replaceSource(textView, range: selectedRange, with: replacement, selectedTextRange: NSRange(
+                location: selectedRange.location + 1,
+                length: (text as NSString).length
+            ))
+        case .heading:
+            prefixSourceLines(textView, selectedRange: selectedRange, prefix: "## ", emptyValue: "## 标题")
+        case .bulletList:
+            prefixSourceLines(textView, selectedRange: selectedRange, prefix: "- ", emptyValue: "- 项目")
+        case .numberedList:
+            prefixSourceLines(textView, selectedRange: selectedRange, prefix: "1. ", emptyValue: "1. 项目")
+        case .blockquote:
+            prefixSourceLines(textView, selectedRange: selectedRange, prefix: "> ", emptyValue: "> 引用")
+        case .taskList:
+            prefixSourceLines(textView, selectedRange: selectedRange, prefix: "- [ ] ", emptyValue: "- [ ] 待办")
+        case .table:
+            let table = "| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |"
+            replaceSource(textView, range: selectedRange, with: table)
+        }
+    }
+
+    private func wrapSourceSelection(
+        _ textView: NSTextView,
+        selectedRange: NSRange,
+        selectedText: String,
+        prefix: String,
+        suffix: String,
+        placeholder: String
+    ) {
+        let content = selectedText.isEmpty ? placeholder : selectedText
+        let replacement = prefix + content + suffix
+        let contentLocation = selectedRange.location + (prefix as NSString).length
+        replaceSource(
+            textView,
+            range: selectedRange,
+            with: replacement,
+            selectedTextRange: selectedText.isEmpty
+                ? NSRange(location: contentLocation, length: (content as NSString).length)
+                : nil
+        )
+    }
+
+    private func prefixSourceLines(
+        _ textView: NSTextView,
+        selectedRange: NSRange,
+        prefix: String,
+        emptyValue: String
+    ) {
+        let value = textView.string as NSString
+        guard selectedRange.length > 0 else {
+            replaceSource(textView, range: selectedRange, with: emptyValue)
+            return
+        }
+        let lineRange = value.lineRange(for: selectedRange)
+        let lines = value.substring(with: lineRange)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        let replacement = lines.map { prefix + String($0) }.joined(separator: "\n")
+        replaceSource(textView, range: lineRange, with: replacement)
+    }
+
+    private func replaceSource(
+        _ textView: NSTextView,
+        range: NSRange,
+        with replacement: String,
+        selectedTextRange: NSRange? = nil
+    ) {
+        guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
+        textView.textStorage?.replaceCharacters(in: range, with: replacement)
+        textView.didChangeText()
+        if let selectedTextRange {
+            textView.setSelectedRange(selectedTextRange)
+        } else {
+            textView.setSelectedRange(NSRange(
+                location: range.location + (replacement as NSString).length,
+                length: 0
+            ))
+        }
+        markChanged()
     }
 
     func save() -> Bool {
@@ -133,16 +267,12 @@ final class TextEditorDocumentModel: ObservableObject {
             saveFailure = nil
             return false
         }
-        guard let textView else {
-            saveFailure = "编辑器尚未连接，无法保存。"
-            message = saveFailure ?? "保存失败"
-            return false
-        }
         do {
-            let saved = try capability.saveDocument(session, text: textView.string)
-            apply(saved)
+            let saved = try capability.saveDocument(session, text: currentText)
+            apply(saved, acceptContent: false)
             message = "已保存"
             saveFailure = nil
+            lastSavedAt = Date()
             return true
         } catch {
             let failure = error.localizedDescription
@@ -157,11 +287,6 @@ final class TextEditorDocumentModel: ObservableObject {
     @discardableResult
     func saveAs(to destination: URL) -> Bool {
         statusTask?.cancel()
-        guard let textView else {
-            saveFailure = "编辑器尚未连接，无法另存为。"
-            message = saveFailure ?? "另存为失败"
-            return false
-        }
         let destinationURL = destination.standardizedFileURL.resolvingSymlinksInPath()
         let currentURL = URL(fileURLWithPath: document.path).standardizedFileURL.resolvingSymlinksInPath()
         if destinationURL.path == currentURL.path {
@@ -181,14 +306,15 @@ final class TextEditorDocumentModel: ObservableObject {
         do {
             let saved = try capability.saveDocumentAs(
                 session,
-                text: textView.string,
+                text: currentText,
                 destinationPath: destinationURL.path,
                 overwriteConfirmed: overwriteConfirmed
             )
-            apply(saved)
+            apply(saved, acceptContent: false)
             message = "已另存为"
             saveFailure = nil
-            textView.isEditable = !isReadOnly
+            lastSavedAt = Date()
+            textView?.isEditable = !isReadOnly
             return true
         } catch {
             let failure = error.localizedDescription
@@ -218,7 +344,7 @@ final class TextEditorDocumentModel: ObservableObject {
                 documentID: session.descriptor.documentID,
                 workingCopySHA256: workingCopySHA256
             )
-            apply(current)
+            apply(current, acceptContent: false)
         } catch {
             message = "外部修改检查失败：\(error.localizedDescription)"
         }
@@ -241,11 +367,6 @@ final class TextEditorDocumentModel: ObservableObject {
 
     @discardableResult
     func reloadFromDisk() -> Bool {
-        guard let textView else {
-            saveFailure = "编辑器尚未连接，无法重新载入。"
-            message = saveFailure ?? "重新载入失败"
-            return false
-        }
         do {
             let reloaded = try capability.recoverDocument(
                 session,
@@ -256,15 +377,20 @@ final class TextEditorDocumentModel: ObservableObject {
             guard let content = reloaded.content else {
                 throw KiteCapabilityClientError.invalidResponse("重新载入未返回文档内容。")
             }
-            textView.string = content.text
-            textView.undoManager?.removeAllActions()
+            if let textView {
+                textView.string = content.text
+                textView.undoManager?.removeAllActions()
+            }
+            if isMarkdown {
+                markdownSource = content.text
+            }
             apply(reloaded)
             saveFailure = nil
-            markdownSource = isMarkdown ? content.text : ""
             updateStatistics()
-            textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+            refreshMarkdownAnalysis()
+            textView?.enclosingScrollView?.verticalRulerView?.needsDisplay = true
             message = "已从磁盘重新载入"
-            textView.isEditable = !isReadOnly
+            textView?.isEditable = !isReadOnly
             return true
         } catch {
             let failure = error.localizedDescription
@@ -291,9 +417,15 @@ final class TextEditorDocumentModel: ObservableObject {
                 confirmed: true
             )
             apply(rebound)
-            if let text = rebound.content?.text, let textView {
-                textView.string = text
-                textView.undoManager?.removeAllActions()
+            if let text = rebound.content?.text {
+                if isMarkdown {
+                    markdownSource = text
+                }
+                if let textView {
+                    textView.string = text
+                    textView.undoManager?.removeAllActions()
+                }
+                refreshMarkdownAnalysis()
             }
             message = "已重新绑定文档路径"
             return true
@@ -318,6 +450,8 @@ final class TextEditorDocumentModel: ObservableObject {
                 )
                 session = current
             }
+            statusTask?.cancel()
+            autosaveTask?.cancel()
             try capability.closeDocument(session, discardDirty: discardDirty)
             sessionOpen = false
             return true
@@ -345,10 +479,40 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     private var workingCopySHA256: String {
-        if let textView {
-            return capability.logicalContentSHA256(textView.string)
+        capability.logicalContentSHA256(currentText)
+    }
+
+    private func applyBuffer(_ text: String) {
+        document = projectedDocument(text: text, session: session)
+        isDirty = capability.logicalContentSHA256(text) != session.state.baselineLogicalSHA256
+        message = isDirty ? "未保存" : "已保存"
+        if isMarkdown {
+            markdownSource = text
         }
-        return session.state.workingCopySHA256 ?? session.state.baselineLogicalSHA256
+        updateStatistics()
+        refreshMarkdownAnalysis()
+        scheduleStatusUpdate(text: text)
+        scheduleAutosave()
+    }
+
+    private func refreshMarkdownAnalysis() {
+        guard isMarkdown else {
+            markdownOutline = []
+            markdownStatistics = .empty
+            return
+        }
+        markdownOutline = KiteMarkdownDocumentAnalysis.outline(from: markdownSource)
+        markdownStatistics = KiteMarkdownDocumentAnalysis.statistics(from: markdownSource)
+    }
+
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        guard autosaveEnabled, !isReadOnly, isDirty, sessionOpen else { return }
+        autosaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard let self, !Task.isCancelled, self.autosaveEnabled, self.isDirty else { return }
+            _ = self.save()
+        }
     }
 
     private func scheduleStatusUpdate(text: String) {
@@ -367,7 +531,7 @@ final class TextEditorDocumentModel: ObservableObject {
                     )
                 }.value
                 guard let self, !Task.isCancelled else { return }
-                self.apply(current)
+                self.apply(current, acceptContent: false)
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.message = "文档状态刷新失败：\(error.localizedDescription)"
@@ -375,10 +539,22 @@ final class TextEditorDocumentModel: ObservableObject {
         }
     }
 
-    private func apply(_ session: KiteDocumentSession) {
+    private func apply(
+        _ session: KiteDocumentSession,
+        acceptContent: Bool = true
+    ) {
         self.session = session
-        let text = session.content?.text ?? document.text
-        self.document = projectedDocument(text: text, session: session)
+        if acceptContent, let text = session.content?.text {
+            if isMarkdown {
+                markdownSource = text
+            }
+            document = projectedDocument(text: text, session: session)
+            if let textView, textView.string != text {
+                textView.string = text
+            }
+        } else {
+            document = projectedDocument(text: currentText, session: session)
+        }
         self.isDirty = session.state.dirty
         self.isReadOnly = session.state.readOnly
         self.saveFailure = session.state.saveFailed ? (self.message.isEmpty ? "保存失败" : self.message) : nil
@@ -395,10 +571,9 @@ final class TextEditorDocumentModel: ObservableObject {
         } else {
             self.externalChange = nil
         }
-        if isMarkdown {
-            markdownSource = text
-        }
         textView?.isEditable = !isReadOnly
+        refreshMarkdownAnalysis()
+        updateStatistics()
     }
 
     private func projectedDocument(text: String, session: KiteDocumentSession) -> TextDocumentDto {
@@ -421,9 +596,10 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     private func updateStatistics() {
-        guard let textView else { return }
-        let value = textView.string as NSString
-        let cursor = min(textView.selectedRange().location, value.length)
+        let text = currentText
+        let value = text as NSString
+        let selectedLocation = textView?.selectedRange().location ?? 0
+        let cursor = min(selectedLocation, value.length)
         let beforeCursor = value.substring(to: cursor)
         let currentLine = beforeCursor.reduce(into: 1) { count, character in
             if character == "\n" { count += 1 }
@@ -434,7 +610,7 @@ final class TextEditorDocumentModel: ObservableObject {
             .count ?? 0
         line = currentLine
         column = currentColumn + 1
-        lineCount = textView.string.reduce(into: 1) { count, character in
+        lineCount = text.reduce(into: 1) { count, character in
             if character == "\n" { count += 1 }
         }
     }
@@ -444,14 +620,23 @@ final class TextEditorDocumentModel: ObservableObject {
 struct KiteTextEditorSurface: NSViewRepresentable {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
+    let scrollFraction: Double?
+    let onScrollFraction: ((Double) -> Void)?
 
-    init(model: TextEditorDocumentModel, embedsInWorkbench: Bool = false) {
+    init(
+        model: TextEditorDocumentModel,
+        embedsInWorkbench: Bool = false,
+        scrollFraction: Double? = nil,
+        onScrollFraction: ((Double) -> Void)? = nil
+    ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.scrollFraction = scrollFraction
+        self.onScrollFraction = onScrollFraction
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, onScrollFraction: onScrollFraction)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -492,8 +677,10 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         )
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.lineFragmentPadding = 8
-        textView.string = model.document.text
+        textView.string = model.currentText
         textView.delegate = context.coordinator
+        textView.setAccessibilityIdentifier("workbench.document.source")
+        textView.setAccessibilityLabel("文档源码编辑器")
 
         scrollView.documentView = textView
         scrollView.verticalRulerView = LineNumberRulerView(textView: textView)
@@ -501,6 +688,7 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         scrollView.rulersVisible = true
 
         model.attach(textView)
+        context.coordinator.attach(scrollView)
         DispatchQueue.main.async {
             textView.window?.makeFirstResponder(textView)
             textView.setSelectedRange(NSRange(location: 0, length: 0))
@@ -509,14 +697,58 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         return scrollView
     }
 
-    func updateNSView(_ nsView: NSScrollView, context: Context) {}
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.onScrollFraction = onScrollFraction
+        guard let textView = nsView.documentView as? NSTextView else { return }
+        if textView.string != model.currentText && textView.window?.firstResponder !== textView {
+            textView.string = model.currentText
+            textView.undoManager?.removeAllActions()
+            textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+        }
+        if let scrollFraction {
+            context.coordinator.applyScrollFraction(scrollFraction)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         private let model: TextEditorDocumentModel
+        var onScrollFraction: ((Double) -> Void)?
+        private weak var scrollView: NSScrollView?
+        private var observer: NSObjectProtocol?
+        private var isApplyingScroll = false
 
-        init(model: TextEditorDocumentModel) {
+        init(
+            model: TextEditorDocumentModel,
+            onScrollFraction: ((Double) -> Void)?
+        ) {
             self.model = model
+            self.onScrollFraction = onScrollFraction
+        }
+
+        func attach(_ scrollView: NSScrollView) {
+            self.scrollView = scrollView
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            observer = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.reportScrollFraction()
+                }
+            }
+        }
+
+        func detach() {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observer = nil
         }
 
         func textDidChange(_ notification: Notification) {
@@ -526,6 +758,30 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             model.updateCursor()
         }
+
+        private func reportScrollFraction() {
+            guard !isApplyingScroll,
+                  let scrollView,
+                  let documentView = scrollView.documentView else { return }
+            let available = max(documentView.bounds.height - scrollView.contentView.bounds.height, 1)
+            let value = scrollView.contentView.bounds.origin.y / available
+            onScrollFraction?(min(max(value, 0), 1))
+        }
+
+        func applyScrollFraction(_ fraction: Double) {
+            guard let scrollView,
+                  let documentView = scrollView.documentView else { return }
+            let available = max(documentView.bounds.height - scrollView.contentView.bounds.height, 1)
+            let target = min(max(CGFloat(fraction), 0), 1) * available
+            guard abs(scrollView.contentView.bounds.origin.y - target) > 1 else { return }
+            isApplyingScroll = true
+            scrollView.contentView.scroll(to: NSPoint(
+                x: scrollView.contentView.bounds.origin.x,
+                y: target
+            ))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            isApplyingScroll = false
+        }
     }
 }
 
@@ -534,8 +790,14 @@ struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
     let saveAsHandler: (() -> Void)?
-    @State private var showMarkdownPreview = true
+
+    @State private var mode: KiteDocumentViewMode
+    @State private var inspectorExpanded = true
     @State private var confirmReload = false
+    @State private var splitSyncEnabled = true
+    @State private var splitScrollFraction = 0.0
+    @StateObject private var liveWebController: KiteMarkdownWebController
+    @StateObject private var previewWebController: KiteMarkdownWebController
 
     init(
         model: TextEditorDocumentModel,
@@ -545,6 +807,17 @@ struct TextEditorWindowView: View {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
         self.saveAsHandler = saveAsHandler
+        _mode = State(initialValue: model.isMarkdown ? .live : .source)
+        _liveWebController = StateObject(wrappedValue: KiteMarkdownWebController())
+        _previewWebController = StateObject(wrappedValue: KiteMarkdownWebController())
+    }
+
+    private var effectiveMode: KiteDocumentViewMode {
+        KiteDocumentModePolicy.normalizedMode(mode, isMarkdown: model.isMarkdown)
+    }
+
+    private var canEditCurrentSurface: Bool {
+        KiteDocumentModePolicy.allowsEditing(mode: effectiveMode, isReadOnly: model.isReadOnly)
     }
 
     var body: some View {
@@ -563,24 +836,12 @@ struct TextEditorWindowView: View {
                     saveFailureBanner(saveFailure)
                 }
                 HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        if model.isMarkdown && showMarkdownPreview {
-                            paneHeading("Markdown 源码")
-                        }
-                        KiteTextEditorSurface(model: model, embedsInWorkbench: embedsInWorkbench)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if model.isMarkdown && showMarkdownPreview {
-                        Divider()
-                        VStack(spacing: 0) {
-                            paneHeading("实时预览")
-                            LiveMarkdownPreview(source: model.markdownSource)
-                                .accessibilityLabel("Markdown 实时预览")
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
+                    canvas
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if inspectorExpanded {
+                        Divider()
+                        inspector
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
                 statusBar
@@ -595,6 +856,9 @@ struct TextEditorWindowView: View {
                 model.checkForExternalModification()
             }
         }
+        .onChange(of: mode) { _ in
+            splitScrollFraction = 0
+        }
         .alert("重新载入文档？", isPresented: $confirmReload) {
             Button("取消", role: .cancel) {}
             Button("放弃当前内容并重新载入", role: .destructive) {
@@ -605,74 +869,436 @@ struct TextEditorWindowView: View {
         }
     }
 
+    @ViewBuilder
+    private var canvas: some View {
+        switch effectiveMode {
+        case .source:
+            sourcePane(showHeading: false)
+        case .live:
+            livePane
+        case .split:
+            HStack(spacing: 0) {
+                sourcePane(showHeading: true)
+                Divider()
+                previewPane
+            }
+        case .preview:
+            previewPane
+        }
+    }
+
+    private func sourcePane(showHeading: Bool) -> some View {
+        VStack(spacing: 0) {
+            if showHeading {
+                paneHeading("Markdown 源码")
+            }
+            KiteTextEditorSurface(
+                model: model,
+                embedsInWorkbench: embedsInWorkbench,
+                scrollFraction: effectiveMode == .split && splitSyncEnabled
+                    ? splitScrollFraction : nil,
+                onScrollFraction: effectiveMode == .split && splitSyncEnabled
+                    ? { splitScrollFraction = $0 } : nil
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var livePane: some View {
+        KiteMarkdownWebSurface(
+            controller: liveWebController,
+            source: model.markdownSource,
+            editable: canEditCurrentSurface,
+            accessibilityLabel: "Markdown 实时编辑画布",
+            onSourceChange: { source in
+                model.updateMarkdownSourceFromLiveEditor(source)
+            },
+            onSave: {
+                _ = model.save()
+            },
+            onCaretLine: { line in
+                model.updateLiveCursor(line: line)
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var previewPane: some View {
+        VStack(spacing: 0) {
+            if effectiveMode == .split {
+                paneHeading("预览")
+            }
+            KiteMarkdownWebSurface(
+                controller: previewWebController,
+                source: model.markdownSource,
+                editable: false,
+                accessibilityLabel: "Markdown 只读预览",
+                scrollFraction: effectiveMode == .split && splitSyncEnabled
+                    ? splitScrollFraction : nil,
+                onScroll: effectiveMode == .split && splitSyncEnabled
+                    ? { fraction in
+                        if abs(splitScrollFraction - fraction) > 0.008 {
+                            splitScrollFraction = fraction
+                        }
+                    } : nil
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     private func paneHeading(_ title: String) -> some View {
         Text(title)
-            .font(.caption)
+            .font(.caption2.weight(.medium))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .frame(height: 26)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            Button {
-                _ = model.save()
-            } label: {
-                Label("保存", systemImage: "square.and.arrow.down")
+        HStack(spacing: 6) {
+            compactButton("保存", systemImage: "square.and.arrow.down", isEnabled: !model.isReadOnly && (model.isDirty || effectiveMode == .live)) {
+                saveCurrentDocument()
             }
-            .disabled(!model.isDirty || model.isReadOnly)
-            .help(model.isReadOnly ? "只读文件，请另存为" : "保存 ⌘S")
 
-            Button {
-                model.undo()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
+            compactButton(
+                "撤销",
+                systemImage: "arrow.uturn.backward",
+                isEnabled: !model.isReadOnly && effectiveMode != .preview
+            ) {
+                undo()
             }
-            .disabled(model.isReadOnly)
-            .help("撤销 ⌘Z")
-
-            Button {
-                model.redo()
-            } label: {
-                Image(systemName: "arrow.uturn.forward")
+            compactButton(
+                "重做",
+                systemImage: "arrow.uturn.forward",
+                isEnabled: !model.isReadOnly && effectiveMode != .preview
+            ) {
+                redo()
             }
-            .disabled(model.isReadOnly)
-            .help("重做 ⇧⌘Z")
 
-            Divider()
-                .frame(height: 18)
+            Divider().frame(height: 18)
 
-            Button {
+            compactButton(
+                "查找",
+                systemImage: "magnifyingglass",
+                isEnabled: effectiveMode == .source || effectiveMode == .split
+            ) {
                 model.showFindPanel()
-            } label: {
-                Label("查找", systemImage: "magnifyingglass")
             }
-            .help("查找 ⌘F")
-
-            Button {
+            compactButton(
+                "替换",
+                systemImage: "arrow.triangle.2.circlepath",
+                isEnabled: !model.isReadOnly && (effectiveMode == .source || effectiveMode == .split)
+            ) {
                 model.showReplacePanel()
-            } label: {
-                Label("替换", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(model.isReadOnly)
-            .help("查找并替换 ⌥⌘F")
 
             if model.isMarkdown {
-                Toggle("实时预览", isOn: $showMarkdownPreview)
-                    .toggleStyle(.button)
+                Divider().frame(height: 18)
+                HStack(spacing: 2) {
+                    ForEach(KiteMarkdownFormattingCommand.allCases) { command in
+                        formattingButton(command)
+                    }
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Text(model.metadataLabel)
+            if model.isMarkdown {
+                Picker("视图模式", selection: $mode) {
+                    ForEach(KiteDocumentViewMode.allCases) { viewMode in
+                        Text(viewMode.title).tag(viewMode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .fixedSize()
+                .help("切换源码、实时、分栏和预览模式")
+                .accessibilityIdentifier("workbench.document.view-mode")
+            }
+
+            Divider().frame(height: 18)
+
+            saveStatus
+
+            compactButton("检查器", systemImage: "sidebar.right", isEnabled: true) {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    inspectorExpanded.toggle()
+                }
+            }
+            .accessibilityIdentifier("workbench.document.inspector-toggle")
+            .accessibilityValue(inspectorExpanded ? "expanded" : "collapsed")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .kiteGlassGroup(cornerRadius: 12)
+    }
+
+    private var saveStatus: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(model.saveFailure == nil ? Color.secondary : Color.red)
+                .frame(width: 5, height: 5)
+            Text(model.isDirty ? "未保存" : "已保存")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .kiteGlassGroup(cornerRadius: 12)
+        .help(model.message.isEmpty ? (model.isDirty ? "有未保存的更改" : "已保存") : model.message)
+    }
+
+    private func compactButton(
+        _ title: String,
+        systemImage: String,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 24, height: 26)
+                .contentShape(Rectangle())
+        }
+        .disabled(!isEnabled)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private func formattingButton(_ command: KiteMarkdownFormattingCommand) -> some View {
+        Button {
+            applyFormatting(command)
+        } label: {
+            Image(systemName: command.systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 23, height: 24)
+                .contentShape(Rectangle())
+        }
+        .disabled(!canEditCurrentSurface || effectiveMode == .preview)
+        .help(command.title)
+        .accessibilityLabel(command.title)
+    }
+
+    private var inspector: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("检查器")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                compactButton("折叠检查器", systemImage: "chevron.right", isEnabled: true) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        inspectorExpanded = false
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    fileSection
+                    if model.isMarkdown {
+                        outlineSection
+                    }
+                    statisticsSection
+                    preferencesSection
+                }
+                .padding(12)
+            }
+        }
+        .frame(width: 276)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("文档检查器")
+    }
+
+    private var fileSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("文件")
+            HStack(spacing: 8) {
+                KiteFileIcon(path: model.document.path, isDirectory: false, size: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.fileName)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(model.languageLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            metadataRow("类型", model.languageLabel)
+            metadataRow("位置", fileLocation, allowsTruncation: true)
+            metadataRow("大小", fileSize)
+            metadataRow("创建时间", fileCreationDate)
+            metadataRow("修改时间", fileModificationDate)
+            metadataRow("编码", model.metadataLabel)
+        }
+    }
+
+    private var outlineSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            sectionLabel("大纲")
+            if model.markdownOutline.isEmpty {
+                Text("没有标题")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                ForEach(Array(model.markdownOutline.enumerated()), id: \.element.id) { index, item in
+                    Button {
+                        navigateToOutline(item, index: index)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "number")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                            Text(item.title)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, CGFloat(max(item.level - 1, 0)) * 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var statisticsSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            sectionLabel("统计")
+            metricRow("字符", value: "\(model.markdownStatistics.characters)")
+            metricRow("词", value: "\(model.markdownStatistics.words)")
+            metricRow("行", value: "\(model.markdownStatistics.lines)")
+            metricRow("标题", value: "\(model.markdownStatistics.headings)")
+            metricRow("任务", value: "\(model.markdownStatistics.tasks)")
+            metricRow("阅读", value: "\(model.markdownStatistics.readingMinutes) min")
+        }
+    }
+
+    private var preferencesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("编辑器")
+            Toggle("自动保存", isOn: $model.autosaveEnabled)
+                .font(.caption)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            Toggle("分栏同步滚动", isOn: $splitSyncEnabled)
+                .font(.caption)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(effectiveMode != .split)
+            if let lastSavedAt = model.lastSavedAt {
+                Text("上次保存 \(lastSavedAt.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+    }
+
+    private func metadataRow(
+        _ label: String,
+        _ value: String,
+        allowsTruncation: Bool = false
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+            Text(value)
+                .font(.caption2)
+                .foregroundStyle(.primary)
+                .lineLimit(allowsTruncation ? 2 : 1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func metricRow(_ label: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private var fileLocation: String {
+        URL(fileURLWithPath: model.document.path).deletingLastPathComponent().path
+    }
+
+    private var fileSize: String {
+        let byteLen = (try? FileManager.default.attributesOfItem(atPath: model.document.path)[.size] as? NSNumber)
+            .map { $0.uint64Value } ?? model.document.byteLen
+        return ByteCountFormatter.string(fromByteCount: Int64(clamping: byteLen), countStyle: .file)
+    }
+
+    private var fileCreationDate: String {
+        fileDate(for: .creationDate)
+    }
+
+    private var fileModificationDate: String {
+        fileDate(for: .modificationDate)
+    }
+
+    private func fileDate(for key: FileAttributeKey) -> String {
+        guard let date = try? FileManager.default.attributesOfItem(atPath: model.document.path)[key] as? Date else {
+            return "—"
+        }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func navigateToOutline(_ item: KiteMarkdownOutlineItem, index: Int) {
+        switch effectiveMode {
+        case .live:
+            liveWebController.scrollToHeading(index: index)
+        case .preview:
+            previewWebController.scrollToHeading(index: index)
+        case .source, .split:
+            model.focusSourceLine(item.line)
+        }
+    }
+
+    private func applyFormatting(_ command: KiteMarkdownFormattingCommand) {
+        guard canEditCurrentSurface, effectiveMode != .preview else { return }
+        if effectiveMode == .live {
+            liveWebController.perform(command)
+        } else {
+            model.applyFormatting(command)
+        }
+    }
+
+    private func undo() {
+        if effectiveMode == .live {
+            liveWebController.undo()
+        } else {
+            model.undo()
+        }
+    }
+
+    private func redo() {
+        if effectiveMode == .live {
+            liveWebController.redo()
+        } else {
+            model.redo()
+        }
     }
 
     private func externalChangeBanner(_ state: KiteDocumentExternalChangeState) -> some View {
@@ -814,10 +1440,22 @@ struct TextEditorWindowView: View {
     }
 
     private func requestSaveAs() {
-        if let saveAsHandler {
-            saveAsHandler()
+        liveWebController.flush {
+            if let saveAsHandler {
+                saveAsHandler()
+            } else {
+                _ = model.chooseSaveAs()
+            }
+        }
+    }
+
+    private func saveCurrentDocument() {
+        if effectiveMode == .live {
+            liveWebController.flush {
+                _ = model.save()
+            }
         } else {
-            _ = model.chooseSaveAs()
+            _ = model.save()
         }
     }
 
@@ -847,79 +1485,532 @@ struct TextEditorWindowView: View {
 }
 
 @MainActor
-private struct LiveMarkdownPreview: NSViewRepresentable {
-    let source: String
+final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+    private weak var webView: WKWebView?
+    private var currentSource = ""
+    private var editable = false
+    private var didLoad = false
+    private var renderGeneration = 0
+    private var renderTask: Task<Void, Never>?
+    private var requestedScrollFraction: Double?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    var onSourceChange: ((String) -> Void)?
+    var onSave: (() -> Void)?
+    var onScroll: ((Double) -> Void)?
+    var onCaretLine: ((Int) -> Void)?
+
+    func attach(_ view: WKWebView, editable: Bool) {
+        renderTask?.cancel()
+        renderTask = nil
+        renderGeneration += 1
+        webView = view
+        self.editable = editable
+        didLoad = false
+        currentSource = ""
+    }
+
+    func detach(_ view: WKWebView) {
+        guard webView === view else { return }
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "documentWeb")
+        webView = nil
+        didLoad = false
+        currentSource = ""
+        renderGeneration += 1
+        renderTask?.cancel()
+        renderTask = nil
+    }
+
+    func update(source: String, editable: Bool) {
+        guard source != currentSource || editable != self.editable || !didLoad else { return }
+        let firstRender = !didLoad
+        currentSource = source
+        self.editable = editable
+        didLoad = false
+        render(source: source, editable: editable, delayMilliseconds: firstRender ? 0 : 120)
+    }
+
+    func setScrollFraction(_ fraction: Double) {
+        let value = min(max(fraction, 0), 1)
+        requestedScrollFraction = value
+        webView?.evaluateJavaScript(
+            "window.kiteEditor && window.kiteEditor.scrollToFraction(\(value));",
+            completionHandler: nil
+        )
+    }
+
+    func scrollToHeading(index: Int) {
+        webView?.evaluateJavaScript(
+            "window.kiteEditor && window.kiteEditor.scrollToHeading(\(index));",
+            completionHandler: nil
+        )
+    }
+
+    func perform(_ command: KiteMarkdownFormattingCommand) {
+        webView?.evaluateJavaScript(
+            "window.kiteEditor && window.kiteEditor.perform('\(command.rawValue)');",
+            completionHandler: nil
+        )
+    }
+
+    func undo() {
+        webView?.evaluateJavaScript(
+            "window.kiteEditor && window.kiteEditor.undo();",
+            completionHandler: nil
+        )
+    }
+
+    func redo() {
+        webView?.evaluateJavaScript(
+            "window.kiteEditor && window.kiteEditor.redo();",
+            completionHandler: nil
+        )
+    }
+
+    func flush(completion: (() -> Void)? = nil) {
+        guard let webView else {
+            completion?()
+            return
+        }
+        webView.evaluateJavaScript(
+            "window.kiteEditor ? window.kiteEditor.serialize() : null"
+        ) { [weak self] value, _ in
+            if let self,
+               let markdown = value as? String,
+               markdown != self.currentSource {
+                self.currentSource = markdown
+                self.onSourceChange?(markdown)
+            }
+            completion?()
+        }
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == "documentWeb",
+              let payload = message.body as? [String: Any],
+              let type = payload["type"] as? String else {
+            return
+        }
+        switch type {
+        case "source":
+            guard editable, let markdown = payload["markdown"] as? String else { return }
+            currentSource = markdown
+            onSourceChange?(markdown)
+        case "save":
+            if let markdown = payload["markdown"] as? String {
+                currentSource = markdown
+                onSourceChange?(markdown)
+            }
+            onSave?()
+        case "scroll":
+            if let fraction = payload["fraction"] as? Double {
+                onScroll?(min(max(fraction, 0), 1))
+            }
+        case "caret":
+            if let line = payload["line"] as? Int {
+                onCaretLine?(max(line, 1))
+            }
+        default:
+            break
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        didLoad = true
+        configureEditor(in: webView, editable: editable)
+        if let requestedScrollFraction {
+            setScrollFraction(requestedScrollFraction)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = prompt
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        let field = NSTextField(string: defaultText ?? "")
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        alert.accessoryView = field
+        let response = alert.runModal()
+        completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        if navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url,
+           url.scheme == "https" || url.scheme == "http" {
+            NSWorkspace.shared.open(url)
+        }
+        return navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+    }
+
+    private func render(
+        source: String,
+        editable: Bool,
+        delayMilliseconds: Int
+    ) {
+        guard let webView else { return }
+        renderGeneration += 1
+        let generation = renderGeneration
+        let frontmatter = KiteMarkdownDocumentAnalysis.splitFrontmatter(source)
+        let body = frontmatter?.body ?? source
+        renderTask?.cancel()
+        renderTask = Task { [weak self, weak webView] in
+            if delayMilliseconds > 0 {
+                try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            }
+            guard !Task.isCancelled else { return }
+            let html = await Task.detached(priority: .userInitiated) {
+                renderLiveMarkdown(source: body)
+            }.value
+            guard let self, let webView, generation == self.renderGeneration else { return }
+            webView.loadHTMLString(
+                Self.page(bodyHTML: html, frontmatter: frontmatter?.raw ?? ""),
+                baseURL: nil
+            )
+        }
+    }
+
+    private func configureEditor(in webView: WKWebView, editable: Bool) {
+        let script = Self.configureScript(editable: editable)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private static func htmlEscaped(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func page(bodyHTML: String, frontmatter: String) -> String {
+        """
+        <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; base-uri 'none'">
+        <meta name="color-scheme" content="light dark">
+        <meta name="kite-frontmatter" content="\(htmlEscaped(frontmatter))">
+        <style>
+        :root { color-scheme: light dark; }
+        html, body { min-height: 100%; margin: 0; }
+        body { font: 15px/1.65 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
+        #kite-document { box-sizing: border-box; min-height: 100vh; max-width: 820px; margin: 0 auto; padding: 38px 52px 80px; outline: none; }
+        #kite-document:focus { outline: none; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.35em 0 0.55em; }
+        h1 { font-size: 2em; letter-spacing: -0.03em; }
+        h2 { font-size: 1.35em; letter-spacing: -0.02em; }
+        h3 { font-size: 1.1em; }
+        p { margin: 0.75em 0; }
+        a { color: AccentColor; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        blockquote { margin: 1em 0; padding: 0.25em 0 0.25em 15px; border-left: 3px solid color-mix(in srgb, AccentColor 60%, transparent); color: GrayText; }
+        pre { overflow: auto; padding: 14px 16px; border-radius: 8px; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+        code { font: 0.92em/1.45 ui-monospace, SFMono-Regular, monospace; }
+        :not(pre) > code { padding: 0.15em 0.35em; border-radius: 4px; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+        table { width: 100%; border-collapse: collapse; margin: 1em 0; }
+        th, td { border: 1px solid color-mix(in srgb, CanvasText 22%, transparent); padding: 7px 9px; text-align: left; vertical-align: top; }
+        th { background: color-mix(in srgb, CanvasText 7%, Canvas); font-weight: 600; }
+        ul, ol { padding-left: 1.5em; }
+        li { margin: 0.25em 0; }
+        input[type="checkbox"] { margin-right: 0.45em; }
+        hr { border: 0; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); margin: 1.5em 0; }
+        @media (max-width: 700px) { #kite-document { padding: 26px 22px 60px; } }
+        </style></head><body><main id="kite-document">\(bodyHTML)</main></body></html>
+        """
+    }
+
+    private static func configureScript(editable: Bool) -> String {
+        let editableLiteral = editable ? "true" : "false"
+        return #"""
+        (function() {
+          const root = document.getElementById('kite-document');
+          if (!root) return;
+          const meta = document.querySelector('meta[name="kite-frontmatter"]');
+          const frontmatter = meta ? meta.getAttribute('content') || '' : '';
+          const newline = '\n';
+          const editable = \#(editableLiteral);
+          root.contentEditable = editable ? 'true' : 'false';
+          root.spellcheck = editable;
+          root.setAttribute('role', 'textbox');
+          root.setAttribute('aria-multiline', 'true');
+
+          function escapeText(value) {
+            return String(value)
+              .replace(/\\/g, '\\\\')
+              .replace(/([*_`\[\]])/g, '\\$1');
+          }
+          function inline(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return escapeText(node.nodeValue);
+            if (node.nodeType !== 1) return '';
+            const tag = node.tagName.toLowerCase();
+            const content = Array.from(node.childNodes).map(inline).join('');
+            if (tag === 'br') return newline;
+            if (tag === 'strong' || tag === 'b') return '**' + content + '**';
+            if (tag === 'em' || tag === 'i') return '*' + content + '*';
+            if (tag === 'del' || tag === 's') return '~~' + content + '~~';
+            if (tag === 'code') {
+              const ticks = content.includes('`') ? '``' : '`';
+              return ticks + node.textContent + ticks;
+            }
+            if (tag === 'a') return '[' + content + '](' + (node.getAttribute('href') || '') + ')';
+            if (tag === 'img') return '![' + (node.getAttribute('alt') || '') + '](' + (node.getAttribute('src') || '') + ')';
+            if (tag === 'input') return '';
+            return content;
+          }
+          function listMarkdown(node, ordered) {
+            const lines = [];
+            let index = 1;
+            Array.from(node.children).filter(child => child.tagName.toLowerCase() === 'li').forEach(li => {
+              const checkbox = li.querySelector(':scope > input[type="checkbox"]');
+              const clone = li.cloneNode(true);
+              const checkboxInClone = clone.querySelector(':scope > input[type="checkbox"]');
+              if (checkboxInClone) checkboxInClone.remove();
+              clone.querySelectorAll('ul, ol').forEach(nested => nested.remove());
+              const prefix = ordered ? (index + '. ') : '- ';
+              const task = checkbox ? '[' + (checkbox.checked ? 'x' : ' ') + '] ' : '';
+              lines.push(prefix + task + inline(clone).trim());
+              li.querySelectorAll(':scope > ul, :scope > ol').forEach(nested => {
+                const nestedLines = listMarkdown(nested, nested.tagName.toLowerCase() === 'ol');
+                if (nestedLines) lines.push(nestedLines.split(newline).map(line => '  ' + line).join(newline));
+              });
+              index += 1;
+            });
+            return lines.join(newline);
+          }
+          function tableMarkdown(node) {
+            const rows = Array.from(node.querySelectorAll('tr')).map(row =>
+              Array.from(row.children).map(cell => inline(cell).trim().replace(/\|/g, '\\|'))
+            ).filter(row => row.length);
+            if (!rows.length) return '';
+            const header = '| ' + rows[0].join(' | ') + ' |';
+            const divider = '| ' + rows[0].map(() => '---').join(' | ') + ' |';
+            const body = rows.slice(1).map(row => '| ' + row.join(' | ') + ' |');
+            return [header, divider, ...body].join(newline);
+          }
+          function block(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return escapeText(node.nodeValue.trim());
+            if (node.nodeType !== 1) return '';
+            const tag = node.tagName.toLowerCase();
+            if (/^h[1-6]$/.test(tag)) return '#'.repeat(Number(tag[1])) + ' ' + inline(node).trim();
+            if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') return inline(node).trim();
+            if (tag === 'ul') return listMarkdown(node, false);
+            if (tag === 'ol') return listMarkdown(node, true);
+            if (tag === 'blockquote') {
+              return inline(node).trim().split(newline).map(line => '> ' + line).join(newline);
+            }
+            if (tag === 'pre') {
+              const code = node.querySelector('code');
+              const className = code ? code.className : '';
+              const match = className.match(/language-([\w-]+)/);
+              const language = match ? match[1] : '';
+              return '```' + language + newline + (code ? code.textContent : node.textContent).replace(/\n$/, '') + newline + '```';
+            }
+            if (tag === 'table') return tableMarkdown(node);
+            if (tag === 'hr') return '---';
+            if (tag === 'br') return '';
+            return inline(node).trim();
+          }
+          function serialize() {
+            const blocks = Array.from(root.childNodes).map(block).filter(Boolean);
+            const body = blocks.join(newline + newline).trim();
+            return frontmatter + (body ? newline + body : '');
+          }
+          function schedule() {
+            if (!editable) return;
+            clearTimeout(window.kiteTimer);
+            window.kiteTimer = setTimeout(() => {
+              window.webkit.messageHandlers.documentWeb.postMessage({ type: 'source', markdown: serialize() });
+            }, 80);
+          }
+          function caretLine() {
+            if (!editable) return;
+            const selection = window.getSelection();
+            if (!selection || !selection.anchorNode) return;
+            const range = document.createRange();
+            range.selectNodeContents(root);
+            range.setEnd(selection.anchorNode, selection.anchorOffset);
+            const line = range.toString().split(newline).length;
+            window.webkit.messageHandlers.documentWeb.postMessage({ type: 'caret', line: line });
+          }
+          function insertHTML(markup) {
+            document.execCommand('insertHTML', false, markup);
+            schedule();
+          }
+          function wrapSelection(tag, fallback) {
+            const selection = window.getSelection();
+            if (!selection || !selection.rangeCount) return;
+            const range = selection.getRangeAt(0);
+            const text = range.toString();
+            if (!text) {
+              insertHTML('<' + tag + '>' + fallback + '</' + tag + '>');
+              return;
+            }
+            range.deleteContents();
+            const element = document.createElement(tag);
+            element.textContent = text;
+            range.insertNode(element);
+            selection.removeAllRanges();
+            const next = document.createRange();
+            next.selectNodeContents(element);
+            selection.addRange(next);
+            schedule();
+          }
+          function perform(command) {
+            if (!editable) return;
+            root.focus();
+            document.execCommand('styleWithCSS', false, false);
+            if (command === 'bold') document.execCommand('bold');
+            else if (command === 'italic') document.execCommand('italic');
+            else if (command === 'heading') document.execCommand('formatBlock', false, 'h2');
+            else if (command === 'inlineCode') wrapSelection('code', 'code');
+            else if (command === 'link') {
+              const selection = window.getSelection();
+              const url = window.prompt('链接地址', 'https://');
+              if (!url) return;
+              if (selection && selection.toString()) document.execCommand('createLink', false, url);
+              else insertHTML('<a href="' + url.replace(/"/g, '&quot;') + '">链接</a>');
+            } else if (command === 'bulletList') document.execCommand('insertUnorderedList');
+            else if (command === 'numberedList') document.execCommand('insertOrderedList');
+            else if (command === 'blockquote') document.execCommand('formatBlock', false, 'blockquote');
+            else if (command === 'taskList') insertHTML('<ul><li><input type="checkbox" contenteditable="false"> 待办</li></ul>');
+            else if (command === 'table') insertHTML('<table><thead><tr><th>列 1</th><th>列 2</th></tr></thead><tbody><tr><td>内容</td><td>内容</td></tr></tbody></table>');
+            schedule();
+          }
+          root.querySelectorAll('input[type="checkbox"]').forEach(input => {
+            input.contentEditable = 'false';
+            if (editable) {
+              input.disabled = false;
+              input.addEventListener('change', schedule);
+            } else {
+              input.disabled = true;
+            }
+          });
+          root.addEventListener('input', schedule);
+          root.addEventListener('change', schedule);
+          root.addEventListener('compositionend', schedule);
+          document.addEventListener('selectionchange', caretLine);
+          window.addEventListener('scroll', () => {
+            const available = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+            window.webkit.messageHandlers.documentWeb.postMessage({
+              type: 'scroll',
+              fraction: Math.min(Math.max(window.scrollY / available, 0), 1)
+            });
+          }, { passive: true });
+          root.addEventListener('keydown', event => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault();
+              window.webkit.messageHandlers.documentWeb.postMessage({ type: 'save', markdown: serialize() });
+            }
+          });
+          window.kiteEditor = {
+            focus: () => root.focus(),
+            scrollToFraction: fraction => {
+              const available = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+              window.scrollTo({ top: fraction * available, behavior: 'auto' });
+            },
+            scrollToHeading: index => {
+              const heading = root.querySelectorAll('h1, h2, h3, h4, h5, h6')[index];
+              if (heading) heading.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            },
+            perform,
+            undo: () => { document.execCommand('undo'); schedule(); },
+            redo: () => { document.execCommand('redo'); schedule(); },
+            serialize: () => serialize()
+          };
+          if (editable) root.focus();
+        })();
+        """#
+    }}
+
+@MainActor
+struct KiteMarkdownWebSurface: NSViewRepresentable {
+    let controller: KiteMarkdownWebController
+    let source: String
+    let editable: Bool
+    let accessibilityLabel: String
+    var scrollFraction: Double?
+    var onSourceChange: ((String) -> Void)?
+    var onSave: (() -> Void)?
+    var onScroll: ((Double) -> Void)?
+    var onCaretLine: ((Int) -> Void)?
+
+    init(
+        controller: KiteMarkdownWebController,
+        source: String,
+        editable: Bool,
+        accessibilityLabel: String,
+        scrollFraction: Double? = nil,
+        onSourceChange: ((String) -> Void)? = nil,
+        onSave: (() -> Void)? = nil,
+        onScroll: ((Double) -> Void)? = nil,
+        onCaretLine: ((Int) -> Void)? = nil
+    ) {
+        self.controller = controller
+        self.source = source
+        self.editable = editable
+        self.accessibilityLabel = accessibilityLabel
+        self.scrollFraction = scrollFraction
+        self.onSourceChange = onSourceChange
+        self.onSave = onSave
+        self.onScroll = onScroll
+        self.onCaretLine = onCaretLine
+    }
+
+    func makeCoordinator() -> KiteMarkdownWebController {
+        controller
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.userContentController.add(controller, name: "documentWeb")
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = context.coordinator
+        view.navigationDelegate = controller
+        view.uiDelegate = controller
+        view.setAccessibilityIdentifier(
+            editable ? "workbench.document.live" : "workbench.document.preview"
+        )
+        view.setAccessibilityLabel(accessibilityLabel)
+        controller.onSourceChange = onSourceChange
+        controller.onSave = onSave
+        controller.onScroll = onScroll
+        controller.onCaretLine = onCaretLine
+        controller.attach(view, editable: editable)
+        controller.update(source: source, editable: editable)
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(source, in: view)
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        controller.onSourceChange = onSourceChange
+        controller.onSave = onSave
+        controller.onScroll = onScroll
+        controller.onCaretLine = onCaretLine
+        controller.update(source: source, editable: editable)
+        if let scrollFraction {
+            controller.setScrollFraction(scrollFraction)
+        }
     }
 
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.pending?.cancel()
-        view.stopLoading()
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        private var source: String?
-        var pending: Task<Void, Never>?
-
-        func update(_ source: String, in view: WKWebView) {
-            guard source != self.source else { return }
-            let firstRender = self.source == nil
-            self.source = source
-            pending?.cancel()
-            pending = Task { @MainActor [weak view] in
-                if !firstRender {
-                    try? await Task.sleep(for: .milliseconds(150))
-                }
-                guard !Task.isCancelled else { return }
-                let html = await Task.detached(priority: .userInitiated) {
-                    renderLiveMarkdown(source: source)
-                }.value
-                guard !Task.isCancelled else { return }
-                view?.loadHTMLString(Self.page(html), baseURL: nil)
-            }
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
-            if navigationAction.navigationType == .linkActivated,
-               let url = navigationAction.request.url,
-               url.scheme == "https" || url.scheme == "http" {
-                NSWorkspace.shared.open(url)
-            }
-            return navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
-        }
-
-        private static func page(_ content: String) -> String {
-            """
-            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
-            <meta name="color-scheme" content="light dark">
-            <style>
-            body { font: 14px/1.55 -apple-system, sans-serif; margin: 24px; overflow-wrap: anywhere; }
-            pre { overflow: auto; padding: 12px; }
-            pre, th { background: light-dark(#f3f3f5, #252527); }
-            table { border-collapse: collapse; }
-            td, th { border: 1px solid GrayText; padding: 4px 8px; }
-            blockquote { margin-left: 0; padding-left: 12px; border-left: 2px solid GrayText; }
-            </style></head><body>\(content)</body></html>
-            """
-        }
+    static func dismantleNSView(
+        _ nsView: WKWebView,
+        coordinator: KiteMarkdownWebController
+    ) {
+        coordinator.detach(nsView)
+        nsView.stopLoading()
     }
 }
 

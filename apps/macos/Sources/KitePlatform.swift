@@ -41,6 +41,9 @@ enum KitePlatform {
 
     @MainActor
     static func openTextEditor(_ path: String) {
+        if KiteInteractionV2Integration.shared.openDocument(path: path) {
+            return
+        }
         _ = KiteWorkbenchCommandRouter.shared.openDocuments([path])
     }
 

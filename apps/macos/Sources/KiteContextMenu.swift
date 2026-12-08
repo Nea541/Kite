@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 enum KiteNativeMenuBridge {
+    static let degradedMenuTitle = "系统服务（扩展菜单）…"
+    static let degradedMenuHelp = "完整 responder-chain 原生菜单尚未接入；当前显示 macOS Services。"
+
     static var isAvailable: Bool {
         guard let services = NSApp?.servicesMenu else { return false }
         return !services.items.isEmpty
@@ -25,14 +28,17 @@ enum KiteContextMenuSurface: String {
     case searchColumn = "search.column"
     case searchGlobal = "search.global"
     case searchContent = "search.content"
+    case sidebar = "sidebar"
     case sidebarLocations = "sidebar.locations"
     case sidebarFavorites = "sidebar.favorites"
     case sidebarVolumes = "sidebar.volumes"
+    case deviceNamespace = "device.namespace"
     case background = "background"
 }
 
 enum KiteContextMenuTarget {
     case entries(BrowserEntry, columnIndex: Int?, surface: KiteContextMenuSurface)
+    case multiSelection([BrowserEntry], surface: KiteContextMenuSurface)
     case background(path: String, title: String)
     case sidebar(
         path: String,
@@ -41,6 +47,33 @@ enum KiteContextMenuTarget {
         surface: KiteContextMenuSurface
     )
     case preview(BrowserEntry)
+
+    static func agentDirectory(path: String, name: String) -> Self {
+        .sidebar(
+            path: path,
+            name: name,
+            isDirectory: true,
+            surface: .browserList
+        )
+    }
+
+    static func navigationPath(path: String, name: String) -> Self {
+        .sidebar(
+            path: path,
+            name: name,
+            isDirectory: true,
+            surface: .sidebarLocations
+        )
+    }
+
+    static func device(path: String, name: String) -> Self {
+        .sidebar(
+            path: path,
+            name: name,
+            isDirectory: true,
+            surface: .sidebarVolumes
+        )
+    }
 }
 
 struct KiteContextMenuEntrySnapshot {
@@ -85,6 +118,24 @@ struct KiteFrozenContextMenuContext {
             self.containerPath = clicked.isDirectory
                 ? clicked.path
                 : (clicked.path as NSString).deletingLastPathComponent
+            self.workingDirectory = self.containerPath
+            self.containerIsPrimary = false
+            self.isFavorite = false
+
+        case .multiSelection(let entries, let surface):
+            let frozenEntries = entries.isEmpty ? [] : entries
+            self.surface = surface
+            self.entries = frozenEntries
+            self.targets = frozenEntries.map(Self.snapshot)
+            self.primaryPath = frozenEntries.first?.path
+            let first = frozenEntries.first
+            self.containerPath = if let first {
+                first.isDirectory
+                    ? first.path
+                    : (first.path as NSString).deletingLastPathComponent
+            } else {
+                ""
+            }
             self.workingDirectory = self.containerPath
             self.containerIsPrimary = false
             self.isFavorite = false
@@ -161,6 +212,7 @@ struct KiteContextMenuView: View {
     @State private var context: KiteFrozenContextMenuContext
     @State private var vcsMenu: VcsMenuSnapshotDto
     @State private var vcsMenuLoaded = false
+    @State private var documentAvailability = KiteContextMenuDocumentAvailability()
 
     @MainActor
     init(model: KiteModel, target: KiteContextMenuTarget) {
@@ -195,16 +247,32 @@ struct KiteContextMenuView: View {
             }
             vcsMenu = snapshot
         }
+        .task(id: context.primaryPath) {
+            guard let candidate = context.targets.count == 1
+                    && context.primaryTarget?.isDirectory == false
+                    ? context.primaryTarget?.path
+                    : nil else {
+                documentAvailability = KiteContextMenuDocumentAvailability()
+                return
+            }
+            let capability = model.capability
+            let availability = await Task.detached(priority: .utility) {
+                KiteContextMenuDocumentAvailability(
+                    mindmapAvailable: (try? capability.documentResolve(path: candidate))?.viewKind == "mindmap",
+                    mindmapImportAvailable: (try? capability.mindmapImportSource(path: candidate))?.format.supported == true
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            documentAvailability = availability
+        }
     }
 
     private func makePlan() -> ContextMenuPlanDto {
         let textEditorAvailable = context.targets.count == 1
             && !(context.primaryTarget?.isDirectory ?? false)
             && KitePlatform.isEditableTextFile(context.primaryTarget?.path ?? "")
-        let candidate = context.targets.count == 1 && context.primaryTarget?.isDirectory == false
-            ? context.primaryTarget?.path : nil
-        let mindmapAvailable = candidate.flatMap { try? model.capability.documentResolve(path: $0) }?.viewKind == "mindmap"
-        let mindmapImportAvailable = candidate.flatMap { try? model.capability.mindmapImportSource(path: $0) }?.format.supported == true
+        let mindmapAvailable = documentAvailability.mindmapAvailable
+        let mindmapImportAvailable = documentAvailability.mindmapImportAvailable
         let request = ContextMenuRequestDto(
             surface: context.surface.rawValue,
             platform: "macos",
@@ -260,11 +328,94 @@ struct KiteContextMenuView: View {
             toolPolicy: toolPolicy.policy.dto,
             vcsMenu: vcsMenu,
             compact: true,
-            hideUnavailable: true,
+            // Keep matching-but-unavailable actions visible so native menu
+            // commands retain their complete capability matrix and disabled
+            // reasons. Target-inapplicable actions are still filtered by Core.
+            hideUnavailable: false,
             confirmHighRisk: true
         )
-        return composeContextMenu(request: request)
+        return KiteContextMenuHighFrequencyProjection.promote(
+            composeContextMenu(request: request)
+        )
     }
+}
+
+enum KiteContextMenuHighFrequencyProjection {
+    private static let firstLevelActions: Set<String> = [
+        "clipboard.copy",
+        "clipboard.cut",
+        "clipboard.copy-path",
+        "file.new-folder",
+        "file.new-file",
+        "file.rename",
+    ]
+
+    static func promote(_ source: ContextMenuPlanDto) -> ContextMenuPlanDto {
+        var plan = source
+        var transferEntries: [ContextMenuEntryDto] = []
+        var organizeEntries: [ContextMenuEntryDto] = []
+
+        for submenuIndex in plan.submenus.indices {
+            for groupIndex in plan.submenus[submenuIndex].groups.indices {
+                let entries = plan.submenus[submenuIndex].groups[groupIndex].entries
+                transferEntries.append(contentsOf: entries.filter {
+                    ["clipboard.copy", "clipboard.cut", "clipboard.copy-path"]
+                        .contains($0.action?.actionId ?? "")
+                })
+                organizeEntries.append(contentsOf: entries.filter {
+                    ["file.new-folder", "file.new-file", "file.rename"]
+                        .contains($0.action?.actionId ?? "")
+                })
+                plan.submenus[submenuIndex].groups[groupIndex].entries = entries.filter {
+                    !firstLevelActions.contains($0.action?.actionId ?? "")
+                }
+            }
+            plan.submenus[submenuIndex].groups.removeAll { $0.entries.isEmpty }
+        }
+
+        let emptySubmenuIDs = Set(
+            plan.submenus.filter { $0.groups.isEmpty }.map(\.id)
+        )
+        plan.submenus.removeAll { $0.groups.isEmpty }
+        if !emptySubmenuIDs.isEmpty {
+            plan.groups = plan.groups.compactMap { group in
+                var group = group
+                group.entries.removeAll { entry in
+                    guard let submenuID = entry.submenuId else { return false }
+                    return emptySubmenuIDs.contains(submenuID)
+                }
+                return group.entries.isEmpty ? nil : group
+            }
+        }
+
+        appendUnique(transferEntries, toGroup: "G20", in: &plan.groups)
+        appendUnique(organizeEntries, toGroup: "G30", in: &plan.groups)
+        return plan
+    }
+
+    private static func appendUnique(
+        _ entries: [ContextMenuEntryDto],
+        toGroup groupID: String,
+        in groups: inout [ContextMenuGroupDto]
+    ) {
+        guard !entries.isEmpty, let index = groups.firstIndex(where: { $0.id == groupID }) else {
+            return
+        }
+        var existing = Set(groups[index].entries.compactMap { $0.action?.actionId })
+        for entry in entries {
+            guard let id = entry.action?.actionId else {
+                groups[index].entries.append(entry)
+                continue
+            }
+            guard existing.insert(id).inserted else { continue }
+            groups[index].entries.append(entry)
+        }
+    }
+}
+
+private struct KiteContextMenuDocumentAvailability {
+    var mindmapAvailable = false
+    var mindmapImportAvailable = false
 }
 
 private func emptyVcsMenuSnapshot() -> VcsMenuSnapshotDto {
@@ -311,18 +462,18 @@ private struct KiteContextMenuEntryView: View {
                 Button(role: .destructive) {
                     perform(action)
                 } label: {
-                    Label(action.label, systemImage: iconName(action.iconKey))
+                    Label(actionTitle(action), systemImage: iconName(action.iconKey))
                 }
                 .disabled(!action.enabled)
-                .help(action.disabledReason ?? "")
+                .help(actionHelp(action))
             } else {
                 Button {
                     perform(action)
                 } label: {
-                    Label(action.label, systemImage: iconName(action.iconKey))
+                    Label(actionTitle(action), systemImage: iconName(action.iconKey))
                 }
                 .disabled(!action.enabled)
-                .help(action.disabledReason ?? "")
+                .help(actionHelp(action))
             }
         } else if let submenuID = entry.submenuId,
                   let submenu = submenus.first(where: { $0.id == submenuID }) {
@@ -336,6 +487,21 @@ private struct KiteContextMenuEntryView: View {
                 Label(submenu.label, systemImage: iconName(submenu.iconKey))
             }
         }
+    }
+
+    private func actionTitle(_ action: ContextMenuActionDto) -> String {
+        action.actionId == "system.native-menu"
+            ? KiteNativeMenuBridge.degradedMenuTitle
+            : action.label
+    }
+
+    private func actionHelp(_ action: ContextMenuActionDto) -> String {
+        if let reason = action.disabledReason, !reason.isEmpty {
+            return reason
+        }
+        return action.actionId == "system.native-menu"
+            ? KiteNativeMenuBridge.degradedMenuHelp
+            : ""
     }
 
     private func iconName(_ key: String) -> String {
@@ -473,7 +639,14 @@ private struct KiteContextMenuRunner {
         case "system.share":
             KitePlatform.share(paths)
         case "system.properties":
-            KitePlatform.showInfo(primaryPath)
+            let target = context.targets.first(where: { $0.path == primaryPath })
+                ?? context.primaryTarget
+            KiteInspectorWindowRouter.showProperties(
+                path: primaryPath,
+                name: target?.name ?? (primaryPath as NSString).lastPathComponent,
+                isDirectory: target?.isDirectory ?? targetIsDirectory(primaryPath),
+                fallbackKind: target?.kind ?? "文件"
+            )
         case "tool.kite.text-editor":
             KitePlatform.openTextEditor(primaryPath)
         case "tool.kite.mindmap":

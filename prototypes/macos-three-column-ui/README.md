@@ -9,7 +9,7 @@
 | Interaction V1 | 冻结历史存档 / Review Build 15 | [`v1/`](./v1/) |
 | Interaction V2 | 当前迭代 / Review Build 44 | [`v2/`](./v2/) |
 
-根入口 `index.html` 会保留查询参数并跳转到 V2。版本来源与边界见 [`VERSIONS.md`](./VERSIONS.md)。
+根入口 `index.html` 会保留查询参数并跳转到 V2。版本来源与边界见 [`VERSIONS.md`](./VERSIONS.md)，macOS 生产接线见 [`macos-interaction-v2-production.md`](../../docs/design/macos-interaction-v2-production.md)。
 
 ## 运行
 
@@ -88,8 +88,18 @@ V1/V2 均为单文件、无外部运行依赖。
 - Document 支持多文档切换，编辑内容、标题、状态与预览在当前 Demo 会话中保留。
 - 文件双击路由：Markdown 进入 Document，`.xmind` 进入 Mindmap。
 - 命令面板与键盘快捷键。
-- 浅色/深色、玻璃/不透明、布局标注和 Reduce Motion 降级。
+- 浅色/深色、玻璃/不透明、布局标注，以及 Reduce Motion、Reduce Transparency 自动降级。
 - 右键文件菜单与 Demo 提示。
+
+## 自动化验证
+
+仓库内置零第三方依赖的 Chrome/CDP 校验器，需要 Node 22+（内置 `WebSocket`）和系统 Chrome / Chromium：
+
+```bash
+bash apps/macos/Tests/run-interaction-v2-demo-smoke.sh
+```
+
+覆盖 V1 source/hash freeze、root→V2 query/hash、1280×800 / 1440×960 / 1600×1020 三视口、五个独立窗口边界、布局标注、键盘、dirty-state、live Markdown、Reduce Motion、Reduce Transparency、Chrome AX tree 与 Agent IME composition guard。运行时会启动临时静态服务器和无头 Chrome，不写入 Demo 目录。
 
 ## 右键 Review 路径
 

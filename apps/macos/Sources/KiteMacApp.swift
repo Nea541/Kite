@@ -179,11 +179,7 @@ struct KiteMacApp: App {
                         .ignoresSafeArea()
                 } else {
                     KiteWorkbenchShell(model: model) {
-                        ContentView(model: model, embedsInWorkbench: true)
-                    } git: {
-                        KiteGitWorkspace(model: model)
-                    } documents: {
-                        KiteDocumentsWorkspace(model: model)
+                        ContentView(model: model)
                     }
                 }
             }
@@ -284,6 +280,9 @@ struct KiteMacApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("保存") {
+                    if KiteDocumentNavigatorWindowController.saveKeyWindow() {
+                        return
+                    }
                     if KiteWorkbenchCommandRouter.shared.save() {
                         return
                     }
@@ -296,6 +295,9 @@ struct KiteMacApp: App {
                 .keyboardShortcut("s", modifiers: [.command])
 
                 Button("另存为…") {
+                    if KiteDocumentNavigatorWindowController.saveAsKeyWindow() {
+                        return
+                    }
                     if KiteWorkbenchCommandRouter.shared.saveAs() {
                         return
                     }
@@ -307,6 +309,9 @@ struct KiteMacApp: App {
             }
             CommandMenu("编辑器") {
                 Button("查找…") {
+                    if KiteDocumentNavigatorWindowController.showFindInKeyWindow(replace: false) {
+                        return
+                    }
                     if KiteWorkbenchCommandRouter.shared.showFind(replace: false) {
                         return
                     }
@@ -315,6 +320,9 @@ struct KiteMacApp: App {
                 .keyboardShortcut("f", modifiers: [.command])
 
                 Button("查找并替换…") {
+                    if KiteDocumentNavigatorWindowController.showFindInKeyWindow(replace: true) {
+                        return
+                    }
                     if KiteWorkbenchCommandRouter.shared.showFind(replace: true) {
                         return
                     }
@@ -489,24 +497,37 @@ struct KiteMacApp: App {
                 }
             }
             CommandMenu("文件与页签") {
-                Button("Files") {
-                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.files)
+                ForEach(1...9, id: \.self) { index in
+                    Button("切换到标签页 \(index)") {
+                        if KiteWorkbenchCommandRouter.shared.isMainShellKey,
+                           model.tabs.indices.contains(index - 1) {
+                            model.activateTab(id: model.tabs[index - 1].id)
+                        }
+                    }
+                    .keyboardShortcut(
+                        KeyEquivalent(Character(String(index))),
+                        modifiers: [.command]
+                    )
                 }
-                .keyboardShortcut("1", modifiers: [.command])
-
-                Button("Git") {
-                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.git)
-                }
-                .keyboardShortcut("2", modifiers: [.command])
-
-                Button("Documents") {
-                    _ = KiteWorkbenchCommandRouter.shared.switchMode(.documents)
-                }
-                .keyboardShortcut("3", modifiers: [.command])
 
                 Divider()
-                Button("新建页签") {
+                Button("后退") {
                     if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.goBack()
+                    }
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+
+                Button("前进") {
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.goForward()
+                    }
+                }
+                .keyboardShortcut("]", modifiers: [.command])
+
+                Button("新建页签") {
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey,
+                       !KiteInteractionV2Integration.shared.presentNewTabCurtain() {
                         model.newTab()
                     }
                 }
@@ -538,7 +559,7 @@ struct KiteMacApp: App {
                         NSApp.keyWindow?.selectNextTab(nil)
                     }
                 }
-                .keyboardShortcut(.tab, modifiers: [.control])
+                .keyboardShortcut(.tab, modifiers: [.command])
 
                 Button("上一个页签") {
                     if KiteWorkbenchCommandRouter.shared.previousTab() {
@@ -550,7 +571,52 @@ struct KiteMacApp: App {
                         NSApp.keyWindow?.selectPreviousTab(nil)
                     }
                 }
+                .keyboardShortcut(.tab, modifiers: [.command, .shift])
+
+                Button("下一个页签（兼容 Control+Tab）") {
+                    if KiteWorkbenchCommandRouter.shared.nextTab() {
+                        return
+                    }
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.nextTab()
+                    } else {
+                        NSApp.keyWindow?.selectNextTab(nil)
+                    }
+                }
+                .keyboardShortcut(.tab, modifiers: [.control])
+
+                Button("上一个页签（兼容 Control+Shift+Tab）") {
+                    if KiteWorkbenchCommandRouter.shared.previousTab() {
+                        return
+                    }
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.previousTab()
+                    } else {
+                        NSApp.keyWindow?.selectPreviousTab(nil)
+                    }
+                }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
+
+                Divider()
+
+                Button("加入暂存区") {
+                    _ = KiteInteractionV2Integration.shared.addSelectionToStaging()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+
+                Button("显示或隐藏检查器") {
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        model.setPreviewVisible(!model.preferences.previewVisible)
+                    }
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+
+                Button("打开 Agent 窗口") {
+                    if KiteWorkbenchCommandRouter.shared.isMainShellKey {
+                        _ = KiteInteractionV2Integration.shared.openAgentWindow()
+                    }
+                }
+                .keyboardShortcut("a", modifiers: [.command, .option])
 
                 Divider()
 
@@ -569,7 +635,7 @@ struct KiteMacApp: App {
                 Button("全选") {
                     model.selectAll()
                 }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .keyboardShortcut("a", modifiers: [.command])
 
                 Divider()
 

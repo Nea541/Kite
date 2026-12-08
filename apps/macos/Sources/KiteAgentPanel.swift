@@ -50,8 +50,8 @@ enum KiteAgentContextMode: String, CaseIterable, Identifiable, Equatable {
 
     var title: String {
         switch self {
-        case .fixed: return "固定上下文"
-        case .followSelection: return "跟随当前选择"
+        case .fixed: return "固定目录"
+        case .followSelection: return "跟随选择"
         }
     }
 }
@@ -66,13 +66,17 @@ enum KiteAgentSessionPhase: Equatable {
 
     var label: String {
         switch self {
-        case .empty: return "等待上下文"
+        case .empty: return "等待目录"
         case .unconfigured: return "未配置"
         case .loading: return "正在连接"
         case .running: return "运行中"
-        case .error: return "连接失败"
-        case .ended: return "已结束"
+        case .error: return "失败"
+        case .ended: return "就绪"
         }
+    }
+
+    var isRunning: Bool {
+        self == .loading || self == .running
     }
 }
 
@@ -90,44 +94,43 @@ struct KiteAgentContextPath: Identifiable, Hashable {
 
 @MainActor
 final class KiteAgentPanelModel: ObservableObject {
-    @Published private(set) var contextPaths: [KiteAgentContextPath] = []
-    @Published private(set) var primaryPath: String?
-    @Published private(set) var workingDirectory = ""
-    @Published private(set) var workingDirectoryStatus: AgentWorkingDirectoryStatus = .needsSelection
-    @Published private(set) var workingDirectoryMessage: String?
+    let workspace: KiteAgentWorkspaceStore
+
     @Published var contextMode: KiteAgentContextMode = .fixed
     @Published private(set) var phase: KiteAgentSessionPhase = .empty
-    @Published var prompt = ""
     @Published private(set) var presentationToken = 0
     @Published private(set) var notice: String?
     @Published private(set) var profile: AgentProfile?
+    @Published private(set) var profiles: [AgentProfile] = []
     @Published private(set) var profileSupportsSession = false
-    @Published private(set) var output = ""
+    @Published private(set) var selectedProfileID: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var permissionRequests: [AgentPermissionRequest] = []
     @Published private(set) var canCancel = false
     @Published private(set) var runtimeState: AgentRuntimeState?
     @Published var autoFollow = true
 
-    private let core = KiteCore()
+    private var core: KiteCore
     private var runtime: AgentRuntime?
     private var pollTask: Task<Void, Never>?
-    private var conversationId = ""
-    private var restoredMessages: [AgentMessage] = []
-    private var turnId: UInt64 = 0
-    private var sentPrompt = ""
+    private var activeRuntimeSessionID: String?
+    private var activeRuntimeMessageID: String?
     private var pendingPrompt: String?
     private var pendingPromptContextPaths: [String] = []
     private var promptSent = false
-    private var selectedWorkingDirectory: String?
     private var savedTerminalSnapshot = false
-    private var windowWidth: UInt32 = 960
-    private var windowHeight: UInt32 = 760
+    private var windowWidth: UInt32 = 1_080
+    private var windowHeight: UInt32 = 720
+    private var workspaceObserver: AnyCancellable?
 
-    init() {
-        conversationId = core.newAgentConversationId()
-        refreshProfile()
-        restoreConversation()
+    init(core: KiteCore = KiteCore()) {
+        self.core = core
+        workspace = KiteAgentWorkspaceStore()
+        workspaceObserver = workspace.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        refreshAgentProfiles(core: core)
+        restoreSessions()
     }
 
     deinit {
@@ -135,15 +138,41 @@ final class KiteAgentPanelModel: ObservableObject {
         runtime?.shutdown()
     }
 
-    var hasContext: Bool {
-        primaryPath != nil && !contextPaths.isEmpty
+    var prompt: String {
+        get { workspace.draft }
+        set { workspace.setDraft(newValue) }
     }
+
+    var contextPaths: [KiteAgentContextPath] {
+        workspace.attachments.map {
+            KiteAgentContextPath(path: $0.path, isDirectory: $0.isDirectory)
+        }
+    }
+
+    var primaryPath: String? {
+        workspace.selectedFolderPath.isEmpty ? nil : workspace.selectedFolderPath
+    }
+
+    var selectedFolderPath: String {
+        workspace.selectedFolderPath
+    }
+
+    var hasContext: Bool {
+        !workspace.selectedFolderPath.isEmpty
+    }
+
+    var hasConfiguredAgent: Bool {
+        profile != nil && profileSupportsSession
+    }
+
     var profileName: String {
         profile?.name ?? "未配置 Agent"
     }
 
     var modelLabel: String {
-        profile?.model ?? "Agent 默认模型"
+        guard let profile else { return "Agent 默认模型" }
+        let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return model.isEmpty ? profile.name : model
     }
 
     var permissionLabel: String {
@@ -151,37 +180,23 @@ final class KiteAgentPanelModel: ObservableObject {
         switch mode {
         case .readOnly: return "只读"
         case .confirmWrites: return "写入前确认"
-        case .agentManaged: return "由 Agent 自身管理"
+        case .agentManaged: return "由 Agent 管理"
+        @unknown default: return "只读"
         }
     }
 
     var canSend: Bool {
-        profile != nil && profileSupportsSession && hasContext && phase != .loading && phase != .running
+        profile != nil
+            && profileSupportsSession
+            && hasContext
+            && workspace.canSend
+            && !phase.isRunning
     }
 
-    var workingDirectoryDisplay: String {
-        switch workingDirectoryStatus {
-        case .ready:
-            return workingDirectory.isEmpty ? "—" : workingDirectory
-        case .needsSelection:
-            return "尚未选择（发送前选择）"
-        case .invalid:
-            return "不可用"
-        @unknown default:
-            return "—"
-        }
-    }
-
-    var hasConfiguredAgent: Bool {
-        profile != nil && profileSupportsSession
-    }
-
-    var transcriptMessages: [AgentMessage] {
-        restoredMessages
-    }
-
-    var lastSubmittedPrompt: String {
-        sentPrompt
+    var canRetry: Bool {
+        !phase.isRunning
+            && workspace.activeSession?.lastUserMessage != nil
+            && (phase == .ended || phase == .error)
     }
 
     var statusLabel: String {
@@ -190,42 +205,14 @@ final class KiteAgentPanelModel: ObservableObject {
         case .starting: return "启动中"
         case .initializing: return "握手中"
         case .ready: return "已就绪"
-        case .running: return "运行中"
+        case .running: return "生成中"
         case .waitingPermission: return "等待权限"
-        case .cancelling: return "取消中"
-        case .completed: return "完成"
+        case .cancelling: return "正在停止"
+        case .completed: return "已完成"
         case .failed: return "失败"
-        case .cancelled: return "已取消"
+        case .cancelled: return "已停止"
         case .closed: return "已关闭"
         @unknown default: return phase.label
-        }
-    }
-
-    var canRetry: Bool {
-        !sentPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (phase == .ended || phase == .error)
-            && phase != .loading
-            && phase != .running
-    }
-
-    func refreshAgentProfiles(core: KiteCore) {
-        let selected = core.agentDefaultProfile()
-        self.profile = selected
-        self.profileSupportsSession = selected.map {
-            core.agentProfileCanStartSession(profile: $0)
-        } ?? false
-        refreshWorkingDirectory()
-        if phase != .loading && phase != .running {
-            if profile == nil || !profileSupportsSession {
-                phase = .unconfigured
-                errorMessage = nil
-            } else if hasContext && workingDirectoryStatus != .ready {
-                phase = .error
-                errorMessage = workingDirectoryMessage
-            } else {
-                phase = .ended
-                errorMessage = nil
-            }
         }
     }
 
@@ -233,227 +220,370 @@ final class KiteAgentPanelModel: ObservableObject {
         NSSize(width: CGFloat(windowWidth), height: CGFloat(windowHeight))
     }
 
-    func present(
-        action: KiteAgentAction,
-        primary: String,
-        entries: [BrowserEntry]
-    ) {
-        guard FileManager.default.fileExists(atPath: primary) else {
-            contextPaths = []
-            primaryPath = nil
-            self.workingDirectory = ""
-            phase = .error
-            notice = "Agent 上下文目标已失效，请刷新后重试"
-            presentationToken += 1
+    var filteredSessions: [KiteAgentWorkspaceSession] {
+        workspace.filteredSessions
+    }
+
+    var activeSession: KiteAgentWorkspaceSession? {
+        workspace.activeSession
+    }
+
+    var messages: [KiteAgentChatMessage] {
+        workspace.messages
+    }
+
+    var selectedModelLabel: String {
+        profile?.model ?? profile?.name ?? "选择模型"
+    }
+
+    var modelChoices: [KiteAgentModelChoice] {
+        profiles.map { profile in
+            let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return KiteAgentModelChoice(
+                profileID: profile.id,
+                title: model.isEmpty ? profile.name : model,
+                detail: model.isEmpty ? profile.name : profile.name
+            )
+        }
+    }
+
+    func refreshAgentProfiles(core: KiteCore) {
+        self.core = core
+        let snapshot = core.agentConfig()
+        let runnable = snapshot.profiles.filter {
+            core.agentProfileCanStartSession(profile: $0)
+        }
+        profiles = runnable
+        if selectedProfileID == nil
+            || !runnable.contains(where: { $0.id == selectedProfileID }) {
+            selectedProfileID = snapshot.defaultProfileId
+                ?? snapshot.profiles.first(where: { core.agentProfileCanStartSession(profile: $0) })?.id
+        }
+        profile = runnable.first { $0.id == selectedProfileID }
+        profileSupportsSession = profile != nil
+        if let profile {
+            workspace.selectedModelID = profile.id
+        }
+        if phase.isRunning {
             return
         }
-        let paths = normalizedPaths(primary: primary, entries: entries)
-        guard paths.first != nil else { return }
-        contextPaths = paths
-        primaryPath = primary
-        workingDirectory = ""
-        workingDirectoryStatus = .needsSelection
-        workingDirectoryMessage = nil
-        selectedWorkingDirectory = nil
+        if profile == nil {
+            phase = .unconfigured
+            errorMessage = nil
+        } else {
+            phase = workspace.selectedFolderPath.isEmpty ? .empty : .ended
+            errorMessage = nil
+        }
+    }
+
+    func selectProfile(_ profileID: String) {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        selectedProfileID = profile.id
+        self.profile = profile
+        workspace.selectedModelID = profile.id
+        if let sessionID = workspace.activeSessionID {
+            workspace.setSessionProfile(
+                sessionID: sessionID,
+                profileID: profile.id,
+                modelID: profile.id
+            )
+        }
+        workspace.synchronizeActiveSession()
+        persistCurrentSession()
+        notice = "已切换到 \(profile.model ?? profile.name)"
+    }
+
+    func toggleThinking() {
+        workspace.setThinkingEnabled(!workspace.thinkingEnabled)
+    }
+
+    func toggleSearch() {
+        workspace.setSearchEnabled(!workspace.searchEnabled)
+    }
+
+    func selectFolderPath(_ path: String, createIfMissing: Bool = false) {
+        let folder = resolvedFolder(for: path)
+        guard !folder.isEmpty else {
+            errorMessage = "目录不可用"
+            return
+        }
+        let canonicalFolder = KiteAgentWorkspacePath.canonical(folder)
+        if canonicalFolder == workspace.selectedFolderPath,
+           workspace.activeSession != nil {
+            if !phase.isRunning {
+                phase = profile == nil ? .unconfigured : .ended
+            }
+            return
+        }
+        if canonicalFolder != workspace.selectedFolderPath {
+            persistCurrentSession()
+        }
+        workspace.selectFolder(folder)
+        if workspace.activeSession == nil && createIfMissing {
+            _ = createSession()
+        }
+        if !phase.isRunning {
+            phase = profile == nil ? .unconfigured : .ended
+            errorMessage = nil
+        }
+    }
+
+    func selectSession(_ sessionID: String) {
+        persistCurrentSession()
+        workspace.selectSession(sessionID)
+        syncRuntimePhaseForActiveSession()
+    }
+
+    @discardableResult
+    func createSession() -> KiteAgentWorkspaceSession? {
+        guard !workspace.selectedFolderPath.isEmpty else {
+            notice = "请先选择文件夹"
+            return nil
+        }
+        guard let profile else {
+            notice = "请先配置 Agent"
+            return nil
+        }
+        persistCurrentSession()
+        let session = workspace.createSession(
+            id: core.newAgentConversationId(),
+            folderPath: workspace.selectedFolderPath,
+            profileID: profile.id,
+            modelID: profile.id
+        )
+        phase = .ended
+        notice = "已创建新会话"
+        return session
+    }
+
+    func deleteSession(_ sessionID: String) {
+        guard !phase.isRunning || sessionID != activeRuntimeSessionID else {
+            notice = "运行中的会话不能删除"
+            return
+        }
+        workspace.deleteSession(sessionID)
+        _ = try? core.deleteAgentConversation(conversationId: sessionID)
+        syncRuntimePhaseForActiveSession()
+    }
+
+    func present(action: KiteAgentAction, primary: String, entries: [BrowserEntry]) {
+        guard FileManager.default.fileExists(atPath: primary) else {
+            errorMessage = "Agent 目标已失效"
+            presentationToken &+= 1
+            return
+        }
+        let folder = resolvedFolder(for: primary)
+        persistCurrentSession()
+        workspace.selectFolder(folder)
+        if workspace.activeSession == nil {
+            _ = createSession()
+        }
+        let selected = normalizedAttachments(primary: primary, entries: entries)
+        workspace.setAttachments(selected)
+        workspace.setDraft(action.prompt)
         contextMode = .fixed
-        refreshProfile()
-        prompt = action.prompt
         runtimeState = nil
-        output = ""
         errorMessage = nil
         permissionRequests = []
-        savedTerminalSnapshot = false
-        sentPrompt = ""
-        conversationId = core.newAgentConversationId()
-        restoredMessages = []
-        turnId = 0
         notice = nil
-        applyInitialWorkingDirectoryState()
-        presentationToken += 1
+        presentationToken &+= 1
     }
 
     func presentDirectory(_ path: String, action: KiteAgentAction) {
         guard FileManager.default.fileExists(atPath: path) else {
-            contextPaths = []
-            primaryPath = nil
-            workingDirectory = ""
-            phase = .error
-            notice = "Agent 上下文目标已失效，请刷新后重试"
-            presentationToken += 1
+            errorMessage = "Agent 目标已失效"
+            presentationToken &+= 1
             return
         }
-        contextPaths = [KiteAgentContextPath(path: path, isDirectory: true)]
-        primaryPath = path
-        workingDirectory = ""
-        workingDirectoryStatus = .needsSelection
-        workingDirectoryMessage = nil
-        selectedWorkingDirectory = nil
+        let folder = resolvedFolder(for: path)
+        persistCurrentSession()
+        workspace.selectFolder(folder)
+        if workspace.activeSession == nil {
+            _ = createSession()
+        }
+        workspace.setAttachments([
+            KiteAgentChatAttachment(path: folder, isDirectory: true)
+        ])
+        workspace.setDraft(action.prompt)
         contextMode = .fixed
-        refreshProfile()
-        prompt = action.prompt
         runtimeState = nil
-        output = ""
         errorMessage = nil
         permissionRequests = []
-        savedTerminalSnapshot = false
-        sentPrompt = ""
-        conversationId = core.newAgentConversationId()
-        restoredMessages = []
-        turnId = 0
         notice = nil
-        applyInitialWorkingDirectoryState()
-        presentationToken += 1
-    }
-
-    private func applyInitialWorkingDirectoryState() {
-        if profile == nil || !profileSupportsSession {
-            phase = .unconfigured
-        } else if workingDirectoryStatus != .ready {
-            phase = .error
-            errorMessage = workingDirectoryMessage
-            notice = workingDirectoryMessage
-        } else {
-            phase = .ended
-        }
+        presentationToken &+= 1
     }
 
     func updateFollowedSelection(entries: [BrowserEntry]) {
-        guard contextMode == .followSelection, let first = entries.first else { return }
-        let paths = entries.map {
-            KiteAgentContextPath(path: $0.path, isDirectory: $0.isDirectory)
+        guard contextMode == .followSelection, let primary = entries.first else { return }
+        let folder = resolvedFolder(for: primary.path)
+        guard !folder.isEmpty else { return }
+        if KiteAgentWorkspacePath.canonical(folder) != workspace.selectedFolderPath {
+            persistCurrentSession()
         }
-        contextPaths = paths
-        primaryPath = first.path
-        selectedWorkingDirectory = nil
-        refreshWorkingDirectory()
-        notice = "Agent 上下文已跟随当前选择"
-    }
-
-    func addPaths(_ paths: [String]) {
-        guard !paths.isEmpty else { return }
-        let added = paths.map { path in
-            var isDirectory: ObjCBool = false
-            FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
-            return KiteAgentContextPath(path: path, isDirectory: isDirectory.boolValue)
-        }
-        if hasContext {
-            let existing = Set(contextPaths.map(\.path))
-            let unique = added.filter { !existing.contains($0.path) }
-            contextPaths.append(contentsOf: unique)
-            notice = unique.isEmpty ? "所选路径已在上下文中" : "已添加 \(unique.count) 个上下文路径"
-        } else if let first = added.first {
-            contextPaths = added
-            primaryPath = first.path
-            selectedWorkingDirectory = nil
-            refreshWorkingDirectory()
-            applyInitialWorkingDirectoryState()
-            notice = "已添加上下文路径"
+        workspace.selectFolder(folder)
+        workspace.setAttachments(normalizedAttachments(primary: primary.path, entries: entries))
+        if !phase.isRunning {
+            phase = profile == nil ? .unconfigured : .ended
         }
     }
 
-    func removePath(_ path: String) {
-        let primaryRemoved = primaryPath == path
-        contextPaths.removeAll { $0.path == path }
-        if primaryRemoved {
-            primaryPath = contextPaths.first?.path
-            selectedWorkingDirectory = nil
-        }
-        if contextPaths.isEmpty {
-            primaryPath = nil
-            workingDirectory = ""
-            workingDirectoryStatus = .invalid
-            workingDirectoryMessage = nil
-            phase = .empty
-        } else if primaryRemoved {
-            refreshWorkingDirectory()
-        }
-        notice = "已从 Agent 上下文移除"
-    }
-
-    func setFollowSelection(
-        _ followsSelection: Bool,
-        entries: [BrowserEntry]
-    ) {
+    func setFollowSelection(_ followsSelection: Bool, entries: [BrowserEntry]) {
         contextMode = followsSelection ? .followSelection : .fixed
         if followsSelection {
             updateFollowedSelection(entries: entries)
         }
     }
 
-    func chooseWorkingDirectory() {
-        guard hasContext else {
-            notice = "请先选择 Agent 上下文"
-            return
-        }
-        guard let chosen = KitePlatform.chooseDirectory(prompt: "选择 Agent 工作目录") else {
-            notice = "尚未选择工作目录，Agent 未启动"
-            return
-        }
-        selectedWorkingDirectory = chosen
-        refreshWorkingDirectory()
-        if workingDirectoryStatus == .ready {
-            if phase == .error {
-                phase = .ended
-                errorMessage = nil
-            }
-            notice = "Agent 工作目录已选择"
-        } else {
-            phase = .error
-            errorMessage = workingDirectoryMessage ?? "Agent 工作目录不可用"
-            notice = errorMessage
+    func addPaths(_ paths: [String]) {
+        let attachments = paths.compactMap(attachment(for:))
+        guard !attachments.isEmpty else { return }
+        workspace.addAttachments(attachments)
+        notice = "已添加 \(attachments.count) 个上下文"
+    }
+
+    func addAttachment(path: String) {
+        addPaths([path])
+    }
+
+    func removePath(_ path: String) {
+        workspace.removeAttachment(path: path)
+        notice = "已移除上下文"
+    }
+
+    func copyOutput() {
+        if let messageID = workspace.activeSession?.lastAssistantMessage?.id {
+            copyMessage(messageID)
         }
     }
 
+    func copyMessage(_ messageID: String) {
+        guard let message = workspace.activeSession?.messages.first(where: { $0.id == messageID }) else {
+            return
+        }
+        KitePlatform.copyText(message.text)
+        notice = "已复制消息"
+    }
+
+    func editPrompt(messageID: String) {
+        guard !phase.isRunning else {
+            notice = "请先停止当前生成"
+            return
+        }
+        workspace.beginEditing(messageID: messageID)
+    }
+
+    func regenerate() {
+        guard !phase.isRunning else { return }
+        guard workspace.prepareRegeneration() != nil else {
+            notice = "没有可重新生成的问题"
+            return
+        }
+        sendPrompt()
+    }
+
+    func retryPrompt() {
+        regenerate()
+    }
+
     func sendPrompt() {
-        refreshProfile()
-        guard let profile, profileSupportsSession, hasContext else {
+        refreshAgentProfiles(core: core)
+        guard let profile, profileSupportsSession else {
             phase = .unconfigured
-            notice = "请先配置可运行的 ACP / JSON-RPC stdio Agent，并准备上下文"
+            notice = "请先配置可运行的 Agent"
             return
         }
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            notice = "提示不能为空"
+        let text = workspace.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            notice = "请输入问题或指令"
             return
         }
-        refreshWorkingDirectory()
-        if workingDirectoryStatus == .needsSelection {
-            guard let chosen = KitePlatform.chooseDirectory(prompt: "选择 Agent 工作目录") else {
-                notice = "尚未选择工作目录，Agent 未启动"
-                return
+        let folder = workspace.selectedFolderPath
+        guard FileManager.default.fileExists(atPath: folder) else {
+            errorMessage = "当前会话目录不可用"
+            return
+        }
+        guard !phase.isRunning else { return }
+
+        if let session = workspace.activeSession,
+           let editingMessageID = workspace.editingMessageID,
+           session.messages.contains(where: { $0.id == editingMessageID }) {
+            _ = workspace.truncateForEditedMessage(editingMessageID)
+        }
+        let session = workspace.activeSession ?? workspace.createSession(
+            id: core.newAgentConversationId(),
+            folderPath: folder,
+            profileID: profile.id,
+            modelID: profile.id
+        )
+        workspace.setSessionProfile(
+            sessionID: session.id,
+            profileID: profile.id,
+            modelID: profile.id
+        )
+        let restored = session.messages
+            .filter { $0.status.isTerminal && !$0.text.isEmpty }
+            .map { message in
+                AgentMessage(
+                    id: message.id,
+                    role: message.role == .assistant ? .assistant : .user,
+                    content: message.text,
+                    unixMs: UInt64(max(0, message.createdAt.timeIntervalSince1970 * 1_000)),
+                    truncated: false
+                )
             }
-            selectedWorkingDirectory = chosen
-            refreshWorkingDirectory()
-        }
-        guard workingDirectoryStatus == .ready else {
-            phase = .error
-            errorMessage = workingDirectoryMessage ?? "Agent 工作目录不可用"
-            notice = errorMessage
-            return
-        }
+        let contextPaths = workspace.attachments.isEmpty
+            ? [folder]
+            : workspace.attachments.map(\.path)
+
         do {
-            turnId = UInt64(Date().timeIntervalSince1970 * 1_000)
             let runtime = try AgentRuntime.start(
                 profile: profile,
-                workingDirectory: workingDirectory,
-                contextPaths: contextPaths.map(\.path),
-                restoredMessages: restoredMessages
+                workingDirectory: folder,
+                contextPaths: contextPaths,
+                restoredMessages: restored
             )
+            let userMessage = KiteAgentChatMessage(
+                role: .user,
+                text: text
+            )
+            let assistantMessage = KiteAgentChatMessage(
+                role: .assistant,
+                text: "",
+                status: .streaming,
+                thinkingEnabled: workspace.thinkingEnabled
+            )
+            workspace.appendMessage(userMessage, to: session.id)
+            workspace.appendMessage(assistantMessage, to: session.id)
+            workspace.setDraft("")
+            workspace.cancelEditing()
+
             self.runtime = runtime
-            runtimeState = .starting
-            sentPrompt = trimmed
-            pendingPrompt = trimmed
-            pendingPromptContextPaths = contextPaths.map(\.path)
+            activeRuntimeSessionID = session.id
+            activeRuntimeMessageID = assistantMessage.id
+            pendingPrompt = transportPrompt(
+                text,
+                thinkingEnabled: workspace.thinkingEnabled,
+                searchEnabled: workspace.searchEnabled
+            )
+            pendingPromptContextPaths = contextPaths
             promptSent = false
-            output = ""
+            savedTerminalSnapshot = false
+            runtimeState = .starting
+            phase = .loading
+            canCancel = true
             autoFollow = true
             errorMessage = nil
             permissionRequests = []
-            savedTerminalSnapshot = false
-            phase = .loading
             notice = "Agent 已启动"
-            startPolling(runtime)
+            startPolling(runtime, sessionID: session.id, messageID: assistantMessage.id)
         } catch {
+            let failed = KiteAgentChatMessage(
+                role: .assistant,
+                text: error.localizedDescription,
+                status: .failed,
+                thinkingEnabled: workspace.thinkingEnabled
+            )
+            workspace.appendMessage(failed, to: session.id)
             phase = .error
             runtimeState = .failed
             errorMessage = error.localizedDescription
@@ -462,26 +592,29 @@ final class KiteAgentPanelModel: ObservableObject {
     }
 
     func cancelTask() {
-        do {
-            try runtime?.cancel()
-        } catch {
-            notice = error.localizedDescription
+        guard let runtime else {
+            markActiveGeneration(status: .cancelled, text: "已停止")
+            return
         }
-    }
-
-    func retryPrompt() {
-        let retry = sentPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !retry.isEmpty, phase == .ended || phase == .error else { return }
-        prompt = retry
-        sendPrompt()
-    }
-
-    func pauseAutoFollow() {
-        autoFollow = false
-    }
-
-    func resumeAutoFollow() {
-        autoFollow = true
+        do {
+            try runtime.cancel()
+            runtimeState = .cancelling
+            phase = .running
+            canCancel = false
+            if let sessionID = activeRuntimeSessionID,
+               let messageID = activeRuntimeMessageID {
+                workspace.updateMessage(
+                    sessionID: sessionID,
+                    messageID: messageID,
+                    status: .cancelling
+                )
+            }
+            notice = "正在停止 Agent"
+        } catch {
+            errorMessage = error.localizedDescription
+            notice = error.localizedDescription
+            markActiveGeneration(status: .failed, text: error.localizedDescription)
+        }
     }
 
     func respondPermission(_ request: AgentPermissionRequest, decision: AgentPermissionDecision) {
@@ -492,25 +625,44 @@ final class KiteAgentPanelModel: ObservableObject {
         }
     }
 
-    func copyOutput() {
-        guard !output.isEmpty else { return }
-        KitePlatform.copyText(output)
-        notice = "已复制 Agent 回答"
+    func pauseAutoFollow() { autoFollow = false }
+    func resumeAutoFollow() { autoFollow = true }
+
+    func persistWindowState(width: UInt32, height: UInt32) {
+        windowWidth = min(max(width, 760), 3_840)
+        windowHeight = min(max(height, 560), 2_160)
+        persistCurrentSession()
     }
 
-    private func startPolling(_ runtime: AgentRuntime) {
+    func dismissError() {
+        errorMessage = nil
+        notice = nil
+    }
+
+    private func startPolling(
+        _ runtime: AgentRuntime,
+        sessionID: String,
+        messageID: String
+    ) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 guard let self else { return }
                 let snapshot = runtime.snapshot()
-                self.apply(snapshot)
+                self.apply(
+                    snapshot,
+                    sessionID: sessionID,
+                    messageID: messageID
+                )
                 if snapshot.state == .ready,
                    !self.promptSent,
                    let prompt = self.pendingPrompt {
                     do {
-                        try runtime.sendPrompt(prompt: prompt, contextPaths: self.pendingPromptContextPaths)
+                        try runtime.sendPrompt(
+                            prompt: prompt,
+                            contextPaths: self.pendingPromptContextPaths
+                        )
                         self.promptSent = true
                         self.pendingPrompt = nil
                         self.notice = "Agent 运行中"
@@ -519,25 +671,41 @@ final class KiteAgentPanelModel: ObservableObject {
                         self.runtimeState = .failed
                         self.errorMessage = error.localizedDescription
                         self.notice = error.localizedDescription
+                        self.workspace.finishMessage(
+                            sessionID: sessionID,
+                            messageID: messageID,
+                            text: error.localizedDescription,
+                            status: .failed
+                        )
                     }
                 }
                 if self.phase == .ended || self.phase == .error {
                     runtime.shutdown()
                     if !self.savedTerminalSnapshot {
                         self.savedTerminalSnapshot = true
-                        self.persistConversation()
+                        self.persistSession(sessionID)
                     }
+                    self.canCancel = false
+                    self.runtime = nil
+                    self.activeRuntimeSessionID = nil
+                    self.activeRuntimeMessageID = nil
                     return
                 }
             }
         }
     }
 
-    private func apply(_ snapshot: AgentRuntimeSnapshot) {
+    private func apply(
+        _ snapshot: AgentRuntimeSnapshot,
+        sessionID: String,
+        messageID: String
+    ) {
         switch snapshot.state {
         case .starting, .initializing:
             phase = .loading
-        case .ready, .running, .waitingPermission, .cancelling:
+        case .ready:
+            phase = promptSent ? .running : .loading
+        case .running, .waitingPermission, .cancelling:
             phase = .running
         case .completed, .cancelled, .closed:
             phase = .ended
@@ -545,187 +713,223 @@ final class KiteAgentPanelModel: ObservableObject {
             phase = .error
         }
         runtimeState = snapshot.state
-        output = snapshot.output
-        errorMessage = snapshot.error
         permissionRequests = snapshot.permissionRequests
         canCancel = snapshot.state == .running || snapshot.state == .waitingPermission
+
+        let status: KiteAgentChatMessageStatus
         switch snapshot.state {
         case .completed:
-            notice = "Agent 已完成"
-        case .cancelled:
-            notice = "Agent 已取消"
+            status = .complete
+        case .ready:
+            status = .streaming
+        case .cancelled, .closed:
+            status = .cancelled
         case .failed:
-            notice = snapshot.error ?? "Agent 失败"
-        case .closed:
-            notice = "Agent 已关闭"
-        case .starting, .initializing, .ready, .running, .waitingPermission, .cancelling:
-            break
+            status = .failed
+        case .cancelling:
+            status = .cancelling
+        case .starting, .initializing, .running, .waitingPermission:
+            status = .streaming
         @unknown default:
-            break
+            status = .streaming
+        }
+        let errorText = snapshot.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let displayText = snapshot.output.isEmpty
+            ? (status == .failed && !errorText.isEmpty ? errorText : nil)
+            : snapshot.output
+        if status.isTerminal {
+            workspace.finishMessage(
+                sessionID: sessionID,
+                messageID: messageID,
+                text: displayText,
+                status: status
+            )
+            switch status {
+            case .complete: notice = "Agent 已完成"
+            case .cancelled: notice = "Agent 已停止"
+            case .failed: notice = errorText.isEmpty ? "Agent 失败" : errorText
+            default: break
+            }
+            errorMessage = status == .failed ? errorText : nil
+        } else {
+            workspace.updateMessage(
+                sessionID: sessionID,
+                messageID: messageID,
+                text: displayText,
+                status: status
+            )
         }
     }
 
-    private func refreshProfile() {
-        refreshAgentProfiles(core: core)
-    }
-
-    private func refreshWorkingDirectory() {
-        guard let profile, let primaryPath, !primaryPath.isEmpty else {
-            workingDirectory = ""
-            workingDirectoryStatus = .invalid
-            workingDirectoryMessage = "请先选择 Agent 上下文"
+    private func markActiveGeneration(
+        status: KiteAgentChatMessageStatus,
+        text: String?
+    ) {
+        guard let sessionID = activeRuntimeSessionID,
+              let messageID = activeRuntimeMessageID else {
             return
         }
-        switch profile.workingDirectory {
-        case .ask:
-            break
-        default:
-            selectedWorkingDirectory = nil
-        }
-        let resolution = core.resolveAgentWorkingDirectory(
-            profile: profile,
-            primaryPath: primaryPath,
-            selectedWorkingDirectory: selectedWorkingDirectory
+        workspace.finishMessage(
+            sessionID: sessionID,
+            messageID: messageID,
+            text: text,
+            status: status
         )
-        workingDirectoryStatus = resolution.status
-        workingDirectoryMessage = resolution.message
-        workingDirectory = resolution.path ?? ""
+        phase = status == .failed ? .error : .ended
+        canCancel = false
     }
 
-    private func restoreConversation() {
-        let restore = core.agentSessionState()
-        refreshProfile()
-        guard let profile else { return }
-        let conversation = restore.store.conversations.first(where: {
-            $0.id == restore.store.activeConversationId
-                && $0.profileId == profile.id
-        }) ?? restore.store.conversations.first(where: {
-            $0.profileId == profile.id
-        })
-        guard let conversation else { return }
-        contextPaths = conversation.contextPaths.map { path in
-            var isDirectory: ObjCBool = false
-            FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
-            return KiteAgentContextPath(path: path, isDirectory: isDirectory.boolValue)
-        }
-        primaryPath = conversation.contextPaths.first
-        selectedWorkingDirectory = nil
-        contextMode = conversation.followSelection ? .followSelection : .fixed
-        refreshWorkingDirectory()
-        prompt = conversation.draft
-        output = conversation.messages.last(where: { $0.role == .assistant })?.content ?? ""
-        conversationId = conversation.id
-        restoredMessages = conversation.messages
-        turnId = 0
-        windowWidth = conversation.windowWidth
-        windowHeight = conversation.windowHeight
-        if !restore.missingPaths.isEmpty {
+    private func syncRuntimePhaseForActiveSession() {
+        guard !phase.isRunning else { return }
+        if workspace.messages.contains(where: {
+            $0.role == .assistant && $0.status == .failed
+        }) {
             phase = .error
-            errorMessage = "恢复的 Agent 上下文包含失效路径，请检查后重试"
-            notice = errorMessage
-        } else if workingDirectoryStatus != .ready {
-            phase = .error
-            errorMessage = workingDirectoryMessage ?? "Agent 工作目录不可用"
-            notice = errorMessage
-        } else {
+        } else if workspace.activeSession != nil {
             phase = .ended
-            notice = primaryPath == nil
-                ? "已恢复上次 Agent 会话；请重新选择上下文"
-                : "已恢复上次 Agent 会话"
+        } else {
+            phase = workspace.selectedFolderPath.isEmpty ? .empty : .ended
         }
     }
 
-    private func persistConversation() {
-        guard let profile, hasContext, workingDirectoryStatus == .ready else { return }
-        let now = UInt64(Date().timeIntervalSince1970 * 1_000)
-        let userMessageId = "\(conversationId):user:\(turnId)"
-        let assistantMessageId = "\(conversationId):assistant:\(turnId)"
-        var messages = restoredMessages.filter {
-            $0.id != userMessageId && $0.id != assistantMessageId
-        }
-        if !sentPrompt.isEmpty {
-            messages.append(
-                AgentMessage(
-                    id: userMessageId,
-                    role: .user,
-                    content: sentPrompt,
-                    unixMs: now,
-                    truncated: false
+    private func restoreSessions() {
+        let restore = core.agentSessionState()
+        let restored = restore.store.conversations.map { conversation in
+            let messages = conversation.messages.map { message in
+                KiteAgentChatMessage(
+                    id: message.id,
+                    role: message.role == .assistant
+                        ? .assistant
+                        : (message.role == .system ? .system : .user),
+                    text: message.content,
+                    status: .complete,
+                    createdAt: Date(timeIntervalSince1970: Double(message.unixMs) / 1_000)
                 )
+            }
+            return KiteAgentWorkspaceSession(
+                id: conversation.id,
+                folderPath: conversation.workingDirectory,
+                title: conversation.title,
+                profileID: conversation.profileId,
+                modelID: conversation.profileId,
+                messages: messages,
+                draft: conversation.draft,
+                attachments: conversation.contextPaths.compactMap { attachment(for: $0) },
+                updatedAt: Date(timeIntervalSince1970: Double(conversation.updatedUnixMs) / 1_000)
             )
         }
-        if !output.isEmpty {
-            messages.append(
+        workspace.replaceSessions(restored)
+        let mostRecent = restore.store.activeConversationId.flatMap { id in
+            restored.first { $0.id == id }
+        } ?? restored.max { $0.updatedAt < $1.updatedAt }
+        if let mostRecent {
+            workspace.selectSession(mostRecent.id)
+            if let restoredProfile = profiles.first(where: { $0.id == mostRecent.profileID }) {
+                selectedProfileID = restoredProfile.id
+                profile = restoredProfile
+                profileSupportsSession = true
+            }
+            phase = profile == nil ? .unconfigured : .ended
+        }
+    }
+
+    private func persistCurrentSession() {
+        guard let sessionID = workspace.activeSessionID else { return }
+        workspace.synchronizeActiveSession()
+        persistSession(sessionID)
+    }
+
+    private func persistSession(_ sessionID: String) {
+        guard let session = workspace.sessions.first(where: { $0.id == sessionID }),
+              let profile = profiles.first(where: { $0.id == session.profileID }) ?? profile,
+              !session.folderPath.isEmpty else {
+            return
+        }
+        let messages = session.messages
+            .filter { $0.status.isTerminal && !$0.text.isEmpty }
+            .map { message in
                 AgentMessage(
-                    id: assistantMessageId,
-                    role: .assistant,
-                    content: output,
-                    unixMs: now,
+                    id: message.id,
+                    role: message.role == .assistant ? .assistant : .user,
+                    content: message.text,
+                    unixMs: UInt64(max(0, message.createdAt.timeIntervalSince1970 * 1_000)),
                     truncated: false
                 )
-            )
-        }
+            }
         let conversation = AgentConversation(
-            id: conversationId,
-            title: String(sentPrompt.prefix(48)),
+            id: session.id,
+            title: session.displayTitle,
             profileId: profile.id,
             model: profile.model,
-            workingDirectory: workingDirectory,
-            contextPaths: contextPaths.map(\.path),
+            workingDirectory: session.folderPath,
+            contextPaths: session.attachments.map(\.path),
             followSelection: contextMode == .followSelection,
             messages: messages,
             remoteSessionId: nil,
-            draft: prompt,
+            draft: session.draft,
             windowWidth: windowWidth,
             windowHeight: windowHeight,
-            updatedUnixMs: now
+            updatedUnixMs: UInt64(max(0, session.updatedAt.timeIntervalSince1970 * 1_000))
         )
         _ = try? core.saveAgentConversation(conversation: conversation)
-        restoredMessages = messages
     }
 
-    func persistWindowState(width: UInt32, height: UInt32) {
-        windowWidth = min(max(width, 680), 3_840)
-        windowHeight = min(max(height, 560), 2_160)
-        guard profile != nil, hasContext, workingDirectoryStatus == .ready else { return }
-        let restore = core.agentSessionState()
-        if var conversation = restore.store.conversations.first(where: {
-            $0.id == conversationId
-        }) {
-            conversation.draft = prompt
-            conversation.windowWidth = windowWidth
-            conversation.windowHeight = windowHeight
-            conversation.updatedUnixMs = UInt64(Date().timeIntervalSince1970 * 1_000)
-            _ = try? core.saveAgentConversation(conversation: conversation)
-        } else {
-            persistConversation()
+    private func resolvedFolder(for path: String) -> String {
+        let canonical = KiteAgentWorkspacePath.canonical(path)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDirectory) else {
+            return ""
         }
+        return isDirectory.boolValue
+            ? canonical
+            : URL(fileURLWithPath: canonical).deletingLastPathComponent().path
     }
-    private func normalizedPaths(
+
+    private func normalizedAttachments(
         primary: String,
         entries: [BrowserEntry]
-    ) -> [KiteAgentContextPath] {
+    ) -> [KiteAgentChatAttachment] {
+        var result: [KiteAgentChatAttachment] = []
         var seen = Set<String>()
-        var paths: [KiteAgentContextPath] = []
-        if let primaryEntry = entries.first(where: { $0.path == primary })
-            ?? entries.first {
-            seen.insert(primaryEntry.path)
-            paths.append(
-                KiteAgentContextPath(
-                    path: primaryEntry.path,
-                    isDirectory: primaryEntry.isDirectory
-                )
-            )
+        if let attachment = attachment(for: primary), seen.insert(attachment.path).inserted {
+            result.append(attachment)
         }
-        for entry in entries where seen.insert(entry.path).inserted {
-            paths.append(
-                KiteAgentContextPath(
-                    path: entry.path,
-                    isDirectory: entry.isDirectory
-                )
-            )
+        for entry in entries {
+            guard let attachment = attachment(for: entry.path),
+                  seen.insert(attachment.path).inserted else {
+                continue
+            }
+            result.append(attachment)
         }
-        return paths
+        return result
+    }
+
+    private func transportPrompt(
+        _ text: String,
+        thinkingEnabled: Bool,
+        searchEnabled: Bool
+    ) -> String {
+        var directives: [String] = []
+        if thinkingEnabled {
+            directives.append("先进行充分分析，再给出结论。")
+        }
+        if searchEnabled {
+            directives.append("在需要时使用你可用的检索能力，并标注来源。")
+        }
+        guard !directives.isEmpty else { return text }
+        return directives.joined(separator: "\n") + "\n\n" + text
+    }
+
+    private func attachment(for path: String) -> KiteAgentChatAttachment? {
+        let canonical = KiteAgentWorkspacePath.canonical(path)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDirectory) else {
+            return nil
+        }
+        return KiteAgentChatAttachment(
+            path: canonical,
+            isDirectory: isDirectory.boolValue
+        )
     }
 }
 
@@ -775,859 +979,247 @@ struct KiteAgentPane: View {
     let onClose: () -> Void
 
     var body: some View {
+        let folderPath = KiteAgentWorkspacePath.canonical(model.currentPath)
+        KiteAgentPaneContent(
+            model: model,
+            agent: agent,
+            onShowPreview: onShowPreview,
+            onClose: onClose
+        )
+        .id(folderPath)
+    }
+}
+
+private struct KiteAgentPaneContent: View {
+    @ObservedObject var model: KiteModel
+    @ObservedObject var agent: KiteAgentPanelModel
+    let onShowPreview: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
         VStack(spacing: 0) {
             header
-            Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 0.5)
-            KiteAgentPanelContent(model: model)
+            Divider()
+            KiteAgentChatSurface(agent: agent, presentation: .inspector)
         }
         .frame(width: KiteTheme.agentWidth)
         .frame(maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
+        .onAppear {
+            agent.selectFolderPath(model.currentPath)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent 栏")
     }
 
     private var header: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             KiteRightPaneTabs(
                 mode: .agent,
                 onPreview: onShowPreview,
                 onAgent: {}
             )
-            Spacer(minLength: 4)
-            KiteToolbarIconButton(systemName: "paperclip", title: "添加上下文") {
-                let paths = KitePlatform.chooseContextPaths(prompt: "添加到 Agent 上下文")
-                agent.addPaths(paths)
+            Spacer(minLength: 2)
+            Menu {
+                Section("当前目录") {
+                    Text(agent.selectedFolderPath)
+                }
+                if !agent.filteredSessions.isEmpty {
+                    Section("会话") {
+                        ForEach(agent.filteredSessions) { session in
+                            Button {
+                                agent.selectSession(session.id)
+                            } label: {
+                                Label(session.displayTitle, systemImage: session.id == agent.activeSession?.id ? "checkmark" : "bubble.left")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "list.bullet.rectangle")
+                    .frame(width: 22, height: 22)
             }
-            KiteToolbarIconButton(systemName: "doc.badge.gearshape", title: "审阅结果") {
-                model.presentAgentReviewFile()
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("切换当前目录的会话")
+            KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
+                _ = agent.createSession()
             }
             KiteToolbarIconButton(systemName: "gearshape", title: "Agent 设置") {
                 KiteSettingsWindowController.open(pane: .agent)
             }
-            KiteToolbarIconButton(
-                systemName: "macwindow.on.rectangle",
-                title: "在独立窗口中打开 Agent"
-            ) {
-                KiteAgentWindowController.shared.show(model: model, agent: agent)
+            KiteToolbarIconButton(systemName: "macwindow.on.rectangle", title: "在独立窗口中打开 Agent") {
+                let folder = agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: folder,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
             }
             KiteToolbarIconButton(systemName: "xmark", title: "关闭 Agent", action: onClose)
                 .scaleEffect(0.9)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 42)
-    }
-}
-
-private struct KiteAgentKeyboardMonitor: NSViewRepresentable {
-    let onKey: (UInt16, NSEvent.ModifierFlags) -> Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onKey: onKey)
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        context.coordinator.install()
-        return NSView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.onKey = onKey
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
-    }
-
-    final class Coordinator {
-        var onKey: (UInt16, NSEvent.ModifierFlags) -> Bool
-        private var monitor: Any?
-
-        init(onKey: @escaping (UInt16, NSEvent.ModifierFlags) -> Bool) {
-            self.onKey = onKey
-        }
-
-        func install() {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, [36, 48, 49].contains(event.keyCode) else {
-                    return event
-                }
-                return self.onKey(event.keyCode, event.modifierFlags) ? nil : event
-            }
-        }
-
-        func remove() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-    }
-}
-
-@MainActor
-private final class KiteAgentKeyboardFocus: ObservableObject {
-    @Published var target: KiteAgentFocusTarget?
-}
-
-private enum KiteAgentFocusTarget: Hashable {
-    case prompt
-    case contextReveal(String)
-    case contextRemove(String)
-    case addContext
-    case followSelection
-    case copyOutput
-    case resumeFollow
-    case permission(String, String)
-    case reviewResult
-    case settings
-    case stop
-    case retry
-    case send
-}
-
-private struct KiteAgentPanelContent: View {
-    @ObservedObject var model: KiteModel
-    @EnvironmentObject private var agent: KiteAgentPanelModel
-    @FocusState private var focusedTarget: KiteAgentFocusTarget?
-    @StateObject private var keyboardFocus = KiteAgentKeyboardFocus()
-
-    private var focusTargets: [KiteAgentFocusTarget] {
-        var targets: [KiteAgentFocusTarget] = []
-        for item in agent.contextPaths {
-            targets.append(.contextReveal(item.path))
-            targets.append(.contextRemove(item.path))
-        }
-        targets.append(.addContext)
-        targets.append(.followSelection)
-        if !agent.output.isEmpty {
-            targets.append(.copyOutput)
-            if !agent.autoFollow {
-                targets.append(.resumeFollow)
-            }
-        }
-        for request in agent.permissionRequests {
-            for action in KiteAgentPermissionPresentation.actions(for: request) where action.enabled {
-                targets.append(.permission(request.requestId, action.id))
-            }
-        }
-        targets.append(.prompt)
-        targets.append(.reviewResult)
-        targets.append(.settings)
-        if agent.phase == .loading || agent.phase == .running {
-            targets.append(.stop)
-        } else if agent.canRetry {
-            targets.append(.retry)
-        }
-        if agent.canSend {
-            targets.append(.send)
-        }
-        return targets
-    }
-
-    private func moveFocus(from target: KiteAgentFocusTarget, forward: Bool) {
-        let targets = focusTargets
-        guard !targets.isEmpty else { return }
-        let current = targets.firstIndex(of: target) ?? (forward ? -1 : 0)
-        let next = forward
-            ? (current + 1 + targets.count) % targets.count
-            : (current - 1 + targets.count) % targets.count
-        let target = targets[next]
-        DispatchQueue.main.async {
-            focusedTarget = target
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if agent.hasContext {
-                            outputCard
-                            if !agent.permissionRequests.isEmpty {
-                                permissionCards
-                            }
-                            if agent.phase == .unconfigured {
-                                unconfiguredCard
-                            }
-                            if let error = agent.errorMessage {
-                                errorBanner(error)
-                            }
-                        } else if agent.phase == .error {
-                            errorState
-                        } else {
-                            emptyState
-                        }
-                    }
-                    .padding(16)
-                }
-                .scrollIndicators(.hidden)
-                .onAppear {
-                    if agent.autoFollow {
-                        proxy.scrollTo("agent-output-bottom", anchor: .bottom)
-                    }
-                }
-                .onChange(of: agent.output) { _ in
-                    guard agent.autoFollow else { return }
-                    withAnimation(.snappy(duration: 0.18)) {
-                        proxy.scrollTo("agent-output-bottom", anchor: .bottom)
-                    }
-                }
-                .background(KiteAgentScrollWheelMonitor {
-                    agent.pauseAutoFollow()
-                })
-            }
-            .frame(maxHeight: .infinity)
-            composer
-        }
-    }
-
-    private var composer: some View {
-        VStack(spacing: 10) {
-            contextCard
-            promptCard
-            statusCard
-        }
-        .padding(12)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 0.5)
-        }
-    }
-
-    private var statusCard: some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(color(for: agent.phase))
-                .frame(width: 6, height: 6)
-            Text(agent.profileName)
-                .font(.system(size: 9.5, weight: .medium))
-            Text("· \(agent.modelLabel) · \(agent.permissionLabel)")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 6)
-            Text(agent.workingDirectoryDisplay)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text(agent.statusLabel)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(color(for: agent.phase))
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private var contextCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(Array(agent.contextPaths.enumerated()), id: \.element.id) { index, item in
-                        contextChip(item, index: index + 1)
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-
-            HStack(spacing: 10) {
-                Button {
-                    let paths = KitePlatform.chooseContextPaths(prompt: "添加到 Agent 上下文")
-                    agent.addPaths(paths)
-                } label: {
-                    Label("添加上下文", systemImage: "plus")
-                        .font(.system(size: 9.5, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .focusable()
-                .focused($focusedTarget, equals: .addContext)
-                .accessibilityLabel("添加上下文路径")
-                .accessibilityIdentifier("agent-context-add")
-
-                Toggle(
-                    isOn: Binding(
-                        get: { agent.contextMode == .followSelection },
-                        set: { follows in
-                            agent.setFollowSelection(
-                                follows,
-                                entries: model.selectedColumnEntries
-                            )
-                        }
-                    )
-                ) {
-                    Text(agent.contextMode.title)
-                        .font(.system(size: 9.5, weight: .medium))
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .focusable()
-                .focused($focusedTarget, equals: .followSelection)
-                .accessibilityIdentifier("agent-follow-selection")
-
-                Spacer()
-                Text("\(agent.contextPaths.count) 个上下文")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.24), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func contextChip(_ item: KiteAgentContextPath, index: Int) -> some View {
-        let isPrimary = item.path == agent.primaryPath
-        return HStack(spacing: 5) {
-            Text("\(index)")
-                .font(.system(size: 9, weight: .semibold))
-                .frame(width: 18, height: 18)
-                .background(
-                    isPrimary ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 5)
-                )
-            Image(systemName: item.isDirectory ? "folder.fill" : "doc.text.fill")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Button {
-                model.revealInBrowser(path: item.path)
-            } label: {
-                Text(item.displayName)
-                    .font(.system(size: 10, weight: isPrimary ? .semibold : .regular))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .buttonStyle(.plain)
-            .help(item.path)
-            .focusable()
-            .focused($focusedTarget, equals: .contextReveal(item.path))
-            .accessibilityLabel("定位 \(item.path)")
-            .accessibilityIdentifier("agent-context-reveal-\(item.path)")
-            Button {
-                agent.removePath(item.path)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 7.5, weight: .bold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tertiary)
-            .help("从上下文移除")
-            .focusable()
-            .focused($focusedTarget, equals: .contextRemove(item.path))
-            .accessibilityLabel("从上下文移除 \(item.path)")
-            .accessibilityIdentifier("agent-context-remove-\(item.path)")
-        }
-        .padding(.horizontal, 7)
-        .frame(height: 27)
-        .background(
-            isPrimary ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.045),
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    isPrimary ? Color.accentColor.opacity(0.34) : Color.primary.opacity(0.06),
-                    lineWidth: 0.6
-                )
-        }
-        .frame(maxWidth: 240)
-    }
-
-    private var unconfiguredCard: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.accentColor)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("尚未配置 Agent")
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text("上下文和提示已经准备好。接入 Agent 后才会启用发送和流式输出。")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var promptCard: some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .topLeading) {
-                if agent.prompt.isEmpty {
-                    Text("让 Agent 修改代码，使用 @ 引用文件，或输入 / 命令")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .padding(8)
-                        .allowsHitTesting(false)
-                }
-                promptEditor
-            }
-            .padding(2)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
-            .onChange(of: focusedTarget) { keyboardFocus.target = $0 }
-            .background(
-                KiteAgentKeyboardMonitor { keyCode, modifiers in
-                    switch keyCode {
-                    case 48:
-                        guard let target = keyboardFocus.target else { return false }
-                        moveFocus(from: target, forward: !modifiers.contains(.shift))
-                        return true
-                    case 36, 49:
-                        guard let target = keyboardFocus.target else { return false }
-                        switch target {
-                        case let .contextReveal(path):
-                            model.revealInBrowser(path: path)
-                            return true
-                        case let .contextRemove(path):
-                            agent.removePath(path)
-                            return true
-                        case let .permission(requestId, actionId):
-                            guard let request = agent.permissionRequests.first(where: { $0.requestId == requestId }),
-                                  let action = KiteAgentPermissionPresentation.actions(for: request)
-                                      .first(where: { $0.id == actionId })
-                            else {
-                                return false
-                            }
-                            agent.respondPermission(request, decision: action.decision)
-                            return true
-                        default:
-                            return false
-                        }
-                    default:
-                        return false
-                    }
-                }
-            )
-            .accessibilityLabel("Agent 问题或指令")
-
-            HStack(spacing: 8) {
-                Button {
-                    model.presentAgentReviewFile()
-                } label: {
-                    Image(systemName: "doc.badge.gearshape")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .help("审阅结构化 Agent 结果并确认写入")
-                .focusable()
-                .focused($focusedTarget, equals: .reviewResult)
-                .accessibilityLabel("审阅结果")
-                .accessibilityIdentifier("agent-review-result")
-
-                Button {
-                    KiteSettingsWindowController.open(pane: .agent)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .help("Agent 设置")
-                .focusable()
-                .focused($focusedTarget, equals: .settings)
-                .accessibilityLabel("Agent 设置")
-                .accessibilityIdentifier("agent-settings")
-
-                Spacer()
-
-                if agent.phase == .loading || agent.phase == .running {
-                    Button("停止") {
-                        agent.cancelTask()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .keyboardShortcut(".", modifiers: .command)
-                    .focusable()
-                    .focused($focusedTarget, equals: .stop)
-                    .accessibilityIdentifier("agent-stop")
-                } else if agent.canRetry {
-                    Button("重试") {
-                        agent.retryPrompt()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .focusable()
-                    .focused($focusedTarget, equals: .retry)
-                    .accessibilityIdentifier("agent-retry")
-                }
-
-                Button {
-                    agent.sendPrompt()
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(!agent.canSend)
-                .focusable()
-                .focused($focusedTarget, equals: .send)
-                .accessibilityLabel("发送")
-                .accessibilityIdentifier("agent-send")
-            }
-        }
-        .padding(10)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.24), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    @ViewBuilder
-    private var promptEditor: some View {
-        if #available(macOS 14.0, *) {
-            TextEditor(text: $agent.prompt)
-                .font(.system(size: 11))
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 72, maxHeight: 132)
-                .focused($focusedTarget, equals: .prompt)
-                .accessibilityIdentifier("agent-prompt-input")
-                .onKeyPress(phases: .down) { keyPress in
-                    guard keyPress.key == .return else { return .ignored }
-                    if keyPress.modifiers.contains(.shift) {
-                        return .ignored
-                    }
-                    agent.sendPrompt()
-                    return .handled
-                }
-        } else {
-            TextField(
-                "让 Agent 修改代码，使用 @ 引用文件，或输入 / 命令",
-                text: $agent.prompt,
-                axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 11))
-            .lineLimit(3...6)
-            .focused($focusedTarget, equals: .prompt)
-            .accessibilityIdentifier("agent-prompt-input")
-            .onSubmit {
-                agent.sendPrompt()
-            }
-        }
-    }
-
-    private var showSubmittedPrompt: Bool {
-        let prompt = agent.lastSubmittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return false }
-        return agent.transcriptMessages
-            .last(where: { $0.role == .user })?
-            .content
-            .trimmingCharacters(in: .whitespacesAndNewlines) != prompt
-    }
-
-    private var showCurrentOutput: Bool {
-        let output = agent.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !output.isEmpty else { return false }
-        return agent.transcriptMessages
-            .last(where: { $0.role == .assistant })?
-            .content
-            .trimmingCharacters(in: .whitespacesAndNewlines) != output
-    }
-
-    private var outputCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if showSubmittedPrompt {
-                userBubble(agent.lastSubmittedPrompt)
-            }
-            ForEach(agent.transcriptMessages, id: \.id) { message in
-                messageBubble(message)
-            }
-            if showCurrentOutput {
-                assistantBubble(agent.output)
-            }
-            if !showSubmittedPrompt && !showCurrentOutput && agent.transcriptMessages.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text("开始一段新的 Agent 对话")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("输入任务，或使用 @ 引用文件和 / 命令。")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 48)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .id("agent-output-bottom")
-    }
-
-    @ViewBuilder
-    private func messageBubble(_ message: AgentMessage) -> some View {
-        switch message.role {
-        case .user:
-            userBubble(message.content)
-        case .assistant:
-            assistantBubble(message.content)
-        case .system:
-            Text(message.content)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-        }
-    }
-
-    private func userBubble(_ content: String) -> some View {
-        HStack {
-            Spacer(minLength: 40)
-            Text(content)
-                .font(.system(size: 11))
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-        }
-    }
-
-    private func assistantBubble(_ content: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 25, height: 25)
-                .background(Color.accentColor.opacity(0.12), in: Circle())
-            Group {
-                if let rendered = try? AttributedString(
-                    markdown: content,
-                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                ) {
-                    Text(rendered)
-                } else {
-                    Text(content)
-                }
-            }
-            .font(.system(size: 11))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var permissionCards: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(agent.permissionRequests.enumerated()), id: \.offset) { _, request in
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(request.title.isEmpty ? "Agent 请求权限" : request.title)
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(request.description)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let notice = request.policyNotice, !notice.isEmpty {
-                        Text(notice)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 82), spacing: 7)],
-                        alignment: .leading,
-                        spacing: 7
-                    ) {
-                        ForEach(KiteAgentPermissionPresentation.actions(for: request)) { action in
-                            if action.isPrimary {
-                                Button(action.title) {
-                                    agent.respondPermission(request, decision: action.decision)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(!action.enabled)
-                                .focusable()
-                                .focused($focusedTarget, equals: .permission(request.requestId, action.id))
-                                .accessibilityIdentifier("agent-permission-\(action.id)")
-                            } else {
-                                Button(action.title) {
-                                    agent.respondPermission(request, decision: action.decision)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(!action.enabled)
-                                .focusable()
-                                .focused($focusedTarget, equals: .permission(request.requestId, action.id))
-                                .accessibilityIdentifier("agent-permission-\(action.id)")
-                            }
-                        }
-                    }
-                }
-                .padding(10)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.6)
-                }
-            }
-        }
-    }
-
-    private func errorBanner(_ error: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                Text(error)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 7) {
-                if agent.canRetry {
-                    Button("重试") {
-                        agent.retryPrompt()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                Button("Agent 设置") {
-                    KiteSettingsWindowController.open(pane: .agent)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-    }
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 23, weight: .light))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 52, height: 52)
-                .background(Color.accentColor.opacity(0.10), in: Circle())
-            Text("从文件或文件夹开始")
-                .font(.system(size: 12.5, weight: .semibold))
-            Text("在任意项目上右键并选择“使用 Agent”。Kite 会先展示上下文，不会自动发送。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button {
-                    model.presentAgentReviewFile()
-                } label: {
-                    Label("审阅已有结果", systemImage: "doc.badge.gearshape")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Button {
-                    KiteSettingsWindowController.open(pane: .agent)
-                } label: {
-                    Label("打开 Agent 设置", systemImage: "gearshape")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 42)
-    }
-
-    private var errorState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 23, weight: .light))
-                .foregroundStyle(.red)
-            Text("无法准备 Agent 上下文")
-                .font(.system(size: 12.5, weight: .semibold))
-            Text(agent.notice ?? "请刷新后重试。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 42)
-    }
-
-    private func color(for phase: KiteAgentSessionPhase) -> Color {
-        switch phase {
-        case .running: return .green
-        case .error: return .red
-        case .loading: return .accentColor
-        case .empty, .unconfigured, .ended: return .secondary
-        }
+        .padding(.horizontal, 8)
+        .frame(height: 38)
     }
 }
 
 struct KiteAgentWindowView: View {
     @ObservedObject var model: KiteModel
     @EnvironmentObject private var agent: KiteAgentPanelModel
+    let folderPath: String
+    let navigatorDataSource: (any EditorNavigatorDataSource)?
+
+    init(
+        model: KiteModel,
+        folderPath: String,
+        navigatorDataSource: (any EditorNavigatorDataSource)? = nil
+    ) {
+        self.model = model
+        self.folderPath = folderPath
+        self.navigatorDataSource = navigatorDataSource
+    }
 
     var body: some View {
-        ZStack {
-            KiteGlassBackdrop()
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(Color.accentColor)
-                    Text("Kite Agent")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("与右侧 Agent 栏共享同一上下文")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text("关闭窗口会保留会话")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 46)
-                .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
-                .padding(12)
-
-                KiteAgentPanelContent(model: model)
-            }
-        }
-        .frame(minWidth: 440, minHeight: 560)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Kite Agent 独立窗口")
+        KiteAgentWindowWorkspace(
+            model: model,
+            agent: agent,
+            folderPath: folderPath,
+            navigatorDataSource: navigatorDataSource
+        )
+            .frame(
+                minWidth: KiteAgentWorkspaceMetrics.windowMinWidth,
+                minHeight: KiteAgentWorkspaceMetrics.windowMinHeight
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Kite Agent 独立窗口")
     }
 }
 
 @MainActor
 final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
-    static let shared = KiteAgentWindowController()
+    private static var controllers: [KiteAgentWindowAddress: KiteAgentWindowController] = [:]
 
+    private let address: KiteAgentWindowAddress
     private weak var model: KiteModel?
-    private var agent: KiteAgentPanelModel?
+    private weak var preferredAgent: KiteAgentPanelModel?
+    private var agent: KiteAgentPanelModel
+    private let navigatorDataSource: any EditorNavigatorDataSource
+    private var usesSharedAgent: Bool
+    private var folderObserver: AnyCancellable?
 
-    var isVisible: Bool {
-        window?.isVisible == true
+    @discardableResult
+    static func show(
+        model: KiteModel,
+        agent: KiteAgentPanelModel,
+        folderPath: String,
+        navigatorDataSource: (any EditorNavigatorDataSource)? = nil
+    ) -> Bool {
+        let address = KiteAgentWindowAddress(folderPath: folderPath)
+        guard !address.folderPath.isEmpty else { return false }
+
+        if let existing = controllers[address] {
+            existing.reattachIfPossible(to: agent)
+            existing.focus()
+            return true
+        }
+
+        let selectedFolder = KiteAgentWorkspacePath.canonical(agent.selectedFolderPath)
+        let usesSharedAgent = selectedFolder.isEmpty || selectedFolder == address.folderPath
+        let windowAgent: KiteAgentPanelModel
+        if usesSharedAgent {
+            agent.selectFolderPath(address.folderPath)
+            windowAgent = agent
+        } else {
+            let scoped = KiteAgentPanelModel()
+            scoped.selectFolderPath(address.folderPath)
+            windowAgent = scoped
+        }
+        let dataSource = navigatorDataSource ?? KiteEditorNavigatorDataSource(model: model)
+        let controller = KiteAgentWindowController(
+            address: address,
+            model: model,
+            preferredAgent: agent,
+            agent: windowAgent,
+            navigatorDataSource: dataSource,
+            usesSharedAgent: usesSharedAgent
+        )
+        controllers[address] = controller
+        controller.focus()
+        return true
     }
 
-    func show(model: KiteModel, agent: KiteAgentPanelModel) {
+    private init(
+        address: KiteAgentWindowAddress,
+        model: KiteModel,
+        preferredAgent: KiteAgentPanelModel,
+        agent: KiteAgentPanelModel,
+        navigatorDataSource: any EditorNavigatorDataSource,
+        usesSharedAgent: Bool
+    ) {
+        self.address = address
         self.model = model
+        self.preferredAgent = preferredAgent
         self.agent = agent
-        if window == nil {
-            let root = KiteAgentWindowView(model: model).environmentObject(agent)
-            let hosting = NSHostingController(rootView: root)
-            let preferredSize = agent.preferredWindowSize
-            let agentWindow = NSWindow(
-                contentRect: NSRect(
-                    x: 0,
-                    y: 0,
-                    width: preferredSize.width,
-                    height: preferredSize.height
-                ),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                backing: .buffered,
-                defer: false
+        self.navigatorDataSource = navigatorDataSource
+        self.usesSharedAgent = usesSharedAgent
+        let hosting = NSHostingController(rootView: AnyView(EmptyView()))
+        let preferredSize = agent.preferredWindowSize
+        let agentWindow = NSWindow(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: max(preferredSize.width, KiteAgentWorkspaceMetrics.windowMinWidth),
+                height: max(preferredSize.height, KiteAgentWorkspaceMetrics.windowMinHeight)
+            ),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        agentWindow.title = address.windowTitle
+        agentWindow.titlebarAppearsTransparent = true
+        agentWindow.minSize = NSSize(
+            width: KiteAgentWorkspaceMetrics.windowMinWidth,
+            height: KiteAgentWorkspaceMetrics.windowMinHeight
+        )
+        agentWindow.isReleasedWhenClosed = false
+        agentWindow.contentViewController = hosting
+        agentWindow.setFrameAutosaveName(address.frameAutosaveName)
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let visible = screen.visibleFrame
+            let margin: CGFloat = 24
+            let width = min(
+                agentWindow.frame.width,
+                max(KiteAgentWorkspaceMetrics.windowMinWidth, visible.width - margin * 2)
             )
-            agentWindow.title = "Kite Agent"
-            agentWindow.titlebarAppearsTransparent = true
-            agentWindow.minSize = NSSize(width: 440, height: 560)
-            agentWindow.isReleasedWhenClosed = false
-            agentWindow.contentViewController = hosting
-            agentWindow.delegate = self
+            let height = min(
+                agentWindow.frame.height,
+                max(KiteAgentWorkspaceMetrics.windowMinHeight, visible.height - margin * 2)
+            )
+            agentWindow.setFrame(
+                NSRect(
+                    x: visible.midX - width / 2,
+                    y: visible.midY - height / 2,
+                    width: width,
+                    height: height
+                ),
+                display: false
+            )
+        } else {
             agentWindow.center()
-            agentWindow.setFrameAutosaveName("KiteAgentWindow")
-            window = agentWindow
         }
+        super.init(window: agentWindow)
+        agentWindow.delegate = self
+        rebuildContent()
+        installPreferredAgentObserver()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("KiteAgentWindowController is created in code")
+    }
+
+    private func focus() {
         if window?.isMiniaturized == true {
             window?.deminiaturize(nil)
         }
@@ -1636,63 +1228,60 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func reattachIfPossible(to sharedAgent: KiteAgentPanelModel) {
+        guard !usesSharedAgent,
+              KiteAgentWorkspacePath.canonical(sharedAgent.selectedFolderPath) == address.folderPath else {
+            return
+        }
+        agent = sharedAgent
+        usesSharedAgent = true
+        rebuildContent()
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         let width = UInt32(max(CGFloat(1), window.frame.width.rounded()))
         let height = UInt32(max(CGFloat(1), window.frame.height.rounded()))
-        agent?.persistWindowState(width: width, height: height)
-    }
-}
-
-private struct KiteAgentScrollWheelMonitor: NSViewRepresentable {
-    let onScrollUp: () -> Void
-
-    func makeNSView(context: Context) -> KiteAgentScrollWheelMonitorView {
-        let view = KiteAgentScrollWheelMonitorView()
-        view.onScrollUp = onScrollUp
-        return view
+        agent.persistWindowState(width: width, height: height)
+        folderObserver = nil
+        Self.controllers.removeValue(forKey: address)
     }
 
-    func updateNSView(_ nsView: KiteAgentScrollWheelMonitorView, context: Context) {
-        nsView.onScrollUp = onScrollUp
-    }
-}
-
-private final class KiteAgentScrollWheelMonitorView: NSView {
-    var onScrollUp: (() -> Void)?
-    private var monitor: Any?
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        removeMonitor()
-        guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self,
-                  let window = self.window,
-                  event.window === window,
-                  event.scrollingDeltaY > 0.1 else {
-                return event
+    private func installPreferredAgentObserver() {
+        guard let preferredAgent else { return }
+        folderObserver = preferredAgent.workspace.$selectedFolderPath.sink { [weak self] path in
+            Task { @MainActor [weak self] in
+                self?.preferredAgentDidChangeFolder(to: path)
             }
-            let point = self.convert(event.locationInWindow, from: nil)
-            if self.bounds.contains(point) {
-                self.onScrollUp?()
-            }
-            return event
         }
     }
 
-    deinit {
-        removeMonitor()
+    private func preferredAgentDidChangeFolder(to path: String) {
+        guard let preferredAgent else { return }
+        let canonicalPath = KiteAgentWorkspacePath.canonical(path)
+        if canonicalPath == address.folderPath {
+            reattachIfPossible(to: preferredAgent)
+        } else if usesSharedAgent {
+            detachFromSharedAgent()
+        }
     }
 
-    private func removeMonitor() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
+    private func detachFromSharedAgent() {
+        let detached = KiteAgentPanelModel()
+        detached.selectFolderPath(address.folderPath)
+        agent = detached
+        usesSharedAgent = false
+        rebuildContent()
+    }
+
+    private func rebuildContent() {
+        guard let model, let window else { return }
+        let root = KiteAgentWindowView(
+            model: model,
+            folderPath: address.folderPath,
+            navigatorDataSource: navigatorDataSource
+        )
+        .environmentObject(agent)
+        window.contentViewController = NSHostingController(rootView: root)
     }
 }

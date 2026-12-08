@@ -578,6 +578,8 @@ struct BrowserTab: Identifiable {
     var columns: [BrowserColumn]
     var address: String
     var lastOperatedColumnPath: String?
+    var backStack: [String] = []
+    var forwardStack: [String] = []
 
     var currentPath: String { columns.last?.path ?? address }
     var title: String {
@@ -1152,19 +1154,73 @@ final class KiteModel: ObservableObject {
         }
     }
 
+    var canGoBack: Bool { activeTab?.backStack.isEmpty == false }
+    var canGoForward: Bool { activeTab?.forwardStack.isEmpty == false }
+
     func loadRoot(_ path: String) {
         cancelPendingDirectoryNavigation()
         guard let index = activeTabIndex else {
             newTab(path: path)
             return
         }
+        let previous = tabs[index]
         do {
-            let tab = try makeTab(path: path, id: tabs[index].id)
+            var tab = try makeTab(path: path, id: previous.id)
+            if previous.currentPath != tab.currentPath {
+                tab.backStack = previous.backStack
+                tab.backStack.append(previous.currentPath)
+                trimHistory(&tab.backStack)
+                tab.forwardStack.removeAll(keepingCapacity: true)
+            } else {
+                tab.backStack = previous.backStack
+                tab.forwardStack = previous.forwardStack
+            }
             resetColumnSearchUI()
             tabs[index] = tab
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func goBack() {
+        navigateHistory(forward: false)
+    }
+
+    func goForward() {
+        navigateHistory(forward: true)
+    }
+
+    private func navigateHistory(forward: Bool) {
+        guard let index = activeTabIndex else { return }
+        var current = tabs[index]
+        let destination = forward ? current.forwardStack.popLast() : current.backStack.popLast()
+        guard let destination else { return }
+        do {
+            var tab = try makeTab(path: destination, id: current.id)
+            if forward {
+                tab.backStack = current.backStack
+                tab.backStack.append(current.currentPath)
+                trimHistory(&tab.backStack)
+                tab.forwardStack = current.forwardStack
+            } else {
+                tab.backStack = current.backStack
+                tab.forwardStack = current.forwardStack
+                tab.forwardStack.append(current.currentPath)
+                trimHistory(&tab.forwardStack)
+            }
+            cancelPendingDirectoryNavigation()
+            resetColumnSearchUI()
+            tabs[index] = tab
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func trimHistory(_ stack: inout [String]) {
+        if stack.count > 64 {
+            stack.removeFirst(stack.count - 64)
         }
     }
 
@@ -1206,6 +1262,12 @@ final class KiteModel: ObservableObject {
         }
 
         let generation = directoryNavigationGeneration
+        let previousPath = tabs[tabIndex].currentPath
+        if previousPath != path {
+            tabs[tabIndex].backStack.append(previousPath)
+            trimHistory(&tabs[tabIndex].backStack)
+            tabs[tabIndex].forwardStack.removeAll(keepingCapacity: true)
+        }
         tabs[tabIndex].columns.append(
             BrowserColumn(
                 path: path,

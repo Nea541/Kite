@@ -1,6 +1,6 @@
 # RFC：Kite macOS UI 交互重构
 
-- 状态：Draft，征集意见
+- 状态：Interaction V2 已通过原型验收，macOS 生产集成中
 - 试行范围：macOS 优先
 - 类型：交互架构重构
 - GitHub Discussion：[#354](https://github.com/wyz541/Kite/discussions/354)
@@ -9,6 +9,7 @@
 - macOS 右键菜单投影规范：[macOS Context Menu UX](macos-context-menu-ux.md)
 - 静态 Demo V2：`prototypes/macos-three-column-ui/v2/index.html`
 - 历史存档 V1：`prototypes/macos-three-column-ui/v1/index.html`（Review Build 15 / `4231706`）
+- 生产集成映射：`docs/design/macos-interaction-v2-production.md`
 
 ## 一句话提案
 
@@ -607,9 +608,17 @@ Demo 覆盖：
 - 文件列表、网格切换、搜索、选择与 Inspector；
 - Git、Document、Mindmap 三个独立窗口的打开、聚焦、关闭与窗口层叠；
 - 命令面板；
-- 浅色/深色、玻璃/不透明；
+- 浅色/深色、玻璃/不透明、Reduce Motion 与 Reduce Transparency；
 - 布局标注按导航蓝、扩展橙、文件工作区绿、检查器紫区分主区域，并标注标签页、工具栏、内容画布、状态栏和独立窗口内部边界；
 - macOS 键盘与快捷键提示。
+
+自动校验：
+
+```bash
+bash apps/macos/Tests/run-interaction-v2-demo-smoke.sh
+```
+
+该脚本使用 Node 内置 HTTP/WebSocket 与系统 Chrome/CDP，验证 V1 hash freeze、路由、三视口布局矩阵、五个独立窗口边界、媒体偏好计算值、键盘、dirty-state、live Markdown、Chrome AX tree 与 Agent IME composition guard。
 
 Demo 不连接真实文件、Git 或文档，不替代原生实现验收。
 
