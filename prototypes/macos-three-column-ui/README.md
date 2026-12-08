@@ -1,4 +1,4 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 37
+# Kite macOS 三栏 UI 重构 Demo · Review Build 38
 
 这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
 
@@ -26,6 +26,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 - 三栏主从：Sidebar / Content / Inspector。
 - Toolbar 上方的独立文件标签页栏：新建、切换、关闭，并为每个标签页保留独立目录、搜索和选中文件。
+- 新建标签页先展开挂帘式近期目录面板：当前聚焦目录置顶，其他目录按最近访问时间排序；选择目录后才创建标签页。
 - Sidebar 暂存架：跨目录收集文件，支持拖放、快捷键加入、批量复制/移动/清空。
 - 三种视图模式：详细信息树图、Kite 分栏、大图标网格。
 - 分栏模式最后一列支持列内详细信息，可展开/收起名称、修改日期、类型和大小。
@@ -94,9 +95,11 @@ python3 -m http.server 8777 --bind 127.0.0.1
 | `Command/Ctrl + K` | 打开/关闭命令面板 |
 | `Command/Ctrl + Shift + A` | 把当前选择加入暂存架 |
 | `Command/Ctrl + Option + A` | 打开 Agent 独立窗口 |
-| `Command/Ctrl + T` | 新建文件标签页 |
+| `Command/Ctrl + T` | 打开近期目录面板并新建标签页 |
 | `Command/Ctrl + W` | 关闭当前文件标签页 |
-| `Control + Tab` | 切换到下一个文件标签页 |
+| `Command/Ctrl + Tab` | 切换到下一个文件标签页 |
+| `Command/Ctrl + Shift + Tab` | 切换到上一个文件标签页 |
+| `Control + Tab` | 切换标签页（兼容别名） |
 | `Shift + 滚轮` | 分栏视图左右滑动 |
 | `Command/Ctrl + 1…9` | 切换到指定文件标签页 |
 | `Command/Ctrl + Shift + G` | 打开 Git 独立窗口 |
@@ -121,6 +124,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 - `preview-main.png`：主窗口
 - `preview-shelf.png`：跨标签页暂存架
+- `preview-tab-curtain.png`：新建标签页的近期目录挂帘
 - `preview-details.png`：详细信息树图
 - `preview-columns.png`：Kite 分栏视图
 - `preview-icons.png`：大图标视图

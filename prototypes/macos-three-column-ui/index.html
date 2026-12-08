@@ -260,6 +260,7 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
   background: var(--canvas-bg);
 }
 .workspace-toolbar {
@@ -374,6 +375,76 @@ button:focus-visible, [contenteditable="true"]:focus-visible, input:focus-visibl
   scrollbar-width: none;
 }
 .tab-strip::-webkit-scrollbar { display: none; }
+.tab-curtain {
+  position: absolute;
+  top: var(--titlebar);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  padding: 0 10px 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--window) 90%, transparent), color-mix(in srgb, var(--window) 72%, transparent));
+  backdrop-filter: blur(28px) saturate(1.3);
+  -webkit-backdrop-filter: blur(28px) saturate(1.3);
+  animation: curtain-drop 160ms var(--ease);
+}
+@keyframes curtain-drop {
+  from { opacity: 0; transform: translateY(-8px); clip-path: inset(0 0 100% 0 round 0 0 16px 16px); }
+  to { opacity: 1; transform: translateY(0); clip-path: inset(0 0 0 0 round 0 0 16px 16px); }
+}
+.tab-curtain-panel {
+  max-height: min(390px, calc(100vh - 180px));
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-top: 0;
+  border-radius: 0 0 15px 15px;
+  background: color-mix(in srgb, var(--window) 96%, transparent);
+  box-shadow: 0 24px 54px rgba(0,0,0,.32);
+  scrollbar-width: thin;
+}
+.tab-curtain-head {
+  min-height: 46px;
+  padding: 8px 10px 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.tab-curtain-title { flex: 1; min-width: 0; }
+.tab-curtain-title strong { display: block; color: var(--text); font-size: 10.5px; font-weight: 660; }
+.tab-curtain-title span { display: block; margin-top: 2px; color: var(--text-3); font-size: 8.5px; }
+.tab-curtain-close { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; color: var(--text-3); background: transparent; }
+.tab-curtain-close:hover { color: var(--text); background: var(--surface-hover); }
+.tab-curtain-list { padding: 6px; }
+.tab-curtain-section { padding: 2px 6px 4px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.tab-curtain-section + .tab-curtain-row { margin-top: 0; }
+.tab-curtain-row + .tab-curtain-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.tab-curtain-row {
+  width: 100%;
+  min-height: 42px;
+  padding: 5px 7px;
+  display: grid;
+  grid-template-columns: 28px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9px;
+  color: var(--text-2);
+  background: transparent;
+  text-align: left;
+}
+.tab-curtain-row:hover,
+.tab-curtain-row:focus-visible { color: var(--text); background: var(--surface-hover); outline: 0; }
+.tab-curtain-row.current { color: var(--text); background: var(--selection-soft); box-shadow: inset 2px 0 0 var(--selection); }
+.tab-curtain-folder-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--selection); background: var(--selection-soft); }
+.tab-curtain-copy { min-width: 0; }
+.tab-curtain-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tab-curtain-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 640; }
+.tab-curtain-name em { height: 16px; padding: 0 5px; display: inline-flex; align-items: center; border-radius: 5px; color: var(--selection); background: var(--selection-soft); font-size: 7px; font-style: normal; font-weight: 650; }
+.tab-curtain-path { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font: 500 7.5px/1.35 var(--mono); }
+.tab-curtain-meta { display: flex; align-items: center; gap: 7px; color: var(--text-3); font-size: 7.8px; white-space: nowrap; }
+.tab-curtain-count { min-width: 17px; height: 17px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 5px; background: var(--surface); font: 600 7.5px/1 var(--mono); }
+.tab-curtain-empty { padding: 16px 8px; text-align: center; color: var(--text-3); font-size: 8.5px; }
+.tab-curtain-footer { min-height: 30px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 8px; }
+.tab-curtain-footer .spacer { flex: 1; }
 .browser-tab {
   height: 30px;
   min-width: 96px;
@@ -2321,6 +2392,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol>
     <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 8V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M7 9l5 5 5-5"/></symbol>
@@ -2344,7 +2416,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
   <div class="review-brand">
     <div class="brand-mark"><svg class="icon lg"><use href="#i-kite"/></svg></div>
     <div class="brand-copy">
-      <div class="brand-kicker">RFC / Review Build 37</div>
+      <div class="brand-kicker">RFC / Review Build 38</div>
       <div class="brand-title">Kite macOS UI 交互重构</div>
     </div>
   </div>
@@ -2469,7 +2541,17 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <section class="workspace">
             <div class="content-tab-bar" data-label="FILE TABS" aria-label="文件标签页">
       <div class="tab-strip" id="tabStrip" role="tablist" aria-label="文件浏览标签页"></div>
-      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+      <button class="tab-add" type="button" id="newTabButton" title="新建标签页 (⌘T)" aria-label="新建标签页" aria-haspopup="dialog" aria-expanded="false"><svg class="icon sm"><use href="#i-plus"/></svg></button>
+    </div>
+    <div class="tab-curtain" id="tabCurtain" hidden>
+      <section class="tab-curtain-panel" role="dialog" aria-modal="false" aria-label="打开新标签页">
+        <header class="tab-curtain-head">
+          <div class="tab-curtain-title"><strong>打开新标签页</strong><span>从当前目录或最近访问的目录开始</span></div>
+          <button class="tab-curtain-close" id="tabCurtainClose" type="button" aria-label="关闭近期目录面板" title="关闭"><svg class="icon sm"><use href="#i-x"/></svg></button>
+        </header>
+        <div class="tab-curtain-list" id="tabCurtainList"></div>
+        <footer class="tab-curtain-footer"><span>↑↓ 选择</span><span>↵ 打开</span><span class="spacer"></span><span>⌘T</span></footer>
+      </section>
     </div>
 
             <header class="workspace-toolbar" data-label="TOOLBAR" id="mainToolbar">
@@ -3128,6 +3210,13 @@ const state = {
     { id: "design-system", title: "Design System", folder: "Design System", query: "", selectedId: "readme", selectedIds: ["readme"] },
     { id: "kite", title: "Kite", folder: "Kite", query: "", selectedId: "main-window", selectedIds: ["main-window"] }
   ],
+  recentDirectories: [
+    { folder: "Design System", lastOpenedAt: Date.now() },
+    { folder: "Kite", lastOpenedAt: Date.now() - 6 * 60 * 1000 },
+    { folder: "Prototypes", lastOpenedAt: Date.now() - 48 * 60 * 1000 },
+    { folder: "Research", lastOpenedAt: Date.now() - 3 * 60 * 60 * 1000 },
+    { folder: "Downloads", lastOpenedAt: Date.now() - 26 * 60 * 60 * 1000 }
+  ],
   shelf: [],
   shelfOpen: true,
   dragFileId: null,
@@ -3311,7 +3400,7 @@ const commands = [
   { id: "agent-window", title: "打开 Agent 独立窗口", desc: "检查器与独立窗口共享同一路径会话", icon: "i-sparkles", shortcut: "⌘⌥A", run: () => openWindow("agentWindow") },
   { id: "git", title: "打开 Git 独立窗口", desc: "聚焦当前仓库，不在主窗口创建 Tab", icon: "i-branch", shortcut: "⌘⇧G", run: () => openWindow("gitWindow") },
   { id: "document", title: "打开 Document 独立窗口", desc: "以当前选中文件作为上下文", icon: "i-doc", shortcut: "⌘⇧E", run: () => { const file = fileById(state.selectedId); file && file.preview !== "folder" ? routeFile(file) : openWindow("documentWindow"); } },
-  { id: "new-tab", title: "新建文件标签页", desc: "在当前目录打开一个新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => newTab() },
+  { id: "new-tab", title: "新建文件标签页", desc: "从当前或近期目录打开新的文件浏览标签页", icon: "i-plus", shortcut: "⌘T", run: () => openTabCurtain() },
   { id: "shelf-add", title: "加入暂存架", desc: "收集当前选择，稍后一起复制或移动", icon: "i-archive", shortcut: "⌃⇧A", run: () => addSelectionToShelf() },
   { id: "view-details", title: "详细信息视图", desc: "显示可展开的列表树图", icon: "i-list", shortcut: "", run: () => setView("details") },
   { id: "view-columns", title: "分栏视图", desc: "使用 Kite 的横向层级分栏浏览", icon: "i-columns", shortcut: "", run: () => setView("columns") },
@@ -3377,6 +3466,8 @@ function renderTabs() {
 function activateTab(id, announce = true) {
   const tab = state.tabs.find((item) => item.id === id);
   if (!tab) return;
+  touchRecentDirectory(tab.folder);
+  closeTabCurtain();
   state.activeTabId = tab.id;
   state.folder = tab.folder;
   state.query = tab.query || "";
@@ -3404,19 +3495,93 @@ function switchTab(id) {
   activateTab(id);
 }
 
-function newTab() {
+function touchRecentDirectory(folder, at = Date.now()) {
+  if (!folder) return;
+  state.recentDirectories = [
+    { folder, lastOpenedAt: at },
+    ...state.recentDirectories.filter((entry) => entry.folder !== folder)
+  ].slice(0, 10);
+}
+
+function formatRecentDirectoryAge(timestamp) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+function tabCountForFolder(folder) {
+  return state.tabs.filter((tab) => tab.folder === folder).length;
+}
+
+function tabCurtainRowMarkup(entry, current = false) {
+  const count = tabCountForFolder(entry.folder);
+  const path = agentFolderPath(entry.folder);
+  return `
+    <button class="tab-curtain-row${current ? " current" : ""}" type="button" data-tab-curtain-folder="${escapeHtml(entry.folder)}">
+      <span class="tab-curtain-folder-icon">${svg("i-folder", "icon sm")}</span>
+      <span class="tab-curtain-copy">
+        <span class="tab-curtain-name"><strong>${escapeHtml(entry.folder)}</strong>${current ? "<em>当前</em>" : ""}</span>
+        <span class="tab-curtain-path" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
+      </span>
+      <span class="tab-curtain-meta"><span>${formatRecentDirectoryAge(entry.lastOpenedAt)}</span>${count ? `<span class="tab-curtain-count">${count}</span>` : ""}</span>
+    </button>`;
+}
+
+function renderTabCurtain() {
+  const list = byId("tabCurtainList");
+  if (!list) return;
+  const currentFolder = state.folder;
+  touchRecentDirectory(currentFolder);
+  const current = state.recentDirectories.find((entry) => entry.folder === currentFolder) || { folder: currentFolder, lastOpenedAt: Date.now() };
+  const recent = state.recentDirectories
+    .filter((entry) => entry.folder !== currentFolder)
+    .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+  list.innerHTML = `
+    <div class="tab-curtain-section">当前聚焦目录</div>
+    ${tabCurtainRowMarkup(current, true)}
+    <div class="tab-curtain-section">最近打开</div>
+    ${recent.length ? recent.map((entry) => tabCurtainRowMarkup(entry)).join("") : '<div class="tab-curtain-empty">暂无其他近期目录</div>'}
+  `;
+}
+
+function openTabCurtain() {
+  closePopover();
+  closeSortGroupPopovers();
+  closeContextMenus();
+  syncCurrentTab();
+  touchRecentDirectory(state.folder);
+  renderTabCurtain();
+  const curtain = byId("tabCurtain");
+  curtain.hidden = false;
+  byId("newTabButton").setAttribute("aria-expanded", "true");
+  requestAnimationFrame(() => byId("tabCurtainList")?.querySelector(".tab-curtain-row")?.focus());
+}
+
+function closeTabCurtain() {
+  const curtain = byId("tabCurtain");
+  if (curtain) curtain.hidden = true;
+  byId("newTabButton")?.setAttribute("aria-expanded", "false");
+}
+
+function newTab(folder = state.folder) {
   syncCurrentTab();
   const id = `tab-${Date.now()}-${state.tabs.length + 1}`;
+  const sameFolder = folder === state.folder;
+  const selectedId = sameFolder ? state.selectedId : folder === "Kite" ? "main-window" : "readme";
   state.tabs.push({
     id,
-    title: state.folder,
-    folder: state.folder,
+    title: folder,
+    folder,
     query: "",
-    selectedId: state.selectedId,
-    selectedIds: [...state.selectedIds]
+    selectedId,
+    selectedIds: [selectedId]
   });
+  touchRecentDirectory(folder);
   activateTab(id, false);
-  toast(`已新建文件标签页：${state.folder}`);
+  toast(`已新建文件标签页：${folder}`);
 }
 
 function closeTab(id) {
@@ -5070,6 +5235,7 @@ function routeFile(file) {
     toast(`已在独立 Document 窗口打开 ${file.name}`);
   } else if (file.preview === "folder") {
     state.folder = file.name;
+    touchRecentDirectory(state.folder);
     const tab = currentTab();
     if (tab) {
       tab.folder = file.name;
@@ -5432,6 +5598,7 @@ function copyPath(pathValue) {
 
 function navigateFolder(folder) {
   state.folder = folder;
+  touchRecentDirectory(folder);
   const tab = currentTab();
   if (tab) {
     tab.folder = folder;
@@ -6138,7 +6305,7 @@ function handleContextAction(action, context) {
       toast("显示视图选项（模拟）");
       break;
     case "tab-new":
-      newTab();
+      openTabCurtain();
       break;
     case "tab-close":
       closeTab(context.tabId);
@@ -7346,6 +7513,14 @@ function initEvents() {
       { id: "design-system", title: "Design System", folder: "Design System", query: "", selectedId: "readme", selectedIds: ["readme"] },
       { id: "kite", title: "Kite", folder: "Kite", query: "", selectedId: "main-window", selectedIds: ["main-window"] }
     ];
+    state.recentDirectories = [
+      { folder: "Design System", lastOpenedAt: Date.now() },
+      { folder: "Kite", lastOpenedAt: Date.now() - 6 * 60 * 1000 },
+      { folder: "Prototypes", lastOpenedAt: Date.now() - 48 * 60 * 1000 },
+      { folder: "Research", lastOpenedAt: Date.now() - 3 * 60 * 60 * 1000 },
+      { folder: "Downloads", lastOpenedAt: Date.now() - 26 * 60 * 60 * 1000 }
+    ];
+    closeTabCurtain();
     byId("fileSearch").value = "";
     state.folder = "Design System";
     state.selectedId = "readme";
@@ -7516,7 +7691,28 @@ function initEvents() {
     renderFiles();
     toast(key === "none" ? "已取消分组" : `已按${GROUP_LABELS[key].replace("按", "")}分组，组内保持当前排序`);
   }));
-  byId("newTabButton").addEventListener("click", newTab);
+  byId("newTabButton").addEventListener("click", () => {
+    if (byId("tabCurtain").hidden) openTabCurtain(); else closeTabCurtain();
+  });
+  byId("tabCurtainClose").addEventListener("click", closeTabCurtain);
+  byId("tabCurtainList").addEventListener("click", (event) => {
+    const row = event.target.closest("[data-tab-curtain-folder]");
+    if (!row) return;
+    newTab(row.dataset.tabCurtainFolder);
+  });
+  byId("tabCurtain").addEventListener("keydown", (event) => {
+    const rows = [...byId("tabCurtainList").querySelectorAll("[data-tab-curtain-folder]")];
+    const index = rows.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const next = Math.max(0, Math.min(rows.length - 1, (index < 0 ? 0 : index) + direction));
+      rows[next]?.focus();
+    } else if (event.key === "Enter" && index >= 0) {
+      event.preventDefault();
+      newTab(rows[index].dataset.tabCurtainFolder);
+    }
+  });
   byId("tabStrip").addEventListener("click", (event) => {
     const close = event.target.closest("[data-close-tab]");
     if (close) {
@@ -7541,6 +7737,7 @@ function initEvents() {
   });
   byId("goUp").addEventListener("click", () => {
     state.folder = state.folder === "Design System" ? "Kite" : "Design System";
+    touchRecentDirectory(state.folder);
     const tab = currentTab();
     if (tab) { tab.folder = state.folder; tab.title = state.folder; }
     renderTabs();
@@ -7614,6 +7811,7 @@ function initEvents() {
   all("[data-inspector]").forEach((button) => button.addEventListener("click", () => setInspectorMode(button.dataset.inspector)));
   all("[data-place]").forEach((button) => button.addEventListener("click", () => {
     state.folder = button.dataset.place;
+    touchRecentDirectory(state.folder);
     const tab = currentTab();
     if (tab) { tab.folder = state.folder; tab.title = state.folder; }
     all("[data-place]").forEach((item) => item.classList.toggle("active", item === button));
@@ -7731,6 +7929,7 @@ function initEvents() {
   window.addEventListener("scroll", closeContextSubmenus, true);
   window.addEventListener("resize", closeContextMenus);
   document.addEventListener("click", (event) => {
+    if (!event.target.closest("#tabCurtain") && !event.target.closest("#newTabButton")) closeTabCurtain();
     if (!event.target.closest("#openPopover") && !event.target.closest("#openButton")) closePopover();
     if (!event.target.closest("#sortPopover") && !event.target.closest("#sortButton") && !event.target.closest("#groupPopover") && !event.target.closest("#groupButton")) closeSortGroupPopovers();
     if (!event.target.closest("#fileContextMenu") && !event.target.closest("#contextSubmenu") && !event.target.closest("[data-file-id]") && !event.target.closest("[data-inspector-action=\"open-with\"]")) closeContextMenus();
@@ -7767,6 +7966,7 @@ function beginPathEditing() {
     if (commit && input.value.trim()) {
       const parts = input.value.split("/").filter(Boolean);
       state.folder = parts.at(-1) || "Design System";
+      touchRecentDirectory(state.folder);
       const tab = currentTab();
       if (tab) { tab.folder = state.folder; tab.title = state.folder; tab.query = state.query; }
       renderTabs();
@@ -7850,12 +8050,17 @@ function handleKeydown(event) {
   }
   if (mod && !event.shiftKey && event.key.toLowerCase() === "t") {
     event.preventDefault();
-    newTab();
+    openTabCurtain();
     return;
   }
   if (mod && !event.shiftKey && event.key.toLowerCase() === "w") {
     event.preventDefault();
     closeTab(state.activeTabId);
+    return;
+  }
+  if (mod && event.key === "Tab") {
+    event.preventDefault();
+    cycleTab(event.shiftKey ? -1 : 1);
     return;
   }
   if (event.ctrlKey && event.key === "Tab") {
@@ -7882,6 +8087,7 @@ function handleKeydown(event) {
   if (mod && event.altKey && event.key.toLowerCase() === "s") { event.preventDefault(); toggleSidebar(); return; }
   if (mod && event.altKey && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); return; }
   if (event.key === "Escape") {
+    if (!byId("tabCurtain").hidden) { closeTabCurtain(); byId("newTabButton").focus(); return; }
     if (!byId("paletteOverlay").hidden) { closePalette(); return; }
     if (!byId("openPopover").hidden) { closePopover(); return; }
     if (!byId("sortPopover").hidden || !byId("groupPopover").hidden) { closeSortGroupPopovers(); return; }
