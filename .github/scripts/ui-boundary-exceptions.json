@@ -107,7 +107,8 @@
       "id": "macos-context-menu-presentation",
       "platform": "macos",
       "files": [
-        "apps/macos/Sources/KiteContextMenu.swift"
+        "apps/macos/Sources/KiteContextMenu.swift",
+        "apps/macos/Sources/EditorNavigatorView.swift"
       ],
       "fingerprint_patterns": [
         "^swift-ffi-function:composeContextMenu$"
@@ -115,7 +116,7 @@
       "category": "ui-only",
       "owner": "menu-ui",
       "reason": "Native menu composition is presentation-only and does not execute a capability.",
-      "acceptance": "Context-menu plan smoke covers ordering, disabled reasons, and native rendering.",
+      "acceptance": "Context-menu plan smoke and Editor Navigator smoke cover ordering, disabled reasons, recursive menu completeness, and native rendering.",
       "release_blocking": false,
       "issue": null
     },
