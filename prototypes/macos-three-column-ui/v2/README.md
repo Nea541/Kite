@@ -1,0 +1,11 @@
+# Kite Interaction V2
+
+这是当前持续迭代的交互版本，当前为 Review Build 44。
+
+- 入口：`/prototypes/macos-three-column-ui/v2/`
+- 根入口 `../` 会自动保留查询参数并跳转到 V2。
+- V1 历史存档：`../v1/`
+
+V2 的关键差异：统一独立窗口 Editor Navigator、Document 四模式与实时编辑、标签页搜索挂帘、文件 Inspector、可收起 Extension Workspace 和更新后的布局标注。
+
+![Interaction V2](../preview-main.png)

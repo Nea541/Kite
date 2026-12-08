@@ -7,7 +7,8 @@
 - 关联讨论：[#192 Workbench 总览](https://github.com/wyz541/Kite/discussions/192)、[#257 独立预览/编辑窗口](https://github.com/wyz541/Kite/discussions/257)、[#345 rust-glass 统一 GUI 试验](https://github.com/wyz541/Kite/discussions/345)
 - 关联既有方案：[Mindmap 独立窗口 RFC](../mindmaps/mindmap-editor-rfc.md)、[Git 客户端架构](../architecture/git-client.md)
 - macOS 右键菜单投影规范：[macOS Context Menu UX](macos-context-menu-ux.md)
-- 静态 Demo：`prototypes/macos-three-column-ui/index.html`
+- 静态 Demo V2：`prototypes/macos-three-column-ui/v2/index.html`
+- 历史存档 V1：`prototypes/macos-three-column-ui/v1/index.html`（Review Build 15 / `4231706`）
 
 ## 一句话提案
 
@@ -595,7 +596,9 @@ NavigationSplitView(columnVisibility: $columnVisibility) {
 
 ## 静态 Demo
 
-Demo 文件：`prototypes/macos-three-column-ui/index.html`
+Demo 文件：`prototypes/macos-three-column-ui/v2/index.html`
+
+版本边界与入口：`prototypes/macos-three-column-ui/VERSIONS.md`；V1 为冻结历史存档，V2 为当前交互版本。
 
 Demo 覆盖：
 

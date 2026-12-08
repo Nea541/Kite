@@ -1,6 +1,15 @@
-# Kite macOS 三栏 UI 重构 Demo · Review Build 44
+# Kite Interaction V2 · macOS UI 重构 Demo · Review Build 44
 
-这是 `docs/design/macos-ui-refactor-rfc.md` 的静态交互原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
+这是 `docs/design/macos-ui-refactor-rfc.md` 的当前交互 V2 原型，关联讨论：<https://github.com/wyz541/Kite/discussions/354>。
+
+## 版本
+
+| 版本 | 状态 | 入口 |
+| --- | --- | --- |
+| Interaction V1 | 冻结历史存档 / Review Build 15 | [`v1/`](./v1/) |
+| Interaction V2 | 当前迭代 / Review Build 44 | [`v2/`](./v2/) |
+
+根入口 `index.html` 会保留查询参数并跳转到 V2。版本来源与边界见 [`VERSIONS.md`](./VERSIONS.md)。
 
 ## 运行
 
@@ -9,9 +18,11 @@ cd prototypes/macos-three-column-ui
 python3 -m http.server 8777 --bind 127.0.0.1
 ```
 
-打开 <http://127.0.0.1:8777/>。
+打开 <http://127.0.0.1:8777/>，根入口会跳转到 V2；也可直接打开 <http://127.0.0.1:8777/v2/>。
 
-单文件、无外部依赖，也可以直接双击 `index.html` 打开。
+V1 历史存档：<http://127.0.0.1:8777/v1/>。
+
+V1/V2 均为单文件、无外部运行依赖。
 
 ## 查询参数
 
@@ -124,7 +135,8 @@ python3 -m http.server 8777 --bind 127.0.0.1
 
 ## 预览
 
-- `preview-main.png`：主窗口
+- `preview-main.png`：Interaction V2 主窗口
+- `preview-v1-archive.png`：Interaction V1 历史存档
 - `preview-shelf.png`：Sidebar 与 Workspace 之间的暂存扩展列
 - `preview-tab-curtain.png`：新建标签页的近期目录挂帘
 - `preview-details.png`：详细信息树图
