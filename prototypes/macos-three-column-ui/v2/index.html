@@ -3508,7 +3508,7 @@ function tabCountForFolder(folder) {
 function tabCurtainFolderPath(folder) {
   if (folder === "Macintosh HD") return "/Volumes/Macintosh HD";
   if (folder === "iCloud Drive") return "~/Library/Mobile Documents/com~apple~CloudDocs";
-  if (folder === "wyz") return "/Users/wyz";
+  if (folder === "home") return "~";
   return agentFolderPath(folder);
 }
 
@@ -8047,7 +8047,7 @@ function initEvents() {
 function beginPathEditing() {
   const crumbs = byId("breadcrumbs");
   if (crumbs.querySelector("input")) return;
-  const current = `/Users/wyz/Kite/${state.folder}`;
+  const current = `~/Kite/${state.folder}`;
   crumbs.innerHTML = `<input id="pathEdit" class="path-edit-input" type="text" value="${escapeHtml(current)}" aria-label="编辑文件路径">`;
   const input = byId("pathEdit");
   input.focus();

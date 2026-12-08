@@ -275,9 +275,9 @@ struct ContextMenuPlanSmoke {
 
         var sidebarLocation = folder
         sidebarLocation.surface = "sidebar.locations"
-        sidebarLocation.primaryPath = "/Users/wyz/repo/kite"
+        sidebarLocation.primaryPath = "/tmp/kite"
         sidebarLocation.targets = [
-            target(path: "/Users/wyz/repo/kite", name: "kite", kind: "directory")
+            target(path: "/tmp/kite", name: "kite", kind: "directory")
         ]
         sidebarLocation.isFavorite = false
         let locationPlan = composeContextMenu(request: sidebarLocation)
@@ -318,7 +318,7 @@ struct ContextMenuPlanSmoke {
         background.surface = "background"
         background.primaryPath = nil
         background.targets = []
-        background.containerPath = "/Users/wyz/repo/kite"
+        background.containerPath = "/tmp/kite"
         background.containerIsPrimaryTarget = true
         let backgroundPlan = composeContextMenu(request: background)
         assertInvariants(backgroundPlan, label: "folder-background")
@@ -332,15 +332,15 @@ struct ContextMenuPlanSmoke {
         var agentDirectory = folder
         agentDirectory.surface = "browser.list"
         agentDirectory.agentAvailable = true
-        agentDirectory.primaryPath = "/Users/wyz/repo/kite/design-system"
+        agentDirectory.primaryPath = "/tmp/kite/design-system"
         agentDirectory.targets = [
             target(
-                path: "/Users/wyz/repo/kite/design-system",
+                path: "/tmp/kite/design-system",
                 name: "design-system",
                 kind: "directory"
             )
         ]
-        agentDirectory.containerPath = "/Users/wyz/repo/kite/design-system"
+        agentDirectory.containerPath = "/tmp/kite/design-system"
         let agentPlan = composeContextMenu(request: agentDirectory)
         assertInvariants(agentPlan, label: "agent-directory")
         let agentIDs = Set(allActions(agentPlan).map(\.actionId))

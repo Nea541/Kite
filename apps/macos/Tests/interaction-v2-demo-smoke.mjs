@@ -17,7 +17,7 @@ const V1_ARCHIVE_PATH = "prototypes/macos-three-column-ui/v1/index.html";
 const V1_MANIFEST = {
   commit: "4231706",
   sourceSHA256: "7f6b3333b768e2ff4ea45e6c0e8bdabfc1dac840756f7a4fc02d9f6ee358a7b2",
-  archiveSHA256: "dcb9d486acd737033417293e958002507c0b40ca13add7f6c9a636d25aadf132",
+  archiveSHA256: "a5b86e294f64bfbc196bcdbc9adbf03e511eb6eb0ccf56abddcc7aa3d4b237aa",
 };
 const VIEWPORTS = [
   [1280, 800],
@@ -118,6 +118,10 @@ async function verifyV1Freeze() {
     after.includes('class="brand-kicker"') &&
     after.includes("INTERACTION V1")
   );
+  const privacyPathOnly = changes.some(({ source: before, archive: after }) =>
+    before.includes("/Users/") &&
+    after.includes("~/Kite/")
+  );
 
   check("V1 source SHA-256 matches manifest", sourceHash === V1_MANIFEST.sourceSHA256, { sourceHash });
   check("V1 archive SHA-256 matches manifest", archiveHash === V1_MANIFEST.archiveSHA256, { archiveHash });
@@ -128,8 +132,8 @@ async function verifyV1Freeze() {
       versions.includes(V1_MANIFEST.archiveSHA256)
   );
   check(
-    "V1 differs only by archive title and brand labels",
-    changes.length === 2 && titleOnly && brandOnly,
+    "V1 differs only by archive labels and privacy-sanitized demo path",
+    changes.length === 3 && titleOnly && brandOnly && privacyPathOnly,
     changes
   );
 }
@@ -598,7 +602,7 @@ async function main() {
       focus: document.activeElement?.id,
       value: document.getElementById("pathEdit")?.value || ""
     })`);
-    check("Command+L enters path editing", pathEditor.exists && pathEditor.focus === "pathEdit" && pathEditor.value.includes("/Users/wyz/Kite/"), pathEditor);
+    check("Command+L enters path editing", pathEditor.exists && pathEditor.focus === "pathEdit" && pathEditor.value.includes("~/Kite/"), pathEditor);
 
     await navigate(`${origin}/v2/`, 1440, 960);
     await evaluate('setView("columns")');
