@@ -53,11 +53,14 @@ struct KiteColumnBrowser: View {
         GeometryReader { viewport in
             let overlaysRightPane = showsPreview && viewport.size.width < 860
             ZStack(alignment: .trailing) {
-                HStack(spacing: showsColumnDetails ? 8 : 10) {
+                HStack(spacing: KiteColumnBrowserMetrics.paneSpacing) {
                     GeometryReader { columnViewport in
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal) {
-                                HStack(alignment: .top, spacing: 8) {
+                                HStack(
+                                    alignment: .top,
+                                    spacing: KiteColumnBrowserMetrics.columnSpacing
+                                ) {
                                     ForEach(Array(model.columns.enumerated()), id: \.element.id) { index, column in
                                         let isActive = index == model.columns.count - 1
                                         KiteBrowserColumn(
@@ -518,6 +521,11 @@ private enum KiteColumnDetailsLayout {
     }
 }
 
+private enum KiteColumnBrowserMetrics {
+    static let columnSpacing: CGFloat = 4
+    static let paneSpacing: CGFloat = 6
+}
+
 private struct KiteBrowserColumn: View {
     @ObservedObject var model: KiteModel
     let column: BrowserColumn
@@ -697,8 +705,8 @@ private struct KiteBrowserColumn: View {
 
             columnRulesMenu
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .frame(height: 39)
         .overlay(alignment: .bottomLeading) {
             if isActive {
@@ -723,7 +731,7 @@ private struct KiteBrowserColumn: View {
                 columnRows
                 pagingFooter
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 3)
             .padding(.vertical, 5)
         }
         .scrollIndicators(.hidden)
@@ -806,7 +814,7 @@ private struct KiteBrowserColumn: View {
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .frame(height: 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -985,7 +993,7 @@ private struct KiteBrowserColumn: View {
         }
         .font(.system(size: 9.5, weight: .semibold))
         .foregroundStyle(.tertiary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(height: 24)
         .background(Color.primary.opacity(0.025))
         .overlay(alignment: .bottom) {
@@ -1138,7 +1146,7 @@ private struct KiteBrowserRow: View {
                 modifiers: NSEvent.modifierFlags
             )
         } label: {
-            HStack(spacing: showsDetails ? KiteColumnDetailsLayout.spacing : 9) {
+            HStack(spacing: showsDetails ? KiteColumnDetailsLayout.spacing : 7) {
                 nameCell
 
                 if showsDetails && showsDateColumn {
@@ -1169,7 +1177,7 @@ private struct KiteBrowserRow: View {
                         .frame(width: KiteColumnDetailsLayout.sizeWidth, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .frame(height: 32)
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .background {
