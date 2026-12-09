@@ -113,3 +113,35 @@ fn capability_facade_exposes_agent_and_file_write_capabilities() {
 
     fs::remove_dir_all(root).expect("remove fixture");
 }
+
+#[test]
+fn typed_listing_returns_a_page_with_the_true_directory_total() {
+    let root = fixture_dir("typed-page");
+    for name in [
+        "delta.txt",
+        "alpha.txt",
+        "echo.txt",
+        "bravo.txt",
+        "charlie.txt",
+    ] {
+        fs::write(root.join(name), name.as_bytes()).expect("write fixture file");
+    }
+    let core = KiteCore::new();
+    let page = core
+        .list_directory_options(
+            root.to_string_lossy().into_owned(),
+            "name".to_string(),
+            true,
+            false,
+            Some(2),
+        )
+        .expect("typed first page");
+
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.total_entries, 5);
+    assert_eq!(page.entries[0].name, "alpha.txt");
+    assert_eq!(page.entries[1].name, "bravo.txt");
+    assert!(!page.git_available);
+    assert!(!page.svn_available);
+    fs::remove_dir_all(root).expect("remove fixture");
+}

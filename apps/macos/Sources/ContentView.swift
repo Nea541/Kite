@@ -205,12 +205,17 @@ struct ContentView: View {
                         pathBar
                         Divider()
 
-                        KiteColumnBrowser(
-                            model: model,
-                            showsPreview: showsPreviewBinding,
-                            rightPaneMode: $rightPaneMode
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if model.isInitialWorkspaceLoading {
+                            initialWorkspaceLoadingState
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            KiteColumnBrowser(
+                                model: model,
+                                showsPreview: showsPreviewBinding,
+                                rightPaneMode: $rightPaneMode
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
 
                         Divider()
                         statusBar
@@ -222,6 +227,18 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var initialWorkspaceLoadingState: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text("正在载入目录…")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("正在载入目录")
     }
 
     private var chromeLeadingInset: CGFloat {
@@ -678,7 +695,7 @@ struct ContentView: View {
                     .truncationMode(.middle)
             }
 
-            Text("\(model.columns.last?.entries.count ?? 0) 个项目")
+            Text("\(model.columns.last?.totalEntries ?? 0) 个项目")
                 .font(.system(size: 10.5, design: .rounded))
                 .foregroundStyle(.secondary)
 

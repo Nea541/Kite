@@ -100,7 +100,8 @@ struct KiteColumnBrowser: View {
                                     animated: false
                                 )
                                 model.syncColumnDirectoryWatchers()
-                                PerformanceTrace.markOnce("macos.first_content")
+                                PerformanceTrace.markOnce("macos.first_interactive")
+                                markContentReadyIfNeeded()
                             }
                             .onChange(of: model.columns.map(\.id)) { _ in
                                 model.syncColumnDirectoryWatchers()
@@ -109,6 +110,10 @@ struct KiteColumnBrowser: View {
                                     viewportWidth: columnViewport.size.width,
                                     animated: true
                                 )
+                                markContentReadyIfNeeded()
+                            }
+                            .onChange(of: model.columns.map(\.isLoading)) { _ in
+                                markContentReadyIfNeeded()
                             }
                             .onChange(of: showsPreview) { _ in
                                 scrollToActiveColumn(
@@ -204,6 +209,14 @@ struct KiteColumnBrowser: View {
         }
     }
 
+    private func markContentReadyIfNeeded() {
+        guard !model.columns.isEmpty,
+              model.columns.allSatisfy({ !$0.isLoading }) else {
+            return
+        }
+        PerformanceTrace.markOnce("macos.first_content")
+    }
+
     private var rightPaneWidth: CGFloat {
         rightPaneMode == .agent ? KiteTheme.agentWidth : KiteTheme.previewWidth
     }
@@ -262,7 +275,9 @@ struct KiteColumnBrowser: View {
             showsSizeColumn: showsSizeColumn,
             preferredColumnWidth: preferredColumnWidth,
             columnID: model.columns.last?.id,
-            entries: model.columns.last?.entries ?? []
+            entryCount: model.columns.last?.entries.count ?? 0,
+            firstEntryPath: model.columns.last?.entries.first?.path,
+            lastEntryPath: model.columns.last?.entries.last?.path
         )
     }
 
@@ -320,7 +335,9 @@ private struct ColumnDetailsMeasurementKey: Equatable {
     let showsSizeColumn: Bool
     let preferredColumnWidth: Double
     let columnID: String?
-    let entries: [BrowserEntry]
+    let entryCount: Int
+    let firstEntryPath: String?
+    let lastEntryPath: String?
 }
 
 private struct KiteShiftWheelHorizontalScroller: NSViewRepresentable {
@@ -533,21 +550,27 @@ private struct KiteBrowserColumn: View {
                 emptyState
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            if column.group == .none {
-                                ForEach(column.entries) { entry in
-                                    columnRow(.entry(entry))
-                                }
-                            } else {
-                                ForEach(column.displayRows) { row in
-                                    columnRow(row)
-                                }
+                    List {
+                        if column.group == .none {
+                            ForEach(column.entries) { entry in
+                                columnRow(.entry(entry))
+                                    .padding(.vertical, 1)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+                            }
+                        } else {
+                            ForEach(column.displayRows) { row in
+                                columnRow(row)
+                                    .padding(.vertical, 1)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
                             }
                         }
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 5)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                     .scrollIndicators(.hidden)
                     .onChange(of: column.searchQuery) { _ in
                         let firstMatchID = column.entries.first?.id
@@ -611,7 +634,7 @@ private struct KiteBrowserColumn: View {
             )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(column.title)，\(column.entries.count) 个项目")
+        .accessibilityLabel("\(column.title)，\(column.totalEntries) 个项目")
     }
 
     private var header: some View {
@@ -628,7 +651,7 @@ private struct KiteBrowserColumn: View {
 
             Spacer(minLength: 4)
 
-            Text("\(column.entries.count)")
+            Text("\(column.totalEntries)")
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 6)
