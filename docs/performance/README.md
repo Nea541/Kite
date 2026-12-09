@@ -7,6 +7,7 @@
 当前三次运行聚合基线：[v0.6.61 macOS arm64](aggregate-v0.6.61.md)。
 当前复现检查：[v0.6.61 双次运行](reproducibility-v0.6.61.md)。
 当前 macOS 启动基线：[v0.6.61 启动与首内容](startup-macos-v0.6.61.md)。
+当前 macOS 大目录启动复盘：[v0.6.99 10k 文件启动、分页加载与历史恢复](macos-large-directory-startup-retrospective-v0.6.99.md)。
 当前跨平台启动 CI 基线：[v0.6.61 Windows 与 macOS](startup-ci-v0.6.61.md)。
 当前 Git 提交历史基准：[100,000 提交分页与提交图](git-log-v0.6.88.md)。
 当前 Git Graph scope 基准：[100,000 提交与 10,000 文件目录 scope](git-graph-v0.6.97.md)。
