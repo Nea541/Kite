@@ -173,7 +173,14 @@ struct ContentView: View {
                 .frame(maxHeight: .infinity)
         }
         .frame(width: KiteTheme.sidebarWidth)
-        .background(.thinMaterial)
+        .background {
+            Rectangle()
+                .fill(.thinMaterial)
+                .overlay {
+                    Color(nsColor: .underPageBackgroundColor)
+                        .opacity(0.28)
+                }
+        }
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(Color.primary.opacity(0.10))

@@ -41,7 +41,7 @@ struct KiteSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            List(selection: $selection) {
+            List {
                 Section {
                     ForEach(locations) { location in
                         if let path = location.path {
@@ -49,7 +49,9 @@ struct KiteSidebar: View {
                                 title: location.title,
                                 systemImage: location.systemImage,
                                 id: itemID(.location, path: path)
-                            )
+                            ) {
+                                performSelection(itemID(.location, path: path))
+                            }
                             .contextMenu {
                                 KiteContextMenuView(
                                     model: model,
@@ -80,7 +82,9 @@ struct KiteSidebar: View {
                                 title: favorite.name,
                                 systemImage: favorite.isDirectory ? "folder" : "doc",
                                 id: itemID(.favorite, path: favorite.path)
-                            )
+                            ) {
+                                performSelection(itemID(.favorite, path: favorite.path))
+                            }
                             .contextMenu {
                                 KiteContextMenuView(
                                     model: model,
@@ -110,8 +114,9 @@ struct KiteSidebar: View {
                             KiteVolumeSidebarRow(
                                 volume: volume,
                                 isSelected: selection == itemID(.volume, path: volume.path)
-                            )
-                            .tag(itemID(.volume, path: volume.path))
+                            ) {
+                                performSelection(itemID(.volume, path: volume.path))
+                            }
                             .help(volume.path)
                             .contextMenu {
                                 KiteContextMenuView(
@@ -132,7 +137,7 @@ struct KiteSidebar: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 26)
+            .environment(\.defaultMinListRowHeight, 30)
 
             Divider()
                 .opacity(0.55)
@@ -148,33 +153,20 @@ struct KiteSidebar: View {
         .onChange(of: model.currentPath) { _ in
             synchronizeSelection()
         }
-        .onChange(of: selection) { value in
-            performSelection(value)
-        }
     }
 
     private func sidebarRow(
         title: String,
         systemImage: String,
-        id: String
+        id: String,
+        action: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .regular))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(selection == id ? Color.accentColor : Color.secondary)
-                .frame(width: 16)
-
-            Text(title)
-                .font(.system(size: 13, weight: .regular))
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-        .tag(id)
-        .accessibilityLabel(title)
+        KiteSidebarItemRow(
+            title: title,
+            systemImage: systemImage,
+            isSelected: selection == id,
+            action: action
+        )
     }
 
     private var settingsBar: some View {
@@ -254,6 +246,7 @@ struct KiteSidebar: View {
               let parsed = parseItemID(value) else {
             return
         }
+        setSelection(value)
 
         switch parsed.kind {
         case .location:
@@ -317,6 +310,51 @@ private enum KiteSidebarItemKind: String {
     case volume
 }
 
+private struct KiteSidebarItemRow: View {
+    let title: String
+    let systemImage: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14, weight: .medium))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .contentShape(Capsule())
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.075))
+                } else if isHovering {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.045))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .listRowSeparator(.hidden)
+        .accessibilityLabel(title)
+    }
+}
+
 private struct KiteSidebarLocation: Identifiable {
     let id: String
     let title: String
@@ -327,41 +365,61 @@ private struct KiteSidebarLocation: Identifiable {
 private struct KiteVolumeSidebarRow: View {
     let volume: VolumeDto
     let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .regular))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 16)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 9) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 14, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .frame(width: 18)
 
-                Text(title)
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    Text(title)
+                        .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
-                Spacer(minLength: 0)
+                    Spacer(minLength: 0)
+                }
+
+                if let storageText {
+                    Text(storageText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.leading, 27)
+                }
+
+                if let usedFraction {
+                    ProgressView(value: usedFraction)
+                        .progressViewStyle(.linear)
+                        .controlSize(.mini)
+                        .padding(.leading, 27)
+                        .padding(.trailing, 2)
+                }
             }
-
-            if let storageText {
-                Text(storageText)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.leading, 24)
-            }
-
-            if let usedFraction {
-                ProgressView(value: usedFraction)
-                    .progressViewStyle(.linear)
-                    .controlSize(.mini)
-                    .padding(.leading, 24)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .contentShape(Capsule())
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.075))
+                } else if isHovering {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.045))
+                }
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .listRowSeparator(.hidden)
         .accessibilityLabel(title)
     }
 
