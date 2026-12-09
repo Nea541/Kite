@@ -183,13 +183,13 @@ enum KiteAgentWorkspacePath {
 }
 
 enum KiteAgentWorkspaceMetrics {
-    static let windowMinWidth: CGFloat = 760
-    static let windowMinHeight: CGFloat = 560
-    static let windowIdealWidth: CGFloat = 1_080
-    static let windowIdealHeight: CGFloat = 720
-    static let sessionRailMinWidth: CGFloat = 176
-    static let sessionRailIdealWidth: CGFloat = 204
-    static let sessionRailMaxWidth: CGFloat = 232
+    static let windowMinWidth: CGFloat = 980
+    static let windowMinHeight: CGFloat = 640
+    static let windowIdealWidth: CGFloat = 1_180
+    static let windowIdealHeight: CGFloat = 760
+    static let sessionRailMinWidth: CGFloat = 188
+    static let sessionRailIdealWidth: CGFloat = 216
+    static let sessionRailMaxWidth: CGFloat = 260
     static let inspectorComposerMinHeight: CGFloat = 58
     static let windowComposerMinHeight: CGFloat = 76
     static let messageHorizontalInset: CGFloat = 14

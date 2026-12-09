@@ -1179,6 +1179,8 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         )
         agentWindow.title = address.windowTitle
         agentWindow.titlebarAppearsTransparent = true
+        agentWindow.titleVisibility = .hidden
+        agentWindow.isMovableByWindowBackground = true
         agentWindow.minSize = NSSize(
             width: KiteAgentWorkspaceMetrics.windowMinWidth,
             height: KiteAgentWorkspaceMetrics.windowMinHeight
