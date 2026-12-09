@@ -879,7 +879,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     func searchDirectory(path: String, query: String) throws -> DirectorySearchDto? {
         let result = try searchNames(
-            roots: [path], query: query, kind: "all", modifiedWithinSeconds: nil, limit: 2_000
+            roots: [path], query: query, kind: "all", modifiedWithinSeconds: nil, limit: 1_000
         )
         return DirectorySearchDto(
             path: path, query: result.query, entries: result.entries, truncated: result.truncated

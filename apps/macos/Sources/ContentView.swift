@@ -240,13 +240,19 @@ struct ContentView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 6) {
-            toolbarLeadingControls
-            Spacer(minLength: 12)
-            actionControls
+        HStack(spacing: 8) {
+            toolbarNavigationIsland
+
+            Spacer(minLength: 16)
+
+            toolbarActionIsland
+            toolbarMoreMenu
+
+            KiteToolbarSearchField(model: model)
+                .frame(minWidth: 190, idealWidth: 235, maxWidth: 280)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 38)
+        .padding(.horizontal, 10)
+        .frame(height: 40)
         .background(.bar)
     }
 
@@ -254,20 +260,207 @@ struct ContentView: View {
         addressBar
             .padding(.horizontal, 8)
             .frame(height: 30)
-            .background(embedsInWorkbench ? Color.clear : Color(nsColor: .windowBackgroundColor).opacity(0.16))
+            .background(
+                embedsInWorkbench
+                    ? Color.clear
+                    : Color(nsColor: .windowBackgroundColor).opacity(0.16)
+            )
     }
 
-    private var toolbarLeadingControls: some View {
-        HStack(spacing: 3) {
-            KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
+    private var toolbarNavigationIsland: some View {
+        HStack(spacing: 1) {
+            KiteToolbarIconButton(
+                systemName: "chevron.left",
+                title: "后退 (Command+[)",
+                isEnabled: model.canGoBack
+            ) {
+                model.goBack()
+            }
+
+            KiteToolbarIconButton(
+                systemName: "chevron.right",
+                title: "前进 (Command+])",
+                isEnabled: model.canGoForward
+            ) {
+                model.goForward()
+            }
 
             Divider()
-                .frame(height: 17)
-                .padding(.horizontal, 2)
+                .frame(height: 16)
+                .padding(.horizontal, 1)
 
-            navigationControls
+            KiteToolbarIconButton(
+                systemName: "arrow.up",
+                title: "上层文件夹 (Command+↑)",
+                isEnabled: canNavigateUp
+            ) {
+                model.navigateUp()
+            }
+
+            KiteToolbarIconButton(
+                systemName: "arrow.clockwise",
+                title: "刷新"
+            ) {
+                model.refresh()
+            }
         }
-        .frame(height: 30)
+        .padding(.horizontal, 2)
+        .frame(height: 34)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private var toolbarActionIsland: some View {
+        HStack(spacing: 1) {
+            KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
+
+            KiteToolbarIconButton(
+                systemName: "sparkles",
+                title: "打开 Agent 窗口 (⌘⌥A)"
+            ) {
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: model.currentPath,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
+            }
+
+            KiteToolbarIconButton(
+                systemName: rightPaneMode == .agent ? "sparkles" : "sidebar.right",
+                title: showsPreview ? "隐藏检查器 (⌘⌥I)" : "显示检查器 (⌘⌥I)",
+                isActive: showsPreview
+            ) {
+                showsPreview.toggle()
+            }
+
+            toolbarOpenMenu
+        }
+        .padding(.horizontal, 2)
+        .frame(height: 34)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private var toolbarOpenMenu: some View {
+        let selectedEntries = model.selectedColumnEntries
+        return Menu {
+            Button("打开所选项目") {
+                guard let entry = selectedEntries.first, selectedEntries.count == 1 else { return }
+                openToolbarEntry(entry)
+            }
+            .disabled(selectedEntries.count != 1)
+
+            Button("快速查看") {
+                guard let entry = selectedEntries.first,
+                      selectedEntries.count == 1,
+                      !entry.isDirectory else { return }
+                KitePlatform.openPreviewEntry(entry.path)
+            }
+            .disabled(selectedEntries.count != 1 || selectedEntries.first?.isDirectory == true)
+
+            Divider()
+
+            Button("打开 Git 客户端") {
+                KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
+            }
+            .disabled(model.columns.last?.gitAvailable != true)
+
+            Button("打开 Mindmap…") {
+                KiteMindmapWindowController.chooseAndOpen()
+            }
+
+            Button("在 Agent 中询问当前目录") {
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: model.currentPath,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "rectangle.portrait.and.arrow.forward")
+                    .font(.system(size: 12, weight: .medium))
+                Text("打开")
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 30)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("打开文件、工具或 Agent")
+    }
+
+    private var toolbarMoreMenu: some View {
+        let selectedEntries = model.selectedColumnEntries
+        let selectedPaths = selectedEntries.map(\.path)
+        return Menu {
+            Button(currentFolderIsFavorite ? "取消收藏当前文件夹" : "收藏当前文件夹") {
+                model.toggleFavorite(
+                    path: model.currentPath,
+                    name: currentFolderName,
+                    isDirectory: true
+                )
+            }
+
+            Divider()
+
+            Button(selectedEntries.count > 1 ? "拷贝所选项目" : "拷贝选中项目") {
+                model.copyFiles(selectedPaths)
+            }
+            .disabled(selectedEntries.isEmpty)
+
+            Button(selectedEntries.count > 1 ? "剪切所选项目" : "剪切选中项目") {
+                model.cutFiles(selectedPaths)
+            }
+            .disabled(selectedEntries.isEmpty)
+
+            Button("粘贴文件") {
+                model.pasteFiles(into: model.currentPath)
+            }
+
+            Button("新建文件夹") {
+                model.createFolder(in: model.currentPath)
+            }
+            .disabled(!KitePlatform.canModify(model.currentPath))
+
+            Divider()
+
+            Button("全局搜索…") {
+                KiteGlobalSearchWindowController.shared.show(model: model)
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 14, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 30, height: 30)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多文件操作")
+        .accessibilityLabel("更多文件操作")
+    }
+
+    private func openToolbarEntry(_ entry: BrowserEntry) {
+        if entry.isDirectory {
+            model.loadRoot(entry.path)
+        } else {
+            KitePlatform.open(entry.path)
+        }
     }
 
     private var tabBar: some View {
@@ -303,42 +496,6 @@ struct ContentView: View {
             .scrollIndicators(.hidden)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var navigationControls: some View {
-        HStack(spacing: 1) {
-            KiteToolbarIconButton(
-                systemName: "chevron.left",
-                title: "后退 (Command+[)",
-                isEnabled: model.canGoBack
-            ) {
-                model.goBack()
-            }
-
-            KiteToolbarIconButton(
-                systemName: "chevron.right",
-                title: "前进 (Command+])",
-                isEnabled: model.canGoForward
-            ) {
-                model.goForward()
-            }
-
-            KiteToolbarIconButton(
-                systemName: "arrow.up",
-                title: "上层文件夹 (Command+↑)",
-                isEnabled: canNavigateUp
-            ) {
-                model.navigateUp()
-            }
-
-            KiteToolbarIconButton(
-                systemName: "arrow.clockwise",
-                title: "刷新"
-            ) {
-                model.refresh()
-            }
-        }
-        .frame(height: 30)
     }
 
     private var addressBar: some View {
@@ -427,125 +584,6 @@ struct ContentView: View {
             .padding(.horizontal, 1)
         }
         .scrollIndicators(.hidden)
-    }
-
-    private var actionControls: some View {
-        let selectedEntries = model.selectedColumnEntries
-        let selectedPaths = selectedEntries.map(\.path)
-        return HStack(spacing: 2) {
-            KiteGitBranchButton(model: model)
-            KiteGitMenu(model: model, path: model.currentPath)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-            KiteToolbarIconButton(
-                systemName: "point.3.connected.trianglepath.dotted",
-                title: "打开 Mindmap (⌘⇧M)"
-            ) {
-                KiteMindmapWindowController.chooseAndOpen()
-            }
-
-            if model.columns.last?.gitAvailable == true {
-                KiteToolbarIconButton(
-                    systemName: "arrow.triangle.branch",
-                    title: "打开 Git 客户端 (⌘⇧G)"
-                ) {
-                    KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
-                }
-            }
-
-            KiteToolbarIconButton(
-                systemName: currentFolderIsFavorite ? "star.fill" : "star",
-                title: currentFolderIsFavorite ? "取消收藏当前文件夹" : "收藏当前文件夹",
-                isActive: currentFolderIsFavorite
-            ) {
-                model.toggleFavorite(
-                    path: model.currentPath,
-                    name: currentFolderName,
-                    isDirectory: true
-                )
-            }
-
-            if selectedEntries.count == 1, let selectedEntry = selectedEntries.first {
-                KiteToolbarIconButton(
-                    systemName: selectedEntry.isDirectory
-                        ? "arrow.down.right"
-                        : "arrow.up.forward.app",
-                    title: selectedEntry.isDirectory ? "进入文件夹" : "打开文件"
-                ) {
-                    if selectedEntry.isDirectory {
-                        model.loadRoot(selectedEntry.path)
-                    } else {
-                        KitePlatform.open(selectedEntry.path)
-                    }
-                }
-            }
-
-            KiteToolbarIconButton(
-                systemName: "doc.on.doc",
-                title: selectedEntries.count > 1 ? "拷贝所选项目" : "拷贝选中项目",
-                isEnabled: !selectedEntries.isEmpty
-            ) {
-                model.copyFiles(selectedPaths)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "scissors",
-                title: selectedEntries.count > 1 ? "剪切所选项目" : "剪切选中项目",
-                isEnabled: !selectedEntries.isEmpty
-            ) {
-                model.cutFiles(selectedPaths)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "doc.on.clipboard",
-                title: "粘贴文件"
-            ) {
-                model.pasteFiles(into: model.currentPath)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "folder.badge.plus",
-                title: "新建文件夹",
-                isEnabled: KitePlatform.canModify(model.currentPath)
-            ) {
-                model.createFolder(in: model.currentPath)
-            }
-
-            Divider()
-                .frame(height: 17)
-                .padding(.horizontal, 2)
-
-            KiteToolbarIconButton(
-                systemName: "bubble.left.and.bubble.right",
-                title: "打开 Agent 窗口 (⌘⌥A)"
-            ) {
-                _ = KiteAgentWindowController.show(
-                    model: model,
-                    agent: agent,
-                    folderPath: model.currentPath,
-                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
-                )
-            }
-
-            KiteToolbarIconButton(
-                systemName: rightPaneMode == .agent ? "sparkles" : "sidebar.right",
-                title: showsPreview ? "隐藏检查器 (⌘⌥I)" : "显示检查器 (⌘⌥I)",
-                isActive: showsPreview
-            ) {
-                showsPreview.toggle()
-            }
-
-            KiteToolbarIconButton(
-                systemName: "magnifyingglass",
-                title: "全局搜索 (⌘⇧F)",
-                isActive: KiteGlobalSearchWindowController.shared.isVisible
-            ) {
-                KiteGlobalSearchWindowController.shared.show(model: model)
-            }
-        }
-        .frame(height: 30)
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var currentFolderIsFavorite: Bool {
@@ -750,6 +788,92 @@ struct ContentView: View {
         model.address = model.currentPath
         isEditingAddress = false
         addressFocused = false
+    }
+}
+
+private struct KiteToolbarSearchField: View {
+    @ObservedObject var model: KiteModel
+    @FocusState private var focused: Bool
+
+    private var isSearching: Bool {
+        model.activeColumnSearchPath != nil
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(focused ? Color.accentColor : Color.secondary)
+
+            TextField(
+                "搜索当前目录",
+                text: Binding(
+                    get: { model.columnSearchText },
+                    set: { text in
+                        if model.activeColumnSearchPath == nil {
+                            model.beginColumnSearch()
+                        }
+                        model.setColumnSearchText(text)
+                    }
+                )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 11.5))
+            .focused($focused)
+            .onSubmit {
+                guard let path = model.activeColumnSearchPath else { return }
+                model.submitColumnSearch(path: path)
+            }
+
+            if model.columnSearchLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            if isSearching {
+                Button {
+                    if let path = model.activeColumnSearchPath {
+                        model.clearColumnSearch(path: path)
+                    }
+                    focused = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭搜索")
+                .accessibilityLabel("关闭搜索")
+            } else {
+                Text("⌘F")
+                    .font(.system(size: 9, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    focused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.07),
+                    lineWidth: 0.75
+                )
+        }
+        .onChange(of: model.focusedColumnSearchRequest) { _ in
+            focused = true
+        }
+        .onExitCommand {
+            if let path = model.activeColumnSearchPath {
+                model.clearColumnSearch(path: path)
+            }
+            focused = false
+        }
+        .help("搜索当前目录 (⌘F)")
+        .accessibilityLabel("搜索当前目录")
     }
 }
 

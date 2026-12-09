@@ -820,6 +820,7 @@ final class KiteModel: ObservableObject {
     @Published private(set) var activeTabID: UUID?
     @Published var errorMessage: String?
     @Published var focusedAddressRequest = 0
+    @Published var focusedColumnSearchRequest = 0
     @Published var focusedGlobalSearchRequest = 0
     @Published private(set) var updateInProgress = false
     @Published private(set) var updateStatusMessage: String?
@@ -1422,8 +1423,9 @@ final class KiteModel: ObservableObject {
             ?? tabs[tabIndex].columns.last?.path
         guard let path else { return }
         if activeColumnSearchPath != path {
-            toggleColumnSearch(path: path)
+            openColumnSearch(path: path)
         }
+        focusedColumnSearchRequest &+= 1
         guard !initialText.isEmpty else { return }
         setColumnSearchText(initialText)
     }
@@ -1435,6 +1437,7 @@ final class KiteModel: ObservableObject {
         }
 
         openColumnSearch(path: path)
+        focusedColumnSearchRequest &+= 1
     }
 
     private func openColumnSearch(path: String) {

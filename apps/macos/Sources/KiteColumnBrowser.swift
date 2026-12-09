@@ -514,8 +514,6 @@ private struct KiteBrowserColumn: View {
     let onToggleDetails: () -> Void
     let onShowDetails: () -> Void
 
-    @FocusState private var searchFocused: Bool
-
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -523,11 +521,6 @@ private struct KiteBrowserColumn: View {
                 .fill(Color.primary.opacity(0.06))
                 .frame(height: 0.5)
                 .padding(.horizontal, 10)
-
-            if isSearchOpen {
-                searchBar
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
 
             if showsDetails {
                 detailsHeader
@@ -600,17 +593,6 @@ private struct KiteBrowserColumn: View {
                 let path = column.path
                 model.markColumnHovered(index: index)
                 model.noteColumnHover(path: path)
-            }
-        }
-        .onChange(of: model.activeColumnSearchPath) { activePath in
-            let shouldFocus = activePath == column.path
-            DispatchQueue.main.async {
-                searchFocused = shouldFocus
-            }
-        }
-        .onAppear {
-            DispatchQueue.main.async {
-                searchFocused = model.activeColumnSearchPath == column.path
             }
         }
         .modifier(
@@ -727,74 +709,6 @@ private struct KiteBrowserColumn: View {
 
     private var isSearchOpen: Bool {
         model.activeColumnSearchPath == column.path
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(searchFocused ? Color.accentColor : Color.secondary)
-
-            TextField(
-                "搜索当前分栏及子目录",
-                text: Binding(
-                    get: { model.columnSearchText },
-                    set: { model.setColumnSearchText($0) }
-                )
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 11.5))
-            .focused($searchFocused)
-            .onSubmit {
-                model.submitColumnSearch(path: column.path)
-            }
-
-            if model.columnSearchLoading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-
-            searchCloseButton
-        }
-        .padding(.horizontal, 9)
-        .frame(height: 30)
-        .background(
-            Color(nsColor: .textBackgroundColor).opacity(0.52),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    searchFocused
-                        ? Color.accentColor.opacity(0.38)
-                        : Color.primary.opacity(0.08),
-                    lineWidth: 0.75
-                )
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.018))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.045))
-                .frame(height: 0.5)
-        }
-        .onExitCommand {
-            model.clearColumnSearch(path: column.path)
-        }
-    }
-
-    private var searchCloseButton: some View {
-        Button {
-            model.clearColumnSearch(path: column.path)
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
-        }
-        .buttonStyle(.plain)
-        .help("关闭分栏搜索")
-        .accessibilityLabel("关闭分栏搜索")
     }
 
     @ViewBuilder
