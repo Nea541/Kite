@@ -626,15 +626,41 @@ struct ContentView: View {
             .filter { !$0.isDirectory }
             .reduce(UInt64(0)) { $0 &+ $1.size }
         return HStack(spacing: 8) {
-            Image(systemName: statusSystemImage)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(statusAccent)
+            if showsPrimaryStatusMessage {
+                Image(systemName: statusSystemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(statusAccent)
 
-            Text(statusText)
-                .font(.system(size: 10.5))
-                .foregroundStyle(statusAccent)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                Text(statusText)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(statusAccent)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            HStack(spacing: 5) {
+                if model.errorMessage == nil {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 5, height: 5)
+                }
+
+                Text("\(model.columns.last?.totalEntries ?? 0) 个项目")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            if !selectedEntries.isEmpty {
+                Text("\(selectedEntries.count) 已选择")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let availableText {
+                Text("· \(availableText) 可用")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
 
             if let download = model.updateDownload {
                 if let fraction = download.fraction {
@@ -673,31 +699,16 @@ struct ContentView: View {
                 .disabled(operation.progress.cancelled)
             }
 
-            Spacer(minLength: 8)
-
-            if selectedEntries.count > 1 {
-                Text(
-                    "已选择 \(selectedEntries.count) 项 · "
-                        + ByteCountFormatter.string(
-                            fromByteCount: Int64(clamping: selectedBytes),
-                            countStyle: .file
-                        )
-                )
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } else if let selectedEntry = selectedEntries.first {
-                Text(selectedEntry.name)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            if !selectedEntries.isEmpty, selectedBytes > 0 {
+                Text(ByteCountFormatter.string(
+                    fromByteCount: Int64(clamping: selectedBytes),
+                    countStyle: .file
+                ))
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.tertiary)
             }
 
-            Text("\(model.columns.last?.totalEntries ?? 0) 个项目")
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
 
             if let skipped = model.columns.last?.skipped, skipped > 0 {
                 Text("已跳过 \(skipped)")
@@ -727,6 +738,33 @@ struct ContentView: View {
     private var canNavigateUp: Bool {
         URL(fileURLWithPath: model.currentPath).deletingLastPathComponent().path
             != model.currentPath
+    }
+
+    private var showsPrimaryStatusMessage: Bool {
+        model.errorMessage != nil
+            || model.gitStatusMessage != nil
+            || model.updateStatusMessage != nil
+            || model.updateInProgress
+    }
+
+    private var availableText: String? {
+        guard let freeBytes = currentVolumeFreeBytes else { return nil }
+        return ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: freeBytes),
+            countStyle: .file
+        )
+    }
+
+    private var currentVolumeFreeBytes: UInt64? {
+        let currentPath = model.currentPath
+        let candidates = model.volumes.filter { volume in
+            let root = URL(fileURLWithPath: volume.path).standardizedFileURL.path
+            if root == "/" { return currentPath.hasPrefix("/") }
+            return currentPath == root || currentPath.hasPrefix(root + "/")
+        }
+        return candidates.max { left, right in
+            left.path.count < right.path.count
+        }?.freeBytes
     }
 
     private var statusText: String {
