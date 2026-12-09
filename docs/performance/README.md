@@ -8,6 +8,7 @@
 当前复现检查：[v0.6.61 双次运行](reproducibility-v0.6.61.md)。
 当前 macOS 启动基线：[v0.6.61 启动与首内容](startup-macos-v0.6.61.md)。
 当前 macOS 大目录启动复盘：[v0.6.99 10k 文件启动、分页加载与历史恢复](macos-large-directory-startup-retrospective-v0.6.99.md)。
+当前 macOS 运行阶段复盘：[v0.6.99 大型目录点击、hover 预取与滚动分页](macos-runtime-navigation-retrospective-v0.6.99.md)。
 当前跨平台启动 CI 基线：[v0.6.61 Windows 与 macOS](startup-ci-v0.6.61.md)。
 当前 Git 提交历史基准：[100,000 提交分页与提交图](git-log-v0.6.88.md)。
 当前 Git Graph scope 基准：[100,000 提交与 10,000 文件目录 scope](git-graph-v0.6.97.md)。
@@ -155,6 +156,11 @@ cargo run --locked --release --features performance --bin kite-perf -- \
 设置 `KITE_PERF_TRACE_PATH` 后，macOS release 应用会把 JSON Lines 事件写入指定路径。目录导航和分栏刷新新增以下事件：
 
 - `macos.directory_navigation_start`
+- `macos.directory_navigation_listing_ready`
+- `macos.directory_navigation_column_ready`
+- `macos.directory_navigation_column_assigned`
+- `macos.directory_navigation_cache_hit`
+- `macos.directory_navigation_partial`
 - `macos.directory_navigation_end`
 - `macos.directory_navigation_failed`
 - `macos.directory_navigation_cancel`
@@ -163,8 +169,24 @@ cargo run --locked --release --features performance --bin kite-perf -- \
 - `macos.column_refresh_end`
 - `macos.column_refresh_failed`
 - `macos.column_refresh_discarded`
+- `macos.column_page_loaded`
 
 记录器只提供应用事件时间点，不替代 Instruments、合成器首帧或掉帧数据。每个 `start` 必须与同一操作序列中的 `end`、`failed` 或 `discarded` 配对。
+
+### macOS runtime directory navigation
+
+运行真实点击 → 目录首个可用页面的运行时基准：
+
+```bash
+python3 scripts/performance/runtime_navigation.py \
+  --app apps/macos/build/Kite.app \
+  --fixture /tmp/kite-history-perf.M18HdI \
+  --samples 10 \
+  --hover-ms 220 \
+  --output target/performance/runtime-navigation.json
+```
+
+驱动会启动 release App、等待 `macos.first_content`、通过 Accessibility 校验目标行、发送真实鼠标 hover/click，并以 trace 中的 `macos.directory_navigation_end` 作为首个可用页面终点。终端宿主需要 macOS Accessibility 权限。
 
 ## 7. 启动测量
 
