@@ -184,13 +184,13 @@ struct ContentView: View {
     }
 
     private var fileWorkspace: some View {
-        HStack(spacing: 0) {
-            KiteExtensionWorkspaceView(model: v2.extensionWorkspace)
-
+        VStack(spacing: 0) {
+            tabBarHeader
             Divider()
 
-            VStack(spacing: 0) {
-                tabBarHeader
+            HStack(spacing: 0) {
+                KiteExtensionWorkspaceView(model: v2.extensionWorkspace)
+
                 Divider()
 
                 ZStack(alignment: .top) {
@@ -219,8 +219,8 @@ struct ContentView: View {
                     KiteRecentDirectoryCurtain(model: v2.curtainModel)
                         .padding(.top, 6)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

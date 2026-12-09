@@ -128,7 +128,11 @@ struct KiteExtensionWorkspaceView: View {
             alignment: .topLeading
         )
         .background {
-            KiteNavigationSurface()
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                Color(nsColor: .controlBackgroundColor)
+                    .opacity(0.14)
+            }
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -200,7 +204,13 @@ struct KiteExtensionWorkspaceView: View {
             .accessibilityIdentifier("extension.workspace.collapse")
         }
         .padding(.horizontal, 6)
-        .frame(height: 38)
+        .frame(height: 40)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.07))
+                .frame(height: 0.5)
+        }
     }
 
     @ViewBuilder
@@ -226,34 +236,33 @@ struct KiteExtensionWorkspaceView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             Image(systemName: isDropTargeted ? "tray.and.arrow.down.fill" : "tray")
                 .font(.system(size: 20, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
 
-            Text(isDropTargeted ? "松开以加入暂存" : "暂无暂存项")
+            Text(isDropTargeted ? "松开以加入暂存" : "暂无暂存项目")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            Text("拖入项目，或添加当前选择")
+            Text("拖入项目，或从文件区添加当前选择")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(12)
         .background {
-            RoundedRectangle(
-                cornerRadius: KiteExtensionWorkspaceMetrics.cornerRadius,
-                style: .continuous
-            )
-            .strokeBorder(
-                isDropTargeted
-                    ? Color.accentColor.opacity(0.9)
-                    : Color(nsColor: .separatorColor).opacity(0.7),
-                style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-            )
-            .padding(7)
+            if isDropTargeted {
+                RoundedRectangle(
+                    cornerRadius: KiteExtensionWorkspaceMetrics.cornerRadius,
+                    style: .continuous
+                )
+                .strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 1)
+                .padding(7)
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("暂无暂存项。拖入项目，或添加当前选择。")
