@@ -2,6 +2,34 @@ import AppKit
 import Combine
 import SwiftUI
 
+private struct KiteSidebarToggleButton: View {
+    let title: String
+    let systemName: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .semibold))
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: 34)
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(isHovering ? Color.primary.opacity(0.075) : Color.clear)
+                }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isHovering ? Color.primary : Color.secondary)
+        .onHover { isHovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("sidebar.toggle")
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: KiteModel
     let embedsInWorkbench: Bool
@@ -89,23 +117,32 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if !embedsInWorkbench {
-                windowSidebarToggle
+            if !embedsInWorkbench && !showsSidebar {
+                windowSidebarRevealToggle
             }
         }
     }
 
     private var windowSidebarToggle: some View {
-        KiteToolbarIconButton(
-            systemName: "sidebar.left",
-            title: showsSidebar ? "隐藏侧边栏" : "显示侧边栏",
-            isActive: showsSidebar
+        KiteSidebarToggleButton(
+            title: "隐藏侧边栏",
+            systemName: "sidebar.left"
         ) {
             withAnimation(.snappy(duration: 0.22)) {
                 showsSidebar.toggle()
             }
         }
-        .scaleEffect(0.9)
+    }
+
+    private var windowSidebarRevealToggle: some View {
+        KiteSidebarToggleButton(
+            title: "显示侧边栏",
+            systemName: "sidebar.left"
+        ) {
+            withAnimation(.snappy(duration: 0.22)) {
+                showsSidebar.toggle()
+            }
+        }
         .padding(.leading, KiteTheme.trafficLightInset + 2)
         .padding(.top, 2)
     }
@@ -167,9 +204,12 @@ struct ContentView: View {
     private var sidebarColumn: some View {
         VStack(spacing: 0) {
             if !embedsInWorkbench {
-                Color.clear
-                    .frame(height: 30)
-                    .contentShape(Rectangle())
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    windowSidebarToggle
+                }
+                .padding(.trailing, 4)
+                .frame(height: 36)
             }
 
             KiteSidebar(model: model)
