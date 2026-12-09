@@ -30,6 +30,7 @@ xcrun swiftc \
     -I "$WORK_DIR/Generated" \
     -Xcc -fmodule-map-file="$WORK_DIR/Generated/kite_coreFFI.modulemap" \
     -Xcc -I"$WORK_DIR/Generated" \
+    "$ROOT/apps/macos/Sources/GlassSurface.swift" \
     "$ROOT/apps/macos/Sources/EditorNavigatorModel.swift" \
     "$ROOT/apps/macos/Sources/EditorNavigatorView.swift" \
     "$WORK_DIR/Generated/kite_core.swift"

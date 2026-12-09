@@ -224,6 +224,28 @@ struct KiteWindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+struct KiteNavigationSurface: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var neutralTint: Color {
+        if colorScheme == .dark {
+            return Color(red: 22 / 255, green: 24 / 255, blue: 30 / 255)
+                .opacity(0.84)
+        }
+        return Color(red: 242 / 255, green: 243 / 255, blue: 246 / 255)
+            .opacity(0.92)
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(.thinMaterial)
+            .overlay {
+                Rectangle()
+                    .fill(neutralTint)
+            }
+    }
+}
+
 struct KiteGlassBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
 

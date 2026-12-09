@@ -29,7 +29,9 @@ struct EditorNavigatorView: View {
         }
         .frame(minWidth: 224, idealWidth: 252, maxWidth: 304)
         .frame(maxHeight: .infinity)
-        .background(.thinMaterial)
+        .background {
+            KiteNavigationSurface()
+        }
         .onAppear {
             model.reloadIfNeeded()
         }

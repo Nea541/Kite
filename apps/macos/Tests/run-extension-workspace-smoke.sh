@@ -8,6 +8,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 TARGET="$(uname -m)-apple-macos13.0"
 SOURCES=(
+    "$ROOT/apps/macos/Sources/GlassSurface.swift"
     "$ROOT/apps/macos/Sources/KiteFileDragProvider.swift"
     "$ROOT/apps/macos/Sources/KiteExtensionWorkspaceModel.swift"
     "$ROOT/apps/macos/Sources/KiteExtensionWorkspaceView.swift"

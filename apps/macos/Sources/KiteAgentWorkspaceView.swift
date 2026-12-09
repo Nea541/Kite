@@ -925,7 +925,9 @@ struct KiteAgentSessionRail: View {
             .frame(height: 28)
         }
         .frame(maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.30))
+        .background {
+            KiteNavigationSurface()
+        }
         .accessibilityLabel("Agent 会话")
     }
 

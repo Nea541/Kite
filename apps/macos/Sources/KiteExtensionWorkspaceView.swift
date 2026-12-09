@@ -127,7 +127,9 @@ struct KiteExtensionWorkspaceView: View {
             maxHeight: .infinity,
             alignment: .topLeading
         )
-        .background(.ultraThinMaterial)
+        .background {
+            KiteNavigationSurface()
+        }
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(Color(nsColor: .separatorColor).opacity(0.65))
