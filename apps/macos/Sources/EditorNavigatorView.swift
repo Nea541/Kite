@@ -339,9 +339,9 @@ struct EditorNavigatorView: View {
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary.opacity(0.72))
             .textCase(.uppercase)
-            .tracking(0.7)
+            .tracking(0.65)
             .padding(.horizontal, 7)
             .padding(.bottom, 2)
     }
@@ -518,8 +518,8 @@ private struct EditorNavigatorLocationRow: View {
                             .frame(width: 34)
                     }
 
-                    if let total = storage.totalBytes {
-                        Text(EditorNavigatorByteFormatter.string(total))
+                    if let capacityLabel {
+                        Text(capacityLabel)
                             .font(.system(size: 9, weight: .medium, design: .rounded))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
@@ -546,6 +546,14 @@ private struct EditorNavigatorLocationRow: View {
         .contextMenu { contextMenu }
     }
 
+    private var capacityLabel: String? {
+        guard let storage = location.storage else { return nil }
+        if let available = storage.availableBytes {
+            return "\(EditorNavigatorByteFormatter.string(available)) 可用"
+        }
+        return storage.totalBytes.map(EditorNavigatorByteFormatter.string)
+    }
+
     private var storageAccessibilityValue: String {
         guard let storage = location.storage,
               let total = storage.totalBytes else {
@@ -556,6 +564,18 @@ private struct EditorNavigatorLocationRow: View {
             return "\(EditorNavigatorByteFormatter.string(available)) 可用，共 \(totalText)"
         }
         return totalText
+    }
+}
+
+private struct EditorNavigatorFileIcon: View {
+    let path: String
+
+    var body: some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .accessibilityHidden(true)
     }
 }
 
@@ -570,12 +590,9 @@ private struct EditorNavigatorEntryRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: entry.systemImage)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                    .frame(width: 16)
+            HStack(spacing: 7) {
+                EditorNavigatorFileIcon(path: entry.path)
+                    .frame(width: 18, height: 18)
 
                 Text(entry.name)
                     .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
@@ -584,6 +601,13 @@ private struct EditorNavigatorEntryRow: View {
                     .truncationMode(.middle)
 
                 Spacer(minLength: 3)
+
+                if !entry.isDirectory {
+                    Text(EditorNavigatorByteFormatter.string(entry.size))
+                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
 
                 if isActive {
                     Image(systemName: "scope")

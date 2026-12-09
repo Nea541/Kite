@@ -83,40 +83,26 @@ struct KiteAgentChatSurface: View {
     }
 
     private var windowHeader: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 12, weight: .semibold))
+        HStack(spacing: 8) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
 
-            Text(agent.activeSession?.displayTitle ?? "新会话")
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-
-            Text(agent.workspace.folderName)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Spacer(minLength: 8)
-
-            if agent.phase.isRunning {
-                Label(agent.statusLabel, systemImage: "circle.dotted")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(agent.workspace.displayFolderPath)
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("SESSION FOLDER")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .tracking(0.55)
+                    .foregroundStyle(.tertiary)
             }
+            .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            Button {
-                KiteSettingsWindowController.open(pane: .agent)
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Agent 设置")
-            .accessibilityLabel("Agent 设置")
         }
         .padding(.horizontal, 12)
         .frame(height: 42)
@@ -374,130 +360,81 @@ struct KiteAgentChatSurface: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            if !agent.workspace.attachments.isEmpty {
-                attachmentStrip
-            }
-            ZStack(alignment: .topLeading) {
-                if agent.prompt.isEmpty {
-                    Text("询问当前目录，⌘↩ 发送")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 6)
-                        .allowsHitTesting(false)
+            composerContextStrip
+
+            VStack(spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    if agent.prompt.isEmpty {
+                        Text("向 Agent 询问当前目录，⌘↩ 发送")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: Binding(
+                        get: { agent.prompt },
+                        set: { agent.prompt = $0 }
+                    ))
+                    .font(.system(size: 11.5))
+                    .scrollContentBackground(.hidden)
+                    .focused($composerFocused)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 2)
+                    .accessibilityLabel("Agent 问题或指令")
+                    .accessibilityIdentifier("agent-composer")
+                    .kiteAgentWritingToolsDisabled()
                 }
-                TextEditor(text: Binding(
-                    get: { agent.prompt },
-                    set: { agent.prompt = $0 }
-                ))
-                .font(.system(size: 11.5))
-                .scrollContentBackground(.hidden)
-                .focused($composerFocused)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 2)
-                .accessibilityLabel("Agent 问题或指令")
-                .accessibilityIdentifier("agent-composer")
+                .frame(
+                    minHeight: presentation.composerMinHeight,
+                    maxHeight: presentation.composerMinHeight + 24
+                )
+
+                Divider()
+                    .opacity(0.55)
+
+                HStack(spacing: 4) {
+                    composerIcon("paperclip", title: "添加附件") {
+                        let paths = KitePlatform.chooseContextPaths(prompt: "添加到 Agent 上下文")
+                        agent.addPaths(paths)
+                    }
+                    toggleButton(
+                        title: "思考",
+                        systemImage: "sparkles",
+                        isOn: agent.workspace.thinkingEnabled
+                    ) {
+                        agent.toggleThinking()
+                    }
+                    toggleButton(
+                        title: "搜索",
+                        systemImage: "magnifyingglass",
+                        isOn: agent.workspace.searchEnabled
+                    ) {
+                        agent.toggleSearch()
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if presentation == .inspector {
+                        modelMenu
+                    }
+                    sendControl
+                }
+                .padding(.horizontal, 5)
+                .frame(height: 31)
             }
-            .frame(minHeight: presentation.composerMinHeight, maxHeight: presentation.composerMinHeight + 42)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(
+                Color.primary.opacity(0.035),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(
-                        composerFocused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.07),
+                        composerFocused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.075),
                         lineWidth: 0.7
                     )
             }
 
-            HStack(spacing: 4) {
-                composerIcon("paperclip", title: "添加附件") {
-                    let paths = KitePlatform.chooseContextPaths(prompt: "添加到 Agent 上下文")
-                    agent.addPaths(paths)
-                }
-                toggleButton(
-                    title: "思考",
-                    systemImage: "sparkles",
-                    isOn: agent.workspace.thinkingEnabled
-                ) {
-                    agent.toggleThinking()
-                }
-                toggleButton(
-                    title: "搜索",
-                    systemImage: "magnifyingglass",
-                    isOn: agent.workspace.searchEnabled
-                ) {
-                    agent.toggleSearch()
-                }
-
-                Spacer(minLength: 4)
-
-                Menu {
-                    if agent.modelChoices.isEmpty {
-                        Text("未配置模型")
-                    } else {
-                        ForEach(agent.modelChoices) { choice in
-                            Button {
-                                agent.selectProfile(choice.profileID)
-                            } label: {
-                                if choice.profileID == agent.profile?.id {
-                                    Label(choice.title, systemImage: "checkmark")
-                                } else {
-                                    Text(choice.title)
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(agent.selectedModelLabel)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 7, weight: .bold))
-                    }
-                    .font(.system(size: 9.5, weight: .medium))
-                    .frame(maxWidth: 116)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .help("选择 Agent / 模型")
-                .accessibilityLabel("选择模型")
-                .accessibilityIdentifier("agent-model-menu")
-
-                if agent.phase.isRunning {
-                    Button {
-                        agent.cancelTask()
-                    } label: {
-                        Image(systemName: agent.canCancel ? "stop.fill" : "hourglass")
-                            .font(.system(size: 10, weight: .bold))
-                            .frame(width: 25, height: 25)
-                            .background(Color.red.opacity(0.12), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-                    .disabled(!agent.canCancel)
-                    .help("停止生成")
-                    .accessibilityLabel("停止生成")
-                    .accessibilityIdentifier("agent-stop")
-                } else {
-                    Button {
-                        agent.sendPrompt()
-                    } label: {
-                        Image(systemName: agent.workspace.editingMessageID == nil ? "arrow.up" : "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .frame(width: 25, height: 25)
-                            .background(
-                                agent.canSend ? Color.accentColor : Color.primary.opacity(0.07),
-                                in: Circle()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(agent.canSend ? Color.white : Color.secondary)
-                    .disabled(!agent.canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help(agent.workspace.editingMessageID == nil ? "发送（⌘↩）" : "保存并重新发送")
-                    .accessibilityLabel("发送")
-                    .accessibilityIdentifier("agent-send")
-                }
-            }
             Text("内容可能不准确，请核对重要信息")
                 .font(.system(size: 8))
                 .foregroundStyle(.tertiary)
@@ -506,36 +443,136 @@ struct KiteAgentChatSurface: View {
         .padding(.horizontal, presentation.horizontalInset)
         .padding(.top, 8)
         .padding(.bottom, presentation == .inspector ? 7 : 9)
-        .background(.regularMaterial)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var attachmentStrip: some View {
+    private var composerContextStrip: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 4) {
+                contextChip(
+                    icon: "folder.fill",
+                    title: agent.workspace.displayFolderPath,
+                    removable: false
+                )
                 ForEach(agent.workspace.attachments) { attachment in
-                    HStack(spacing: 4) {
-                        Image(systemName: attachment.isDirectory ? "folder.fill" : "doc.fill")
-                            .font(.system(size: 8.5))
-                        Text(attachment.displayName)
-                            .lineLimit(1)
-                        Button {
-                            agent.removePath(attachment.path)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 7, weight: .bold))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("移除 \(attachment.displayName)")
+                    contextChip(
+                        icon: attachment.isDirectory ? "folder.fill" : "doc.fill",
+                        title: attachment.displayName,
+                        removable: true
+                    ) {
+                        agent.removePath(attachment.path)
                     }
-                    .font(.system(size: 9, weight: .medium))
-                    .padding(.horizontal, 6)
-                    .frame(height: 21)
-                    .background(Color.primary.opacity(0.055), in: Capsule())
                 }
             }
         }
         .scrollIndicators(.hidden)
+        .frame(height: 21)
+        .accessibilityLabel("Agent 上下文")
     }
+
+    private func contextChip(
+        icon: String,
+        title: String,
+        removable: Bool,
+        remove: @escaping () -> Void = {}
+    ) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5, weight: .medium))
+            Text(title)
+                .lineLimit(1)
+            if removable {
+                Button(action: remove) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 7, weight: .bold))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("移除 \(title)")
+            }
+        }
+        .font(.system(size: 9, weight: .medium))
+        .padding(.horizontal, 6)
+        .frame(height: 21)
+        .background(Color.primary.opacity(0.055), in: Capsule())
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            if agent.modelChoices.isEmpty {
+                Text("未配置模型")
+            } else {
+                ForEach(agent.modelChoices) { choice in
+                    Button {
+                        agent.selectProfile(choice.profileID)
+                    } label: {
+                        if choice.profileID == agent.profile?.id {
+                            Label(choice.title, systemImage: "checkmark")
+                        } else {
+                            Text(choice.title)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(agent.selectedModelLabel)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+            }
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color.accentColor.opacity(0.10), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 112, alignment: .trailing)
+        .help("选择 Agent / 模型")
+        .accessibilityLabel("选择模型")
+        .accessibilityIdentifier("agent-model-menu")
+    }
+
+    @ViewBuilder
+    private var sendControl: some View {
+        if agent.phase.isRunning {
+            Button {
+                agent.cancelTask()
+            } label: {
+                Image(systemName: agent.canCancel ? "stop.fill" : "hourglass")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 25, height: 25)
+                    .background(Color.red.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.red)
+            .disabled(!agent.canCancel)
+            .help("停止生成")
+            .accessibilityLabel("停止生成")
+            .accessibilityIdentifier("agent-stop")
+        } else {
+            Button {
+                agent.sendPrompt()
+            } label: {
+                Image(systemName: agent.workspace.editingMessageID == nil ? "arrow.up" : "arrow.clockwise")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .frame(width: 25, height: 25)
+                    .background(
+                        agent.canSend ? Color.accentColor : Color.primary.opacity(0.07),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(agent.canSend ? Color.white : Color.secondary)
+            .disabled(!agent.canSend)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help(agent.workspace.editingMessageID == nil ? "发送（⌘↩）" : "保存并重新发送")
+            .accessibilityLabel("发送")
+            .accessibilityIdentifier("agent-send")
+        }
+    }
+
 
     private func composerIcon(
         _ systemImage: String,
@@ -636,21 +673,104 @@ struct KiteAgentWindowWorkspace: View {
 
     var body: some View {
         EditorNavigatorShell(model: navigator) {
-            HSplitView {
-                KiteAgentSessionRail(agent: agent)
-                    .frame(
-                        minWidth: KiteAgentWorkspaceMetrics.sessionRailMinWidth,
-                        idealWidth: KiteAgentWorkspaceMetrics.sessionRailIdealWidth,
-                        maxWidth: KiteAgentWorkspaceMetrics.sessionRailMaxWidth
-                    )
-                KiteAgentChatSurface(agent: agent, presentation: .window)
-                    .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                agentWindowChrome
+                Divider()
+
+                HSplitView {
+                    KiteAgentSessionRail(agent: agent)
+                        .frame(
+                            minWidth: KiteAgentWorkspaceMetrics.sessionRailMinWidth,
+                            idealWidth: KiteAgentWorkspaceMetrics.sessionRailIdealWidth,
+                            maxWidth: KiteAgentWorkspaceMetrics.sessionRailMaxWidth
+                        )
+                    KiteAgentChatSurface(agent: agent, presentation: .window)
+                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .onAppear(perform: configureNavigator)
         .onChange(of: agent.workspace.selectedFolderPath) { path in
             synchronizeNavigator(to: path)
         }
+    }
+
+    private var agentWindowChrome: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text("Agent — \(agent.activeSession?.displayTitle ?? "新会话")")
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 12)
+
+            windowModelMenu
+
+            Text("Path-scoped session")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 21)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+
+            Button {
+                KiteSettingsWindowController.open(pane: .agent)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 25, height: 25)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Agent 设置")
+            .accessibilityLabel("Agent 设置")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(.bar)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Agent 工作区")
+    }
+
+    private var windowModelMenu: some View {
+        Menu {
+            if agent.modelChoices.isEmpty {
+                Text("未配置模型")
+            } else {
+                ForEach(agent.modelChoices) { choice in
+                    Button {
+                        agent.selectProfile(choice.profileID)
+                    } label: {
+                        if choice.profileID == agent.profile?.id {
+                            Label(choice.title, systemImage: "checkmark")
+                        } else {
+                            Text(choice.title)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(agent.selectedModelLabel)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+            }
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 7)
+            .frame(width: 112, height: 22)
+            .background(Color.accentColor.opacity(0.10), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("选择 Agent / 模型")
+        .accessibilityLabel("选择模型")
     }
 
     private func configureNavigator() {
@@ -714,20 +834,16 @@ struct KiteAgentSessionRail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: "folder")
-                    .font(.system(size: 12, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("会话")
+                    .font(.system(size: 11, weight: .semibold))
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(agent.workspace.folderName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text("\(agent.filteredSessions.count) 个会话")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                }
+                Text("\(agent.filteredSessions.count)")
+                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
 
                 Spacer(minLength: 4)
 
@@ -746,10 +862,29 @@ struct KiteAgentSessionRail: View {
                 .accessibilityIdentifier("agent-new-session-window")
             }
             .padding(.horizontal, 10)
-            .frame(height: 42)
+            .frame(height: 38)
             .background(.bar)
 
             Divider()
+
+            HStack(spacing: 5) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(agent.workspace.folderName)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 3)
+                Text("SESSION FOLDER")
+                    .font(.system(size: 7, weight: .bold))
+                    .tracking(0.45)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 26)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
 
             if agent.filteredSessions.isEmpty {
                 VStack(spacing: 6) {
@@ -759,6 +894,9 @@ struct KiteAgentSessionRail: View {
                     Text("暂无会话")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                    Text("发送第一条消息时会自动创建")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -772,9 +910,22 @@ struct KiteAgentSessionRail: View {
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 30)
             }
+
+            Divider()
+
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 8.5, weight: .medium))
+                Text("当前目录的 Agent 会话")
+                    .font(.system(size: 8.5, weight: .medium))
+                Spacer(minLength: 3)
+            }
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
         }
         .frame(maxHeight: .infinity)
-        .background(.thinMaterial)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.30))
         .accessibilityLabel("Agent 会话")
     }
 
@@ -819,5 +970,17 @@ struct KiteAgentSessionRail: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+
+private extension View {
+    @ViewBuilder
+    func kiteAgentWritingToolsDisabled() -> some View {
+        if #available(macOS 15.0, *) {
+            writingToolsBehavior(.disabled)
+        } else {
+            self
+        }
     }
 }
