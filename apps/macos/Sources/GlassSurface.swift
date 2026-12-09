@@ -233,13 +233,28 @@ struct KiteNavigationSurface: View {
     @Environment(\.colorScheme) private var colorScheme
     var layer: KiteNavigationSurfaceLayer = .base
 
-    private var neutralTint: Color {
+    private var neutralTint: LinearGradient {
         if colorScheme == .dark {
-            return Color(red: 22 / 255, green: 24 / 255, blue: 30 / 255)
-                .opacity(0.84)
+            return LinearGradient(
+                colors: [
+                    Color(red: 22 / 255, green: 24 / 255, blue: 30 / 255)
+                        .opacity(0.52),
+                    Color(red: 16 / 255, green: 18 / 255, blue: 24 / 255)
+                        .opacity(0.34),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
-        return Color(red: 242 / 255, green: 243 / 255, blue: 246 / 255)
-            .opacity(0.92)
+        return LinearGradient(
+            colors: [
+                Color.white.opacity(0.46),
+                Color(red: 242 / 255, green: 243 / 255, blue: 246 / 255)
+                    .opacity(0.28),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     private var elevationTint: Color {
