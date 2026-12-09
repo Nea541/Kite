@@ -173,10 +173,7 @@ struct ContentView: View {
                 .frame(maxHeight: .infinity)
         }
         .frame(width: KiteTheme.sidebarWidth)
-        .background {
-            KiteSidebarMaterialBackground()
-                .ignoresSafeArea()
-        }
+        .background(.thinMaterial)
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(Color.primary.opacity(0.10))
