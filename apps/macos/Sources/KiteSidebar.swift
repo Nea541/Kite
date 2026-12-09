@@ -4,6 +4,7 @@ import SwiftUI
 struct KiteSidebar: View {
     @ObservedObject var model: KiteModel
 
+    @State private var selection: String?
     @State private var isSettingsButtonHovering = false
 
     private var locations: [KiteSidebarLocation] {
@@ -15,7 +16,7 @@ struct KiteSidebar: View {
                 id: "home",
                 title: "个人",
                 path: home,
-                systemImage: "house.fill"
+                systemImage: "house"
             ),
             KiteSidebarLocation(
                 id: "desktop",
@@ -27,135 +28,167 @@ struct KiteSidebar: View {
                 id: "documents",
                 title: "文稿",
                 path: fileManager.urls(for: .documentDirectory, in: .userDomainMask).first?.path,
-                systemImage: "doc.text.fill"
+                systemImage: "doc.text"
             ),
             KiteSidebarLocation(
                 id: "downloads",
                 title: "下载",
                 path: fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first?.path,
-                systemImage: "arrow.down.circle.fill"
+                systemImage: "arrow.down.circle"
             ),
         ].filter { $0.path != nil }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    locationSection
-                    favoriteSection
-                    volumeSection
+        VStack(spacing: 0) {
+            List(selection: $selection) {
+                Section {
+                    ForEach(locations) { location in
+                        if let path = location.path {
+                            sidebarRow(
+                                title: location.title,
+                                systemImage: location.systemImage,
+                                id: itemID(.location, path: path)
+                            )
+                            .contextMenu {
+                                KiteContextMenuView(
+                                    model: model,
+                                    target: .sidebar(
+                                        path: path,
+                                        name: location.title,
+                                        isDirectory: true,
+                                        surface: .sidebarLocations
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } header: {
+                    Text("位置")
                 }
-                .padding(.bottom, 8)
-            }
-            .scrollIndicators(.hidden)
 
-            Spacer(minLength: 0)
+                Section {
+                    if model.favorites.isEmpty {
+                        Text("暂无收藏")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 24)
+                            .padding(.vertical, 3)
+                    } else {
+                        ForEach(model.favorites, id: \.path) { favorite in
+                            sidebarRow(
+                                title: favorite.name,
+                                systemImage: favorite.isDirectory ? "folder" : "doc",
+                                id: itemID(.favorite, path: favorite.path)
+                            )
+                            .contextMenu {
+                                KiteContextMenuView(
+                                    model: model,
+                                    target: .sidebar(
+                                        path: favorite.path,
+                                        name: favorite.name,
+                                        isDirectory: favorite.isDirectory,
+                                        surface: .sidebarFavorites
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } header: {
+                    Text("收藏")
+                }
+
+                Section {
+                    if visibleVolumes.isEmpty {
+                        Text("未发现可用磁盘")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, 24)
+                            .padding(.vertical, 3)
+                    } else {
+                        ForEach(visibleVolumes, id: \.path) { volume in
+                            KiteVolumeSidebarRow(
+                                volume: volume,
+                                isSelected: selection == itemID(.volume, path: volume.path)
+                            )
+                            .tag(itemID(.volume, path: volume.path))
+                            .help(volume.path)
+                            .contextMenu {
+                                KiteContextMenuView(
+                                    model: model,
+                                    target: .sidebar(
+                                        path: volume.path,
+                                        name: volumeTitle(volume),
+                                        isDirectory: true,
+                                        surface: .sidebarVolumes
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } header: {
+                    Text("磁盘")
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 26)
 
             Divider()
-                .opacity(0.35)
-                .padding(.horizontal, 4)
+                .opacity(0.55)
 
             settingsBar
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
         .frame(width: KiteTheme.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
-        .kiteBackgroundExtension()
-    }
-
-    private var locationSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            KiteSidebarSectionTitle("位置")
-
-            ForEach(locations) { location in
-                KiteSidebarRow(
-                    title: location.title,
-                    subtitle: nil,
-                    systemImage: location.systemImage,
-                    isSelected: isCurrent(location.path)
-                ) {
-                    if let path = location.path {
-                        model.loadRoot(path)
-                    }
-                }
-                .contextMenu {
-                    if let path = location.path {
-                        KiteContextMenuView(
-                            model: model,
-                            target: .sidebar(
-                                path: path,
-                                name: location.title,
-                                isDirectory: true,
-                                surface: .sidebarLocations
-                            )
-                        )
-                    }
-                }
-            }
+        .background(Color.clear)
+        .onAppear(perform: synchronizeSelection)
+        .onChange(of: model.currentPath) { _ in
+            synchronizeSelection()
+        }
+        .onChange(of: selection) { value in
+            performSelection(value)
         }
     }
 
-    @ViewBuilder
-    private var favoriteSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                KiteSidebarSectionTitle("收藏")
-                Spacer()
-                Text("\(model.favorites.count)")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.tertiary)
-                    .padding(.trailing, 6)
-            }
+    private func sidebarRow(
+        title: String,
+        systemImage: String,
+        id: String
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(selection == id ? Color.accentColor : Color.secondary)
+                .frame(width: 16)
 
-            if model.favorites.isEmpty {
-                Text("点击工具栏星标或右键菜单添加收藏。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ForEach(model.favorites, id: \.path) { favorite in
-                    KiteSidebarRow(
-                        title: favorite.name,
-                        subtitle: nil,
-                        systemImage: favorite.isDirectory ? "folder.fill" : "doc.fill",
-                        isSelected: isCurrent(favorite.path)
-                    ) {
-                        model.openFavorite(favorite)
-                    }
-                    .contextMenu {
-                        KiteContextMenuView(
-                            model: model,
-                            target: .sidebar(
-                                path: favorite.path,
-                                name: favorite.name,
-                                isDirectory: favorite.isDirectory,
-                                surface: .sidebarFavorites
-                            )
-                        )
-                    }
-                }
-            }
+            Text(title)
+                .font(.system(size: 13, weight: .regular))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 0)
         }
+        .contentShape(Rectangle())
+        .tag(id)
+        .accessibilityLabel(title)
     }
 
     private var settingsBar: some View {
         Button {
             KiteSettingsWindowController.open()
         } label: {
-            HStack(spacing: 9) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 8) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13, weight: .regular))
                     .symbolRenderingMode(.hierarchical)
-                    .frame(width: 18)
+                    .frame(width: 16)
 
                 Text("设置")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13))
 
                 Spacer(minLength: 0)
 
@@ -163,65 +196,112 @@ struct KiteSidebar: View {
                    let fraction = download.fraction {
                     ProgressView(value: fraction)
                         .progressViewStyle(.linear)
-                        .frame(width: 54)
+                        .frame(width: 52)
                 } else if model.updateInProgress {
                     ProgressView()
                         .controlSize(.mini)
                 }
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 34)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(height: 28)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background {
+                if isSettingsButtonHovering {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                }
+            }
         }
         .buttonStyle(.plain)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(isSettingsButtonHovering ? 0.075 : 0.045))
-        }
         .onHover { isSettingsButtonHovering = $0 }
         .help("Kite 设置")
         .accessibilityLabel("Kite 设置")
         .accessibilityHint("打开设置窗口")
     }
 
-    @ViewBuilder
-    private var volumeSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                KiteSidebarSectionTitle("磁盘")
-                Spacer()
-                KiteToolbarIconButton(
-                    systemName: "arrow.clockwise",
-                    title: "重新扫描磁盘"
-                ) {
-                    model.reloadVolumes()
-                }
-                .scaleEffect(0.88)
-                .padding(.trailing, 2)
-            }
+    private func synchronizeSelection() {
+        let current = canonicalPath(model.currentPath)
+        if let location = locations.first(where: {
+            $0.path.map(canonicalPath) == current
+        }), let path = location.path {
+            setSelection(itemID(.location, path: path))
+            return
+        }
+        if let favorite = model.favorites.first(where: {
+            canonicalPath($0.path) == current
+        }) {
+            setSelection(itemID(.favorite, path: favorite.path))
+            return
+        }
+        if let volume = visibleVolumes.first(where: {
+            canonicalPath($0.path) == current
+        }) {
+            setSelection(itemID(.volume, path: volume.path))
+            return
+        }
+        setSelection(nil)
+    }
 
-            if visibleVolumes.isEmpty {
-                Text("未发现可用磁盘。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-            } else {
-                ForEach(visibleVolumes, id: \.path) { volume in
-                    KiteVolumeRow(model: model, volume: volume, isSelected: isCurrent(volume.path)) {
-                        model.loadRoot(volume.path)
-                    }
-                }
+    private func setSelection(_ value: String?) {
+        guard selection != value else { return }
+        selection = value
+    }
+
+    private func performSelection(_ value: String?) {
+        guard let value,
+              let parsed = parseItemID(value) else {
+            return
+        }
+
+        switch parsed.kind {
+        case .location:
+            navigate(to: parsed.path)
+        case .favorite:
+            guard let favorite = model.favorites.first(where: {
+                canonicalPath($0.path) == canonicalPath(parsed.path)
+            }) else {
+                return
             }
+            model.openFavorite(favorite)
+        case .volume:
+            navigate(to: parsed.path)
         }
     }
 
-    private func isCurrent(_ path: String?) -> Bool {
-        guard let path else { return false }
-        return URL(fileURLWithPath: path).standardizedFileURL.path
-            == URL(fileURLWithPath: model.currentPath).standardizedFileURL.path
+    private func navigate(to path: String) {
+        guard canonicalPath(path) != canonicalPath(model.currentPath) else { return }
+        model.loadRoot(path)
+    }
+
+    private func itemID(_ kind: KiteSidebarItemKind, path: String) -> String {
+        "\(kind.rawValue):\(canonicalPath(path))"
+    }
+
+    private func parseItemID(_ value: String) -> (kind: KiteSidebarItemKind, path: String)? {
+        guard let separator = value.firstIndex(of: ":"),
+              let kind = KiteSidebarItemKind(rawValue: String(value[..<separator])) else {
+            return nil
+        }
+        let path = String(value[value.index(after: separator)...])
+        guard !path.isEmpty else { return nil }
+        return (kind, path)
+    }
+
+    private func canonicalPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+
+    private func volumeTitle(_ volume: VolumeDto) -> String {
+        if let name = volume.name, !name.isEmpty {
+            return name
+        }
+        if let deviceName = volume.deviceName, !deviceName.isEmpty {
+            return deviceName
+        }
+        let fallback = URL(fileURLWithPath: volume.path).lastPathComponent
+        return fallback.isEmpty ? volume.path : fallback
     }
 
     private var visibleVolumes: [VolumeDto] {
@@ -231,6 +311,29 @@ struct KiteSidebar: View {
     }
 }
 
+struct KiteSidebarMaterialBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .sidebar
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
+    }
+}
+
+private enum KiteSidebarItemKind: String {
+    case location
+    case favorite
+    case volume
+}
+
 private struct KiteSidebarLocation: Identifiable {
     let id: String
     let title: String
@@ -238,149 +341,45 @@ private struct KiteSidebarLocation: Identifiable {
     let systemImage: String
 }
 
-private struct KiteSidebarSectionTitle: View {
-    let title: String
-
-    init(_ title: String) {
-        self.title = title
-    }
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
-            .tracking(0.7)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 2)
-    }
-}
-
-private struct KiteSidebarRow: View {
-    let title: String
-    let subtitle: String?
-    let systemImage: String
+private struct KiteVolumeSidebarRow: View {
+    let volume: VolumeDto
     let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13, weight: .regular))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 18)
+                    .frame(width: 16)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
+                Text(title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .kiteGlass(.selection, cornerRadius: 9)
-                } else if isHovering {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.primary.opacity(0.052))
-                }
+
+            if let storageText {
+                Text(storageText)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.leading, 24)
+            }
+
+            if let usedFraction {
+                ProgressView(value: usedFraction)
+                    .progressViewStyle(.linear)
+                    .controlSize(.mini)
+                    .padding(.leading, 24)
             }
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
         .accessibilityLabel(title)
-    }
-}
-
-private struct KiteVolumeRow: View {
-    @ObservedObject var model: KiteModel
-    let volume: VolumeDto
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 9) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 14, weight: .medium))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .frame(width: 18)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title)
-                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        if let storageText {
-                            Text(storageText)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-                }
-
-                if let usedFraction {
-                    ProgressView(value: usedFraction)
-                        .progressViewStyle(.linear)
-                        .tint(isSelected ? Color.accentColor : Color.secondary.opacity(0.65))
-                        .controlSize(.mini)
-                        .padding(.leading, 27)
-                        .padding(.trailing, 2)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .kiteGlass(.selection, cornerRadius: 10)
-                } else if isHovering {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.primary.opacity(0.052))
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .help(volume.path)
-        .accessibilityLabel(title)
-        .contextMenu {
-            KiteContextMenuView(
-                model: model,
-                target: .sidebar(
-                    path: volume.path,
-                    name: title,
-                    isDirectory: true,
-                    surface: .sidebarVolumes
-                )
-            )
-        }
     }
 
     private var title: String {
@@ -417,13 +416,13 @@ private struct KiteVolumeRow: View {
     private var systemImage: String {
         switch volume.kind {
         case "usb", "removable":
-            return "externaldrive.fill"
+            return "externaldrive"
         case "network":
             return "network"
         case "optical":
-            return "opticaldiscdrive.fill"
+            return "opticaldiscdrive"
         default:
-            return "internaldrive.fill"
+            return "internaldrive"
         }
     }
 }
