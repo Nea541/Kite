@@ -384,7 +384,7 @@ struct KiteExtensionWorkspaceToggle: View {
         Button {
             model.toggleExpanded()
         } label: {
-            Image(systemName: "sidebar.right")
+            Image(systemName: model.isExpanded ? "tray.full" : "tray")
                 .font(.system(size: 13, weight: .semibold))
                 .symbolRenderingMode(.hierarchical)
                 .frame(width: 30, height: 30)

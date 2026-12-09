@@ -69,7 +69,7 @@ struct ContentView: View {
     }
 
     private var rootContent: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             if embedsInWorkbench {
                 Color.clear
             } else {
@@ -85,7 +85,26 @@ struct ContentView: View {
                 fileWorkspace
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            if !embedsInWorkbench {
+                windowSidebarToggle
+            }
         }
+    }
+
+    private var windowSidebarToggle: some View {
+        KiteToolbarIconButton(
+            systemName: "sidebar.left",
+            title: showsSidebar ? "隐藏侧边栏" : "显示侧边栏",
+            isActive: showsSidebar
+        ) {
+            withAnimation(.snappy(duration: 0.22)) {
+                showsSidebar.toggle()
+            }
+        }
+        .scaleEffect(0.9)
+        .padding(.leading, KiteTheme.trafficLightInset + 2)
+        .padding(.top, 2)
     }
 
     private func handleAppear() {
@@ -240,16 +259,6 @@ struct ContentView: View {
 
     private var toolbarLeadingControls: some View {
         HStack(spacing: 3) {
-            KiteToolbarIconButton(
-                systemName: "sidebar.left",
-                title: showsSidebar ? "隐藏侧边栏" : "显示侧边栏",
-                isActive: showsSidebar
-            ) {
-                withAnimation(.snappy(duration: 0.22)) {
-                    showsSidebar.toggle()
-                }
-            }
-
             KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
 
             Divider()
