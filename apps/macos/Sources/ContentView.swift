@@ -38,6 +38,9 @@ struct ContentView: View {
             .ignoresSafeArea(.container, edges: embedsInWorkbench ? Edge.Set() : .top)
             .background {
                 KiteWindowConfigurator()
+                if !embedsInWorkbench {
+                    KiteWindowWorkspaceExpansionBridge(model: v2.extensionWorkspace)
+                }
                 KiteGlobalKeyboardMonitor(handler: handleKeyboardEvent)
             }
             .onAppear(perform: handleAppear)
