@@ -224,8 +224,14 @@ struct KiteWindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+enum KiteNavigationSurfaceLayer {
+    case base
+    case raised
+}
+
 struct KiteNavigationSurface: View {
     @Environment(\.colorScheme) private var colorScheme
+    var layer: KiteNavigationSurfaceLayer = .base
 
     private var neutralTint: Color {
         if colorScheme == .dark {
@@ -236,12 +242,25 @@ struct KiteNavigationSurface: View {
             .opacity(0.92)
     }
 
+    private var elevationTint: Color {
+        switch layer {
+        case .base:
+            return .clear
+        case .raised:
+            return colorScheme == .dark
+                ? Color.white.opacity(0.035)
+                : Color.white.opacity(0.12)
+        }
+    }
+
     var body: some View {
         Rectangle()
             .fill(.thinMaterial)
             .overlay {
-                Rectangle()
-                    .fill(neutralTint)
+                Rectangle().fill(neutralTint)
+            }
+            .overlay {
+                Rectangle().fill(elevationTint)
             }
     }
 }

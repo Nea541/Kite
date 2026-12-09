@@ -19,13 +19,22 @@ struct EditorNavigatorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            titleBar
-            searchBar
-            locationBar
-            Divider()
+            VStack(spacing: 0) {
+                titleBar
+                searchBar
+                locationBar
+            }
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.30))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.075))
+                    .frame(height: 0.5)
+            }
+
             navigatorContent
             Divider()
             statusBar
+                .background(Color.primary.opacity(0.018))
         }
         .frame(minWidth: 224, idealWidth: 252, maxWidth: 304)
         .frame(maxHeight: .infinity)

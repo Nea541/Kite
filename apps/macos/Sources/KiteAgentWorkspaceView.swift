@@ -863,9 +863,12 @@ struct KiteAgentSessionRail: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
-            .background(.bar)
-
-            Divider()
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.34))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.075))
+                    .frame(height: 0.5)
+            }
 
             HStack(spacing: 5) {
                 Image(systemName: "folder.fill")
@@ -882,7 +885,11 @@ struct KiteAgentSessionRail: View {
             }
             .padding(.horizontal, 7)
             .frame(height: 26)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.48), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.055), lineWidth: 0.5)
+            }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
 
@@ -923,10 +930,21 @@ struct KiteAgentSessionRail: View {
             .foregroundStyle(.tertiary)
             .padding(.horizontal, 8)
             .frame(height: 28)
+            .background(Color.primary.opacity(0.018))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.07))
+                    .frame(height: 0.5)
+            }
         }
         .frame(maxHeight: .infinity)
         .background {
-            KiteNavigationSurface()
+            KiteNavigationSurface(layer: .raised)
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5)
         }
         .accessibilityLabel("Agent 会话")
     }
