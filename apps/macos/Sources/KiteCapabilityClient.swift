@@ -766,14 +766,16 @@ final class KiteCapabilityClient: @unchecked Sendable {
         sortBy: String,
         ascending: Bool,
         includeVcs: Bool = true,
-        limit: UInt64? = nil
+        limit: UInt64? = nil,
+        offset: UInt64? = nil
     ) throws -> DirectoryListingDto {
         try core.listDirectoryOptions(
             path: path,
             sortBy: sortBy,
             ascending: ascending,
             includeVcs: includeVcs,
-            limit: limit
+            limit: limit,
+            offset: offset
         )
     }
 

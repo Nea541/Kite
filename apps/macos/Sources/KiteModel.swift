@@ -197,6 +197,7 @@ struct BrowserColumn: Identifiable {
     var searchEntries: [BrowserEntry]?
     var entries: [BrowserEntry]
     var isLoading: Bool
+    var isLoadingMore: Bool
     var skipped: UInt64
     var totalEntries: UInt64
     var gitAvailable: Bool
@@ -229,6 +230,7 @@ struct BrowserColumn: Identifiable {
         self.searchEntries = nil
         self.entries = []
         self.isLoading = isLoading
+        self.isLoadingMore = false
         self.skipped = skipped
         self.totalEntries = totalEntries ?? UInt64(entries.count)
         self.gitAvailable = gitAvailable
@@ -410,6 +412,25 @@ struct BrowserColumn: Identifiable {
         refreshView()
     }
 
+    mutating func appendListing(
+        entries: [BrowserEntry],
+        skipped: UInt64,
+        gitAvailable: Bool,
+        svnAvailable: Bool,
+        totalEntries: UInt64
+    ) {
+        var seen = Set(directoryEntries.map(\.path))
+        directoryEntries.append(contentsOf: entries.filter {
+            seen.insert($0.path).inserted
+        })
+        isLoadingMore = false
+        self.skipped = skipped
+        self.gitAvailable = gitAvailable
+        self.svnAvailable = svnAvailable
+        self.totalEntries = totalEntries
+        refreshView()
+    }
+
     mutating func updateListing(
         entries: [BrowserEntry],
         skipped: UInt64,
@@ -419,6 +440,7 @@ struct BrowserColumn: Identifiable {
     ) {
         directoryEntries = entries
         isLoading = false
+        isLoadingMore = false
         self.skipped = skipped
         self.totalEntries = totalEntries ?? UInt64(entries.count)
         self.gitAvailable = gitAvailable
@@ -840,6 +862,12 @@ final class KiteModel: ObservableObject {
     private var columnKeyMonitor: Any?
     private var lastHoveredColumnPath: String?
     private var gitAutoFetchTask: Task<Void, Never>?
+    private var prefetchedDirectoryListings: [String: (listing: DirectoryListingDto, date: Date)] = [:]
+    private var prefetchingDirectoryPaths: Set<String> = []
+    private var prefetchedDirectoryOrder: [String] = []
+
+    private var loadingMoreColumnPaths: Set<String> = []
+
     private var initialTabLoadTask: Task<Void, Never>?
     private var deferredMetadataTask: Task<Void, Never>?
     private lazy var columnDirectoryWatcher = DirectoryWatcher { [weak self] in
@@ -852,6 +880,7 @@ final class KiteModel: ObservableObject {
     @Published private(set) var activeWorkbenchDocumentID: String?
     @Published private(set) var favorites: [FavoriteEntryDto] = []
     @Published private(set) var volumes: [VolumeDto] = []
+    @Published private(set) var usesInteractiveColumnRendering = false
     @Published private(set) var activeTabID: UUID?
     @Published var errorMessage: String?
     @Published var focusedAddressRequest = 0
@@ -1125,6 +1154,7 @@ final class KiteModel: ObservableObject {
             tabs.append(tab)
             activeTabID = tab.id
             errorMessage = nil
+            schedulePostNavigationRefresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1222,6 +1252,7 @@ final class KiteModel: ObservableObject {
             resetColumnSearchUI()
             tabs[index] = tab
             errorMessage = nil
+            schedulePostNavigationRefresh()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1306,6 +1337,117 @@ final class KiteModel: ObservableObject {
         )
     }
 
+    func prepareInteractiveColumnRendering() {
+        guard !usesInteractiveColumnRendering else { return }
+        usesInteractiveColumnRendering = true
+    }
+
+    func prefetchDirectory(path: String) {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard standardized != currentPath,
+              prefetchedDirectoryListings[standardized] == nil,
+              prefetchingDirectoryPaths.insert(standardized).inserted else {
+            return
+        }
+        let capability = self.capability
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                Result {
+                    try capability.filesList(
+                        path: standardized,
+                        sortBy: "name",
+                        ascending: true,
+                        includeVcs: false,
+                        limit: 160
+                    )
+                }
+            }.value
+            guard let self else { return }
+            self.prefetchingDirectoryPaths.remove(standardized)
+            guard case .success(let listing) = result else { return }
+            self.storePrefetchedDirectoryListing(listing, path: standardized)
+        }
+    }
+
+    private func storePrefetchedDirectoryListing(
+        _ listing: DirectoryListingDto,
+        path: String
+    ) {
+        prefetchedDirectoryListings[path] = (listing, Date())
+        prefetchedDirectoryOrder.removeAll { $0 == path }
+        prefetchedDirectoryOrder.append(path)
+        while prefetchedDirectoryOrder.count > 24 {
+            let evicted = prefetchedDirectoryOrder.removeFirst()
+            prefetchedDirectoryListings.removeValue(forKey: evicted)
+        }
+    }
+
+    private func consumePrefetchedDirectoryListing(path: String) -> DirectoryListingDto? {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard let cached = prefetchedDirectoryListings.removeValue(forKey: standardized) else {
+            return nil
+        }
+        prefetchedDirectoryOrder.removeAll { $0 == standardized }
+        guard Date().timeIntervalSince(cached.date) < 15 else { return nil }
+        return cached.listing
+    }
+
+    func loadMoreEntries(columnIndex: Int) {
+        guard let tabIndex = activeTabIndex,
+              tabs[tabIndex].columns.indices.contains(columnIndex),
+              tabs[tabIndex].columns[columnIndex].searchEntries == nil else {
+            return
+        }
+        let column = tabs[tabIndex].columns[columnIndex]
+        guard !column.isLoadingMore,
+              UInt64(column.directoryEntries.count) < column.totalEntries,
+              loadingMoreColumnPaths.insert(column.path).inserted else {
+            return
+        }
+
+        let tabID = tabs[tabIndex].id
+        let path = column.path
+        let offset = UInt64(column.directoryEntries.count)
+        tabs[tabIndex].columns[columnIndex].isLoadingMore = true
+        let capability = self.capability
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try capability.filesList(
+                        path: path,
+                        sortBy: "name",
+                        ascending: true,
+                        includeVcs: true,
+                        limit: 160,
+                        offset: offset
+                    )
+                }
+            }.value
+            guard let self else { return }
+            self.loadingMoreColumnPaths.remove(path)
+            guard self.activeTabID == tabID,
+                  let currentTabIndex = self.activeTabIndex,
+                  self.tabs[currentTabIndex].columns.indices.contains(columnIndex),
+                  self.tabs[currentTabIndex].columns[columnIndex].path == path else {
+                return
+            }
+            switch result {
+            case .success(let listing):
+                self.tabs[currentTabIndex].columns[columnIndex].appendListing(
+                    entries: listing.entries.map(BrowserEntry.init(dto:)),
+                    skipped: listing.skipped,
+                    gitAvailable: listing.gitAvailable,
+                    svnAvailable: listing.svnAvailable,
+                    totalEntries: listing.totalEntries
+                )
+                PerformanceTrace.mark("macos.column_page_loaded")
+            case .failure(let error):
+                self.tabs[currentTabIndex].columns[columnIndex].isLoadingMore = false
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func openDirectoryColumn(
         path: String,
         tabID: UUID,
@@ -1338,10 +1480,34 @@ final class KiteModel: ObservableObject {
         errorMessage = nil
         PerformanceTrace.mark("macos.directory_navigation_start")
 
+        if let cached = consumePrefetchedDirectoryListing(path: path) {
+            PerformanceTrace.mark("macos.directory_navigation_cache_hit")
+            let column = column(from: cached)
+            tabs[tabIndex].columns[index + 1] = column
+            tabs[tabIndex].address = cached.path
+            errorMessage = nil
+            PerformanceTrace.mark("macos.directory_navigation_end")
+            if cached.totalEntries > UInt64(cached.entries.count) {
+                PerformanceTrace.mark("macos.directory_navigation_partial")
+                schedulePostNavigationRefresh()
+            }
+            directoryNavigationTask = nil
+            syncColumnDirectoryWatchers()
+            return
+        }
+
         let capability = self.capability
         directoryNavigationTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try capability.filesList(path: path, sortBy: "name", ascending: true) }
+                Result {
+                    try capability.filesList(
+                        path: path,
+                        sortBy: "name",
+                        ascending: true,
+                        includeVcs: false,
+                        limit: 160
+                    )
+                }
             }.value
 
             guard let self else { return }
@@ -1358,10 +1524,18 @@ final class KiteModel: ObservableObject {
 
             switch result {
             case .success(let listing):
-                self.tabs[currentTabIndex].columns[index + 1] = self.column(from: listing)
+                PerformanceTrace.mark("macos.directory_navigation_listing_ready")
+                let column = self.column(from: listing)
+                PerformanceTrace.mark("macos.directory_navigation_column_ready")
+                self.tabs[currentTabIndex].columns[index + 1] = column
+                PerformanceTrace.mark("macos.directory_navigation_column_assigned")
                 self.tabs[currentTabIndex].address = listing.path
                 self.errorMessage = nil
                 PerformanceTrace.mark("macos.directory_navigation_end")
+                if listing.totalEntries > UInt64(listing.entries.count) {
+                    PerformanceTrace.mark("macos.directory_navigation_partial")
+                    self.schedulePostNavigationRefresh()
+                }
             case .failure(let error):
                 self.tabs[currentTabIndex].columns.remove(at: index + 1)
                 self.tabs[currentTabIndex].address = self.tabs[currentTabIndex].columns.last?.path ?? ""
@@ -2215,7 +2389,12 @@ final class KiteModel: ObservableObject {
 
             let listings = await Task.detached(priority: .utility) {
                 paths.map { path in
-                    try? capability.filesList(path: path, sortBy: "name", ascending: true)
+                    try? capability.filesList(
+                        path: path,
+                        sortBy: "name",
+                        ascending: true,
+                        limit: 160
+                    )
                 }
             }.value
             guard !Task.isCancelled,
@@ -3195,6 +3374,8 @@ final class KiteModel: ObservableObject {
     }
 
     private func refreshVisibleColumns() {
+        prefetchedDirectoryListings.removeAll(keepingCapacity: true)
+        prefetchedDirectoryOrder.removeAll(keepingCapacity: true)
         guard let tabIndex = activeTabIndex,
               !tabs[tabIndex].columns.isEmpty else {
             return
@@ -3214,7 +3395,12 @@ final class KiteModel: ObservableObject {
                 await Task.detached(priority: .utility) {
                     Result {
                         let listings = try paths.map {
-                            try capability.filesList(path: $0, sortBy: "name", ascending: true)
+                            try capability.filesList(
+                                path: $0,
+                                sortBy: "name",
+                                ascending: true,
+                                limit: 160
+                            )
                         }
                         let prepared = listings.map { listing in
                             (listing, listing.entries.map(BrowserEntry.init(dto:)))
@@ -3711,6 +3897,7 @@ final class KiteModel: ObservableObject {
                     tabs[index].columns[columnIndex].select(path: path, mode: .replace)
                 }
                 errorMessage = nil
+                schedulePostNavigationRefresh()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -3947,6 +4134,14 @@ final class KiteModel: ObservableObject {
         }
     }
 
+    private func schedulePostNavigationRefresh() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self, !Task.isCancelled else { return }
+            self.refreshVisibleColumns()
+        }
+    }
+
     private func schedulePostLoadStatusRefresh() {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
@@ -3967,7 +4162,7 @@ final class KiteModel: ObservableObject {
                 sortBy: "name",
                 ascending: true,
                 includeVcs: false,
-                limit: 400
+                limit: 160
             )
             var ancestorListings: [DirectoryListingDto] = []
             ancestorListings.reserveCapacity(max(0, ancestors.count - 1))
@@ -3977,7 +4172,7 @@ final class KiteModel: ObservableObject {
                     sortBy: "name",
                     ascending: true,
                     includeVcs: false,
-                    limit: 200
+                    limit: 80
                 ) {
                     ancestorListings.append(listing)
                 }
@@ -4006,11 +4201,23 @@ final class KiteModel: ObservableObject {
     }
 
     private func makeTab(path: String, id: UUID = UUID()) throws -> BrowserTab {
-        let currentListing = try capability.filesList(path: path, sortBy: "name", ascending: true)
+        let currentListing = try capability.filesList(
+            path: path,
+            sortBy: "name",
+            ascending: true,
+            includeVcs: false,
+            limit: 160
+        )
         var restoredColumns: [BrowserColumn] = []
 
         for ancestor in ancestorPaths(for: currentListing.path).dropLast() {
-            if let listing = try? capability.filesList(path: ancestor, sortBy: "name", ascending: true) {
+            if let listing = try? capability.filesList(
+                path: ancestor,
+                sortBy: "name",
+                ascending: true,
+                includeVcs: false,
+                limit: 80
+            ) {
                 restoredColumns.append(column(from: listing))
             }
         }

@@ -2359,6 +2359,7 @@ impl KiteCore {
         ascending: bool,
         include_vcs: bool,
         limit: Option<u64>,
+        offset: Option<u64>,
     ) -> Result<DirectoryListingDto, KiteError> {
         let sort = SortSpec {
             key: match sort_by.as_str() {
@@ -2377,9 +2378,17 @@ impl KiteCore {
         let mut snapshot =
             load_directory(&PathBuf::from(&path), sort).map_err(KiteError::operation)?;
         let total_entries = snapshot.entries.len() as u64;
-        if let Some(limit) = limit {
-            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            snapshot.entries.truncate(limit);
+        let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        if offset >= snapshot.entries.len() {
+            snapshot.entries.clear();
+        } else {
+            if offset > 0 {
+                snapshot.entries.drain(..offset);
+            }
+            if let Some(limit) = limit {
+                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                snapshot.entries.truncate(limit);
+            }
         }
         let vcs = if include_vcs {
             load_vcs_snapshot(&snapshot.path)

@@ -134,6 +134,7 @@ fn typed_listing_returns_a_page_with_the_true_directory_total() {
             true,
             false,
             Some(2),
+            None,
         )
         .expect("typed first page");
 
@@ -143,5 +144,19 @@ fn typed_listing_returns_a_page_with_the_true_directory_total() {
     assert_eq!(page.entries[1].name, "bravo.txt");
     assert!(!page.git_available);
     assert!(!page.svn_available);
+
+    let next_page = core
+        .list_directory_options(
+            root.to_string_lossy().into_owned(),
+            "name".to_string(),
+            true,
+            false,
+            Some(2),
+            Some(2),
+        )
+        .expect("typed second page");
+    assert_eq!(next_page.total_entries, 5);
+    assert_eq!(next_page.entries[0].name, "charlie.txt");
+    assert_eq!(next_page.entries[1].name, "delta.txt");
     fs::remove_dir_all(root).expect("remove fixture");
 }

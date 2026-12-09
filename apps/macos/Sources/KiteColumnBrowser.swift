@@ -73,6 +73,7 @@ struct KiteColumnBrowser: View {
                                             columnWidth: showsColumnDetails && isActive
                                                 ? detailedColumnWidth
                                                 : KiteTheme.columnWidth,
+                                            usesLazyRendering: model.usesInteractiveColumnRendering,
                                             onToggleDetails: {
                                                 withAnimation(.snappy(duration: 0.22)) {
                                                     showsColumnDetails.toggle()
@@ -528,6 +529,7 @@ private struct KiteBrowserColumn: View {
     @Binding var showsSizeColumn: Bool
     @Binding var preferredColumnWidth: Double
     let columnWidth: CGFloat
+    let usesLazyRendering: Bool
     let onToggleDetails: () -> Void
     let onShowDetails: () -> Void
 
@@ -550,28 +552,13 @@ private struct KiteBrowserColumn: View {
                 emptyState
             } else {
                 ScrollViewReader { proxy in
-                    List {
-                        if column.group == .none {
-                            ForEach(column.entries) { entry in
-                                columnRow(.entry(entry))
-                                    .padding(.vertical, 1)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            }
+                    Group {
+                        if usesLazyRendering {
+                            interactiveColumnScroll(proxy)
                         } else {
-                            ForEach(column.displayRows) { row in
-                                columnRow(row)
-                                    .padding(.vertical, 1)
-                                    .listRowInsets(EdgeInsets())
-                                    .listRowSeparator(.hidden)
-                                    .listRowBackground(Color.clear)
-                            }
+                            virtualizedColumnList(proxy)
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.hidden)
                     .onChange(of: column.searchQuery) { _ in
                         let firstMatchID = column.entries.first?.id
                         guard let firstMatchID else { return }
@@ -727,6 +714,68 @@ private struct KiteBrowserColumn: View {
                     .padding(.leading, 13)
                     .padding(.bottom, -1)
             }
+        }
+    }
+
+    private func interactiveColumnScroll(_ proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                columnRows
+                pagingFooter
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 5)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func virtualizedColumnList(_ proxy: ScrollViewProxy) -> some View {
+        List {
+            columnRows
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            pagingFooter
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private var columnRows: some View {
+        if column.group == .none {
+            ForEach(column.entries) { entry in
+                columnRow(.entry(entry))
+            }
+        } else {
+            ForEach(column.displayRows) { row in
+                columnRow(row)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pagingFooter: some View {
+        if column.isLoadingMore {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("加载更多…")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 6)
+        } else {
+            Color.clear
+                .frame(height: 1)
+                .onAppear {
+                    model.loadMoreEntries(columnIndex: index)
+                }
         }
     }
 
@@ -1079,6 +1128,7 @@ private struct KiteBrowserRow: View {
     let showsSizeColumn: Bool
 
     @State private var isHovering = false
+    @State private var directoryPrefetchTask: Task<Void, Never>?
 
     var body: some View {
         Button {
@@ -1133,7 +1183,25 @@ private struct KiteBrowserRow: View {
             }
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .onHover { hovered in
+            isHovering = hovered
+            if hovered {
+                model.prepareInteractiveColumnRendering()
+            }
+            directoryPrefetchTask?.cancel()
+            directoryPrefetchTask = nil
+            guard hovered, entry.isDirectory else { return }
+            let path = entry.path
+            directoryPrefetchTask = Task {
+                try? await Task.sleep(for: .milliseconds(70))
+                guard !Task.isCancelled else { return }
+                model.prefetchDirectory(path: path)
+            }
+        }
+        .onDisappear {
+            directoryPrefetchTask?.cancel()
+            directoryPrefetchTask = nil
+        }
         .onDrag {
             KitePlatform.fileDragItemProvider(
                 paths: model.dragPaths(column: columnIndex, entry: entry),
