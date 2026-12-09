@@ -41,8 +41,12 @@ struct KiteSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            List {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    KiteSidebarSectionHeader("位置")
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 4)
+
                     ForEach(locations) { location in
                         if let path = location.path {
                             sidebarRow(
@@ -52,6 +56,7 @@ struct KiteSidebar: View {
                             ) {
                                 performSelection(itemID(.location, path: path))
                             }
+                            .padding(.horizontal, 8)
                             .contextMenu {
                                 KiteContextMenuView(
                                     model: model,
@@ -65,17 +70,18 @@ struct KiteSidebar: View {
                             }
                         }
                     }
-                } header: {
-                    Text("位置")
-                }
 
-                Section {
+                    KiteSidebarSectionHeader("收藏")
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        .padding(.bottom, 4)
+
                     if model.favorites.isEmpty {
                         Text("暂无收藏")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
-                            .padding(.leading, 24)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
                     } else {
                         ForEach(model.favorites, id: \.path) { favorite in
                             sidebarRow(
@@ -85,6 +91,7 @@ struct KiteSidebar: View {
                             ) {
                                 performSelection(itemID(.favorite, path: favorite.path))
                             }
+                            .padding(.horizontal, 8)
                             .contextMenu {
                                 KiteContextMenuView(
                                     model: model,
@@ -98,17 +105,18 @@ struct KiteSidebar: View {
                             }
                         }
                     }
-                } header: {
-                    Text("收藏")
-                }
 
-                Section {
+                    KiteSidebarSectionHeader("磁盘")
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        .padding(.bottom, 4)
+
                     if visibleVolumes.isEmpty {
                         Text("未发现可用磁盘")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
-                            .padding(.leading, 24)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
                     } else {
                         ForEach(visibleVolumes, id: \.path) { volume in
                             KiteVolumeSidebarRow(
@@ -117,6 +125,7 @@ struct KiteSidebar: View {
                             ) {
                                 performSelection(itemID(.volume, path: volume.path))
                             }
+                            .padding(.horizontal, 8)
                             .help(volume.path)
                             .contextMenu {
                                 KiteContextMenuView(
@@ -131,13 +140,11 @@ struct KiteSidebar: View {
                             }
                         }
                     }
-                } header: {
-                    Text("磁盘")
                 }
+                .padding(.top, 4)
+                .padding(.bottom, 10)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 30)
+            .scrollIndicators(.hidden)
 
             Divider()
                 .opacity(0.55)
@@ -175,12 +182,12 @@ struct KiteSidebar: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 13, weight: .regular))
-                    .symbolRenderingMode(.hierarchical)
-                    .frame(width: 16)
+                    .font(.system(size: 15, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
+                    .frame(width: 20)
 
                 Text("设置")
-                    .font(.system(size: 13))
+                    .font(.system(size: 13.5))
 
                 Spacer(minLength: 0)
 
@@ -310,6 +317,22 @@ private enum KiteSidebarItemKind: String {
     case volume
 }
 
+private struct KiteSidebarSectionHeader: View {
+    let title: String
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 private struct KiteSidebarItemRow: View {
     let title: String
     let systemImage: String
@@ -320,37 +343,36 @@ private struct KiteSidebarItemRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 17, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 18)
+                    .frame(width: 23)
 
                 Text(title)
-                    .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                    .font(.system(size: 14.5, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9)
-            .frame(height: 32)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
             .contentShape(Capsule())
             .background {
                 if isSelected {
                     Capsule()
-                        .fill(Color.primary.opacity(0.075))
+                        .fill(Color.primary.opacity(0.09))
                 } else if isHovering {
                     Capsule()
-                        .fill(Color.primary.opacity(0.045))
+                        .fill(Color.primary.opacity(0.05))
                 }
             }
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .listRowSeparator(.hidden)
         .accessibilityLabel(title)
     }
 }
@@ -372,15 +394,15 @@ private struct KiteVolumeSidebarRow: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 9) {
+                HStack(spacing: 10) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 14, weight: .medium))
-                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 17, weight: .medium))
+                        .symbolRenderingMode(.monochrome)
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .frame(width: 18)
+                        .frame(width: 23)
 
                     Text(title)
-                        .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
+                        .font(.system(size: 14.5, weight: isSelected ? .medium : .regular))
                         .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -390,36 +412,35 @@ private struct KiteVolumeSidebarRow: View {
 
                 if let storageText {
                     Text(storageText)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.25))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .padding(.leading, 27)
+                        .padding(.leading, 33)
                 }
 
                 if let usedFraction {
                     ProgressView(value: usedFraction)
                         .progressViewStyle(.linear)
                         .controlSize(.mini)
-                        .padding(.leading, 27)
+                        .padding(.leading, 33)
                         .padding(.trailing, 2)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .contentShape(Capsule())
             .background {
                 if isSelected {
                     Capsule()
-                        .fill(Color.primary.opacity(0.075))
+                        .fill(Color.primary.opacity(0.09))
                 } else if isHovering {
                     Capsule()
-                        .fill(Color.primary.opacity(0.045))
+                        .fill(Color.primary.opacity(0.05))
                 }
             }
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .listRowSeparator(.hidden)
         .accessibilityLabel(title)
     }
 
