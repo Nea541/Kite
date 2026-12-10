@@ -72,17 +72,6 @@ enum KiteSettingsPane: String, CaseIterable, Identifiable {
         }
     }
 
-    var tint: Color {
-        switch self {
-        case .general: return .secondary
-        case .appearance: return KiteTheme.brandOrange
-        case .layout: return .blue
-        case .fileHandling: return .cyan
-        case .agent: return KiteTheme.brandOrange
-        case .updates: return .green
-        case .about: return .purple
-        }
-    }
 }
 
 extension Notification.Name {
@@ -144,41 +133,27 @@ struct KiteSettingsView: View {
     }
 
     private var settingsSidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 11) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 34, height: 34)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Kite")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("设置")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 16)
-
-            VStack(spacing: 4) {
+        VStack(spacing: 0) {
+            List(selection: sidebarSelection) {
                 ForEach(KiteSettingsPane.allCases) { pane in
                     settingsSidebarRow(pane)
+                        .tag(pane)
                 }
             }
-            .padding(.horizontal, 10)
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .accessibilityIdentifier("settings.sidebar")
 
-            Spacer(minLength: 20)
+            Divider()
 
             Text("Kite \(KiteSettingsView.appVersion)")
-                .font(.system(size: 10.5))
+                .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
         }
-        .frame(width: 220)
+        .frame(width: 210)
         .frame(maxHeight: .infinity)
         .background {
             KiteNavigationSurface()
@@ -186,43 +161,30 @@ struct KiteSettingsView: View {
     }
 
     private func settingsSidebarRow(_ pane: KiteSettingsPane) -> some View {
-        Button {
-            selection = pane
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(pane.tint.opacity(selection == pane ? 0.22 : 0.13))
-                    Image(systemName: pane.systemImage)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(pane.tint)
-                }
-                .frame(width: 24, height: 24)
-
-                Text(pane.title)
-                    .font(.system(size: 13, weight: selection == pane ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 36)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .background {
-                if selection == pane {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.13))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.accentColor.opacity(0.12), lineWidth: 1)
-                        }
-                }
-            }
+        Label {
+            Text(pane.title)
+                .font(.system(size: 12.5, weight: .medium))
+        } icon: {
+            Image(systemName: pane.systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .symbolRenderingMode(.monochrome)
+                .foregroundStyle(.secondary)
+                .frame(width: 19)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 2)
         .accessibilityLabel(pane.title)
         .accessibilityAddTraits(selection == pane ? .isSelected : [])
+    }
+
+    private var sidebarSelection: Binding<KiteSettingsPane?> {
+        Binding(
+            get: { selection },
+            set: { newValue in
+                if let newValue {
+                    selection = newValue
+                }
+            }
+        )
     }
 
     @ViewBuilder
