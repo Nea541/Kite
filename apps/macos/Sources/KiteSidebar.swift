@@ -168,7 +168,7 @@ struct KiteSidebar: View {
         id: String,
         action: @escaping () -> Void
     ) -> some View {
-        KiteSidebarItemRow(
+        KiteSidebarNavigationRow(
             title: title,
             systemImage: systemImage,
             isSelected: selection == id,
@@ -317,7 +317,7 @@ private enum KiteSidebarItemKind: String {
     case volume
 }
 
-private struct KiteSidebarSectionHeader: View {
+struct KiteSidebarSectionHeader: View {
     let title: String
 
     init(_ title: String) {
@@ -333,7 +333,7 @@ private struct KiteSidebarSectionHeader: View {
     }
 }
 
-private struct KiteSidebarItemRow: View {
+struct KiteSidebarNavigationRow: View {
     let title: String
     let systemImage: String
     let isSelected: Bool

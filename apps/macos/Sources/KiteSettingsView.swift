@@ -48,18 +48,6 @@ enum KiteSettingsPane: String, CaseIterable, Identifiable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .general: return "启动和窗口恢复"
-        case .appearance: return "主题和界面外观"
-        case .layout: return "侧边栏、预览和栏位"
-        case .fileHandling: return "默认文件查看器"
-        case .agent: return "连接、权限与默认 Agent"
-        case .updates: return "版本、更新与诊断"
-        case .about: return "Kite 版本信息"
-        }
-    }
-
     var systemImage: String {
         switch self {
         case .general: return "gearshape.fill"
@@ -69,6 +57,18 @@ enum KiteSettingsPane: String, CaseIterable, Identifiable {
         case .agent: return "sparkles"
         case .updates: return "arrow.triangle.2.circlepath"
         case .about: return "info.circle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .general: return .blue
+        case .appearance: return .orange
+        case .layout: return .indigo
+        case .fileHandling: return .teal
+        case .agent: return KiteTheme.brandOrange
+        case .updates: return .green
+        case .about: return .purple
         }
     }
 
@@ -134,14 +134,27 @@ struct KiteSettingsView: View {
 
     private var settingsSidebar: some View {
         VStack(spacing: 0) {
-            List(selection: sidebarSelection) {
-                ForEach(KiteSettingsPane.allCases) { pane in
-                    settingsSidebarRow(pane)
-                        .tag(pane)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    settingsSidebarSection(
+                        "应用",
+                        panes: [.general, .appearance, .layout]
+                    )
+                    settingsSidebarSection(
+                        "工作流",
+                        panes: [.fileHandling, .agent]
+                    )
+                    .padding(.top, 16)
+                    settingsSidebarSection(
+                        "系统",
+                        panes: [.updates, .about]
+                    )
+                    .padding(.top, 16)
                 }
+                .padding(.top, 4)
+                .padding(.bottom, 10)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
             .accessibilityIdentifier("settings.sidebar")
 
             Divider()
@@ -153,44 +166,39 @@ struct KiteSettingsView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
         }
-        .frame(width: 210)
+        .frame(width: KiteTheme.sidebarWidth)
         .frame(maxHeight: .infinity)
         .background {
             KiteNavigationSurface()
         }
     }
 
-    private func settingsSidebarRow(_ pane: KiteSettingsPane) -> some View {
-        Label {
-            Text(pane.title)
-                .font(.system(size: 12.5, weight: .medium))
-        } icon: {
-            Image(systemName: pane.systemImage)
-                .font(.system(size: 13, weight: .medium))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(.secondary)
-                .frame(width: 19)
-        }
-        .padding(.vertical, 2)
-        .accessibilityLabel(pane.title)
-        .accessibilityAddTraits(selection == pane ? .isSelected : [])
-    }
+    private func settingsSidebarSection(
+        _ title: String,
+        panes: [KiteSettingsPane]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            KiteSidebarSectionHeader(title)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
 
-    private var sidebarSelection: Binding<KiteSettingsPane?> {
-        Binding(
-            get: { selection },
-            set: { newValue in
-                if let newValue {
-                    selection = newValue
+            ForEach(panes) { pane in
+                KiteSidebarNavigationRow(
+                    title: pane.title,
+                    systemImage: pane.systemImage,
+                    isSelected: selection == pane
+                ) {
+                    selection = pane
                 }
+                .padding(.horizontal, 8)
             }
-        )
+        }
     }
 
     @ViewBuilder
     private var settingsDetail: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 20) {
                 settingsHeader
 
                 switch selection {
@@ -210,9 +218,9 @@ struct KiteSettingsView: View {
                     aboutSettings
                 }
             }
-            .padding(.horizontal, 30)
-            .padding(.top, 26)
-            .padding(.bottom, 30)
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -220,12 +228,24 @@ struct KiteSettingsView: View {
     }
 
     private var settingsHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [selection.tint.opacity(0.78), selection.tint],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Image(systemName: selection.systemImage)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 30, height: 30)
+
             Text(selection.title)
                 .font(.system(size: 22, weight: .semibold))
-            Text(selection.subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -258,8 +278,6 @@ struct KiteSettingsView: View {
                         .controlSize(.small)
                 }
             }
-        } footer: {
-            Text("关闭会话恢复后，Kite 下次启动时打开个人文件夹。定时获取默认关闭。")
         }
     }
 
@@ -287,8 +305,6 @@ struct KiteSettingsView: View {
                     .frame(width: 230)
                 }
             }
-        } footer: {
-            Text("Kite 的所有窗口会立即应用相同外观。")
         }
     }
 
@@ -374,8 +390,6 @@ struct KiteSettingsView: View {
                         .controlSize(.small)
                     }
                 }
-            } footer: {
-                Text("更改后，Finder 和 Kite 会继续处理各自负责的系统请求。")
             }
 
             settingsSection("工具") {
@@ -433,20 +447,17 @@ struct KiteSettingsView: View {
                         }
                     }
                 }
-            } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("固定工具优先显示；最近使用只影响工具子菜单，不改变一级菜单顺序。")
-                    HStack(spacing: 8) {
-                        Button("清空最近使用") {
-                            toolPolicy.clearRecent()
-                        }
-                        .controlSize(.mini)
-                        Button("重新发现工具") {
-                            KiteToolCatalogCache.shared.refresh()
-                        }
-                        .controlSize(.mini)
+                HStack(spacing: 8) {
+                    Button("清空最近使用") {
+                        toolPolicy.clearRecent()
                     }
+                    .controlSize(.mini)
+                    Button("重新发现工具") {
+                        KiteToolCatalogCache.shared.refresh()
+                    }
+                    .controlSize(.mini)
                 }
+                .padding(.leading, 4)
             }
         }
     }
@@ -566,55 +577,24 @@ struct KiteSettingsView: View {
                         .controlSize(.small)
                     }
                 }
-            } footer: {
-                Text("Kite 只在用户选择“检查更新…”后访问更新服务。")
             }
         }
     }
 
     private var aboutSettings: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 18) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 76, height: 76)
+                    .frame(width: 64, height: 64)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Kite")
                         .font(.system(size: 24, weight: .semibold))
                     Text("版本 \(KiteSettingsView.appVersion)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("原生 macOS 文件导航器")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 4)
-
-            settingsSection("产品") {
-                SettingsCard {
-                    SettingsRow(
-                        title: "导航先于保管",
-                        detail: "Kite 把文件系统显示为可牵引的层级路径。"
-                    ) {
-                        EmptyView()
-                    }
-                    SettingsDivider()
-                    SettingsRow(
-                        title: "系统集成",
-                        detail: "Kite 支持 Finder 文件剪贴板、快速预览和分享菜单。"
-                    ) {
-                        EmptyView()
-                    }
-                    SettingsDivider()
-                    SettingsRow(
-                        title: "本地优先",
-                        detail: "Kite 不上传文件内容，也不收集浏览记录。"
-                    ) {
-                        EmptyView()
-                    }
                 }
             }
 
@@ -624,10 +604,9 @@ struct KiteSettingsView: View {
         }
     }
 
-    private func settingsSection<Content: View, Footer: View>(
+    private func settingsSection<Content: View>(
         _ title: String,
-        @ViewBuilder content: () -> Content,
-        @ViewBuilder footer: () -> Footer
+        @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(title)
@@ -636,18 +615,7 @@ struct KiteSettingsView: View {
                 .textCase(.uppercase)
                 .tracking(0.5)
             content()
-            footer()
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func settingsSection<Content: View>(
-        _ title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        settingsSection(title, content: content, footer: { EmptyView() })
     }
 
     private var restoreSessionBinding: Binding<Bool> {
