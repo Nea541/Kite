@@ -770,7 +770,9 @@ struct ContentView: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 24)
-        .background(.bar)
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     private var canNavigateUp: Bool {

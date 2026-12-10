@@ -128,11 +128,7 @@ struct KiteExtensionWorkspaceView: View {
             alignment: .topLeading
         )
         .background {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                Color(nsColor: .controlBackgroundColor)
-                    .opacity(0.14)
-            }
+            KiteNavigationSurface()
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -205,7 +201,6 @@ struct KiteExtensionWorkspaceView: View {
         }
         .padding(.horizontal, 6)
         .frame(height: 40)
-        .background(.bar)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.primary.opacity(0.07))
