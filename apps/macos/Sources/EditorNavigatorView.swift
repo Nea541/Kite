@@ -24,7 +24,7 @@ struct EditorNavigatorView: View {
                 searchBar
                 locationBar
             }
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.30))
+            .background(Color.primary.opacity(0.018))
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(Color.primary.opacity(0.075))
@@ -464,7 +464,9 @@ struct EditorNavigatorShell<Workspace: View>: View {
             workspace
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            KiteGlassBackdrop()
+        }
     }
 }
 

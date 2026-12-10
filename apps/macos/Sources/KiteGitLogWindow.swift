@@ -858,7 +858,9 @@ private extension KiteGitLogWindowView {
             }
         }
         .frame(width: 224)
-        .background(Color.primary.opacity(0.025))
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     func navButton(

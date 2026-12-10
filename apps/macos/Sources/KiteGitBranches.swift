@@ -589,7 +589,9 @@ extension KiteGitBranchesView {
             Divider()
             statusBar
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            KiteGlassBackdrop()
+        }
         .task { await reload() }
     }
 
@@ -700,7 +702,9 @@ extension KiteGitBranchesView {
         }
         .padding(10)
         .frame(width: 180)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.22))
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     private var referenceList: some View {

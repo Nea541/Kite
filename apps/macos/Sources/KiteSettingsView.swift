@@ -132,7 +132,9 @@ struct KiteSettingsView: View {
             settingsDetail
         }
         .frame(minWidth: 760, idealWidth: 760, minHeight: 560, idealHeight: 560)
-        .background(.regularMaterial)
+        .background {
+            KiteGlassBackdrop()
+        }
         .onAppear {
             applyPendingPane()
         }
@@ -178,7 +180,9 @@ struct KiteSettingsView: View {
         }
         .frame(width: 220)
         .frame(maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.22))
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     private func settingsSidebarRow(_ pane: KiteSettingsPane) -> some View {
