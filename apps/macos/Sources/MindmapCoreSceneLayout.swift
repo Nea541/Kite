@@ -21,11 +21,122 @@ struct MindmapCoreSceneLayout: Equatable {
     let sheetIndex: Int
     let nodes: [MindmapCoreSceneNode]
     let nodeMap: [String: MindmapCoreSceneNode]
+    let edges: [MindmapCoreSceneEdge]
     let edgesByChildID: [String: MindmapCoreSceneEdge]
     let bounds: CGRect
     let order: [String]
+    let nodesByMinY: [Int]
+    let maxNodeHeight: CGFloat
+    let edgeIndicesByMinY: [Int]
+    let maxEdgeHeight: CGFloat
 
-    static let empty = Self(sheetIndex: 0, nodes: [], nodeMap: [:], edgesByChildID: [:], bounds: .zero, order: [])
+    static let empty = Self(
+        sheetIndex: 0,
+        nodes: [],
+        nodeMap: [:],
+        edges: [],
+        edgesByChildID: [:],
+        bounds: .zero,
+        order: [],
+        nodesByMinY: [],
+        maxNodeHeight: 0,
+        edgeIndicesByMinY: [],
+        maxEdgeHeight: 0
+    )
+
+    func visibleNodeIndices(
+        canvasSize: CGSize,
+        pan: CGSize,
+        zoom: CGFloat,
+        overscan: CGFloat
+    ) -> [Int] {
+        guard canvasSize.width > 0, canvasSize.height > 0, !nodes.isEmpty else { return [] }
+        let scale = max(0.01, zoom)
+        let originX = canvasSize.width / 2 + pan.width
+        let originY = canvasSize.height / 2 + pan.height
+        let viewport = CGRect(
+            x: (-overscan - originX) / scale,
+            y: (-overscan - originY) / scale,
+            width: (canvasSize.width + overscan * 2) / scale,
+            height: (canvasSize.height + overscan * 2) / scale
+        )
+        let firstTop = viewport.minY - maxNodeHeight
+        var low = 0
+        var high = nodesByMinY.count
+        while low < high {
+            let middle = (low + high) / 2
+            let node = nodes[nodesByMinY[middle]]
+            if node.rect.minY < firstTop {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        var visible: [Int] = []
+        visible.reserveCapacity(min(nodes.count, 2_000))
+        for offset in low..<nodesByMinY.count {
+            let index = nodesByMinY[offset]
+            let node = nodes[index]
+            if node.rect.minY > viewport.maxY { break }
+            if node.rect.intersects(viewport) {
+                visible.append(index)
+            }
+        }
+        // Layout order defines z-order and hit order. Sorting only culled
+        // candidates preserves both without copying the full scene.
+        visible.sort()
+        return visible
+    }
+
+    func visibleEdgeIndices(
+        canvasSize: CGSize,
+        pan: CGSize,
+        zoom: CGFloat,
+        overscan: CGFloat,
+        strokeOverscan: CGFloat
+    ) -> [Int] {
+        guard canvasSize.width > 0, canvasSize.height > 0, !edges.isEmpty else { return [] }
+        let scale = max(0.01, zoom)
+        let originX = canvasSize.width / 2 + pan.width
+        let originY = canvasSize.height / 2 + pan.height
+        let viewport = CGRect(
+            x: (-overscan - originX) / scale,
+            y: (-overscan - originY) / scale,
+            width: (canvasSize.width + overscan * 2) / scale,
+            height: (canvasSize.height + overscan * 2) / scale
+        ).insetBy(dx: -strokeOverscan, dy: -strokeOverscan)
+        let firstTop = viewport.minY - maxEdgeHeight
+        var low = 0
+        var high = edgeIndicesByMinY.count
+        while low < high {
+            let middle = (low + high) / 2
+            let edge = edges[edgeIndicesByMinY[middle]]
+            if min(edge.start.y, edge.end.y) < firstTop {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        var visible: [Int] = []
+        visible.reserveCapacity(min(edges.count, 2_000))
+        for offset in low..<edgeIndicesByMinY.count {
+            let index = edgeIndicesByMinY[offset]
+            let edge = edges[index]
+            let top = min(edge.start.y, edge.end.y)
+            if top > viewport.maxY { break }
+            let edgeBounds = CGRect(
+                x: min(edge.start.x, edge.end.x),
+                y: top,
+                width: abs(edge.end.x - edge.start.x),
+                height: abs(edge.end.y - edge.start.y)
+            ).insetBy(dx: -0.5, dy: -0.5)
+            if edgeBounds.intersects(viewport) {
+                visible.append(index)
+            }
+        }
+        visible.sort()
+        return visible
+    }
 
     static func parse(sceneJSON: String) throws -> MindmapCoreSceneLayout {
         let document = try JSONDecoder().decode(SceneDocument.self, from: Data(sceneJSON.utf8))
@@ -47,27 +158,50 @@ struct MindmapCoreSceneLayout: Equatable {
             nodes.append(projected)
             nodeMap[node.id] = projected
         }
-        var edges: [String: MindmapCoreSceneEdge] = [:]
-        edges.reserveCapacity(document.edges.count)
+        var edgeList: [MindmapCoreSceneEdge] = []
+        var edgesByChildID: [String: MindmapCoreSceneEdge] = [:]
+        edgeList.reserveCapacity(document.edges.count)
+        edgesByChildID.reserveCapacity(document.edges.count)
         for edge in document.edges {
             guard let child = nodeMap[edge.childId], !child.detached,
                   child.parentID == edge.parentId, nodeMap[edge.parentId] != nil,
-                  edges[edge.childId] == nil, edge.start.isValid, edge.end.isValid else {
+                  edgesByChildID[edge.childId] == nil, edge.start.isValid, edge.end.isValid else {
                 throw ProjectionError.invalid("Core scene 连线或锚点无效：\(edge.childId)")
             }
-            edges[edge.childId] = MindmapCoreSceneEdge(
+            let projected = MindmapCoreSceneEdge(
                 parentID: edge.parentId, childID: edge.childId,
                 start: edge.start.cgPoint, end: edge.end.cgPoint
             )
+            edgeList.append(projected)
+            edgesByChildID[edge.childId] = projected
         }
         for node in nodes where !node.detached && node.parentID != nil {
-            guard edges[node.id] != nil else {
+            guard edgesByChildID[node.id] != nil else {
                 throw ProjectionError.invalid("Core scene 缺少连线：\(node.id)")
             }
         }
+        let nodesByMinY = nodes.indices.sorted {
+            nodes[$0].rect.minY == nodes[$1].rect.minY
+                ? $0 < $1
+                : nodes[$0].rect.minY < nodes[$1].rect.minY
+        }
+        let edgeIndicesByMinY = edgeList.indices.sorted {
+            let left = min(edgeList[$0].start.y, edgeList[$0].end.y)
+            let right = min(edgeList[$1].start.y, edgeList[$1].end.y)
+            return left == right ? $0 < $1 : left < right
+        }
         return MindmapCoreSceneLayout(
-            sheetIndex: document.sheetIndex, nodes: nodes, nodeMap: nodeMap,
-            edgesByChildID: edges, bounds: document.bounds.cgRect, order: nodes.map(\.id)
+            sheetIndex: document.sheetIndex,
+            nodes: nodes,
+            nodeMap: nodeMap,
+            edges: edgeList,
+            edgesByChildID: edgesByChildID,
+            bounds: document.bounds.cgRect,
+            order: nodes.map(\.id),
+            nodesByMinY: nodesByMinY,
+            maxNodeHeight: nodes.map(\.rect.height).max() ?? 0,
+            edgeIndicesByMinY: edgeIndicesByMinY,
+            maxEdgeHeight: edgeList.map { abs($0.start.y - $0.end.y) }.max() ?? 0
         )
     }
 

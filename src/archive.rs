@@ -1,12 +1,16 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use flate2::Compression;
 use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
+use flate2::write::{DeflateEncoder, GzEncoder};
+use flate2::{Compression, Crc};
 use walkdir::WalkDir;
 use zip::read::ZipFile;
 use zip::write::SimpleFileOptions;
@@ -340,12 +344,457 @@ fn validate_compressible_source(source: &Path, measure: bool) -> Result<Option<u
     Ok(total)
 }
 
+const ZIP_STORED_FAST_MIN_BYTES: u64 = 8 * 1024 * 1024;
+const ZIP_STORED_SAMPLE_BYTES: usize = 256 * 1024;
+const ZIP_PARALLEL_CHUNK_BYTES: u64 = 1024 * 1024;
+const ZIP_PARALLEL_MAX_WORKERS: usize = 8;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StoredZipIoOperation {
+    ReadSource,
+    WriteArchive,
+}
+
+impl fmt::Display for StoredZipIoOperation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::ReadSource => "read source",
+            Self::WriteArchive => "write archive",
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum StoredZipWriteError<E> {
+    Io {
+        operation: StoredZipIoOperation,
+        source: io::Error,
+    },
+    Stopped(E),
+}
+
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::FileExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileExt;
+
+    while !buffer.is_empty() {
+        #[cfg(unix)]
+        let read = file.read_at(buffer, offset)?;
+        #[cfg(windows)]
+        let read = file.seek_read(buffer, offset)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source file ended while reading a ZIP chunk",
+            ));
+        }
+        offset = offset.saturating_add(read as u64);
+        buffer = &mut buffer[read..];
+    }
+    Ok(())
+}
+
+fn write_all_at(file: &File, mut buffer: &[u8], mut offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::FileExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileExt;
+
+    while !buffer.is_empty() {
+        #[cfg(unix)]
+        let written = file.write_at(buffer, offset)?;
+        #[cfg(windows)]
+        let written = file.seek_write(buffer, offset)?;
+        if written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "archive file stopped accepting a ZIP chunk",
+            ));
+        }
+        offset = offset.saturating_add(written as u64);
+        buffer = &buffer[written..];
+    }
+    Ok(())
+}
+
+fn likely_incompressible(file: &File, size: u64) -> Result<bool, String> {
+    let sample_len = ZIP_STORED_SAMPLE_BYTES.min(size as usize);
+    let middle = size.saturating_sub(sample_len as u64) / 2;
+    let mut sample = vec![0u8; sample_len];
+    read_exact_at(file, &mut sample, middle)
+        .map_err(|error| format!("无法抽样检查待压缩文件：{error}"))?;
+
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    encoder
+        .write_all(&sample)
+        .map_err(|error| format!("无法评估待压缩文件：{error}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|error| format!("无法评估待压缩文件：{error}"))?;
+    Ok(compressed.len() >= sample_len.saturating_mul(98) / 100)
+}
+
+pub(crate) fn zip_compression_for_file(
+    path: &Path,
+    size: u64,
+) -> Result<CompressionMethod, String> {
+    if size < ZIP_STORED_FAST_MIN_BYTES {
+        return Ok(CompressionMethod::Deflated);
+    }
+    let file = File::open(path).map_err(|error| format!("无法读取待压缩文件：{error}"))?;
+    Ok(if likely_incompressible(&file, size)? {
+        CompressionMethod::Stored
+    } else {
+        CompressionMethod::Deflated
+    })
+}
+
+fn push_u16(buffer: &mut Vec<u8>, value: u16) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u32(buffer: &mut Vec<u8>, value: u32) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn stored_zip_records(
+    name: &[u8],
+    size: u32,
+    crc: u32,
+    mode: u32,
+    modified_at: Option<zip::DateTime>,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let name_len = u16::try_from(name.len()).map_err(|_| "ZIP 文件项名称过长".to_string())?;
+    let flags = if name.is_ascii() { 0 } else { 0x0800 };
+    let time = modified_at.unwrap_or_else(zip::DateTime::default_for_write);
+
+    let mut local = Vec::with_capacity(30 + name.len());
+    push_u32(&mut local, 0x0403_4b50);
+    push_u16(&mut local, 20);
+    push_u16(&mut local, flags);
+    push_u16(&mut local, 0);
+    push_u16(&mut local, time.timepart());
+    push_u16(&mut local, time.datepart());
+    push_u32(&mut local, crc);
+    push_u32(&mut local, size);
+    push_u32(&mut local, size);
+    push_u16(&mut local, name_len);
+    push_u16(&mut local, 0);
+    local.extend_from_slice(name);
+
+    u32::try_from(30usize + name.len() + size as usize)
+        .map_err(|_| "ZIP64 大文件使用通用写入器".to_string())?;
+    let mut central = Vec::with_capacity(46 + name.len());
+    push_u32(&mut central, 0x0201_4b50);
+    push_u16(&mut central, 0x0314);
+    push_u16(&mut central, 20);
+    push_u16(&mut central, flags);
+    push_u16(&mut central, 0);
+    push_u16(&mut central, time.timepart());
+    push_u16(&mut central, time.datepart());
+    push_u32(&mut central, crc);
+    push_u32(&mut central, size);
+    push_u32(&mut central, size);
+    push_u16(&mut central, name_len);
+    push_u16(&mut central, 0);
+    push_u16(&mut central, 0);
+    push_u16(&mut central, 0);
+    push_u16(&mut central, 0);
+    push_u32(&mut central, mode << 16);
+    push_u32(&mut central, 0);
+    central.extend_from_slice(name);
+
+    Ok((local, central))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_single_file_stored_zip<E, P, C>(
+    source: &Path,
+    destination: &Path,
+    name: &str,
+    size: u64,
+    mode: u32,
+    modified_at: Option<zip::DateTime>,
+    mut progress: P,
+    mut checkpoint: C,
+) -> Result<(), StoredZipWriteError<E>>
+where
+    P: FnMut(u64),
+    C: FnMut() -> Result<(), E>,
+{
+    let size_u32 = u32::try_from(size).map_err(|error| StoredZipWriteError::Io {
+        operation: StoredZipIoOperation::WriteArchive,
+        source: io::Error::new(io::ErrorKind::InvalidInput, error),
+    })?;
+    let input = File::open(source).map_err(|source| StoredZipWriteError::Io {
+        operation: StoredZipIoOperation::ReadSource,
+        source,
+    })?;
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|source| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source,
+        })?;
+
+    // The CRC is patched into both records after the payload has been copied.
+    let (local, central_template) =
+        stored_zip_records(name.as_bytes(), size_u32, 0, mode, modified_at).map_err(|message| {
+            StoredZipWriteError::Io {
+                operation: StoredZipIoOperation::WriteArchive,
+                source: io::Error::new(io::ErrorKind::InvalidInput, message),
+            }
+        })?;
+    let data_offset = local.len() as u64;
+    let central_offset = data_offset
+        .checked_add(size)
+        .ok_or_else(|| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source: io::Error::new(io::ErrorKind::InvalidInput, "ZIP size overflow"),
+        })?;
+    let total_len = central_offset
+        .checked_add(central_template.len() as u64)
+        .and_then(|length| length.checked_add(22))
+        .ok_or_else(|| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source: io::Error::new(io::ErrorKind::InvalidInput, "ZIP size overflow"),
+        })?;
+    output
+        .set_len(total_len)
+        .and_then(|()| write_all_at(&output, &local, 0))
+        .map_err(|source| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source,
+        })?;
+
+    let chunks = size.div_ceil(ZIP_PARALLEL_CHUNK_BYTES);
+    let worker_count = usize::try_from(chunks)
+        .unwrap_or(usize::MAX)
+        .min(ZIP_PARALLEL_MAX_WORKERS)
+        .min(thread::available_parallelism().map_or(1, usize::from))
+        .max(1);
+    let next = AtomicU64::new(0);
+    let stop = AtomicBool::new(false);
+    let (sender, receiver) = mpsc::channel();
+
+    let parts = thread::scope(
+        |scope| -> Result<Vec<(u64, u64, Crc)>, StoredZipWriteError<E>> {
+            for _ in 0..worker_count {
+                let sender = sender.clone();
+                let input = &input;
+                let output = &output;
+                let next = &next;
+                let stop = &stop;
+                scope.spawn(move || {
+                    let mut buffer = vec![0u8; ZIP_PARALLEL_CHUNK_BYTES as usize];
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let offset = next.fetch_add(ZIP_PARALLEL_CHUNK_BYTES, Ordering::Relaxed);
+                        if offset >= size {
+                            break;
+                        }
+                        let length = ZIP_PARALLEL_CHUNK_BYTES.min(size - offset) as usize;
+                        let chunk = &mut buffer[..length];
+                        if let Err(source) = read_exact_at(input, chunk, offset) {
+                            let _ = sender.send((
+                                offset,
+                                length as u64,
+                                Err((StoredZipIoOperation::ReadSource, source)),
+                            ));
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        let mut crc = Crc::new();
+                        crc.update(chunk);
+                        if let Err(source) = write_all_at(output, chunk, data_offset + offset) {
+                            let _ = sender.send((
+                                offset,
+                                length as u64,
+                                Err((StoredZipIoOperation::WriteArchive, source)),
+                            ));
+                            stop.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if sender.send((offset, length as u64, Ok(crc))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+
+            let mut parts = Vec::with_capacity(chunks as usize);
+            let mut processed = 0u64;
+            let mut first_error: Option<(u64, StoredZipWriteError<E>)> = None;
+            for (offset, length, result) in receiver {
+                match result {
+                    Ok(crc) => {
+                        parts.push((offset, length, crc));
+                        processed = processed.saturating_add(length);
+                        progress(processed);
+                        if let Err(error) = checkpoint() {
+                            stop.store(true, Ordering::Relaxed);
+                            return Err(StoredZipWriteError::Stopped(error));
+                        }
+                    }
+                    Err((operation, source)) => {
+                        stop.store(true, Ordering::Relaxed);
+                        if first_error
+                            .as_ref()
+                            .is_none_or(|(failed_offset, _)| offset < *failed_offset)
+                        {
+                            first_error =
+                                Some((offset, StoredZipWriteError::Io { operation, source }));
+                        }
+                    }
+                }
+            }
+            if let Some((_, error)) = first_error {
+                return Err(error);
+            }
+            if parts.len() as u64 != chunks {
+                return Err(StoredZipWriteError::Io {
+                    operation: StoredZipIoOperation::ReadSource,
+                    source: io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "not every ZIP chunk completed",
+                    ),
+                });
+            }
+            Ok(parts)
+        },
+    )?;
+
+    let mut ordered = parts;
+    ordered.sort_by_key(|(offset, _, _)| *offset);
+    let mut crc = Crc::new();
+    for (_, _, part) in ordered {
+        crc.combine(&part);
+    }
+    let crc = crc.sum();
+    let (_, central_template) =
+        stored_zip_records(name.as_bytes(), size_u32, crc, mode, modified_at).map_err(
+            |message| StoredZipWriteError::Io {
+                operation: StoredZipIoOperation::WriteArchive,
+                source: io::Error::new(io::ErrorKind::InvalidInput, message),
+            },
+        )?;
+    // The local header carries the same CRC and size fields as the central record.
+    let local = stored_zip_records(name.as_bytes(), size_u32, crc, mode, modified_at)
+        .map_err(|message| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source: io::Error::new(io::ErrorKind::InvalidInput, message),
+        })?
+        .0;
+    let mut end = Vec::with_capacity(22);
+    push_u32(&mut end, 0x0605_4b50);
+    push_u16(&mut end, 0);
+    push_u16(&mut end, 0);
+    push_u16(&mut end, 1);
+    push_u16(&mut end, 1);
+    push_u32(
+        &mut end,
+        u32::try_from(central_template.len()).map_err(|_| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ZIP central directory too large",
+            ),
+        })?,
+    );
+    push_u32(
+        &mut end,
+        u32::try_from(central_offset).map_err(|_| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ZIP central offset is too large",
+            ),
+        })?,
+    );
+    push_u16(&mut end, 0);
+
+    write_all_at(&output, &local, 0)
+        .and_then(|()| write_all_at(&output, &central_template, central_offset))
+        .and_then(|()| {
+            write_all_at(
+                &output,
+                &end,
+                central_offset + central_template.len() as u64,
+            )
+        })
+        .map_err(|source| StoredZipWriteError::Io {
+            operation: StoredZipIoOperation::WriteArchive,
+            source,
+        })?;
+    Ok(())
+}
+
+fn try_write_parallel_stored_zip(
+    source: &Path,
+    destination: &Path,
+    total: Option<u64>,
+    report: &mut ProgressReporter<'_>,
+) -> Result<bool, String> {
+    let metadata =
+        fs::metadata(source).map_err(|error| format!("无法读取待压缩项目属性：{error}"))?;
+    if !metadata.is_file()
+        || zip_compression_for_file(source, metadata.len())? != CompressionMethod::Stored
+    {
+        return Ok(false);
+    }
+    let parent = source
+        .parent()
+        .ok_or_else(|| "不能压缩根目录".to_string())?;
+    let relative = source
+        .strip_prefix(parent)
+        .map_err(|_| "无法生成压缩文件内部路径".to_string())?;
+    let name = zip_entry_name(relative)?;
+    if name.is_empty() {
+        return Ok(false);
+    }
+
+    report.bytes(ArchivePhase::Working, 0, total, true);
+    let mut processed = 0;
+    write_single_file_stored_zip(
+        source,
+        destination,
+        &name,
+        metadata.len(),
+        0o755,
+        None,
+        |bytes| {
+            processed = bytes;
+            report.bytes(ArchivePhase::Working, processed, total, false);
+        },
+        || Ok::<(), String>(()),
+    )
+    .map_err(|error| match error {
+        StoredZipWriteError::Io { operation, source } => {
+            format!("{operation} 失败：{source}")
+        }
+        StoredZipWriteError::Stopped(error) => error,
+    })?;
+    report.bytes(ArchivePhase::Working, metadata.len(), total, true);
+    report.emit(ArchiveProgress::Finishing, true);
+    Ok(true)
+}
+
 fn write_zip(
     source: &Path,
     destination: &Path,
     total: Option<u64>,
     report: &mut ProgressReporter<'_>,
 ) -> Result<(), String> {
+    if try_write_parallel_stored_zip(source, destination, total, report)? {
+        return Ok(());
+    }
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -382,11 +831,14 @@ fn write_zip(
                 .add_directory_from_path(Path::new(&name), options)
                 .map_err(|error| format!("写入 ZIP 文件夹失败：{error}"))?;
         } else if metadata.is_file() {
+            let method = zip_compression_for_file(entry.path(), metadata.len())?;
             writer
                 .stream
                 .start_file_from_path(
                     Path::new(&name),
-                    options.large_file(metadata.len() >= u32::MAX as u64),
+                    options
+                        .compression_method(method)
+                        .large_file(metadata.len() >= u32::MAX as u64),
                 )
                 .map_err(|error| format!("写入 ZIP 文件项失败：{error}"))?;
             let mut input =
@@ -1126,6 +1578,59 @@ mod tests {
         archive.extend_from_slice(&0u16.to_le_bytes());
         fs::write(&archive_path, archive).expect("write Unicode Path archive");
         archive_path
+    }
+
+    #[test]
+    fn large_incompressible_file_uses_stored_parallel_zip_round_trip() {
+        let root = temporary_root("stored-parallel");
+        fs::create_dir_all(&root).expect("create fixture root");
+        let source = root.join("large.bin");
+        let mut bytes = vec![0u8; ZIP_STORED_FAST_MIN_BYTES as usize + 256 * 1024];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for byte in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+        fs::write(&source, &bytes).expect("write large fixture");
+
+        let archive = compress(&source, ArchiveFormat::Zip).expect("compress large file");
+        let file = File::open(&archive).expect("open archive");
+        let mut zip = ZipArchive::new(file).expect("read archive");
+        {
+            let entry = zip.by_index(0).expect("read archive entry");
+            assert_eq!(entry.compression(), CompressionMethod::Stored);
+            assert_eq!(entry.size(), bytes.len() as u64);
+        }
+        drop(zip);
+
+        let destination = root.join("extracted");
+        extract(&archive, &destination).expect("extract large file");
+        assert_eq!(
+            fs::read(destination.join("large.bin")).expect("read extracted file"),
+            bytes
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn large_compressible_file_remains_deflated() {
+        let root = temporary_root("deflated-large");
+        fs::create_dir_all(&root).expect("create fixture root");
+        let source = root.join("large.txt");
+        fs::write(&source, vec![b'a'; ZIP_STORED_FAST_MIN_BYTES as usize])
+            .expect("write compressible fixture");
+
+        let archive = compress(&source, ArchiveFormat::Zip).expect("compress large file");
+        assert!(
+            fs::metadata(&archive).expect("archive metadata").len() < ZIP_STORED_FAST_MIN_BYTES
+        );
+        let file = File::open(&archive).expect("open archive");
+        let mut zip = ZipArchive::new(file).expect("read archive");
+        let entry = zip.by_index(0).expect("read archive entry");
+        assert_eq!(entry.compression(), CompressionMethod::Deflated);
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

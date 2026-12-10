@@ -1,6 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +22,86 @@ const MAX_SESSION_TABS: usize = 64;
 const MAX_DOCUMENT_TABS: usize = 64;
 const MAX_GIT_CLIENT_WINDOWS: usize = 32;
 const MAX_PREVIEW_WINDOW_BYTES: u64 = 512 * 1024;
+const MAX_SESSION_CACHE_ENTRIES: usize = 8;
 pub const MAX_PREVIEW_WINDOW_TABS: usize = 24;
+
+/// A filesystem identity strong enough to invalidate process-local caches when
+/// a session is replaced or modified. The cached value itself is never trusted
+/// without re-reading this identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mtime: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(windows)]
+    volume_serial_number: Option<u32>,
+    #[cfg(windows)]
+    file_index: Option<u64>,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    last_write_time: u64,
+    #[cfg(windows)]
+    file_attributes: u32,
+    #[cfg(not(any(unix, windows)))]
+    modified_ns: Option<u128>,
+    #[cfg(not(any(unix, windows)))]
+    created_ns: Option<u128>,
+}
+
+pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    Some(FileIdentity {
+        len: metadata.len(),
+        #[cfg(unix)]
+        dev: metadata.dev(),
+        #[cfg(unix)]
+        ino: metadata.ino(),
+        #[cfg(unix)]
+        mtime: metadata.mtime(),
+        #[cfg(unix)]
+        mtime_nsec: metadata.mtime_nsec(),
+        #[cfg(unix)]
+        ctime: metadata.ctime(),
+        #[cfg(unix)]
+        ctime_nsec: metadata.ctime_nsec(),
+        #[cfg(windows)]
+        volume_serial_number: metadata.volume_serial_number(),
+        #[cfg(windows)]
+        file_index: metadata.file_index(),
+        #[cfg(windows)]
+        creation_time: metadata.creation_time(),
+        #[cfg(windows)]
+        last_write_time: metadata.last_write_time(),
+        #[cfg(windows)]
+        file_attributes: metadata.file_attributes(),
+        #[cfg(not(any(unix, windows)))]
+        modified_ns: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos()),
+        #[cfg(not(any(unix, windows)))]
+        created_ns: metadata
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos()),
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct SessionTabDto {
@@ -96,9 +181,122 @@ struct SessionV1Dto {
     git_client_windows: Vec<GitClientWindowSessionDto>,
 }
 
+#[derive(Clone)]
 pub struct SessionLoadDiagnostics {
     pub state: SessionStateDto,
     pub warnings: Vec<String>,
+}
+
+struct CachedSessionLoad {
+    path: PathBuf,
+    identity: FileIdentity,
+    diagnostics: SessionLoadDiagnostics,
+}
+
+struct CachedSessionSave {
+    path: PathBuf,
+    identity: FileIdentity,
+    state: SessionStateDto,
+}
+
+#[derive(Default)]
+struct SessionCache {
+    loads: Vec<CachedSessionLoad>,
+    saves: Vec<CachedSessionSave>,
+}
+
+static SESSION_CACHE: OnceLock<Mutex<SessionCache>> = OnceLock::new();
+
+fn session_cache() -> &'static Mutex<SessionCache> {
+    SESSION_CACHE.get_or_init(|| Mutex::new(SessionCache::default()))
+}
+
+fn cache_session_load(path: &Path, diagnostics: &SessionLoadDiagnostics) {
+    let Some(identity) = file_identity(path) else {
+        return;
+    };
+    let mut cache = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.loads.retain(|entry| entry.path != path);
+    cache.loads.push(CachedSessionLoad {
+        path: path.to_path_buf(),
+        identity,
+        diagnostics: diagnostics.clone(),
+    });
+    trim_session_cache(&mut cache);
+}
+
+fn cached_session_load(path: &Path, identity: &FileIdentity) -> Option<SessionLoadDiagnostics> {
+    let cache = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .loads
+        .iter()
+        .find(|entry| entry.path == path && &entry.identity == identity)
+        .map(|entry| entry.diagnostics.clone())
+}
+
+fn cache_durable_session(path: &Path, state: &SessionStateDto) {
+    let Some(identity) = file_identity(path) else {
+        return;
+    };
+    let mut cache = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.saves.retain(|entry| entry.path != path);
+    cache.saves.push(CachedSessionSave {
+        path: path.to_path_buf(),
+        identity: identity.clone(),
+        state: state.clone(),
+    });
+    cache.loads.retain(|entry| entry.path != path);
+    cache.loads.push(CachedSessionLoad {
+        path: path.to_path_buf(),
+        identity,
+        diagnostics: SessionLoadDiagnostics {
+            state: state.clone(),
+            warnings: Vec::new(),
+        },
+    });
+    trim_session_cache(&mut cache);
+}
+
+fn cached_session_file_identity(path: &Path) -> Option<FileIdentity> {
+    let identity = file_identity(path)?;
+    let cache = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .saves
+        .iter()
+        .any(|entry| entry.path == path && entry.identity == identity)
+        .then_some(identity)
+}
+
+fn cached_session_save_matches(path: &Path, state: &SessionStateDto) -> bool {
+    let Some(identity) = file_identity(path) else {
+        return false;
+    };
+    let cache = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .saves
+        .iter()
+        .any(|entry| entry.path == path && entry.identity == identity && entry.state == *state)
+}
+
+fn trim_session_cache(cache: &mut SessionCache) {
+    if cache.loads.len() > MAX_SESSION_CACHE_ENTRIES {
+        let excess = cache.loads.len() - MAX_SESSION_CACHE_ENTRIES;
+        cache.loads.drain(..excess);
+    }
+    if cache.saves.len() > MAX_SESSION_CACHE_ENTRIES {
+        let excess = cache.saves.len() - MAX_SESSION_CACHE_ENTRIES;
+        cache.saves.drain(..excess);
+    }
 }
 
 pub fn load_session() -> Option<SessionStateDto> {
@@ -527,6 +725,12 @@ fn load_session_at(path: &Path) -> Option<SessionStateDto> {
 }
 
 fn load_session_at_with_diagnostics(path: &Path) -> Option<SessionLoadDiagnostics> {
+    if let Some(identity) = file_identity(path)
+        && let Some(loaded) = cached_session_load(path, &identity)
+    {
+        return Some(loaded);
+    }
+
     let backup = backup_path(path);
     for candidate in [path, backup.as_path()] {
         let Ok(metadata) = fs::metadata(candidate) else {
@@ -555,8 +759,13 @@ fn load_session_at_with_diagnostics(path: &Path) -> Option<SessionLoadDiagnostic
         if let Some((state, warnings)) = state {
             if migrated_v1 && candidate == path {
                 let _ = save_session_at(path, &state);
+                return Some(SessionLoadDiagnostics { state, warnings });
             }
-            return Some(SessionLoadDiagnostics { state, warnings });
+            let loaded = SessionLoadDiagnostics { state, warnings };
+            if candidate == path {
+                cache_session_load(path, &loaded);
+            }
+            return Some(loaded);
         }
     }
     None
@@ -632,14 +841,29 @@ fn save_preview_window_state_at(
 }
 
 fn save_session_at(path: &Path, state: &SessionStateDto) -> Result<(), String> {
-    ensure_existing_session_is_rewritable(path)?;
+    // The common autosave path reruns with an already normalized snapshot. Avoid cloning and
+    // normalizing it again when the durable file still has the same identity and state.
+    if cached_session_save_matches(path, state) {
+        return Ok(());
+    }
+    if cached_session_file_identity(path).is_none() {
+        ensure_existing_session_is_rewritable(path)?;
+    }
     let state = normalize_state(state).ok_or_else(|| "session state is invalid".to_string())?;
+    let trusted_existing = cached_session_file_identity(path).is_some();
+    if trusted_existing {
+        if cached_session_save_matches(path, &state) {
+            return Ok(());
+        }
+    } else {
+        ensure_existing_session_is_rewritable(path)?;
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create session directory: {error}"))?;
     }
 
-    let bytes = serde_json::to_vec_pretty(&state)
+    let bytes = serde_json::to_vec(&state)
         .map_err(|error| format!("cannot serialize session state: {error}"))?;
     if bytes.len() as u64 > MAX_SESSION_BYTES {
         return Err("session state is too large".to_string());
@@ -676,6 +900,7 @@ fn save_session_at(path: &Path, state: &SessionStateDto) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
         return Err(format!("cannot replace session file: {error}"));
     }
+    cache_durable_session(path, &state);
     Ok(())
 }
 
@@ -777,6 +1002,15 @@ mod tests {
         }
     }
 
+    fn state_with_tabs(count: usize) -> SessionStateDto {
+        let mut state = v2_state();
+        state.active_tab = count.saturating_sub(1) as u32;
+        state.tabs = (0..count)
+            .map(|index| tab(&format!("C:/fixture/tab-{index:02}")))
+            .collect();
+        state
+    }
+
     #[test]
     fn saves_and_loads_a_normalized_session() {
         let path = temp_session_path("roundtrip");
@@ -791,6 +1025,127 @@ mod tests {
         assert_eq!(loaded.active_tab, 1);
         assert_eq!(loaded.tabs.len(), 2);
         assert_eq!(loaded.workbench_tabs.len(), 3);
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    fn session_cache_reuses_idempotent_saves_and_tracks_external_replacement() {
+        let path = temp_session_path("cache-identity");
+        let first = state_with_tabs(20);
+        let second = {
+            let mut state = first.clone();
+            state.tabs[0].current_directory = "C:/fixture/replaced".to_string();
+            state
+        };
+
+        save_session_at(&path, &first).expect("save first session");
+        let durable_identity = file_identity(&path).expect("session identity");
+        save_session_at(&path, &first).expect("idempotent save");
+        assert_eq!(
+            file_identity(&path).expect("unchanged session identity"),
+            durable_identity,
+            "an unchanged durable save must not rewrite the session file"
+        );
+        assert_eq!(
+            load_session_at(&path).expect("cached load").tabs[0].current_directory,
+            first.tabs[0].current_directory
+        );
+
+        let replacement = path.with_extension("json.next");
+        fs::write(
+            &replacement,
+            serde_json::to_vec(&second).expect("serialize replacement session"),
+        )
+        .expect("write replacement session");
+        fs::rename(&replacement, &path).expect("replace session file");
+
+        assert_eq!(
+            load_session_at(&path).expect("load replaced session").tabs[0].current_directory,
+            second.tabs[0].current_directory,
+            "the cached state must be invalidated by file replacement"
+        );
+        let _ = fs::remove_dir_all(path.parent().expect("session parent"));
+    }
+
+    #[test]
+    #[ignore = "targeted performance measurement; run explicitly in release mode"]
+    fn session_cache_performance_measurement() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn percentile(
+            mut samples: Vec<std::time::Duration>,
+            percentile: f64,
+        ) -> std::time::Duration {
+            samples.sort_unstable();
+            let index = ((samples.len() - 1) as f64 * percentile).ceil() as usize;
+            samples[index]
+        }
+
+        fn sample_batch(iterations: usize, mut operation: impl FnMut()) -> std::time::Duration {
+            let start = Instant::now();
+            for _ in 0..iterations {
+                operation();
+            }
+            start.elapsed() / iterations as u32
+        }
+
+        let path = temp_session_path("performance");
+        let mut state = state_with_tabs(20);
+        save_session_at(&path, &state).expect("seed durable session");
+        black_box(load_session_at(&path).expect("warm load cache"));
+
+        let load_samples = (0..20)
+            .map(|_| {
+                sample_batch(4_096, || {
+                    black_box(load_session_at(&path).expect("cached load"));
+                })
+            })
+            .collect::<Vec<_>>();
+        let idempotent_save_samples = (0..20)
+            .map(|_| {
+                sample_batch(4_096, || {
+                    save_session_at(&path, &state).expect("idempotent save");
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let mut durable_samples = Vec::with_capacity(10);
+        for index in 0..10 {
+            state.active_tab = (index % 20) as u32;
+            let start = Instant::now();
+            save_session_at(&path, &state).expect("durable changed save");
+            durable_samples.push(start.elapsed());
+        }
+
+        let sync_probe = path.with_extension("sync-probe");
+        let payload = [0_u8; 8 * 1024];
+        let sync_samples = (0..10)
+            .map(|_| {
+                let start = Instant::now();
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(&sync_probe)
+                    .expect("open sync probe");
+                file.write_all(&payload).expect("write sync probe");
+                file.sync_all().expect("sync sync probe");
+                start.elapsed()
+            })
+            .collect::<Vec<_>>();
+
+        eprintln!(
+            "session-cache load p50={:?} p95={:?}; idempotent-save p50={:?} p95={:?}; durable-save p50={:?} p95={:?}; raw-write-sync p50={:?} p95={:?}",
+            percentile(load_samples.clone(), 0.50),
+            percentile(load_samples, 0.95),
+            percentile(idempotent_save_samples.clone(), 0.50),
+            percentile(idempotent_save_samples, 0.95),
+            percentile(durable_samples.clone(), 0.50),
+            percentile(durable_samples, 0.95),
+            percentile(sync_samples.clone(), 0.50),
+            percentile(sync_samples, 0.95),
+        );
         let _ = fs::remove_dir_all(path.parent().expect("session parent"));
     }
 

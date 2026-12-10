@@ -1,8 +1,13 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{OnceLock, RwLock};
 
 use image::{GenericImageView as _, ImageReader};
+use memmap2::{Mmap, MmapOptions};
+
+use crate::document::{FileIdentity, file_identity};
 
 pub const TEXT_PREVIEW_READ_BYTES: u64 = 64 * 1024;
 pub const TEXT_PREVIEW_CHAR_LIMIT: usize = 6_000;
@@ -11,6 +16,61 @@ pub const IMAGE_PREVIEW_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const IMAGE_PREVIEW_MAX_SOURCE_EDGE: u32 = 32_768;
 pub const IMAGE_PREVIEW_MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const LIVE_MARKDOWN_MAX_BYTES: usize = 256 * 1024;
+const TEXT_PREVIEW_CACHE_ENTRIES: usize = 32;
+
+struct CachedTextPreview {
+    path: std::path::PathBuf,
+    identity: FileIdentity,
+    text: String,
+}
+
+#[derive(Default)]
+struct TextPreviewCache {
+    entries: VecDeque<CachedTextPreview>,
+}
+
+impl TextPreviewCache {
+    fn get(&self, path: &Path, identity: &FileIdentity) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.path == path && entry.identity == *identity)
+            .map(|entry| entry.text.clone())
+    }
+
+    fn insert(&mut self, path: &Path, identity: FileIdentity, text: String) {
+        self.entries.retain(|entry| entry.path != path);
+        while self.entries.len() >= TEXT_PREVIEW_CACHE_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(CachedTextPreview {
+            path: path.to_path_buf(),
+            identity,
+            text,
+        });
+    }
+}
+
+enum PreviewBytes {
+    Mapped(Mmap),
+    Owned(Vec<u8>),
+    Empty,
+}
+
+impl PreviewBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Mapped(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+            Self::Empty => &[],
+        }
+    }
+}
+
+fn text_preview_cache() -> &'static RwLock<TextPreviewCache> {
+    static CACHE: OnceLock<RwLock<TextPreviewCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(TextPreviewCache::default()))
+}
 
 pub fn markdown_preview_source(source: &str) -> &str {
     if source.len() > LIVE_MARKDOWN_MAX_BYTES {
@@ -53,16 +113,26 @@ pub fn is_raster_image_preview_path(path: &Path) -> bool {
 /// more than [`TEXT_PREVIEW_CHAR_LIMIT`] characters.
 pub fn read_text_preview(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|error| format!("无法读取预览：{error}"))?;
-    let mut reader = BufReader::new(file).take(TEXT_PREVIEW_READ_BYTES);
-    let mut bytes = Vec::with_capacity(TEXT_PREVIEW_READ_BYTES as usize);
-    reader
-        .read_to_end(&mut bytes)
+    let metadata = file
+        .metadata()
         .map_err(|error| format!("无法读取预览：{error}"))?;
+    let identity = file_identity(&metadata);
+    if let Some(preview) = text_preview_cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path, &identity)
+    {
+        return Ok(preview);
+    }
+
+    let bytes = read_preview_bytes(file, metadata.len())
+        .map_err(|error| format!("无法读取预览：{error}"))?;
+    let bytes = &bytes.as_slice()[..bytes.as_slice().len().min(TEXT_PREVIEW_READ_BYTES as usize)];
     if bytes.contains(&0) {
         return Err("此文件不是文本文件".to_string());
     }
 
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(bytes);
     let mut chars = text.chars();
     let mut excerpt = String::with_capacity(TEXT_PREVIEW_CHAR_LIMIT);
     excerpt.extend(chars.by_ref().take(TEXT_PREVIEW_CHAR_LIMIT));
@@ -70,11 +140,30 @@ pub fn read_text_preview(path: &Path) -> Result<String, String> {
         excerpt.push('…');
     }
 
-    Ok(if excerpt.trim().is_empty() {
+    let preview = if excerpt.trim().is_empty() {
         "文件没有可显示的文本内容。".to_string()
     } else {
         excerpt
-    })
+    };
+    text_preview_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path, identity, preview.clone());
+    Ok(preview)
+}
+
+fn read_preview_bytes(file: File, len: u64) -> std::io::Result<PreviewBytes> {
+    if len == 0 {
+        return Ok(PreviewBytes::Empty);
+    }
+    match unsafe { MmapOptions::new().map(&file) } {
+        Ok(bytes) => Ok(PreviewBytes::Mapped(bytes)),
+        Err(_) => {
+            let mut bytes = Vec::with_capacity(len.min(TEXT_PREVIEW_READ_BYTES) as usize);
+            file.take(TEXT_PREVIEW_READ_BYTES).read_to_end(&mut bytes)?;
+            Ok(PreviewBytes::Owned(bytes))
+        }
+    }
 }
 
 /// Reads only the tail of a log file and keeps the final bounded character window.
@@ -236,6 +325,20 @@ mod tests {
                 .count()
                 <= super::TEXT_PREVIEW_CHAR_LIMIT + 1
         );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn text_preview_cache_revalidates_same_length_changes() {
+        let root = temporary_root("cached-text");
+        let path = root.join("notes.txt");
+        fs::write(&path, "before").expect("write first preview");
+        assert_eq!(read_text_preview(&path).unwrap(), "before");
+        assert_eq!(read_text_preview(&path).unwrap(), "before");
+
+        fs::write(&path, "after!").expect("replace preview with same length");
+        assert_eq!(read_text_preview(&path).unwrap(), "after!");
 
         let _ = fs::remove_dir_all(root);
     }

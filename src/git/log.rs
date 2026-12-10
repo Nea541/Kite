@@ -4,9 +4,17 @@
 //! keeps the active lanes between pages so the Windows and macOS clients draw
 //! exactly the same graph without re-reading the history from the beginning.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt as _;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +22,10 @@ use crate::git::{GitCommandResult, GitError, GitErrorKind, GitService};
 
 const MAX_LOG_PAGE_SIZE: u32 = 1_000;
 const GRAPH_COLOR_COUNT: u32 = 10;
+const HISTORY_REPOSITORY_CACHE_ENTRIES: usize = 16;
+const HISTORY_PAGE_CACHE_ENTRIES: usize = 32;
+const MAX_CACHED_PAGE_SIZE: u32 = 256;
+const MAX_HISTORY_IDENTITY_ENTRIES: usize = 128;
 const LOG_FORMAT: &str = "%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%D%x00%s%x1e";
 const DETAILS_FORMAT: &str = "%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%D%x00%s%x00%B%x00%G?%x00%GS%x00%GK%x1e";
 
@@ -210,6 +222,7 @@ pub struct GitLogLoadMetrics {
     pub layout_millis: u64,
     pub commit_count: usize,
     pub lane_count: usize,
+    pub cache_hit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +263,327 @@ struct RawLogCommit {
     refs: Vec<GitRef>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryFileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    change_seconds: i64,
+    #[cfg(unix)]
+    change_nanoseconds: i64,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    last_write_time: u64,
+    #[cfg(windows)]
+    volume_serial_number: Option<u32>,
+    #[cfg(windows)]
+    file_index: Option<u64>,
+}
+
+impl HistoryFileIdentity {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(unix)]
+            change_seconds: metadata.ctime(),
+            #[cfg(unix)]
+            change_nanoseconds: metadata.ctime_nsec(),
+            #[cfg(windows)]
+            creation_time: metadata.creation_time(),
+            #[cfg(windows)]
+            last_write_time: metadata.last_write_time(),
+            #[cfg(windows)]
+            volume_serial_number: metadata.volume_serial_number(),
+            #[cfg(windows)]
+            file_index: metadata.file_index(),
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        Self::read(path).as_ref() == Some(self)
+    }
+}
+
+/// Identity of every Git control entry that can change the selected history.
+///
+/// Loose refs are represented by the ref file and every ancestor directory, so
+/// creating or deleting a ref also invalidates the receipt. The entry count is
+/// bounded; unusually large ref layouts fall back to the uncached path instead
+/// of risking stale history or unbounded validation work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryRepositoryIdentity {
+    entries: Vec<(PathBuf, HistoryFileIdentity)>,
+}
+
+impl HistoryRepositoryIdentity {
+    fn capture(git_dir: &Path, common_dir: &Path) -> Option<Self> {
+        let mut entries = Vec::new();
+        for path in [git_dir, common_dir] {
+            if !push_history_identity(&mut entries, path, true) {
+                return None;
+            }
+        }
+        for path in [
+            git_dir.join("HEAD"),
+            git_dir.join("config.worktree"),
+            common_dir.join("packed-refs"),
+            common_dir.join("config"),
+            common_dir.join("shallow"),
+            common_dir.join("objects"),
+            common_dir.join("objects").join("info"),
+            common_dir.join("info"),
+            common_dir.join("info").join("grafts"),
+            common_dir.join("objects").join("info").join("alternates"),
+        ] {
+            if !push_history_identity(&mut entries, &path, false) {
+                return None;
+            }
+        }
+        for refs in [common_dir.join("refs"), git_dir.join("refs")] {
+            if !push_history_tree(&mut entries, &refs) {
+                return None;
+            }
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries.dedup_by(|left, right| left.0 == right.0);
+        (entries.len() <= MAX_HISTORY_IDENTITY_ENTRIES).then_some(Self { entries })
+    }
+
+    fn matches_current(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|(path, identity)| identity.matches(path))
+    }
+}
+
+fn push_history_identity(
+    entries: &mut Vec<(PathBuf, HistoryFileIdentity)>,
+    path: &Path,
+    required: bool,
+) -> bool {
+    match HistoryFileIdentity::read(path) {
+        Some(identity) => {
+            entries.push((path.to_path_buf(), identity));
+            entries.len() <= MAX_HISTORY_IDENTITY_ENTRIES
+        }
+        None if !required => true,
+        None => false,
+    }
+}
+
+fn push_history_tree(entries: &mut Vec<(PathBuf, HistoryFileIdentity)>, path: &Path) -> bool {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let Some(identity) = HistoryFileIdentity::read(path) else {
+        return false;
+    };
+    entries.push((path.to_path_buf(), identity));
+    if entries.len() > MAX_HISTORY_IDENTITY_ENTRIES {
+        return false;
+    }
+    if !metadata.is_dir() {
+        return true;
+    }
+    let read_dir = match fs::read_dir(path) {
+        Ok(read_dir) => read_dir,
+        Err(_) => return false,
+    };
+    for entry in read_dir {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let child = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => return false,
+        };
+        if file_type.is_dir() {
+            if !push_history_tree(entries, &child) {
+                return false;
+            }
+        } else if !push_history_identity(entries, &child, true) {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryPageCacheKey {
+    scope: GitGraphScope,
+    scope_pathspec: Option<String>,
+    filter: GitLogFilter,
+    cursor: Option<String>,
+    page_size: u32,
+    empty_is_error: bool,
+}
+
+#[derive(Clone)]
+struct CachedHistoryPage {
+    key: HistoryPageCacheKey,
+    identity: HistoryRepositoryIdentity,
+    page: GitLogPageWithMetrics,
+}
+
+struct HistoryRepositoryCache {
+    request_path: PathBuf,
+    work_tree: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    marker_path: PathBuf,
+    marker_identity: Option<HistoryFileIdentity>,
+    pages: Mutex<Vec<CachedHistoryPage>>,
+    refresh: Mutex<()>,
+}
+
+impl HistoryRepositoryCache {
+    fn new(request_path: PathBuf, repository: crate::git::GitRepository) -> Arc<Self> {
+        let marker_path = repository.work_tree.join(".git");
+        let marker_identity = HistoryFileIdentity::read(&marker_path);
+        Arc::new(Self {
+            request_path,
+            work_tree: repository.work_tree,
+            git_dir: repository.git_dir,
+            common_dir: repository.common_dir,
+            marker_path,
+            marker_identity,
+            pages: Mutex::new(Vec::new()),
+            refresh: Mutex::new(()),
+        })
+    }
+
+    fn is_valid(&self) -> bool {
+        self.marker_identity
+            .as_ref()
+            .is_some_and(|identity| identity.matches(&self.marker_path))
+            && self.work_tree.is_dir()
+    }
+
+    fn identity(&self) -> Option<HistoryRepositoryIdentity> {
+        HistoryRepositoryIdentity::capture(&self.git_dir, &self.common_dir)
+    }
+
+    fn lookup_page(&self, key: &HistoryPageCacheKey) -> Option<GitLogPageWithMetrics> {
+        let pages = self
+            .pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = pages
+            .iter()
+            .rposition(|cached| cached.key == *key && cached.identity.matches_current())?;
+        Some(pages[index].page.clone())
+    }
+
+    fn publish_page(
+        &self,
+        key: HistoryPageCacheKey,
+        identity: HistoryRepositoryIdentity,
+        page: &GitLogPageWithMetrics,
+    ) {
+        let mut pages = self
+            .pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pages.retain(|cached| cached.key != key);
+        pages.push(CachedHistoryPage {
+            key,
+            identity,
+            page: page.clone(),
+        });
+        if pages.len() > HISTORY_PAGE_CACHE_ENTRIES {
+            pages.remove(0);
+        }
+    }
+
+    fn load_page(
+        &self,
+        key: HistoryPageCacheKey,
+        cacheable: bool,
+        compute: impl FnOnce() -> Result<GitLogPageWithMetrics, GitError>,
+    ) -> Result<GitLogPageWithMetrics, GitError> {
+        let _refresh = self
+            .refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cacheable && let Some(mut page) = self.lookup_page(&key) {
+            page.metrics.command_millis = 0;
+            page.metrics.parse_millis = 0;
+            page.metrics.layout_millis = 0;
+            page.metrics.cache_hit = true;
+            return Ok(page);
+        }
+
+        let initial_identity = cacheable.then(|| self.identity()).flatten();
+        let page = compute()?;
+        if let Some(initial_identity) = initial_identity {
+            let final_identity = self.identity();
+            if final_identity.as_ref() == Some(&initial_identity) {
+                let identity = final_identity.expect("identity checked above");
+                self.publish_page(key, identity, &page);
+            }
+        }
+        Ok(page)
+    }
+}
+
+fn history_repositories() -> &'static Mutex<VecDeque<Arc<HistoryRepositoryCache>>> {
+    static CACHE: OnceLock<Mutex<VecDeque<Arc<HistoryRepositoryCache>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn history_repository_request_path(path: &Path) -> PathBuf {
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if canonical.is_file() {
+        canonical.parent().unwrap_or(&canonical).to_path_buf()
+    } else {
+        canonical
+    }
+}
+
+fn cached_history_repository(path: &Path) -> Result<Arc<HistoryRepositoryCache>, GitError> {
+    let request_path = history_repository_request_path(path);
+    let existing = history_repositories()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|entry| entry.request_path == request_path)
+        .cloned();
+    if let Some(existing) = existing {
+        if existing.is_valid() {
+            return Ok(existing);
+        }
+        history_repositories()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|entry| !Arc::ptr_eq(entry, &existing));
+    }
+
+    let repository = GitService::shared().discover_repository(path)?;
+    let entry = HistoryRepositoryCache::new(request_path, repository);
+    let mut repositories = history_repositories()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    repositories.push_back(entry.clone());
+    if repositories.len() > HISTORY_REPOSITORY_CACHE_ENTRIES {
+        repositories.pop_front();
+    }
+    Ok(entry)
+}
+
 pub fn git_log_context(path: &Path) -> Result<GitLogContext, String> {
     let root = resolve_repository(path)?;
     git_log_context_for_root(&root).map_err(|error| error.message)
@@ -286,16 +620,22 @@ pub fn resolve_git_graph_scope(
                 .with_repository(repository_path),
         );
     }
-    let repository = GitService::shared().discover_repository(repository_path)?;
-    let root = repository.work_tree;
+    let repository = cached_history_repository(repository_path)?;
+    resolve_git_graph_scope_for_root(&repository.work_tree, scope)
+}
+
+fn resolve_git_graph_scope_for_root(
+    root: &Path,
+    scope: &GitGraphScope,
+) -> Result<ResolvedGitGraphScope, GitError> {
     match scope {
         GitGraphScope::Repository => Ok(ResolvedGitGraphScope {
-            repository_root: root,
+            repository_root: root.to_path_buf(),
             scope: GitGraphScope::Repository,
             pathspec: None,
         }),
-        GitGraphScope::Directory(path) => resolve_scope_path(&root, path, true),
-        GitGraphScope::File(path) => resolve_scope_path(&root, path, false),
+        GitGraphScope::Directory(path) => resolve_scope_path(root, path, true),
+        GitGraphScope::File(path) => resolve_scope_path(root, path, false),
     }
 }
 
@@ -327,10 +667,10 @@ pub fn git_log_page_with_metrics(
     cursor: Option<&str>,
     page_size: u32,
 ) -> Result<GitLogPageWithMetrics, String> {
-    let root = resolve_repository(path)?;
+    let repository = cached_history_repository(path).map_err(|error| error.message)?;
     let pathspec = normalized(&filter.path).map(ToOwned::to_owned);
     git_log_page_for_scope(
-        &root,
+        repository,
         GitGraphScope::Repository,
         pathspec,
         filter,
@@ -359,9 +699,10 @@ pub fn git_graph_page_with_metrics(
     cursor: Option<&str>,
     page_size: u32,
 ) -> Result<GitLogPageWithMetrics, GitError> {
-    let resolved = resolve_git_graph_scope(repository_path, scope)?;
+    let repository = cached_history_repository(repository_path)?;
+    let resolved = resolve_git_graph_scope_for_root(&repository.work_tree, scope)?;
     git_log_page_for_scope(
-        &resolved.repository_root,
+        repository,
         resolved.scope,
         resolved.pathspec,
         filter,
@@ -566,7 +907,7 @@ fn normalize_filter_pathspec(value: &str) -> Result<String, GitError> {
 }
 
 fn git_log_page_for_scope(
-    root: &Path,
+    repository: Arc<HistoryRepositoryCache>,
     scope: GitGraphScope,
     scope_pathspec: Option<String>,
     filter: GitLogFilter,
@@ -575,6 +916,7 @@ fn git_log_page_for_scope(
     empty_is_error: bool,
 ) -> Result<GitLogPageWithMetrics, GitError> {
     let page_size = page_size.clamp(1, MAX_LOG_PAGE_SIZE);
+    let root = repository.work_tree.as_path();
     let mut graph = match cursor {
         Some(cursor) if !cursor.trim().is_empty() => {
             let parsed: GraphCursor = serde_json::from_str(cursor).map_err(|_| {
@@ -604,76 +946,91 @@ fn git_log_page_for_scope(
     };
 
     let pathspec = effective_pathspec(&scope, scope_pathspec.as_deref(), filter.path.as_deref())?;
-    let full_history = matches!(scope, GitGraphScope::Directory(_));
-    let command_started = std::time::Instant::now();
-    let output = run_log_command(
-        root,
-        &filter,
-        pathspec.as_deref(),
-        &graph,
+    let cache_key = HistoryPageCacheKey {
+        scope: scope.clone(),
+        scope_pathspec: scope_pathspec.clone(),
+        filter: filter.clone(),
+        cursor: cursor.map(ToOwned::to_owned),
         page_size,
-        full_history,
-    )
-    .map_err(|error| map_no_history(error, root))?;
-    let command_millis = command_started.elapsed().as_millis() as u64;
+        empty_is_error,
+    };
+    let cacheable = page_size <= MAX_CACHED_PAGE_SIZE
+        && normalized(&filter.since).is_none()
+        && normalized(&filter.until).is_none();
 
-    let parse_started = std::time::Instant::now();
-    let mut commits = parse_log_output(output.stdout.as_bytes());
-    let has_more = commits.len() > page_size as usize;
-    if has_more {
-        commits.truncate(page_size as usize);
-    }
-    let parse_millis = parse_started.elapsed().as_millis() as u64;
+    repository.load_page(cache_key, cacheable, move || {
+        let full_history = matches!(scope, GitGraphScope::Directory(_));
+        let command_started = std::time::Instant::now();
+        let output = run_log_command(
+            root,
+            &filter,
+            pathspec.as_deref(),
+            &graph,
+            page_size,
+            full_history,
+        )
+        .map_err(|error| map_no_history(error, root))?;
+        let command_millis = command_started.elapsed().as_millis() as u64;
 
-    if commits.is_empty() && empty_is_error && graph.offset == 0 {
-        return Err(no_history(root));
-    }
+        let parse_started = std::time::Instant::now();
+        let mut commits = parse_log_output(output.stdout.as_bytes());
+        let has_more = commits.len() > page_size as usize;
+        if has_more {
+            commits.truncate(page_size as usize);
+        }
+        let parse_millis = parse_started.elapsed().as_millis() as u64;
 
-    let layout_started = std::time::Instant::now();
-    let mut rows = Vec::with_capacity(commits.len());
-    for commit in &commits {
-        rows.push(layout_commit(&mut graph, commit));
-    }
-    let layout_millis = layout_started.elapsed().as_millis() as u64;
-    graph.offset += commits.len() as u64;
+        if commits.is_empty() && empty_is_error && graph.offset == 0 {
+            return Err(no_history(root));
+        }
 
-    let commits = commits
-        .into_iter()
-        .zip(rows)
-        .map(|(commit, graph)| GitLogCommit {
-            hash: commit.hash,
-            short_hash: commit.short_hash,
-            parents: commit.parents,
-            author_name: commit.author_name,
-            author_email: commit.author_email,
-            authored_at: commit.authored_at,
-            committer_name: commit.committer_name,
-            committer_email: commit.committer_email,
-            committed_at: commit.committed_at,
-            subject: commit.subject,
-            refs: commit.refs,
-            graph,
+        let layout_started = std::time::Instant::now();
+        let mut rows = Vec::with_capacity(commits.len());
+        for commit in &commits {
+            rows.push(layout_commit(&mut graph, commit));
+        }
+        let layout_millis = layout_started.elapsed().as_millis() as u64;
+        graph.offset += commits.len() as u64;
+
+        let commits = commits
+            .into_iter()
+            .zip(rows)
+            .map(|(commit, graph)| GitLogCommit {
+                hash: commit.hash,
+                short_hash: commit.short_hash,
+                parents: commit.parents,
+                author_name: commit.author_name,
+                author_email: commit.author_email,
+                authored_at: commit.authored_at,
+                committer_name: commit.committer_name,
+                committer_email: commit.committer_email,
+                committed_at: commit.committed_at,
+                subject: commit.subject,
+                refs: commit.refs,
+                graph,
+            })
+            .collect::<Vec<_>>();
+
+        let loaded_count = graph.offset;
+        let lane_count = graph.lanes.len();
+        let next_cursor = has_more.then(|| serde_json::to_string(&graph).unwrap_or_default());
+        Ok(GitLogPageWithMetrics {
+            page: GitLogPage {
+                repository_root: root.to_path_buf(),
+                commits,
+                has_more,
+                next_cursor,
+                loaded_count,
+            },
+            metrics: GitLogLoadMetrics {
+                command_millis,
+                parse_millis,
+                layout_millis,
+                commit_count: loaded_count as usize,
+                lane_count,
+                cache_hit: false,
+            },
         })
-        .collect::<Vec<_>>();
-
-    let loaded_count = graph.offset;
-    let lane_count = graph.lanes.len();
-    let next_cursor = has_more.then(|| serde_json::to_string(&graph).unwrap_or_default());
-    Ok(GitLogPageWithMetrics {
-        page: GitLogPage {
-            repository_root: root.to_path_buf(),
-            commits,
-            has_more,
-            next_cursor,
-            loaded_count,
-        },
-        metrics: GitLogLoadMetrics {
-            command_millis,
-            parse_millis,
-            layout_millis,
-            commit_count: loaded_count as usize,
-            lane_count,
-        },
     })
 }
 
@@ -1627,6 +1984,50 @@ mod tests {
     }
 
     #[test]
+    fn history_cache_reuses_exact_page_and_invalidates_on_ref_change() {
+        if !git_available() {
+            return;
+        }
+        let root = temp_repo("history-cache");
+        write_file(&root, "a.txt", "one\n");
+        commit_all(&root, "one");
+        write_file(&root, "a.txt", "two\n");
+        commit_all(&root, "two");
+
+        let scope = GitGraphScope::Repository;
+        let cold = git_graph_page_with_metrics(&root, &scope, GitLogFilter::default(), None, 20)
+            .expect("cold page");
+        assert!(!cold.metrics.cache_hit);
+
+        let warm = git_graph_page_with_metrics(&root, &scope, GitLogFilter::default(), None, 20)
+            .expect("warm page");
+        assert!(warm.metrics.cache_hit);
+        assert_eq!(warm.page, cold.page);
+
+        write_file(&root, "a.txt", "three\n");
+        commit_all(&root, "three");
+        let refreshed =
+            git_graph_page_with_metrics(&root, &scope, GitLogFilter::default(), None, 20)
+                .expect("refreshed page");
+        assert!(!refreshed.metrics.cache_hit);
+        assert_eq!(refreshed.page.commits[0].subject, "three");
+        assert_eq!(refreshed.page.commits[1].subject, "two");
+
+        git_ok(&root, &["tag", "v1"]);
+        let tagged = git_graph_page_with_metrics(&root, &scope, GitLogFilter::default(), None, 20)
+            .expect("tag refreshed page");
+        assert!(!tagged.metrics.cache_hit);
+        assert!(
+            tagged.page.commits[0]
+                .refs
+                .iter()
+                .any(|item| item.name == "v1")
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn graph_scope_resolves_repository_directory_and_file() {
         if !git_available() {
             return;
@@ -2177,6 +2578,53 @@ mod tests {
             first.metrics.lane_count,
             first.page.commits.len()
         );
+
+        let mut warm_page_timings = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let started = std::time::Instant::now();
+            let page = git_log_page_with_metrics(&root, GitLogFilter::default(), None, 200)
+                .expect("warm first page");
+            warm_page_timings.push(started.elapsed().as_micros() as u64);
+            assert!(page.metrics.cache_hit);
+        }
+        warm_page_timings.sort_unstable();
+
+        let graph_cold_started = std::time::Instant::now();
+        let graph_cold = git_graph_page_with_metrics(
+            &root,
+            &GitGraphScope::Repository,
+            GitLogFilter::default(),
+            None,
+            200,
+        )
+        .expect("cold graph first page");
+        let graph_cold_total = graph_cold_started.elapsed();
+        let mut warm_graph_timings = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let started = std::time::Instant::now();
+            let page = git_graph_page_with_metrics(
+                &root,
+                &GitGraphScope::Repository,
+                GitLogFilter::default(),
+                None,
+                200,
+            )
+            .expect("warm graph first page");
+            warm_graph_timings.push(started.elapsed().as_micros() as u64);
+            assert!(page.metrics.cache_hit);
+        }
+        warm_graph_timings.sort_unstable();
+        println!(
+            "100k warm-cache: page p50={}us p95={}us max={}us graph-cold={}ms graph p50={}us p95={}us max={}us target=930us",
+            percentile(&warm_page_timings, 50),
+            percentile(&warm_page_timings, 95),
+            warm_page_timings.last().copied().unwrap_or(0),
+            graph_cold_total.as_millis(),
+            percentile(&warm_graph_timings, 50),
+            percentile(&warm_graph_timings, 95),
+            warm_graph_timings.last().copied().unwrap_or(0),
+        );
+        assert_eq!(graph_cold.page.commits.len(), 200);
 
         let mut cursor = first.page.next_cursor;
         let mut page_timings = Vec::new();

@@ -197,7 +197,7 @@ pub fn inspect_preview(path: &Path) -> CaptureResult<PreviewDocument> {
 
 pub fn read_document(path: &Path, max_bytes: Option<u64>) -> CaptureResult<DocumentReadResult> {
     let document = TextDocument::open_editable(path).map_err(map_text_error)?;
-    let mut text = document.text.clone();
+    let mut text = document.text.to_string();
     let limit = max_bytes.unwrap_or(text_editor::MAX_TEXT_FILE_BYTES);
     if limit == 0 {
         return Err(CaptureError::invalid(
@@ -305,7 +305,7 @@ pub fn save_document(input: DocumentSaveInput) -> CaptureResult<DocumentReadResu
         document.save(&input.text).map_err(map_text_error)?
     };
 
-    let mut text = saved.text.clone();
+    let mut text = saved.text.to_string();
     let truncated = text.len() as u64 > limit;
     if truncated {
         let end = floor_char_boundary(&text, limit.min(usize::MAX as u64) as usize);
@@ -381,10 +381,14 @@ fn map_text_error(message: String) -> CaptureError {
 }
 
 fn absolute_path(path: &Path) -> String {
-    dunce::canonicalize(path)
-        .unwrap_or_else(|_| PathBuf::from(path))
-        .to_string_lossy()
-        .into_owned()
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .unwrap_or_else(|_| PathBuf::from(path))
+    };
+    path.to_string_lossy().into_owned()
 }
 
 fn image_mime_type(extension: &str) -> &'static str {
@@ -490,7 +494,7 @@ mod tests {
             expected_target_disk_sha256: None,
         })
         .expect("save document");
-        assert_eq!(saved.text, "updated\n");
+        assert_eq!(saved.text.as_str(), "updated\n");
         assert_eq!(fs::read_to_string(&path).expect("saved bytes"), "updated\n");
 
         let conflict = save_document(DocumentSaveInput {

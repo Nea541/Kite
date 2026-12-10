@@ -117,14 +117,27 @@ fn main() {
                 cx.new(|cx| KiteWindow::new(window, cx))
             })
             .expect("failed to open Kite window");
-            if let Err(error) = capture_integration::install(cx) {
-                eprintln!("Kite capture integration unavailable: {error}");
-            }
-            capture_window::restore_pinned_windows(cx);
-            open_capture_acceptance(cx);
-            open_mindmap_acceptance_window(cx);
-            cx.activate(true);
+            schedule_noncritical_startup(cx);
         });
+}
+
+#[cfg(windows)]
+fn schedule_noncritical_startup(cx: &mut gpui_kit::App) {
+    cx.spawn(async move |cx| {
+        // Let the first directory listing and window composition reach the
+        // event loop before installing capture hooks or restoring aux windows.
+        cx.background_executor()
+            .timer(std::time::Duration::ZERO)
+            .await;
+        if let Err(error) = capture_integration::install(cx) {
+            eprintln!("Kite capture integration unavailable: {error}");
+        }
+        capture_window::restore_pinned_windows(cx);
+        open_capture_acceptance(cx);
+        open_mindmap_acceptance_window(cx);
+        cx.activate(true);
+    })
+    .detach();
 }
 
 #[cfg(not(windows))]

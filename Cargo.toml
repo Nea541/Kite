@@ -72,6 +72,7 @@ grep-searcher = "0.1.17"
 ignore = "0.4.33"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 markdown = "1.0.0"
+memmap2 = "0.9.12"
 notify = "8.2.0"
 open = "5"
 regex = "1"

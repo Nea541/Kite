@@ -1,11 +1,66 @@
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt as _;
+
 pub const MAX_PROBE_BYTES: usize = 4 * 1024;
+
+thread_local! {
+    static PROBE_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Cheap file identity used by preview/editor caches. Timestamps alone are not
+/// enough: editors and synchronization tools can preserve them while replacing
+/// a file, so Unix adds inode/ctime and Windows adds the file index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    change_seconds: i64,
+    #[cfg(unix)]
+    change_nanoseconds: i64,
+    #[cfg(windows)]
+    last_write_time: u64,
+    #[cfg(windows)]
+    volume_serial_number: Option<u32>,
+    #[cfg(windows)]
+    file_index: Option<u64>,
+}
+
+pub(crate) fn file_identity(metadata: &fs::Metadata) -> FileIdentity {
+    FileIdentity {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+        #[cfg(unix)]
+        change_seconds: metadata.ctime(),
+        #[cfg(unix)]
+        change_nanoseconds: metadata.ctime_nsec(),
+        #[cfg(windows)]
+        last_write_time: metadata.last_write_time(),
+        #[cfg(windows)]
+        volume_serial_number: metadata.volume_serial_number(),
+        #[cfg(windows)]
+        file_index: metadata.file_index(),
+    }
+}
 
 pub const PROVIDER_MARKDOWN: &str = "markdown";
 pub const PROVIDER_XMIND: &str = "xmind";
@@ -404,8 +459,14 @@ impl EditorRegistry {
 
     pub fn probe_path(&self, path: &Path) -> Result<EditorResolution, String> {
         validate_document_path(path)?;
-        let probe = read_probe_bytes(path).unwrap_or_default();
-        self.resolve(path, None, Some(&probe))
+        PROBE_BUFFER.with_borrow_mut(|probe| {
+            probe.clear();
+            probe.reserve(MAX_PROBE_BYTES.saturating_sub(probe.capacity()));
+            if read_probe_bytes_into(path, probe).is_err() {
+                probe.clear();
+            }
+            self.resolve(path, None, Some(probe))
+        })
     }
 
     pub fn resolve(
@@ -618,13 +679,12 @@ fn validate_document_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_probe_bytes(path: &Path) -> Result<Vec<u8>, String> {
+fn read_probe_bytes_into(path: &Path, bytes: &mut Vec<u8>) -> Result<(), String> {
     let file = File::open(path).map_err(|error| format!("cannot probe document: {error}"))?;
-    let mut bytes = Vec::with_capacity(MAX_PROBE_BYTES);
     file.take(MAX_PROBE_BYTES as u64)
-        .read_to_end(&mut bytes)
+        .read_to_end(bytes)
         .map_err(|error| format!("cannot probe document: {error}"))?;
-    Ok(bytes)
+    Ok(())
 }
 
 fn probe_image_kind(bytes: &[u8]) -> Option<DocumentKind> {

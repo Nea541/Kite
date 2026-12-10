@@ -4,11 +4,13 @@
 //! module owns ZIP/TAR.GZ validation, staging, progress, cancellation, and the
 //! operation snapshots exposed by `archive_*`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -25,7 +27,9 @@ use zip::read::{ZipArchive, ZipFile};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
-use crate::archive::ArchiveFormat;
+use crate::archive::{
+    ArchiveFormat, StoredZipWriteError, write_single_file_stored_zip, zip_compression_for_file,
+};
 use crate::core_api::{CoreError, CoreErrorKind};
 
 const MAX_WAIT_MS: u64 = 30_000;
@@ -2753,6 +2757,65 @@ fn write_created_archive(
     control.update_progress(progress.clone(), true)?;
     match prepared.format {
         ArchiveFormat::Zip => {
+            if let [entry] = prepared.entries.as_slice()
+                && entry.kind == ArchiveEntryKind::File
+                && zip_compression_for_file(&entry.source_path, entry.size)
+                    .map_err(|message| archive_error("archive_io_error", message))?
+                    == CompressionMethod::Stored
+            {
+                control.checkpoint()?;
+                ensure_source_unchanged(&entry.source_path, entry)?;
+                progress.current_path = Some(entry.archive_path.trim_end_matches('/').to_string());
+                control.update_progress(progress.clone(), true)?;
+                let datetime = entry
+                    .modified_at_unix_ms
+                    .filter(|_| preserve_times)
+                    .and_then(zip_datetime_from_ms);
+                let progress_error = Rc::new(RefCell::new(None));
+                let progress_error_from_progress = Rc::clone(&progress_error);
+                let progress_error_from_checkpoint = Rc::clone(&progress_error);
+                let result = write_single_file_stored_zip(
+                    &entry.source_path,
+                    staging,
+                    entry.archive_path.trim_end_matches('/'),
+                    entry.size,
+                    entry.mode,
+                    datetime,
+                    |bytes| {
+                        progress.processed_bytes = bytes;
+                        if let Err(error) = control.update_progress(progress.clone(), false) {
+                            *progress_error_from_progress.borrow_mut() = Some(error);
+                        }
+                    },
+                    || {
+                        control.checkpoint()?;
+                        match progress_error_from_checkpoint.borrow_mut().take() {
+                            Some(error) => Err(error),
+                            None => Ok(()),
+                        }
+                    },
+                );
+                match result {
+                    Ok(()) => {
+                        progress.completed_entries = 1;
+                        progress.processed_bytes = entry.size;
+                        control.update_progress(progress, true)?;
+                    }
+                    Err(StoredZipWriteError::Io { operation, source }) => {
+                        let path = match operation {
+                            crate::archive::StoredZipIoOperation::ReadSource => &entry.source_path,
+                            crate::archive::StoredZipIoOperation::WriteArchive => staging,
+                        };
+                        return Err(archive_io_error(
+                            "archive_io_error",
+                            format!("{operation} failed while creating ZIP: {source}"),
+                            json!({ "path": path.to_string_lossy() }),
+                        ));
+                    }
+                    Err(StoredZipWriteError::Stopped(error)) => return Err(error),
+                }
+                return Ok(());
+            }
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)

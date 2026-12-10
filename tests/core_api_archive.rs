@@ -216,6 +216,40 @@ fn tar_gz_create_list_extract_round_trip() {
 }
 
 #[test]
+fn large_incompressible_file_creates_a_parallel_stored_zip_round_trip() {
+    let root = temporary_root("large-incompressible");
+    let source = root.join("large.bin");
+    let mut bytes = vec![0u8; 8 * 1024 * 1024 + 256 * 1024];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for byte in &mut bytes {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = state as u8;
+    }
+    fs::write(&source, &bytes).expect("write large fixture");
+
+    let archive = root.join("large.zip");
+    let mut api = CoreApi::new();
+    let created = create_archive(&mut api, &source, &archive, "zip", "fail");
+    assert_eq!(created.data["operation"]["state"], "succeeded");
+    assert!(archive.is_file());
+    assert_eq!(
+        fs::metadata(&archive).expect("archive metadata").len(),
+        bytes.len() as u64 + 116
+    );
+
+    let destination = root.join("extracted");
+    let extracted = extract_archive(&mut api, &archive, &destination, "zip", "fail");
+    assert_eq!(extracted.data["operation"]["state"], "succeeded");
+    assert_eq!(
+        fs::read(destination.join("large.bin")).expect("read extracted file"),
+        bytes
+    );
+    fs::remove_dir_all(root).expect("cleanup temp root");
+}
+
+#[test]
 fn list_paginates_with_a_stale_safe_cursor() {
     let root = temporary_root("pagination");
     let source = fixture_tree(&root);

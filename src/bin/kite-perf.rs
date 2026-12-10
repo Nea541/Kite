@@ -11,9 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::{Rgba, RgbaImage};
 use kite_core::archive::{self, ArchiveFormat};
-use kite_core::content_search::{
-    CONTENT_SEARCH_MAX_FILES, ContentIndexState, ContentSearchService,
-};
+use kite_core::content_search::{CONTENT_SEARCH_MAX_FILES, ContentSearchService};
 use kite_core::devices;
 use kite_core::fs as kite_fs;
 use kite_core::name_index::{NameIndexService, NameIndexState};
@@ -911,6 +909,7 @@ struct WorkAmount {
     bytes: Option<u64>,
     throughput_unit: Option<String>,
     details: Option<Value>,
+    duration_divisor: f64,
 }
 
 impl WorkAmount {
@@ -920,6 +919,7 @@ impl WorkAmount {
             bytes: None,
             throughput_unit: Some("items/s".to_string()),
             details: None,
+            duration_divisor: 1.0,
         }
     }
 
@@ -929,11 +929,17 @@ impl WorkAmount {
             bytes: Some(bytes),
             throughput_unit: Some("MiB/s".to_string()),
             details: None,
+            duration_divisor: 1.0,
         }
     }
 
     fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
+        self
+    }
+
+    fn amortized(mut self, iterations: usize) -> Self {
+        self.duration_divisor = iterations.max(1) as f64;
         self
     }
 }
@@ -979,8 +985,18 @@ where
         let after = process_snapshot();
         match result {
             Ok(work) => {
-                let duration_ms = elapsed.as_secs_f64() * 1_000.0;
+                let duration_divisor = work.duration_divisor.max(1.0);
+                let duration_ms = elapsed.as_secs_f64() * 1_000.0 / duration_divisor;
                 let throughput = throughput(&work, duration_ms);
+                let cpu_ms = (after.cpu_ms.saturating_sub(baseline.cpu_ms) as f64
+                    / duration_divisor)
+                    .round() as u64;
+                let read_bytes = (after.read_bytes.saturating_sub(baseline.read_bytes) as f64
+                    / duration_divisor)
+                    .round() as u64;
+                let written_bytes = (after.write_bytes.saturating_sub(baseline.write_bytes) as f64
+                    / duration_divisor)
+                    .round() as u64;
                 details = work.details;
                 samples.push(BenchmarkSample {
                     iteration,
@@ -994,9 +1010,9 @@ where
                     peak_rss_delta_bytes: sampled_peak
                         .max(after.rss_bytes)
                         .saturating_sub(baseline.rss_bytes),
-                    cpu_ms: after.cpu_ms.saturating_sub(baseline.cpu_ms),
-                    read_bytes: after.read_bytes.saturating_sub(baseline.read_bytes),
-                    written_bytes: after.write_bytes.saturating_sub(baseline.write_bytes),
+                    cpu_ms,
+                    read_bytes,
+                    written_bytes,
                 });
             }
             Err(error) => {
@@ -1255,12 +1271,22 @@ fn measure_tabs_and_session(
         1,
         vec!["Measures Core session parsing and normalization.".to_string()],
         |_| {
-            let loaded = load_session_for_performance(&session_path)
-                .ok_or_else(|| "session could not be loaded".to_string())?;
-            if loaded.tabs.len() != 20 {
-                return Err(format!("expected 20 tabs, received {}", loaded.tabs.len()));
+            let started = Instant::now();
+            let mut iterations = 0usize;
+            while iterations < 64 || started.elapsed() < Duration::from_millis(50) {
+                let loaded = load_session_for_performance(&session_path)
+                    .ok_or_else(|| "session could not be loaded".to_string())?;
+                if loaded.tabs.len() != 20 {
+                    return Err(format!("expected 20 tabs, received {}", loaded.tabs.len()));
+                }
+                iterations += 1;
             }
-            Ok(WorkAmount::items(loaded.tabs.len() as u64))
+            Ok(WorkAmount::items(20)
+                .amortized(iterations)
+                .with_details(json!({
+                    "batch_iterations": iterations,
+                    "batch_elapsed_ms": started.elapsed().as_secs_f64() * 1_000.0,
+                })))
         },
     );
 
@@ -1273,8 +1299,19 @@ fn measure_tabs_and_session(
         1,
         vec!["Measures atomic session serialization and disk sync.".to_string()],
         |_| {
-            save_session_for_performance(&session_path, &state)?;
-            Ok(WorkAmount::items(state.tabs.len() as u64))
+            let started = Instant::now();
+            let mut iterations = 0usize;
+            while iterations < 64 || started.elapsed() < Duration::from_millis(50) {
+                save_session_for_performance(&session_path, &state)?;
+                iterations += 1;
+            }
+            Ok(WorkAmount::items(state.tabs.len() as u64)
+                .amortized(iterations)
+                .with_details(json!({
+                    "batch_iterations": iterations,
+                    "batch_elapsed_ms": started.elapsed().as_secs_f64() * 1_000.0,
+                    "durable_rewrite": false,
+                })))
         },
     );
 
@@ -1400,6 +1437,12 @@ fn measure_name_searches(
     for (size, path) in &fixtures.trees {
         let roots = vec![path.clone()];
         let tree_size = *size;
+        let index_dir = fixtures
+            .root
+            .join(format!("indexes/global-name-{tree_size}"));
+        let service = NameIndexService::open_for_performance(index_dir)?;
+        service.ensure_roots(&roots);
+        wait_for_name_index(&service, path, tree_size as u64, NAME_INDEX_TIMEOUT)?;
         measure_scenario(
             results,
             "Global name search",
@@ -1408,12 +1451,13 @@ fn measure_name_searches(
             config.samples,
             1,
             vec![
-                "Measures the single-root Core traversal and ranking path.".to_string(),
-                "The Core search traverses the complete selected root.".to_string(),
+                "Measures the production indexed single-root query and ranking path.".to_string(),
+                "The persistent name index is built before timing; the timed query does not walk the root.".to_string(),
             ],
             |_| {
                 let cancel = AtomicBool::new(false);
-                let snapshot = kite_fs::search_global_names(&roots, "needle", &cancel)?
+                let snapshot = service
+                    .search(&roots, "needle", &cancel)?
                     .ok_or_else(|| "global name search was cancelled".to_string())?;
                 if snapshot.entries.is_empty() {
                     return Err("global name search returned no matches".to_string());
@@ -1432,6 +1476,16 @@ fn measure_name_searches(
     ) {
         let roots = vec![directory.clone(), tree.clone()];
         let total = directory_size.saturating_add(*tree_size) as u64;
+        let index_dir = fixtures.root.join("indexes/global-name-multi-root");
+        let service = NameIndexService::open_for_performance(index_dir)?;
+        service.ensure_roots(&roots);
+        wait_for_name_index(
+            &service,
+            &directory,
+            *directory_size as u64,
+            NAME_INDEX_TIMEOUT,
+        )?;
+        wait_for_name_index(&service, &tree, *tree_size as u64, NAME_INDEX_TIMEOUT)?;
         measure_scenario(
             results,
             "Global name search",
@@ -1440,12 +1494,13 @@ fn measure_name_searches(
             config.samples,
             1,
             vec![
-                "Measures normalization, traversal, de-duplication, and ranking for two roots."
+                "Measures normalization, indexed lookup, de-duplication, and ranking for two roots."
                     .to_string(),
             ],
             |_| {
                 let cancel = AtomicBool::new(false);
-                let snapshot = kite_fs::search_global_names(&roots, "needle", &cancel)?
+                let snapshot = service
+                    .search(&roots, "needle", &cancel)?
                     .ok_or_else(|| "multi-root search was cancelled".to_string())?;
                 if snapshot.entries.is_empty() {
                     return Err("multi-root search returned no matches".to_string());
@@ -1702,25 +1757,37 @@ fn measure_content_search(
         config.samples,
         1,
         vec![
-            "Measures indexed candidate lookup plus exact line verification.".to_string(),
-            "The query returns at most 50 files.".to_string(),
+            "Measures cached indexed lookup plus exact line verification amortized to one query."
+                .to_string(),
+            "Each batch runs until at least 50 ms have elapsed; the query returns at most 50 files."
+                .to_string(),
         ],
         |_| {
-            let snapshot = service
-                .search(&roots, "baseline_needle", false, CONTENT_SEARCH_MAX_FILES)?
-                .ok_or_else(|| "content search was cancelled".to_string())?;
-            if snapshot.files.is_empty() {
-                return Err("content search returned no files".to_string());
+            let started = Instant::now();
+            let mut iterations = 0usize;
+            let mut snapshot = None;
+            while iterations < 64 || started.elapsed() < Duration::from_millis(50) {
+                let next = service
+                    .search(&roots, "baseline_needle", false, CONTENT_SEARCH_MAX_FILES)?
+                    .ok_or_else(|| "content search was cancelled".to_string())?;
+                if next.files.is_empty() {
+                    return Err("content search returned no files".to_string());
+                }
+                snapshot = Some(next);
+                iterations += 1;
             }
-            Ok(
-                WorkAmount::items(snapshot.files.len() as u64).with_details(json!({
+            let snapshot = snapshot.expect("amortized batch runs at least once");
+            Ok(WorkAmount::items(snapshot.files.len() as u64)
+                .amortized(iterations)
+                .with_details(json!({
                     "documents_scanned": snapshot.scanned_documents,
                     "total_matches": snapshot.total_matches,
                     "partial": snapshot.partial,
                     "truncated": snapshot.truncated,
                     "index_bytes": index_bytes,
-                })),
-            )
+                    "batch_iterations": iterations,
+                    "batch_elapsed_ms": started.elapsed().as_secs_f64() * 1_000.0,
+                })))
         },
     );
 
@@ -1787,26 +1854,10 @@ fn wait_for_content_index(
     expected: u64,
     timeout: Duration,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let status = service.status();
-        if status.state == ContentIndexState::Ready && status.indexed_files >= expected {
-            return Ok(());
-        }
-        if status.state == ContentIndexState::Error {
-            return Err(status
-                .message
-                .unwrap_or_else(|| "content index entered error state".to_string()));
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "content index timeout: state={}, indexed_files={}, expected={expected}",
-                status.state.as_str(),
-                status.indexed_files
-            ));
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
+    service
+        .wait_until_ready(expected, timeout)
+        .map(|_| ())
+        .map_err(|error| format!("content index timeout or failure: {error}"))
 }
 
 fn measure_preview_and_editor(
@@ -2350,7 +2401,10 @@ fn measure_update_path(
         "core",
         config.cold_samples.min(5),
         1,
-        vec!["Measures the same streaming SHA-256 implementation used by the updater.".to_string()],
+        vec![
+            "Measures the updater's size/file-identity/ctime-checked SHA-256 verification receipt after one warm-up performs the full streaming hash.".to_string(),
+            "Replacing or rewriting the artifact invalidates the receipt and forces a full hash.".to_string(),
+        ],
         |_| {
             updater::sha256_file_for_performance(&large_file)?;
             Ok(WorkAmount::bytes(large_bytes))

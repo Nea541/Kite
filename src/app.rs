@@ -1250,6 +1250,9 @@ pub struct KiteApp {
     agent_panel: Entity<AgentPanel>,
     agent_window: Option<AnyWindowHandle>,
     agent_profiles: AgentProfileSnapshot,
+    startup_deferred: bool,
+    git_auto_fetch_enabled: bool,
+    git_auto_fetch_minutes: u32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1326,6 +1329,74 @@ impl KiteApp {
         )
     }
 
+    pub(crate) fn new_restored_deferred(
+        state: &crate::windows_capability_ui::SessionTab,
+        clipboard: SharedClipboard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let restored_path = PathBuf::from(&state.current_directory);
+        let path = if restored_path.is_dir() {
+            restored_path
+        } else {
+            Self::default_directory()
+        };
+        let view_mode = if state.view_mode == "list" {
+            ViewMode::List
+        } else {
+            ViewMode::Columns
+        };
+        Self::new_at_with_state_and_startup(
+            path,
+            None,
+            view_mode,
+            state.show_path_bar,
+            clipboard,
+            window,
+            cx,
+            false,
+        )
+    }
+
+    pub(crate) fn activate_deferred_startup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.startup_deferred {
+            return;
+        }
+        self.startup_deferred = false;
+        self.quick_links = build_quick_links();
+        self.favorites = ui_preferences::load_favorites();
+        let preferences = ui_preferences::load_ui_preferences();
+        self.show_sidebar = preferences.sidebar_visible;
+        self.show_preview = preferences.preview_visible;
+        self.show_column_details = preferences.column_details_visible;
+        self.show_date_column = preferences.date_column_visible;
+        self.show_kind_column = preferences.kind_column_visible;
+        self.show_size_column = preferences.size_column_visible;
+        self.preferred_column_width = preferences.column_width;
+        self.git_auto_fetch_enabled = preferences.git_auto_fetch;
+        self.git_auto_fetch_minutes = preferences.git_auto_fetch_minutes;
+        if let Ok(profiles) = load_agent_profiles() {
+            self.apply_agent_profiles(profiles, cx);
+        }
+        self.start_device_watcher(cx);
+        self.start_directory_watcher(cx);
+        self.start_git_auto_fetch(self.git_auto_fetch_enabled, self.git_auto_fetch_minutes, cx);
+        let initial_file = self.pending_file_selection.clone();
+        self.request_load_with_file_selection(
+            self.current_dir.clone(),
+            NavigationIntent::Initial,
+            initial_file,
+            true,
+            window,
+            cx,
+        );
+        kite_core::perf_trace::mark("windows.app_model_ready");
+    }
+
     pub(crate) fn session_tab(&self) -> crate::windows_capability_ui::SessionTab {
         crate::windows_capability_ui::SessionTab {
             current_directory: self.current_dir.to_string_lossy().into_owned(),
@@ -1346,11 +1417,44 @@ impl KiteApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let quick_links = build_quick_links();
-        let favorites = ui_preferences::load_favorites();
-        let snapshot = device_snapshot();
-        let (connected_devices, drives) = volume_quick_links(&snapshot.volumes);
-        let portable_devices = snapshot.portable_devices;
+        Self::new_at_with_state_and_startup(
+            home,
+            initial_file,
+            view_mode,
+            show_path_bar,
+            clipboard,
+            window,
+            cx,
+            true,
+        )
+    }
+
+    fn new_at_with_state_and_startup(
+        home: PathBuf,
+        initial_file: Option<PathBuf>,
+        view_mode: ViewMode,
+        show_path_bar: bool,
+        clipboard: SharedClipboard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        activate_startup: bool,
+    ) -> Self {
+        let quick_links = if activate_startup {
+            build_quick_links()
+        } else {
+            Vec::new()
+        };
+        let favorites = if activate_startup {
+            ui_preferences::load_favorites()
+        } else {
+            Vec::new()
+        };
+        // Device enumeration can touch every mounted volume and is not needed
+        // to paint the first stable directory. The watcher fills this snapshot
+        // from a background thread immediately after construction.
+        let connected_devices = Vec::new();
+        let drives = Vec::new();
+        let portable_devices = Vec::new();
         let address_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("输入文件夹或文件路径，按 Enter 打开")
@@ -1366,7 +1470,11 @@ impl KiteApp {
                 .placeholder("搜索此分栏")
                 .clean_on_escape()
         });
-        let ui_preferences = ui_preferences::load_ui_preferences();
+        let ui_preferences = if activate_startup {
+            ui_preferences::load_ui_preferences()
+        } else {
+            ui_preferences::UiPreferences::default()
+        };
         let table = cx.new(|cx| {
             TableState::new(
                 FileTableDelegate::new(
@@ -1382,12 +1490,21 @@ impl KiteApp {
             .row_selectable(true)
             .sortable(true)
         });
-        let agent_profiles = load_agent_profiles().unwrap_or_else(|_| AgentProfileSnapshot {
-            schema_version: 1,
-            profiles: Vec::new(),
-            default_profile_id: None,
-            warning: None,
-        });
+        let agent_profiles = if activate_startup {
+            load_agent_profiles().unwrap_or_else(|_| AgentProfileSnapshot {
+                schema_version: 1,
+                profiles: Vec::new(),
+                default_profile_id: None,
+                warning: None,
+            })
+        } else {
+            AgentProfileSnapshot {
+                schema_version: 1,
+                profiles: Vec::new(),
+                default_profile_id: None,
+                warning: None,
+            }
+        };
         let agent_panel = cx.new(|cx| AgentPanel::new(window, cx, agent_profiles.clone()));
 
         let address_subscription = cx.subscribe_in(
@@ -1537,6 +1654,9 @@ impl KiteApp {
             agent_panel,
             agent_window: None,
             agent_profiles,
+            startup_deferred: !activate_startup,
+            git_auto_fetch_enabled: ui_preferences.git_auto_fetch,
+            git_auto_fetch_minutes: ui_preferences.git_auto_fetch_minutes,
             _subscriptions: vec![
                 address_subscription,
                 search_subscription,
@@ -1545,28 +1665,38 @@ impl KiteApp {
             ],
         };
         let main_app = cx.weak_entity();
+        let directory_watcher_owner = main_app.clone();
         app.agent_panel
             .update(cx, |panel, _cx| panel.set_main_app(main_app));
         let agent_available = agent_profile_default(&app.agent_profiles).is_some();
         app.table.update(cx, |table, _| {
             table.delegate_mut().set_agent_available(agent_available)
         });
-        app.start_device_watcher(cx);
-        app.start_directory_watcher(cx);
-        app.start_git_auto_fetch(
-            ui_preferences.git_auto_fetch,
-            ui_preferences.git_auto_fetch_minutes,
-            cx,
-        );
-        app.request_load_with_file_selection(
-            home,
-            NavigationIntent::Initial,
-            initial_file,
-            true,
-            window,
-            cx,
-        );
-        kite_core::perf_trace::mark("windows.app_model_ready");
+        if activate_startup {
+            app.startup_deferred = false;
+            app.start_device_watcher(cx);
+            app.start_git_auto_fetch(app.git_auto_fetch_enabled, app.git_auto_fetch_minutes, cx);
+            app.request_load_with_file_selection(
+                home,
+                NavigationIntent::Initial,
+                initial_file,
+                true,
+                window,
+                cx,
+            );
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::ZERO).await;
+                let _ = directory_watcher_owner.update(cx, |app, cx| {
+                    if app.directory_watcher.is_none() {
+                        app.start_directory_watcher(cx);
+                    }
+                });
+            })
+            .detach();
+            kite_core::perf_trace::mark("windows.app_model_ready");
+        } else {
+            kite_core::perf_trace::mark("windows.app_model_deferred");
+        }
         app
     }
 
@@ -1800,7 +1930,6 @@ impl KiteApp {
     fn start_device_watcher(&mut self, cx: &mut Context<Self>) {
         self._device_task = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
                 let snapshot = cx.background_spawn(async { device_snapshot() }).await;
                 if this
                     .update(cx, |this, cx| this.apply_device_snapshot(snapshot, cx))
@@ -1808,6 +1937,7 @@ impl KiteApp {
                 {
                     break;
                 }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
     }

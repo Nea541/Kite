@@ -4,10 +4,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex
 use gpui_kit::*;
 
 use crate::context_menu::{ContextMenuCapabilities, ContextMenuTarget, render_context_menu};
+use crate::fs::sort_entries_if_needed;
 use crate::windows_capability_ui as ui_preferences;
-use crate::windows_capability_ui::{
-    FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec, sort_entries,
-};
+use crate::windows_capability_ui::{FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec};
 use crate::windows_capability_ui::{VcsStatusSnapshot, apply_vcs_statuses};
 use gpui_kit::assets::IconName;
 
@@ -56,7 +55,7 @@ impl FileTableDelegate {
         self.loading = false;
         self.git_available = false;
         self.svn_available = false;
-        sort_entries(&mut self.entries, self.sort);
+        sort_entries_if_needed(&mut self.entries, self.sort);
     }
 
     pub fn set_loading(&mut self, loading: bool) {
@@ -87,7 +86,7 @@ impl FileTableDelegate {
         self.git_available = snapshot.git_available();
         self.svn_available = snapshot.svn_available();
         apply_vcs_statuses(&mut self.entries, view_root, snapshot);
-        sort_entries(&mut self.entries, self.sort);
+        sort_entries_if_needed(&mut self.entries, self.sort);
     }
 
     pub fn directory_context_menu_target(&self) -> ContextMenuTarget {
@@ -127,7 +126,7 @@ impl FileTableDelegate {
 
     fn set_sort(&mut self, key: SortKey, ascending: bool) {
         self.sort = SortSpec { key, ascending };
-        sort_entries(&mut self.entries, self.sort);
+        sort_entries_if_needed(&mut self.entries, self.sort);
     }
 }
 

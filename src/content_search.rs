@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -39,8 +39,8 @@ const INDEX_CANDIDATE_LIMIT: usize = 200;
 const MATCH_SNIPPETS_PER_FILE: usize = 3;
 const MAX_MATCHES_PER_FILE: u64 = 10_000;
 const INDEX_WRITER_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-const COMMIT_DOCUMENT_INTERVAL: usize = 100;
-const COMMIT_TIME_INTERVAL: Duration = Duration::from_secs(1);
+const COMMIT_DOCUMENT_INTERVAL: usize = 4_096;
+const COMMIT_TIME_INTERVAL: Duration = Duration::from_millis(250);
 const LIVE_PREVIEW_BUDGET: Duration = Duration::from_millis(350);
 const REGEX_PREVIEW_BUDGET: Duration = Duration::from_millis(500);
 const INTERACTION_PAUSE: Duration = Duration::from_millis(650);
@@ -135,6 +135,36 @@ struct IndexedMeta {
     modified_ms: i64,
 }
 
+struct PreparedIndexDocument {
+    key: String,
+    path: PathBuf,
+    root: PathBuf,
+    size: u64,
+    modified_ms: i64,
+    text: String,
+}
+
+enum PreparedIndexWrite {
+    Upsert(PreparedIndexDocument),
+    Remove(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ContentQueryCacheKey {
+    revision: u64,
+    roots: Vec<PathBuf>,
+    query: String,
+    regex: bool,
+    max_files: usize,
+    filters: SearchFilters,
+}
+
+#[derive(Clone, Debug)]
+struct CachedContentQuery {
+    key: ContentQueryCacheKey,
+    snapshot: ContentSearchSnapshot,
+}
+
 enum IndexCommand {
     EnsureRoot(PathBuf),
     PathChanged { path: PathBuf, root: PathBuf },
@@ -211,9 +241,12 @@ pub struct ContentSearchService {
     status_changed: Arc<Condvar>,
     watched_roots: Arc<Mutex<BTreeSet<PathBuf>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    watcher_available: bool,
     interactive_until_ms: Arc<AtomicU64>,
     indexing_paused: Arc<AtomicBool>,
     search_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    index_revision: Arc<AtomicU64>,
+    query_cache: Mutex<Option<CachedContentQuery>>,
 }
 
 impl ContentSearchService {
@@ -242,6 +275,7 @@ impl ContentSearchService {
         let status_changed = Arc::new(Condvar::new());
         let interactive_until_ms = Arc::new(AtomicU64::new(0));
         let indexing_paused = Arc::new(AtomicBool::new(false));
+        let index_revision = Arc::new(AtomicU64::new(0));
         let (command_tx, command_rx) = mpsc::sync_channel(1024);
         let (started_tx, started_rx) = mpsc::sync_channel(1);
 
@@ -253,6 +287,7 @@ impl ContentSearchService {
             let status_changed = Arc::clone(&status_changed);
             let interactive_until_ms = Arc::clone(&interactive_until_ms);
             let indexing_paused = Arc::clone(&indexing_paused);
+            let index_revision = Arc::clone(&index_revision);
             let index_dir = index_dir.clone();
             thread::Builder::new()
                 .name("kite-content-index".to_string())
@@ -266,6 +301,7 @@ impl ContentSearchService {
                         status_changed,
                         interactive_until_ms,
                         indexing_paused,
+                        index_revision,
                         index_dir,
                         started_tx,
                     );
@@ -285,6 +321,7 @@ impl ContentSearchService {
         let watcher = {
             let command_tx = command_tx.clone();
             let watched_roots = Arc::clone(&watched_roots);
+            let index_revision = Arc::clone(&index_revision);
             match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
                 let Ok(event) = result else {
                     return;
@@ -292,6 +329,7 @@ impl ContentSearchService {
                 if matches!(event.kind, EventKind::Access(_)) {
                     return;
                 }
+                index_revision.fetch_add(1, Ordering::AcqRel);
                 let roots = watched_roots
                     .lock()
                     .map(|roots| roots.iter().cloned().collect::<Vec<_>>())
@@ -309,6 +347,7 @@ impl ContentSearchService {
             }
         };
 
+        let watcher_available = watcher.is_some();
         Ok(Self {
             index_dir,
             schema,
@@ -318,9 +357,12 @@ impl ContentSearchService {
             status_changed,
             watched_roots,
             watcher: Mutex::new(watcher),
+            watcher_available,
             interactive_until_ms,
             indexing_paused,
             search_cancel: Mutex::new(None),
+            index_revision,
+            query_cache: Mutex::new(None),
         })
     }
 
@@ -336,6 +378,7 @@ impl ContentSearchService {
             .map_err(|_| "内容搜索监听器锁不可用".to_string())?;
         for root in &roots {
             if watched.insert(root.clone()) {
+                self.index_revision.fetch_add(1, Ordering::AcqRel);
                 if let Some(watcher) = watcher.as_mut() {
                     let _ = watcher.watch(root, RecursiveMode::Recursive);
                 }
@@ -407,6 +450,10 @@ impl ContentSearchService {
     }
 
     pub fn clear(&self) -> Result<(), String> {
+        self.index_revision.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut cache) = self.query_cache.lock() {
+            *cache = None;
+        }
         self.command_tx
             .send(IndexCommand::Clear)
             .map_err(|_| "内容索引任务不可用".to_string())
@@ -488,6 +535,25 @@ impl ContentSearchService {
         started: Instant,
     ) -> Result<ContentSearchSnapshot, String> {
         let max_files = max_files.clamp(1, CONTENT_SEARCH_MAX_FILES);
+        let cache_key = ContentQueryCacheKey {
+            revision: self.index_revision.load(Ordering::Acquire),
+            roots: roots.to_vec(),
+            query: query.to_string(),
+            regex,
+            max_files,
+            filters,
+        };
+        if self.watcher_available
+            && !regex
+            && query.chars().count() >= 2
+            && let Ok(cache) = self.query_cache.lock()
+            && let Some(cached) = cache.as_ref()
+            && cached.key == cache_key
+        {
+            let mut snapshot = cached.snapshot.clone();
+            snapshot.duration_ms = started.elapsed().as_millis() as u64;
+            return Ok(snapshot);
+        }
         let status = self.status();
         if filters.kind == SearchKindFilter::Folders {
             return Ok(ContentSearchSnapshot {
@@ -577,7 +643,7 @@ impl ContentSearchService {
 
         hydrated.sort_by(compare_content_files);
         let total_matches = hydrated.iter().map(|file| file.match_count).sum();
-        Ok(ContentSearchSnapshot {
+        let snapshot = ContentSearchSnapshot {
             query: query.to_string(),
             roots: roots.to_vec(),
             files: hydrated,
@@ -587,7 +653,19 @@ impl ContentSearchService {
             scanned_documents: status.indexed_files,
             total_matches,
             duration_ms: started.elapsed().as_millis() as u64,
-        })
+        };
+        if self.watcher_available
+            && !partial
+            && !snapshot.files.is_empty()
+            && cache_key.revision == self.index_revision.load(Ordering::Acquire)
+            && let Ok(mut cache) = self.query_cache.lock()
+        {
+            *cache = Some(CachedContentQuery {
+                key: cache_key,
+                snapshot: snapshot.clone(),
+            });
+        }
+        Ok(snapshot)
     }
 
     fn search_index(
@@ -726,6 +804,9 @@ pub fn shared_service() -> Result<&'static Arc<ContentSearchService>, String> {
 }
 
 fn default_index_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("KITE_CONTENT_INDEX_DIR") {
+        return PathBuf::from(path);
+    }
     dirs::data_local_dir()
         .or_else(dirs::data_dir)
         .unwrap_or_else(std::env::temp_dir)
@@ -811,10 +892,15 @@ fn index_worker(
     status_changed: Arc<Condvar>,
     interactive_until_ms: Arc<AtomicU64>,
     indexing_paused: Arc<AtomicBool>,
+    index_revision: Arc<AtomicU64>,
     index_dir: PathBuf,
     started: mpsc::SyncSender<Result<(), String>>,
 ) {
-    let mut writer = match index.writer_with_num_threads(1, INDEX_WRITER_MEMORY_BYTES) {
+    let writer_threads = thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 4);
+    let mut writer = match index.writer_with_num_threads(writer_threads, INDEX_WRITER_MEMORY_BYTES)
+    {
         Ok(writer) => writer,
         Err(error) => {
             let message = format!("无法启动内容索引写入器：{error}");
@@ -855,6 +941,7 @@ fn index_worker(
                         &mut dirty_documents,
                         &mut last_commit,
                         indexed.len(),
+                        &index_revision,
                     );
                 }
                 continue;
@@ -879,6 +966,7 @@ fn index_worker(
                     &index_dir,
                     &interactive_until_ms,
                     &indexing_paused,
+                    &index_revision,
                     &mut resource_guard,
                     &index_dir,
                     &mut indexed,
@@ -905,6 +993,7 @@ fn index_worker(
                     &mut dirty_documents,
                     &mut last_commit,
                     indexed.len(),
+                    &index_revision,
                 );
                 set_index_state(
                     &status,
@@ -931,6 +1020,7 @@ fn index_worker(
                         &index_dir,
                         &interactive_until_ms,
                         &indexing_paused,
+                        &index_revision,
                         &mut resource_guard,
                         &index_dir,
                         &mut indexed,
@@ -965,9 +1055,7 @@ fn index_worker(
                         &mut dirty_documents,
                     );
                 }
-                if dirty_documents >= COMMIT_DOCUMENT_INTERVAL
-                    || last_commit.elapsed() >= COMMIT_TIME_INTERVAL
-                {
+                if dirty_documents > 0 {
                     commit_index(
                         &mut writer,
                         &reader,
@@ -976,6 +1064,7 @@ fn index_worker(
                         &mut dirty_documents,
                         &mut last_commit,
                         indexed.len(),
+                        &index_revision,
                     );
                 }
                 set_index_state(
@@ -1004,6 +1093,7 @@ fn index_worker(
                     &mut dirty_documents,
                     &mut last_commit,
                     0,
+                    &index_revision,
                 );
                 set_index_state(&status, &status_changed, ContentIndexState::Idle, 0, None);
             }
@@ -1018,6 +1108,7 @@ fn index_worker(
             &mut dirty_documents,
             &mut last_commit,
             indexed.len(),
+            &index_revision,
         );
     }
 }
@@ -1030,6 +1121,7 @@ fn index_root(
     index_dir: &Path,
     interactive_until_ms: &AtomicU64,
     indexing_paused: &AtomicBool,
+    index_revision: &AtomicU64,
     resource_guard: &mut IndexResourceGuard,
     index_dir_for_guard: &Path,
     indexed: &mut HashMap<String, IndexedMeta>,
@@ -1050,6 +1142,7 @@ fn index_root(
         .filter_entry(move |entry| entry.depth() == 0 || should_descend(entry.path(), &index_dir));
 
     let mut visited_files = 0usize;
+    let mut changed_paths = Vec::new();
     for item in builder.build() {
         wait_for_index_permission(
             interactive_until_ms,
@@ -1070,23 +1163,176 @@ fn index_root(
         }
         let path = entry.path();
         let key = path_key(path);
-        seen.insert(key);
-        if index_file(writer, schema, path, root, indexed, dirty_documents).unwrap_or(false)
-            && (*dirty_documents >= COMMIT_DOCUMENT_INTERVAL
-                || last_commit.elapsed() >= COMMIT_TIME_INTERVAL)
+        seen.insert(key.clone());
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            remove_indexed_key(&key, schema.path_key, writer, indexed, dirty_documents);
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > CONTENT_SEARCH_MAX_FILE_BYTES
+            || is_cloud_placeholder(path, &metadata)
         {
-            commit_index(
-                writer,
-                reader,
-                status,
-                status_changed,
-                dirty_documents,
-                last_commit,
-                indexed.len(),
-            );
+            remove_indexed_key(&key, schema.path_key, writer, indexed, dirty_documents);
+            continue;
         }
-        thread::sleep(Duration::from_millis(1));
+        let modified_ms = modified_ms(&metadata);
+        if indexed.get(&key).is_some_and(|current| {
+            current.size == metadata.len() && current.modified_ms == modified_ms
+        }) {
+            continue;
+        }
+        changed_paths.push(path.to_path_buf());
     }
+
+    let workers = thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 4)
+        .min(changed_paths.len().max(1));
+    let next = AtomicUsize::new(0);
+    let (result_tx, result_rx) = mpsc::sync_channel::<PreparedIndexWrite>(workers * 4);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let result_tx = result_tx.clone();
+            let changed_paths = &changed_paths;
+            let next = &next;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = changed_paths.get(index) else {
+                        break;
+                    };
+                    wait_for_index_worker_permission(interactive_until_ms, indexing_paused);
+                    if result_tx.send(prepare_index_write(path, root)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(result_tx);
+        for _ in 0..changed_paths.len() {
+            let Ok(prepared) = result_rx.recv() else {
+                break;
+            };
+            if apply_prepared_index_write(writer, schema, indexed, dirty_documents, prepared)
+                && (*dirty_documents >= COMMIT_DOCUMENT_INTERVAL
+                    || last_commit.elapsed() >= COMMIT_TIME_INTERVAL)
+            {
+                commit_index(
+                    writer,
+                    reader,
+                    status,
+                    status_changed,
+                    dirty_documents,
+                    last_commit,
+                    indexed.len(),
+                    index_revision,
+                );
+            }
+        }
+    });
+
+    if *dirty_documents > 0 && last_commit.elapsed() >= COMMIT_TIME_INTERVAL {
+        commit_index(
+            writer,
+            reader,
+            status,
+            status_changed,
+            dirty_documents,
+            last_commit,
+            indexed.len(),
+            index_revision,
+        );
+    }
+}
+
+fn prepare_index_write(path: &Path, root: &Path) -> PreparedIndexWrite {
+    let key = path_key(path);
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => return PreparedIndexWrite::Remove(key),
+    };
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > CONTENT_SEARCH_MAX_FILE_BYTES
+        || is_cloud_placeholder(path, &metadata)
+    {
+        return PreparedIndexWrite::Remove(key);
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return PreparedIndexWrite::Remove(key),
+    };
+    if bytes.contains(&0) {
+        return PreparedIndexWrite::Remove(key);
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return PreparedIndexWrite::Remove(key);
+    };
+    PreparedIndexWrite::Upsert(PreparedIndexDocument {
+        key,
+        path: path.to_path_buf(),
+        root: root.to_path_buf(),
+        size: metadata.len(),
+        modified_ms: modified_ms(&metadata),
+        text,
+    })
+}
+
+fn apply_prepared_index_write(
+    writer: &mut IndexWriter,
+    schema: &ContentFields,
+    indexed: &mut HashMap<String, IndexedMeta>,
+    dirty_documents: &mut usize,
+    prepared: PreparedIndexWrite,
+) -> bool {
+    let file = match prepared {
+        PreparedIndexWrite::Upsert(file) => file,
+        PreparedIndexWrite::Remove(key) => {
+            let changed = indexed.contains_key(&key);
+            remove_indexed_key(&key, schema.path_key, writer, indexed, dirty_documents);
+            return changed;
+        }
+    };
+    let path_text = file.path.to_string_lossy().into_owned();
+    let root_text = file.root.to_string_lossy().into_owned();
+    let root_key = path_key(&file.root);
+    let name = file
+        .path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_text.clone());
+    let extension = file
+        .path
+        .extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    writer.delete_term(Term::from_field_text(schema.path_key, &file.key));
+    let mut document = TantivyDocument::default();
+    document.add_text(schema.path_key, &file.key);
+    document.add_text(schema.path, &path_text);
+    document.add_text(schema.root_key, &root_key);
+    document.add_text(schema.root, &root_text);
+    document.add_text(schema.name, &name);
+    document.add_u64(schema.size, file.size);
+    document.add_i64(schema.modified_ms, file.modified_ms);
+    document.add_text(schema.extension_key, extension);
+    document.add_text(schema.body, file.text);
+    if writer.add_document(document).is_err() {
+        return false;
+    }
+    indexed.insert(
+        file.key,
+        IndexedMeta {
+            path: file.path,
+            root_key,
+            size: file.size,
+            modified_ms: file.modified_ms,
+        },
+    );
+    *dirty_documents += 1;
+    true
 }
 
 fn index_file(
@@ -1157,7 +1403,9 @@ fn index_file(
     document.add_u64(schema.size, metadata.len());
     document.add_i64(schema.modified_ms, modified_ms);
     document.add_text(schema.extension_key, extension);
-    document.add_text(schema.body, text.to_lowercase());
+    // The schema's default tokenizer applies the same lowercase filter used by
+    // indexed queries. Avoid a second full-document allocation here.
+    document.add_text(schema.body, text);
     writer
         .add_document(document)
         .map_err(|error| format!("无法写入内容索引：{error}"))?;
@@ -1231,6 +1479,7 @@ fn remove_path_from_index(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_index(
     writer: &mut IndexWriter,
     reader: &IndexReader,
@@ -1239,13 +1488,15 @@ fn commit_index(
     dirty_documents: &mut usize,
     last_commit: &mut Instant,
     indexed_files: usize,
+    index_revision: &AtomicU64,
 ) {
-    if *dirty_documents == 0 && last_commit.elapsed() < COMMIT_TIME_INTERVAL {
+    if *dirty_documents == 0 {
         return;
     }
     match writer.commit() {
         Ok(_) => {
             let _ = reader.reload();
+            index_revision.fetch_add(1, Ordering::AcqRel);
             *dirty_documents = 0;
             *last_commit = Instant::now();
             set_index_state(
@@ -1479,10 +1730,29 @@ fn search_file_matches(
         count: 0,
         cancel,
     };
+    let file =
+        fs::File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
+    let reader = CancellableReader { file, cancel };
     searcher
-        .search_path(&matcher, path, &mut sink)
+        .search_reader(&matcher, reader, &mut sink)
         .map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
     Ok((sink.count, sink.matches))
+}
+
+struct CancellableReader<'a> {
+    file: fs::File,
+    cancel: &'a AtomicBool,
+}
+
+impl Read for CancellableReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            // `Interrupted` tells generic readers to retry immediately. Use a terminal error so
+            // a cancelled grep search does not spin forever on a file with no match.
+            return Err(io::Error::other("interrupted: content search cancelled"));
+        }
+        self.file.read(buffer)
+    }
 }
 
 struct LineSink<'a> {
@@ -1729,6 +1999,17 @@ fn wait_for_index_permission(
     }
 }
 
+fn wait_for_index_worker_permission(
+    interactive_until_ms: &AtomicU64,
+    indexing_paused: &AtomicBool,
+) {
+    while indexing_paused.load(Ordering::Relaxed)
+        || now_millis() < interactive_until_ms.load(Ordering::Relaxed)
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn text_value(document: &TantivyDocument, field: Field) -> Option<String> {
     document
         .get_first(field)
@@ -1918,6 +2199,68 @@ mod tests {
         let _ = fs::remove_dir_all(root);
         service.set_indexing_paused(true);
         let _ = fs::remove_dir_all(service.index_dir.clone());
+    }
+
+    #[test]
+    fn watched_change_invalidates_cached_query_results() {
+        let root = test_root("cache-watch");
+        fs::create_dir_all(&root).expect("create root");
+        let file = root.join("cached.txt");
+        fs::write(&file, "cacheable needle\n").expect("write original content");
+        let service =
+            ContentSearchService::open_at(test_root("index-cache-watch")).expect("open service");
+        service
+            .ensure_roots(std::slice::from_ref(&root))
+            .expect("ensure root");
+        wait_until_ready(&service, 1);
+
+        let original = service
+            .search(std::slice::from_ref(&root), "cacheable", false, 20)
+            .expect("search original content")
+            .expect("original search returns");
+        assert_eq!(original.total_matches, 1);
+        let revision = service.index_revision.load(Ordering::Acquire);
+
+        fs::write(&file, "cacheable needle\ncacheable needle again\n")
+            .expect("write changed content");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.index_revision.load(Ordering::Acquire) == revision {
+            assert!(
+                Instant::now() < deadline,
+                "watcher did not invalidate query cache"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let changed = service
+            .search(std::slice::from_ref(&root), "cacheable", false, 20)
+            .expect("search changed content")
+            .expect("changed search returns");
+        assert_eq!(changed.total_matches, 2);
+
+        service.set_indexing_paused(true);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(service.index_dir.clone());
+    }
+
+    #[test]
+    fn search_file_reader_honors_cancellation_without_a_match() {
+        let root = test_root("cancel-reader");
+        fs::create_dir_all(&root).expect("create root");
+        let file = root.join("large.txt");
+        fs::write(
+            &file,
+            "ordinary line without the selected token\n".repeat(180_000),
+        )
+        .expect("write cancellation fixture");
+        let cancel = AtomicBool::new(true);
+        let started = Instant::now();
+        let error = search_file_matches(&file, "not-present", false, &cancel)
+            .expect_err("cancelled reader must stop before scanning the whole file");
+        assert!(error.to_lowercase().contains("interrupted") || error.contains("中断"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

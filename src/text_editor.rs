@@ -1,14 +1,99 @@
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use atomicwrites::{AllowOverwrite, AtomicFile};
+use memmap2::{Mmap, MmapOptions};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::document::{FileIdentity, file_identity};
+
 pub const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+const DOCUMENT_CACHE_ENTRIES: usize = 8;
+
+struct CachedTextDocument {
+    path: PathBuf,
+    identity: FileIdentity,
+    document: TextDocument,
+}
+
+#[derive(Default)]
+struct TextDocumentCache {
+    entries: VecDeque<CachedTextDocument>,
+}
+
+impl TextDocumentCache {
+    fn get(&self, path: &Path, identity: &FileIdentity) -> Option<TextDocument> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.path == path && entry.identity == *identity)
+            .map(|entry| entry.document.clone())
+    }
+
+    fn insert(&mut self, path: &Path, identity: FileIdentity, document: TextDocument) {
+        self.entries.retain(|entry| entry.path != path);
+        while self.entries.len() >= DOCUMENT_CACHE_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(CachedTextDocument {
+            path: path.to_path_buf(),
+            identity,
+            document,
+        });
+    }
+
+    fn invalidate(&mut self, path: &Path) {
+        self.entries.retain(|entry| entry.path != path);
+    }
+}
+
+enum TextBytes {
+    Mapped(Mmap),
+    Owned(Vec<u8>),
+    Empty,
+}
+
+impl TextBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Mapped(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+            Self::Empty => &[],
+        }
+    }
+}
+
+fn document_cache() -> &'static RwLock<TextDocumentCache> {
+    static CACHE: OnceLock<RwLock<TextDocumentCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(TextDocumentCache::default()))
+}
+
+fn cached_document(path: &Path, identity: &FileIdentity) -> Option<TextDocument> {
+    document_cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path, identity)
+}
+
+fn cache_document(path: &Path, identity: FileIdentity, document: &TextDocument) {
+    document_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path, identity, document.clone());
+}
+
+fn invalidate_document_cache(path: &Path) {
+    document_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .invalidate(path);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextLineEnding {
@@ -36,13 +121,14 @@ impl TextLineEnding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextDocument {
     pub path: PathBuf,
-    pub text: String,
+    pub text: Arc<str>,
     pub language: String,
     pub line_ending: TextLineEnding,
     pub has_bom: bool,
     pub content_sha256: String,
     pub byte_len: u64,
     source: DocumentSource,
+    line_starts: Arc<[u32]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,9 +138,26 @@ enum DocumentSource {
 }
 
 impl TextDocument {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Byte offsets for the normalized document lines. The cached snapshot is
+    /// shared by repeated opens, so consumers do not rescan an 8 MiB document
+    /// each time the editor or minimap becomes visible.
+    pub fn line_starts(&self) -> &[u32] {
+        &self.line_starts
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.line_starts.len()
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
-        let metadata =
-            fs::metadata(path).map_err(|error| format!("无法读取文本文件信息：{error}"))?;
+        let file = File::open(path).map_err(|error| format!("无法读取文本文件信息：{error}"))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("无法读取文本文件信息：{error}"))?;
         if !metadata.is_file() {
             return Err("目标不是文件".to_string());
         }
@@ -65,8 +168,21 @@ impl TextDocument {
             ));
         }
 
-        let bytes = fs::read(path).map_err(|error| format!("无法读取文本文件：{error}"))?;
-        decode_text(path, &bytes, metadata.len(), DocumentSource::PlainText)
+        let identity = file_identity(&metadata);
+        if let Some(document) = cached_document(path, &identity) {
+            return Ok(document);
+        }
+
+        let bytes = read_text_bytes(file, metadata.len())
+            .map_err(|error| format!("无法读取文本文件：{error}"))?;
+        let document = decode_text(
+            path,
+            bytes.as_slice(),
+            metadata.len(),
+            DocumentSource::PlainText,
+        )?;
+        cache_document(path, identity, &document);
+        Ok(document)
     }
 
     /// Opens a plain text file or the editable XML/JSON payload inside a
@@ -253,6 +369,7 @@ fn write_text_document(
     AtomicFile::new(path, AllowOverwrite)
         .write(|file| file.write_all(&bytes))
         .map_err(|error| format!("无法保存文本文件：{error}"))?;
+    invalidate_document_cache(path);
     TextDocument::open(path)
 }
 
@@ -366,16 +483,33 @@ fn decode_text(
     let text =
         std::str::from_utf8(content).map_err(|_| "此文件不是 UTF-8 文本文件。".to_string())?;
     let line_ending = detect_line_ending(text);
+    let normalized = normalize_line_endings(text);
+    let line_starts = line_starts(&normalized);
     Ok(TextDocument {
         path: path.to_path_buf(),
-        text: normalize_line_endings(text),
+        text: Arc::from(normalized),
         language: language_for_path(path),
         line_ending,
         has_bom,
         content_sha256: hash_bytes(bytes),
         byte_len,
         source,
+        line_starts: line_starts.into(),
     })
+}
+
+fn read_text_bytes(mut file: File, len: u64) -> std::io::Result<TextBytes> {
+    if len == 0 {
+        return Ok(TextBytes::Empty);
+    }
+    match unsafe { MmapOptions::new().map(&file) } {
+        Ok(bytes) => Ok(TextBytes::Mapped(bytes)),
+        Err(_) => {
+            let mut bytes = Vec::with_capacity(len.min(MAX_TEXT_FILE_BYTES) as usize);
+            file.read_to_end(&mut bytes)?;
+            Ok(TextBytes::Owned(bytes))
+        }
+    }
 }
 
 fn read_package(path: &Path) -> Result<Vec<u8>, String> {
@@ -504,6 +638,7 @@ fn save_zip_entry_to(
     AtomicFile::new(target_path, AllowOverwrite)
         .write(|file| file.write_all(output.get_ref()))
         .map_err(|error| format!("无法保存文档包：{error}"))?;
+    invalidate_document_cache(target_path);
     TextDocument::open_editable(target_path)
 }
 
@@ -568,7 +703,47 @@ fn detect_line_ending(text: &str) -> TextLineEnding {
 }
 
 fn normalize_line_endings(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+    let bytes = text.as_bytes();
+    if !bytes.contains(&b'\r') {
+        return text.to_owned();
+    }
+
+    let mut normalized = String::with_capacity(bytes.len());
+    let mut copied = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                normalized.push_str(&text[copied..index]);
+                normalized.push('\n');
+                index += 1;
+                if bytes.get(index) == Some(&b'\n') {
+                    index += 1;
+                }
+                copied = index;
+            }
+            b'\n' => index += 1,
+            _ => index += 1,
+        }
+    }
+    normalized.push_str(&text[copied..]);
+    normalized
+}
+
+fn line_starts(text: &str) -> Vec<u32> {
+    let mut starts = Vec::with_capacity(text.len() / 48 + 1);
+    starts.push(0);
+    for (index, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            let next = index + 1;
+            if next <= u32::MAX as usize {
+                starts.push(next as u32);
+            } else {
+                break;
+            }
+        }
+    }
+    starts
 }
 
 fn encode_text(text: &str, line_ending: TextLineEnding, has_bom: bool) -> Vec<u8> {
@@ -614,9 +789,28 @@ mod tests {
         let document = super::TextDocument::open(&path).expect("open document");
         assert!(document.has_bom);
         assert_eq!(document.line_ending, TextLineEnding::CrLf);
-        assert_eq!(document.text, "fn main() {\n}\n");
+        assert_eq!(document.text.as_ref(), "fn main() {\n}\n");
         assert_eq!(document.language, "rust");
         assert_eq!(language_for_path(&path), "rust");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn repeated_opens_reuse_snapshot_and_revalidate_file_identity() {
+        let path = temporary_path("snapshot");
+        fs::write(&path, "first\nsecond\n").expect("write fixture");
+
+        let first = super::TextDocument::open(&path).expect("first open");
+        let second = super::TextDocument::open(&path).expect("cached open");
+        assert!(std::sync::Arc::ptr_eq(&first.text, &second.text));
+        assert_eq!(first.line_starts(), &[0, 6, 13]);
+        assert_eq!(first.line_count(), 3);
+
+        fs::write(&path, "third\nsecond\n").expect("replace fixture with same length");
+        let changed = super::TextDocument::open(&path).expect("open changed fixture");
+        assert_eq!(changed.text.as_ref(), "third\nsecond\n");
+        assert!(!std::sync::Arc::ptr_eq(&first.text, &changed.text));
+
         let _ = fs::remove_file(path);
     }
 
@@ -718,7 +912,7 @@ mod tests {
         let document = super::TextDocument::open(&path).expect("open document");
         fs::write(&path, "external").expect("modify fixture");
         let saved = document.overwrite("from Kite").expect("force overwrite");
-        assert_eq!(saved.text, "from Kite");
+        assert_eq!(saved.text.as_ref(), "from Kite");
         assert_eq!(fs::read_to_string(&path).unwrap(), "from Kite");
         let _ = fs::remove_file(path);
     }

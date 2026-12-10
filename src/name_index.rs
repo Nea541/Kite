@@ -1,11 +1,12 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,26 +18,25 @@ use serde::{Deserialize, Serialize};
 use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::query::{BooleanQuery, Occur, Query, RangeQuery, RegexQuery, TermQuery};
 use tantivy::schema::{
-    Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TantivyDocument, Value,
+    Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TEXT, TantivyDocument, Value,
 };
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Term};
 use thread_priority::{ThreadBuilderExt, ThreadPriority};
 
 use crate::fs::{
     EntryKind, FileEntry, GlobalNameSearchSnapshot, SEARCH_RESULT_LIMIT, has_generated_parent,
-    is_generated_search_directory, is_hidden, sort_global_name_entries,
+    is_generated_search_directory, is_hidden,
 };
-#[cfg(test)]
-use crate::search_filters::SearchTimeFilter;
-use crate::search_filters::{SearchFilters, SearchKindFilter};
+use crate::search_filters::{SearchFilters, SearchKindFilter, SearchTimeFilter};
 #[cfg(windows)]
 use crate::usn_journal;
 
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 const INDEX_WRITER_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const COMMIT_DOCUMENT_INTERVAL: usize = 25_000;
 const COMMIT_TIME_INTERVAL: Duration = Duration::from_secs(5);
 const QUERY_CANDIDATE_LIMIT: usize = 5_000;
+const QUERY_CACHE_CAPACITY: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameIndexState {
@@ -170,6 +170,113 @@ impl RootStatus {
     }
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct NameQueryKey {
+    roots: Vec<String>,
+    query: String,
+    kind: u8,
+    modified: u8,
+}
+
+impl NameQueryKey {
+    fn new(roots: &[PathBuf], query: &str, filters: SearchFilters) -> Self {
+        Self {
+            roots: roots.iter().map(|root| path_key(root)).collect(),
+            query: query.to_string(),
+            kind: filter_kind_key(filters.kind),
+            modified: filter_modified_key(filters.modified),
+        }
+    }
+}
+
+struct NameQueryCache {
+    generation: u64,
+    revision: u64,
+    entries: HashMap<NameQueryKey, GlobalNameSearchSnapshot>,
+    order: VecDeque<NameQueryKey>,
+}
+
+impl NameQueryCache {
+    fn new() -> Self {
+        Self {
+            generation: u64::MAX,
+            revision: u64::MAX,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn clear_for(&mut self, generation: u64, revision: u64) {
+        if self.generation != generation || self.revision != revision {
+            self.generation = generation;
+            self.revision = revision;
+            self.entries.clear();
+            self.order.clear();
+        }
+    }
+
+    fn get(
+        &mut self,
+        key: &NameQueryKey,
+        generation: u64,
+        revision: u64,
+    ) -> Option<GlobalNameSearchSnapshot> {
+        self.clear_for(generation, revision);
+        let snapshot = self.entries.get(key).cloned()?;
+        self.order.retain(|queued| queued != key);
+        self.order.push_back(key.clone());
+        Some(snapshot)
+    }
+
+    fn insert(
+        &mut self,
+        key: NameQueryKey,
+        snapshot: GlobalNameSearchSnapshot,
+        generation: u64,
+        revision: u64,
+    ) {
+        self.clear_for(generation, revision);
+        if self.entries.contains_key(&key) {
+            self.order.retain(|queued| queued != &key);
+        } else if self.entries.len() >= QUERY_CACHE_CAPACITY
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, snapshot);
+    }
+}
+
+struct RankedNameEntry {
+    entry: FileEntry,
+    lower_name: String,
+    match_rank: u8,
+    path_quality_rank: i16,
+    depth: usize,
+}
+
+fn filter_kind_key(kind: SearchKindFilter) -> u8 {
+    match kind {
+        SearchKindFilter::All => 0,
+        SearchKindFilter::Folders => 1,
+        SearchKindFilter::Documents => 2,
+        SearchKindFilter::SourceCode => 3,
+        SearchKindFilter::Markdown => 4,
+        SearchKindFilter::Images => 5,
+        SearchKindFilter::Media => 6,
+    }
+}
+
+fn filter_modified_key(modified: SearchTimeFilter) -> u8 {
+    match modified {
+        SearchTimeFilter::Any => 0,
+        SearchTimeFilter::Last24Hours => 1,
+        SearchTimeFilter::Last7Days => 2,
+        SearchTimeFilter::Last30Days => 3,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Manifest {
     version: u32,
@@ -195,16 +302,22 @@ struct NameFields {
     path: Field,
     root_key: Field,
     name_key: Field,
+    name_ngrams: Field,
     is_dir: Field,
     modified_ms: Field,
     extension_key: Field,
+    size: Field,
 }
 
 enum IndexCommand {
-    EnsureRoot(PathBuf),
+    EnsureRoot {
+        root: PathBuf,
+        revision: u64,
+    },
     PathChanged {
         path: PathBuf,
         root: PathBuf,
+        revision: u64,
     },
     #[cfg(windows)]
     JournalAdvanced {
@@ -212,8 +325,13 @@ enum IndexCommand {
         journal_id: u64,
         next_usn: i64,
     },
-    RemoveRoot(PathBuf),
-    Clear,
+    RemoveRoot {
+        root: PathBuf,
+        revision: u64,
+    },
+    Clear {
+        revision: u64,
+    },
 }
 
 #[cfg(windows)]
@@ -282,6 +400,11 @@ pub struct NameIndexService {
     command_tx: mpsc::Sender<IndexCommand>,
     statuses: Arc<Mutex<HashMap<String, RootStatus>>>,
     pending: Arc<Mutex<HashSet<String>>>,
+    change_revision: Arc<AtomicU64>,
+    applied_revision: Arc<AtomicU64>,
+    query_cache: Mutex<NameQueryCache>,
+    #[cfg(test)]
+    query_cache_hits: AtomicU64,
     watched_roots: Arc<Mutex<BTreeSet<PathBuf>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
     #[cfg(windows)]
@@ -319,10 +442,13 @@ impl NameIndexService {
             .map_err(|error| format!("无法打开名称索引：{error}"))?;
         let statuses = Arc::new(Mutex::new(load_manifest(&index_dir)));
         let pending = Arc::new(Mutex::new(HashSet::new()));
+        let change_revision = Arc::new(AtomicU64::new(0));
+        let applied_revision = Arc::new(AtomicU64::new(0));
         let (command_tx, command_rx) = mpsc::channel();
         {
             let statuses = Arc::clone(&statuses);
             let pending = Arc::clone(&pending);
+            let applied_revision = Arc::clone(&applied_revision);
             let reader = reader.clone();
             let schema = schema.clone();
             let worker_index_dir = index_dir.clone();
@@ -336,6 +462,7 @@ impl NameIndexService {
                         command_rx,
                         statuses,
                         pending,
+                        applied_revision,
                         worker_index_dir,
                     );
                 })
@@ -350,6 +477,11 @@ impl NameIndexService {
             command_tx,
             statuses,
             pending,
+            change_revision,
+            applied_revision,
+            query_cache: Mutex::new(NameQueryCache::new()),
+            #[cfg(test)]
+            query_cache_hits: AtomicU64::new(0),
             watched_roots: Arc::new(Mutex::new(BTreeSet::new())),
             watcher: Mutex::new(None),
             #[cfg(windows)]
@@ -453,7 +585,11 @@ impl NameIndexService {
                         false,
                     );
                     let _ = save_manifest(&self.index_dir, &self.statuses);
-                    let _ = self.command_tx.send(IndexCommand::EnsureRoot(status.root));
+                    let revision = self.next_revision();
+                    let _ = self.command_tx.send(IndexCommand::EnsureRoot {
+                        root: status.root,
+                        revision,
+                    });
                 }
                 continue;
             }
@@ -483,18 +619,29 @@ impl NameIndexService {
                     },
                 );
             }
-            let _ = self.command_tx.send(IndexCommand::EnsureRoot(root));
+            let revision = self.next_revision();
+            let _ = self
+                .command_tx
+                .send(IndexCommand::EnsureRoot { root, revision });
         }
     }
 
     pub fn remove_root(&self, root: PathBuf) {
         self.remove_usn_subscription(&root);
-        let _ = self.command_tx.send(IndexCommand::RemoveRoot(root));
+        let revision = self.next_revision();
+        let _ = self
+            .command_tx
+            .send(IndexCommand::RemoveRoot { root, revision });
     }
 
     pub fn clear(&self) {
         self.stop_usn_watchers();
-        let _ = self.command_tx.send(IndexCommand::Clear);
+        let revision = self.next_revision();
+        let _ = self.command_tx.send(IndexCommand::Clear { revision });
+    }
+
+    fn next_revision(&self) -> u64 {
+        self.change_revision.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     pub fn status(&self, roots: &[PathBuf]) -> Vec<NameIndexStatus> {
@@ -553,13 +700,27 @@ impl NameIndexService {
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let _ = self.reader.reload();
+
+        let query_lower = query_text.to_lowercase();
+        let query_key = NameQueryKey::new(&roots, query_text, filters);
+        let applied_revision = self.applied_revision.load(Ordering::Acquire);
         let searcher = self.reader.searcher();
-        let name_query = RegexQuery::from_pattern(
-            &format!(".*{}.*", regex::escape(&query_text.to_lowercase())),
-            self.schema.name_key,
-        )
-        .map_err(|error| format!("无法生成名称索引查询：{error}"))?;
+        let generation = searcher.generation().generation_id();
+        let cacheable = all_usable && filters.modified == SearchTimeFilter::Any;
+        if cacheable
+            && let Ok(mut cache) = self.query_cache.lock()
+            && let Some(snapshot) = cache.get(&query_key, generation, applied_revision)
+        {
+            #[cfg(test)]
+            self.query_cache_hits.fetch_add(1, Ordering::Relaxed);
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            return Ok(Some(snapshot));
+        }
+
+        let validate_metadata =
+            !all_usable || self.change_revision.load(Ordering::Acquire) != applied_revision;
         let root_queries = roots
             .iter()
             .map(|root| {
@@ -574,10 +735,8 @@ impl NameIndexService {
                 .map(|query| (Occur::Should, query))
                 .collect(),
         );
-        let mut clauses = vec![
-            (Occur::Must, Box::new(name_query) as Box<dyn Query>),
-            (Occur::Must, Box::new(scope_query) as Box<dyn Query>),
-        ];
+        let mut clauses = vec![(Occur::Must, Box::new(scope_query) as Box<dyn Query>)];
+        Self::add_name_query(&self.schema, &query_lower, &mut clauses)?;
         Self::add_filter_queries(&self.schema, filters, &mut clauses)?;
         let index_query = BooleanQuery::new(clauses);
         let top_docs = searcher
@@ -586,7 +745,8 @@ impl NameIndexService {
                 &TopDocs::with_limit(QUERY_CANDIDATE_LIMIT).order_by_score(),
             )
             .map_err(|error| format!("无法查询名称索引：{error}"))?;
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(SEARCH_RESULT_LIMIT.min(top_docs.len()));
+        let mut seen = HashSet::new();
         for (_, address) in top_docs.iter() {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(None);
@@ -605,59 +765,120 @@ impl NameIndexService {
                 .file_name()
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                let _ = self.command_tx.send(IndexCommand::PathChanged {
-                    path: path.clone(),
-                    root: root.clone(),
-                });
+            let lower_name = name.to_lowercase();
+            if !lower_name.contains(&query_lower) || !seen.insert(path_key(&path)) {
                 continue;
+            }
+
+            let stored_is_dir = document
+                .get_first(self.schema.is_dir)
+                .and_then(|value| value.as_u64())
+                .is_some_and(|value| value != 0);
+            let stored_size = document
+                .get_first(self.schema.size)
+                .and_then(|value| value.as_u64())
+                .unwrap_or_default();
+            let stored_modified_ms = document
+                .get_first(self.schema.modified_ms)
+                .and_then(|value| value.as_i64());
+            let stored_extension = text_value(&document, self.schema.extension_key)
+                .unwrap_or_else(|| extension_for_path(&path));
+
+            let (is_dir, size, extension, modified) = if validate_metadata {
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    self.queue_path_change(path, root);
+                    continue;
+                };
+                if is_hidden(&metadata, &name)
+                    || (metadata.is_dir() && is_generated_search_directory(&path))
+                    || has_generated_parent(&path, root)
+                {
+                    self.queue_path_change(path, root);
+                    continue;
+                }
+                if !filters.matches(&path, metadata.is_dir(), metadata.modified().ok()) {
+                    continue;
+                }
+                (
+                    metadata.is_dir(),
+                    metadata.len(),
+                    extension_for_path(&path),
+                    metadata.modified().ok(),
+                )
+            } else {
+                if !filters.matches_unix_ms(
+                    &path,
+                    stored_is_dir,
+                    stored_modified_ms.filter(|value| *value >= 0),
+                ) {
+                    continue;
+                }
+                (
+                    stored_is_dir,
+                    stored_size,
+                    stored_extension,
+                    stored_modified_ms.and_then(system_time_from_unix_ms),
+                )
             };
-            if is_hidden(&metadata, &name)
-                || (metadata.is_dir() && is_generated_search_directory(&path))
-                || has_generated_parent(&path, root)
-            {
-                let _ = self.command_tx.send(IndexCommand::PathChanged {
-                    path: path.clone(),
-                    root: root.clone(),
-                });
-                continue;
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
             }
-            if !filters.matches(&path, metadata.is_dir(), metadata.modified().ok()) {
-                continue;
-            }
-            let kind = if metadata.is_dir() {
+            let kind = if is_dir {
                 EntryKind::Directory
             } else {
                 EntryKind::File
             };
-            let extension = path
-                .extension()
-                .map(|value| value.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            entries.push(FileEntry {
-                path,
-                name,
-                kind,
-                size: metadata.len(),
-                modified: metadata.modified().ok(),
-                extension,
-                git_status: None,
-                svn_status: None,
+            entries.push(RankedNameEntry {
+                path_quality_rank: crate::fs::search_path_quality_rank(&path),
+                depth: path.components().count(),
+                match_rank: indexed_name_match_rank(&lower_name, &query_lower),
+                lower_name,
+                entry: FileEntry {
+                    path,
+                    name,
+                    kind,
+                    size,
+                    modified,
+                    extension,
+                    git_status: None,
+                    svn_status: None,
+                },
             });
         }
-        sort_global_name_entries(&mut entries, query_text);
-        let mut seen = HashSet::new();
-        entries.retain(|entry| seen.insert(path_key(&entry.path)));
+        sort_ranked_name_entries(&mut entries);
         let truncated =
             top_docs.len() >= QUERY_CANDIDATE_LIMIT || entries.len() > SEARCH_RESULT_LIMIT;
         entries.truncate(SEARCH_RESULT_LIMIT);
-        Ok(Some(GlobalNameSearchSnapshot {
+        let entries = entries
+            .into_iter()
+            .map(|ranked| ranked.entry)
+            .collect::<Vec<_>>();
+        let snapshot = GlobalNameSearchSnapshot {
             roots,
             query: query_text.to_string(),
             entries,
             truncated,
             partial: !all_usable,
-        }))
+        };
+        if cacheable
+            && self.change_revision.load(Ordering::Acquire) == applied_revision
+            && let Ok(mut cache) = self.query_cache.lock()
+        {
+            cache.insert(query_key, snapshot.clone(), generation, applied_revision);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        Ok(Some(snapshot))
+    }
+
+    fn queue_path_change(&self, path: PathBuf, root: &Path) {
+        let revision = self.next_revision();
+        let _ = self.command_tx.send(IndexCommand::PathChanged {
+            path,
+            root: root.to_path_buf(),
+            revision,
+        });
     }
 
     fn coverage(&self, roots: &[PathBuf]) -> (bool, bool) {
@@ -679,6 +900,37 @@ impl NameIndexService {
             }
         }
         (covered_any, all_usable)
+    }
+
+    fn add_name_query(
+        schema: &NameFields,
+        query_lower: &str,
+        clauses: &mut Vec<(Occur, Box<dyn Query>)>,
+    ) -> Result<(), String> {
+        let hashes = ngram_hashes(query_lower);
+        if hashes.is_empty() {
+            let query = RegexQuery::from_pattern(
+                &format!(".*{}.*", regex::escape(query_lower)),
+                schema.name_key,
+            )
+            .map_err(|error| format!("无法生成名称索引查询：{error}"))?;
+            clauses.push((Occur::Must, Box::new(query)));
+            return Ok(());
+        }
+        let trigram_clauses = hashes
+            .into_iter()
+            .map(|hash| {
+                (
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(schema.name_ngrams, &format!("{hash:016x}")),
+                        IndexRecordOption::Basic,
+                    )) as Box<dyn Query>,
+                )
+            })
+            .collect::<Vec<_>>();
+        clauses.push((Occur::Must, Box::new(BooleanQuery::new(trigram_clauses))));
+        Ok(())
     }
 
     fn add_filter_queries(
@@ -819,6 +1071,7 @@ impl NameIndexService {
         let command_tx = self.command_tx.clone();
         let statuses = Arc::clone(&self.statuses);
         let pending = Arc::clone(&self.pending);
+        let change_revision = Arc::clone(&self.change_revision);
         let watcher_volume_root = volume_root.clone();
         let watcher_subscriptions = Arc::clone(&subscriptions);
         let thread_cancel = Arc::clone(&cancel);
@@ -834,6 +1087,7 @@ impl NameIndexService {
                     pending,
                     thread_cancel,
                     thread_alive,
+                    change_revision,
                 );
             })
             .map_err(|error| format!("无法启动 USN 监听线程：{error}"))?;
@@ -900,11 +1154,31 @@ impl NameIndexService {
         if watcher_guard.is_none() {
             let command_tx = self.command_tx.clone();
             let watched_roots = Arc::clone(&self.watched_roots);
+            let change_revision = Arc::clone(&self.change_revision);
+            let statuses = Arc::clone(&self.statuses);
             let index_dir = self.index_dir.clone();
             let watcher =
                 notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                    let Ok(event) = result else {
-                        return;
+                    let event = match result {
+                        Ok(event) => event,
+                        Err(error) => {
+                            let roots = watched_roots
+                                .lock()
+                                .map(|roots| roots.iter().cloned().collect::<Vec<_>>())
+                                .unwrap_or_default();
+                            if let Ok(mut statuses) = statuses.lock() {
+                                for root in roots {
+                                    if let Some(status) = statuses.get_mut(&path_key(&root)) {
+                                        status.state = NameIndexState::Error;
+                                        status.usable = false;
+                                        status.watchable = false;
+                                        status.watch_error = Some(error.to_string());
+                                        status.message = Some(format!("名称索引监听失败：{error}"));
+                                    }
+                                }
+                            }
+                            return;
+                        }
                     };
                     if matches!(event.kind, EventKind::Access(_)) {
                         return;
@@ -925,7 +1199,12 @@ impl NameIndexService {
                             {
                                 continue;
                             }
-                            let _ = command_tx.send(IndexCommand::PathChanged { path, root });
+                            let revision = change_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                            let _ = command_tx.send(IndexCommand::PathChanged {
+                                path,
+                                root,
+                                revision,
+                            });
                         }
                     }
                 })
@@ -976,6 +1255,7 @@ fn usn_watch_loop(
     pending: Arc<Mutex<HashSet<String>>>,
     cancel: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    change_revision: Arc<AtomicU64>,
 ) {
     let mut reader = None;
     'watch: while !cancel.load(Ordering::Relaxed) {
@@ -1012,10 +1292,14 @@ fn usn_watch_loop(
                 let cursor: JournalCursor = current.into();
                 set_usn_subscription_cursor(&subscriptions, &subscription.root, cursor);
                 set_journal_recovery(&statuses, &path_key(&subscription.root), cursor);
-                if mark_pending(&pending, &path_key(&subscription.root))
-                    && command_tx
-                        .send(IndexCommand::EnsureRoot(subscription.root))
-                        .is_err()
+                if mark_pending(&pending, &path_key(&subscription.root)) && {
+                    let revision = change_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                    command_tx.send(IndexCommand::EnsureRoot {
+                        root: subscription.root,
+                        revision,
+                    })
+                }
+                .is_err()
                 {
                     break 'watch;
                 }
@@ -1040,12 +1324,15 @@ fn usn_watch_loop(
             Ok(batch) => {
                 for change in batch.changes {
                     if let Some(root) = route_usn_change(&change, &active)
-                        && command_tx
-                            .send(IndexCommand::PathChanged {
+                        && {
+                            let revision = change_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                            command_tx.send(IndexCommand::PathChanged {
                                 path: change.path,
                                 root,
+                                revision,
                             })
-                            .is_err()
+                        }
+                        .is_err()
                     {
                         break 'watch;
                     }
@@ -1259,8 +1546,11 @@ fn open_or_create_index(index_dir: &Path) -> Result<(Index, NameFields), String>
     if index_dir.join("meta.json").is_file() {
         let index =
             Index::open_in_dir(index_dir).map_err(|error| format!("无法打开名称索引：{error}"))?;
-        let fields = NameFields::from_schema(&index.schema())?;
-        return Ok((index, fields));
+        if let Ok(fields) = NameFields::from_schema(&index.schema()) {
+            return Ok((index, fields));
+        }
+        drop(index);
+        fs::remove_dir_all(index_dir).map_err(|error| format!("无法重建旧版名称索引：{error}"))?;
     }
     fs::create_dir_all(index_dir).map_err(|error| format!("无法创建名称索引目录：{error}"))?;
     let index = Index::create_in_dir(index_dir, schema)
@@ -1274,9 +1564,11 @@ fn name_schema() -> Schema {
     builder.add_text_field("path_key", STRING);
     builder.add_text_field("root_key", STRING);
     builder.add_text_field("name_key", STRING);
-    builder.add_u64_field("is_dir", INDEXED);
-    builder.add_i64_field("modified_ms", INDEXED);
-    builder.add_text_field("extension_key", STRING);
+    builder.add_text_field("name_ngrams", TEXT);
+    builder.add_u64_field("is_dir", INDEXED | STORED);
+    builder.add_i64_field("modified_ms", INDEXED | STORED);
+    builder.add_text_field("extension_key", STRING | STORED);
+    builder.add_u64_field("size", STORED);
     builder.add_text_field("path", STORED);
     builder.build()
 }
@@ -1288,9 +1580,11 @@ impl NameFields {
             path: required_field(schema, "path")?,
             root_key: required_field(schema, "root_key")?,
             name_key: required_field(schema, "name_key")?,
+            name_ngrams: required_field(schema, "name_ngrams")?,
             is_dir: required_field(schema, "is_dir")?,
             modified_ms: required_field(schema, "modified_ms")?,
             extension_key: required_field(schema, "extension_key")?,
+            size: required_field(schema, "size")?,
         })
     }
 }
@@ -1301,6 +1595,7 @@ fn required_field(schema: &Schema, name: &str) -> Result<Field, String> {
         .map_err(|_| format!("名称索引缺少 {name} 字段"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn index_worker(
     index: Index,
     schema: NameFields,
@@ -1308,6 +1603,7 @@ fn index_worker(
     command_rx: mpsc::Receiver<IndexCommand>,
     statuses: Arc<Mutex<HashMap<String, RootStatus>>>,
     pending: Arc<Mutex<HashSet<String>>>,
+    applied_revision: Arc<AtomicU64>,
     index_dir: PathBuf,
 ) {
     let mut writer = match index.writer_with_num_threads(1, INDEX_WRITER_MEMORY_BYTES) {
@@ -1319,7 +1615,7 @@ fn index_worker(
     };
     while let Ok(command) = command_rx.recv() {
         match command {
-            IndexCommand::EnsureRoot(root) => {
+            IndexCommand::EnsureRoot { root, revision } => {
                 let root_key = path_key(&root);
                 set_status_indexing(&statuses, &root_key, "正在建立名称索引", false);
                 let _ = save_manifest(&index_dir, &statuses);
@@ -1341,9 +1637,15 @@ fn index_worker(
                     &root_key,
                     "正在建立名称索引",
                     result,
+                    revision,
+                    &applied_revision,
                 );
             }
-            IndexCommand::PathChanged { path, root } => {
+            IndexCommand::PathChanged {
+                path,
+                root,
+                revision,
+            } => {
                 let root_key = path_key(&root);
                 set_status_indexing(&statuses, &root_key, "正在更新名称索引", true);
                 let result = update_path(&mut writer, &schema, &reader, &path, &root, &index_dir);
@@ -1356,6 +1658,8 @@ fn index_worker(
                     &root_key,
                     "正在更新名称索引",
                     result,
+                    revision,
+                    &applied_revision,
                 );
             }
             #[cfg(windows)]
@@ -1387,7 +1691,7 @@ fn index_worker(
                     let _ = save_manifest(&index_dir, &statuses);
                 }
             }
-            IndexCommand::RemoveRoot(root) => {
+            IndexCommand::RemoveRoot { root, revision } => {
                 let root_key = path_key(&root);
                 if delete_path_prefix(&mut writer, &reader, &schema, &root).is_ok() {
                     if let Ok(mut statuses) = statuses.lock() {
@@ -1396,9 +1700,10 @@ fn index_worker(
                     let _ = writer.commit();
                     let _ = reader.reload();
                     let _ = save_manifest(&index_dir, &statuses);
+                    applied_revision.store(revision, Ordering::Release);
                 }
             }
-            IndexCommand::Clear => {
+            IndexCommand::Clear { revision } => {
                 let _ = writer.delete_all_documents();
                 let _ = writer.commit();
                 let _ = reader.reload();
@@ -1406,6 +1711,7 @@ fn index_worker(
                     statuses.clear();
                 }
                 let _ = save_manifest(&index_dir, &statuses);
+                applied_revision.store(revision, Ordering::Release);
             }
         }
     }
@@ -1421,6 +1727,8 @@ fn finish_command(
     root_key: &str,
     ready_message: &str,
     result: Result<u64, String>,
+    revision: u64,
+    applied_revision: &AtomicU64,
 ) {
     let succeeded = result.is_ok();
     match result {
@@ -1461,6 +1769,9 @@ fn finish_command(
     }
     if let Ok(mut pending) = pending.lock() {
         pending.remove(root_key);
+    }
+    if succeeded {
+        applied_revision.store(revision, Ordering::Release);
     }
 }
 
@@ -1557,15 +1868,21 @@ fn index_entry(
         .ok()
         .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
         .map(|value| value.as_millis() as i64)
-        .unwrap_or_default();
+        .unwrap_or(-1);
+    let name_lower = name.to_lowercase();
+    let ngrams = ngram_text(&name_lower);
     let mut document = TantivyDocument::default();
     document.add_text(schema.path_key, &key);
     document.add_text(schema.path, &path_text);
     document.add_text(schema.root_key, root_key);
-    document.add_text(schema.name_key, name.to_lowercase());
+    document.add_text(schema.name_key, &name_lower);
+    if !ngrams.is_empty() {
+        document.add_text(schema.name_ngrams, ngrams);
+    }
     document.add_u64(schema.is_dir, u64::from(file_type.is_dir()));
     document.add_i64(schema.modified_ms, modified_ms);
     document.add_text(schema.extension_key, extension);
+    document.add_u64(schema.size, metadata.len());
     writer
         .add_document(document)
         .map_err(|error| format!("无法写入名称索引：{error}"))?;
@@ -1687,6 +2004,87 @@ fn path_scope_pattern(prefix: &str) -> String {
         let separator = regex::escape(std::path::MAIN_SEPARATOR_STR);
         format!("({escaped}|{escaped}{separator}.*)")
     }
+}
+
+fn ngram_hashes(value: &str) -> Vec<u64> {
+    let chars = value.chars().collect::<Vec<_>>();
+    if chars.len() < 3 {
+        return Vec::new();
+    }
+    let mut hashes = chars
+        .windows(3)
+        .map(|window| {
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for character in window {
+                for byte in (*character as u32).to_le_bytes() {
+                    hash ^= u64::from(byte);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            hash
+        })
+        .collect::<Vec<_>>();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes
+}
+
+fn ngram_text(value: &str) -> String {
+    let hashes = ngram_hashes(value);
+    let mut text = String::with_capacity(hashes.len().saturating_mul(17));
+    for (index, hash) in hashes.into_iter().enumerate() {
+        if index > 0 {
+            text.push(' ');
+        }
+        let _ = write!(&mut text, "{hash:016x}");
+    }
+    text
+}
+
+fn indexed_name_match_rank(lower_name: &str, query_lower: &str) -> u8 {
+    let stem = Path::new(lower_name)
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| lower_name.to_string());
+    if lower_name == query_lower || stem == query_lower {
+        return 4;
+    }
+    if lower_name.starts_with(query_lower) {
+        return 3;
+    }
+    if lower_name
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|token| token == query_lower)
+    {
+        return 2;
+    }
+    1
+}
+
+fn sort_ranked_name_entries(entries: &mut [RankedNameEntry]) {
+    entries.sort_by(|left, right| {
+        right
+            .match_rank
+            .cmp(&left.match_rank)
+            .then_with(|| right.entry.is_dir().cmp(&left.entry.is_dir()))
+            .then_with(|| right.path_quality_rank.cmp(&left.path_quality_rank))
+            .then_with(|| left.depth.cmp(&right.depth))
+            .then_with(|| right.entry.modified.cmp(&left.entry.modified))
+            .then_with(|| left.lower_name.cmp(&right.lower_name))
+            .then_with(|| left.entry.path.cmp(&right.entry.path))
+    });
+}
+
+fn extension_for_path(path: &Path) -> String {
+    path.extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn system_time_from_unix_ms(value: i64) -> Option<SystemTime> {
+    u64::try_from(value)
+        .ok()
+        .and_then(|value| UNIX_EPOCH.checked_add(Duration::from_millis(value)))
 }
 
 fn text_value(document: &TantivyDocument, field: Field) -> Option<String> {
