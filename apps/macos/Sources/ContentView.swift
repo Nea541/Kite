@@ -67,7 +67,14 @@ struct ContentView: View {
             .background {
                 KiteWindowConfigurator()
                 if !embedsInWorkbench {
-                    KiteWindowWorkspaceExpansionBridge(model: v2.extensionWorkspace)
+                    KiteWindowWorkspaceExpansionBridge(
+                        model: v2.extensionWorkspace,
+                        rightPaneExpansionWidth: showsPreview
+                            ? (rightPaneMode == .agent
+                                ? KiteTheme.agentWidth
+                                : KiteTheme.previewWidth)
+                            : 0
+                    )
                 }
                 KiteGlobalKeyboardMonitor(handler: handleKeyboardEvent)
             }

@@ -50,152 +50,140 @@ struct KiteColumnBrowser: View {
     @State private var detailedColumnWidth = KiteTheme.detailedColumnWidth
 
     var body: some View {
-        GeometryReader { viewport in
-            let overlaysRightPane = showsPreview && viewport.size.width < 860
+        GeometryReader { _ in
             let fusedColumnCount = min(2, model.columns.count)
             let standaloneColumns = Array(
                 model.columns.dropLast(fusedColumnCount).enumerated()
             )
             let fusedColumns = Array(model.columns.suffix(2))
-            ZStack(alignment: .trailing) {
-                HStack(spacing: KiteColumnBrowserMetrics.paneSpacing) {
-                    GeometryReader { columnViewport in
-                        ScrollViewReader { proxy in
-                            ScrollView(.horizontal) {
-                                HStack(
-                                    alignment: .top,
-                                    spacing: KiteColumnBrowserMetrics.columnSpacing
-                                ) {
-                                    ForEach(standaloneColumns, id: \.element.id) { item in
-                                        browserColumn(
-                                            item.element,
-                                            index: item.offset,
-                                            isActive: item.offset == model.columns.count - 1,
-                                            joinsFusedGlassSurface: false
-                                        )
-                                    }
-
-                                    if fusedColumns.count == 2 {
-                                        fusedColumnPair(fusedColumns)
-                                    } else if let column = fusedColumns.first {
-                                        browserColumn(
-                                            column,
-                                            index: 0,
-                                            isActive: true,
-                                            joinsFusedGlassSurface: false
-                                        )
-                                    }
+            HStack(spacing: KiteColumnBrowserMetrics.paneSpacing) {
+                GeometryReader { columnViewport in
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            HStack(
+                                alignment: .top,
+                                spacing: KiteColumnBrowserMetrics.columnSpacing
+                            ) {
+                                ForEach(standaloneColumns, id: \.element.id) { item in
+                                    browserColumn(
+                                        item.element,
+                                        index: item.offset,
+                                        isActive: item.offset == model.columns.count - 1,
+                                        joinsFusedGlassSurface: false
+                                    )
                                 }
-                                .padding(.vertical, 1)
-                                // Keep short column sets at the leading edge instead of the trailing anchor.
-                                .frame(minWidth: columnViewport.size.width, alignment: .leading)
-                                .background(KiteShiftWheelHorizontalScroller())
+
+                                if fusedColumns.count == 2 {
+                                    fusedColumnPair(fusedColumns)
+                                } else if let column = fusedColumns.first {
+                                    browserColumn(
+                                        column,
+                                        index: 0,
+                                        isActive: true,
+                                        joinsFusedGlassSurface: false
+                                    )
+                                }
                             }
-                            .scrollIndicators(.hidden)
-                            .kiteDefaultTrailingAnchor()
-                            .onAppear {
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                                model.syncColumnDirectoryWatchers()
-                                PerformanceTrace.markOnce("macos.first_interactive")
-                                markContentReadyIfNeeded()
-                            }
-                            .onChange(of: model.columns.map(\.id)) { _ in
-                                model.syncColumnDirectoryWatchers()
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                                markContentReadyIfNeeded()
-                            }
-                            .onChange(of: model.columns.map(\.isLoading)) { _ in
-                                markContentReadyIfNeeded()
-                            }
-                            .onChange(of: showsPreview) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                            }
-                            .onChange(of: rightPaneMode) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                            }
-                            .onChange(of: model.selectedColumnEntry?.path) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
-                                agent.updateFollowedSelection(
-                                    entries: model.selectedColumnEntries
-                                )
-                            }
-                            .onChange(of: agent.contextMode) { _ in
-                                agent.updateFollowedSelection(
-                                    entries: model.selectedColumnEntries
-                                )
-                            }
-                            .onChange(of: showsColumnDetails) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: detailedColumnWidth) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: showsDateColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: showsKindColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: showsSizeColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: columnViewport.size.width) { width in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: width,
-                                    animated: false
-                                )
-                            }
+                            .padding(.vertical, 1)
+                            // Keep short column sets at the leading edge instead of the trailing anchor.
+                            .frame(minWidth: columnViewport.size.width, alignment: .leading)
+                            .background(KiteShiftWheelHorizontalScroller())
+                        }
+                        .scrollIndicators(.hidden)
+                        .kiteDefaultTrailingAnchor()
+                        .onAppear {
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                            model.syncColumnDirectoryWatchers()
+                            PerformanceTrace.markOnce("macos.first_interactive")
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: model.columns.map(\.id)) { _ in
+                            model.syncColumnDirectoryWatchers()
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: model.columns.map(\.isLoading)) { _ in
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: showsPreview) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                        }
+                        .onChange(of: rightPaneMode) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                        }
+                        .onChange(of: model.selectedColumnEntry?.path) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
+                            agent.updateFollowedSelection(
+                                entries: model.selectedColumnEntries
+                            )
+                        }
+                        .onChange(of: agent.contextMode) { _ in
+                            agent.updateFollowedSelection(
+                                entries: model.selectedColumnEntries
+                            )
+                        }
+                        .onChange(of: showsColumnDetails) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: detailedColumnWidth) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: showsDateColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: showsKindColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: showsSizeColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: columnViewport.size.width) { width in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: width,
+                                animated: false
+                            )
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-
-                    if showsPreview && !overlaysRightPane {
-                        rightPaneView
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                            .clipped()
-                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
 
-                if overlaysRightPane {
-                    Color.black.opacity(0.10)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-
+                if showsPreview {
                     rightPaneView
-                        .frame(width: min(rightPaneWidth, max(300, viewport.size.width * 0.88)))
+                        .frame(width: rightPaneWidth)
+                        .layoutPriority(1)
+                        .clipped()
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
