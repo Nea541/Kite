@@ -1,5 +1,7 @@
 # Runtime matrix 100x program: first implementation results
 
+> 专项报告：[runtime-matrix-100x-report.md](runtime-matrix-100x-report.md)。本文保留第一轮筛选数据和原始边界。
+
 Status: implementation and screening results, not a release acceptance run.
 
 ## Environment and method

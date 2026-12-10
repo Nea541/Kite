@@ -1,5 +1,7 @@
 # Runtime performance matrix: 100x program
 
+> 专项报告：[runtime-matrix-100x-report.md](runtime-matrix-100x-report.md)。本文保留矩阵定义和判定规则。
+
 This document defines the shared performance matrix used by the 100x runtime
 optimization program. It aligns Kite's measured runtime capabilities with the
 public architecture and benchmark claims in

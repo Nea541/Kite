@@ -1,5 +1,7 @@
 # Arke runtime architecture analysis for Kite
 
+> 专项报告：[runtime-matrix-100x-report.md](runtime-matrix-100x-report.md)。本文保留 Arke 架构对照和方法论背景。
+
 Snapshot analyzed: `Koimsurai/Arke@588f330` (public `main` on 2026-12-10).
 Arke is AGPL-3.0; Kite is MIT. This is an independent architectural review of
 public behaviour and implementation ideas, not a source-porting guide. No Arke
