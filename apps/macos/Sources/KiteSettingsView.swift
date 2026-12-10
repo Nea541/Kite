@@ -256,26 +256,42 @@ struct KiteSettingsView: View {
     }
 
     private var generalSettings: some View {
-        settingsSection("启动") {
-            SettingsCard {
-                SettingsRow(
-                    title: "恢复上次会话",
-                    detail: "重新打开 Kite 时恢复页签和目录。"
-                ) {
-                    Toggle("", isOn: restoreSessionBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+        VStack(alignment: .leading, spacing: 20) {
+            settingsSection("启动") {
+                SettingsCard {
+                    SettingsRow(
+                        title: "恢复上次会话",
+                        detail: "重新打开 Kite 时恢复页签和目录。"
+                    ) {
+                        Toggle("", isOn: restoreSessionBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingsDivider()
+                    SettingsRow(
+                        title: "定时获取 Git 更新",
+                        detail: "每 15 分钟在后台获取当前仓库，不会自动合并。"
+                    ) {
+                        Toggle("", isOn: gitAutoFetchBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                 }
-                SettingsDivider()
-                SettingsRow(
-                    title: "定时获取 Git 更新",
-                    detail: "每 15 分钟在后台获取当前仓库，不会自动合并。"
-                ) {
-                    Toggle("", isOn: gitAutoFetchBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+            }
+
+            settingsSection("文件访问") {
+                SettingsCard {
+                    SettingsRow(
+                        title: "完全磁盘访问权限",
+                        detail: "一次授权，避免在访问不同目录时反复弹窗。"
+                    ) {
+                        Button("查看引导…") {
+                            KitePermissionsOnboardingWindowController.show(force: true)
+                        }
                         .controlSize(.small)
+                    }
                 }
             }
         }

@@ -190,6 +190,7 @@ struct KiteMacApp: App {
                     KiteGlobalCaptureHotkey.shared.register {
                         model.beginCapture()
                     }
+                    KitePermissionsOnboardingWindowController.presentIfNeeded()
                     let environment = ProcessInfo.processInfo.environment
                     let arguments = ProcessInfo.processInfo.arguments
                     if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
@@ -335,6 +336,12 @@ struct KiteMacApp: App {
                     model.checkForUpdates()
                 }
                 .disabled(model.updateInProgress)
+
+                Divider()
+
+                Button("文件访问权限…") {
+                    KitePermissionsOnboardingWindowController.show(force: true)
+                }
             }
             CommandMenu("Mindmap") {
                 Button("新建 XMind…") {
