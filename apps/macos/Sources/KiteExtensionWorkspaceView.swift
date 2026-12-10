@@ -102,12 +102,12 @@ struct KiteExtensionWorkspaceView: View {
         Group {
             if model.isExpanded {
                 column
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+                    .transition(.opacity)
             }
         }
-        .frame(width: model.effectiveWidth)
+        .frame(width: model.effectiveWidth, alignment: .trailing)
         .clipped()
-        .animation(.snappy(duration: 0.20), value: model.isExpanded)
+        .animation(KiteWorkspaceExpansionMotion.animation, value: model.isExpanded)
     }
 
     private var column: some View {
@@ -120,13 +120,8 @@ struct KiteExtensionWorkspaceView: View {
                 bulkActions
             }
         }
-        .frame(
-            minWidth: KiteExtensionWorkspaceMetrics.minWidth,
-            idealWidth: KiteExtensionWorkspaceMetrics.idealWidth,
-            maxWidth: KiteExtensionWorkspaceMetrics.maxWidth,
-            maxHeight: .infinity,
-            alignment: .topLeading
-        )
+        .frame(width: KiteExtensionWorkspaceMetrics.idealWidth)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .background {
             KiteNavigationSurface()
         }

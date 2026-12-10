@@ -378,3 +378,8 @@ enum KiteTheme {
     static let windowChromeHeight: CGFloat = 52
     static let toolbarLeadingWidth: CGFloat = sidebarWidth + contentGap - toolbarGap
 }
+
+enum KiteWorkspaceExpansionMotion {
+    static let duration: TimeInterval = 0.24
+    static let animation = Animation.easeOut(duration: duration)
+}

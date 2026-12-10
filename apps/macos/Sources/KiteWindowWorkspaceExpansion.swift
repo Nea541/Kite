@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 struct KiteWindowWorkspaceExpansionBridge: View {
@@ -104,7 +105,11 @@ private final class KiteWindowWorkspaceExpansionView: NSView {
             targetRight: rightExpansionWidth
         )
         if frame != window.frame {
-            window.setFrame(frame, display: true, animate: true)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = KiteWorkspaceExpansionMotion.duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().setFrame(frame, display: true)
+            }
         }
         updateMinimumSize()
     }
