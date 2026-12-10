@@ -784,50 +784,6 @@ private struct KiteBrowserColumn: View {
 
             Spacer(minLength: 4)
 
-            Text("\(column.totalEntries)")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.primary.opacity(0.055), in: Capsule())
-
-            if column.searchTruncated {
-                Text("1000+")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.tertiary)
-            }
-
-            Button {
-                model.toggleColumnSearch(path: column.path)
-            } label: {
-                Image(systemName: isSearchOpen ? "xmark" : "magnifyingglass")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isSearchOpen ? Color.accentColor : Color.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help(isSearchOpen ? "关闭分栏搜索" : "搜索此分栏及子目录")
-            .accessibilityLabel(isSearchOpen ? "关闭分栏搜索" : "搜索此分栏及子目录")
-
-            Button {
-                model.toggleColumnSort(index: index)
-            } label: {
-                Image(systemName: column.sortAscending ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(column.searchQuery != nil)
-            .help(column.searchQuery != nil
-                ? "搜索结果按匹配度排序"
-                : (column.sortAscending ? "当前升序，点击改为降序" : "当前降序，点击改为升序"))
-            .accessibilityLabel(column.searchQuery != nil
-                ? "搜索结果按匹配度排序"
-                : (column.sortAscending ? "切换为降序排序" : "切换为升序排序"))
-
             if isActive {
                 Button(action: onToggleDetails) {
                     Image(systemName: showsDetails ? "rectangle.grid.2x2.fill" : "rectangle.grid.2x2")
@@ -984,9 +940,15 @@ private struct KiteBrowserColumn: View {
             Menu {
                 ForEach(BrowserColumnSortKey.allCases) { key in
                     Button {
-                        model.setColumnSortKey(index: index, key: key)
+                        model.toggleColumnSort(index: index, key: key)
                     } label: {
-                        ruleLabel(key.title, selected: column.sortKey == key)
+                        HStack {
+                            Text(key.title)
+                            Spacer()
+                            if column.sortKey == key {
+                                Image(systemName: column.sortAscending ? "arrow.up" : "arrow.down")
+                            }
+                        }
                     }
                 }
             } label: {
