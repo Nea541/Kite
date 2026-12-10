@@ -40,8 +40,7 @@ private final class KiteWindowWorkspaceExpansionView: NSView {
     private var leftExpansionWidth: CGFloat
     private var rightExpansionWidth: CGFloat
     private var hasObservedInitialState = false
-    private var appliedLeftExpansionWidth: CGFloat = 0
-    private var appliedRightExpansionWidth: CGFloat = 0
+    private var planner = KiteWindowWorkspaceExpansionPlanner()
 
     init(leftExpansionWidth: CGFloat, rightExpansionWidth: CGFloat) {
         self.leftExpansionWidth = leftExpansionWidth
@@ -74,6 +73,9 @@ private final class KiteWindowWorkspaceExpansionView: NSView {
     private func observeInitialStateIfNeeded() {
         guard window != nil, !hasObservedInitialState else { return }
         hasObservedInitialState = true
+        if let window {
+            planner.observe(windowFrame: window.frame)
+        }
         updateMinimumSize()
         guard leftExpansionWidth > 0 || rightExpansionWidth > 0 else { return }
         DispatchQueue.main.async { [weak self] in
@@ -92,17 +94,11 @@ private final class KiteWindowWorkspaceExpansionView: NSView {
             return
         }
 
-        var frame = window.frame
-        shrinkExcessExpansion(
-            frame: &frame,
-            targetLeft: leftExpansionWidth,
-            targetRight: rightExpansionWidth
-        )
-        growRequestedExpansion(
-            frame: &frame,
+        let frame = planner.plan(
+            windowFrame: window.frame,
             visibleFrame: visibleFrame,
-            targetLeft: leftExpansionWidth,
-            targetRight: rightExpansionWidth
+            leftExpansionWidth: leftExpansionWidth,
+            rightExpansionWidth: rightExpansionWidth
         )
         if frame != window.frame {
             NSAnimationContext.runAnimationGroup { context in
@@ -112,92 +108,6 @@ private final class KiteWindowWorkspaceExpansionView: NSView {
             }
         }
         updateMinimumSize()
-    }
-
-    private func shrinkExcessExpansion(
-        frame: inout NSRect,
-        targetLeft: CGFloat,
-        targetRight: CGFloat
-    ) {
-        let shrinkLeft = min(
-            appliedLeftExpansionWidth,
-            max(0, appliedLeftExpansionWidth - targetLeft)
-        )
-        if shrinkLeft > 0 {
-            frame.origin.x += shrinkLeft
-            frame.size.width -= shrinkLeft
-            appliedLeftExpansionWidth -= shrinkLeft
-        }
-
-        let shrinkRight = min(
-            appliedRightExpansionWidth,
-            max(0, appliedRightExpansionWidth - targetRight)
-        )
-        if shrinkRight > 0 {
-            frame.size.width -= shrinkRight
-            appliedRightExpansionWidth -= shrinkRight
-        }
-    }
-
-    private func growRequestedExpansion(
-        frame: inout NSRect,
-        visibleFrame: NSRect,
-        targetLeft: CGFloat,
-        targetRight: CGFloat
-    ) {
-        var leftNeeded = max(0, targetLeft - appliedLeftExpansionWidth)
-        var rightNeeded = max(0, targetRight - appliedRightExpansionWidth)
-
-        leftNeeded -= growLeft(
-            by: leftNeeded,
-            frame: &frame,
-            visibleFrame: visibleFrame
-        )
-        rightNeeded -= growRight(
-            by: rightNeeded,
-            frame: &frame,
-            visibleFrame: visibleFrame
-        )
-
-        // If the preferred side of the screen is full, spill the request to the
-        // opposite side. Any remaining space is handled by the in-window layout.
-        _ = growRight(
-            by: leftNeeded,
-            frame: &frame,
-            visibleFrame: visibleFrame
-        )
-        _ = growLeft(
-            by: rightNeeded,
-            frame: &frame,
-            visibleFrame: visibleFrame
-        )
-    }
-
-    @discardableResult
-    private func growLeft(
-        by requested: CGFloat,
-        frame: inout NSRect,
-        visibleFrame: NSRect
-    ) -> CGFloat {
-        let growth = min(max(0, requested), max(0, frame.minX - visibleFrame.minX))
-        guard growth > 0 else { return 0 }
-        frame.origin.x -= growth
-        frame.size.width += growth
-        appliedLeftExpansionWidth += growth
-        return growth
-    }
-
-    @discardableResult
-    private func growRight(
-        by requested: CGFloat,
-        frame: inout NSRect,
-        visibleFrame: NSRect
-    ) -> CGFloat {
-        let growth = min(max(0, requested), max(0, visibleFrame.maxX - frame.maxX))
-        guard growth > 0 else { return 0 }
-        frame.size.width += growth
-        appliedRightExpansionWidth += growth
-        return growth
     }
 
     private func updateMinimumSize() {

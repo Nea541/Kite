@@ -182,15 +182,14 @@ struct KiteColumnBrowser: View {
                 if showsPreview {
                     rightPaneView
                         .frame(width: rightPaneWidth)
+                        .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                         .clipped()
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
         }
         .animation(.snappy(duration: 0.22), value: showsColumnDetails)
         .animation(.snappy(duration: 0.22), value: detailedColumnWidth)
-        .animation(.snappy(duration: 0.22), value: showsPreview)
         .animation(.snappy(duration: 0.22), value: rightPaneMode)
         .task(id: detailsMeasurementKey) {
             await measureDetailedColumnWidth()
