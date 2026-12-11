@@ -1,7 +1,10 @@
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use semver::Version;
@@ -15,6 +18,10 @@ const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/wyz541/kite/releases/d
 const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
+const SHA256_READ_CHUNK_BYTES: usize = 1024 * 1024;
+const SHA256_RECEIPT_CAPACITY: usize = 64;
+#[cfg(test)]
+static FULL_SHA256_COMPUTATIONS: AtomicU64 = AtomicU64::new(0);
 const DOWNLOAD_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(300),
     Duration::from_millis(900),
@@ -873,19 +880,224 @@ pub fn sha256_file_for_performance(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("无法读取更新文件：{error}"))?;
+    sha256_file_with_checkpoint(path, || Ok::<(), Infallible>(())).map_err(|error| match error {
+        Sha256FileError::Io(detail) => detail,
+        Sha256FileError::Changed => "更新文件在 SHA-256 校验期间发生变化".to_string(),
+        Sha256FileError::Checkpoint(never) => match never {},
+    })
+}
+
+#[derive(Debug)]
+pub(crate) enum Sha256FileError<E> {
+    Io(String),
+    Changed,
+    Checkpoint(E),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Sha256FileIdentity {
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mtime: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(windows)]
+    volume_serial: Option<u32>,
+    #[cfg(windows)]
+    file_index: Option<u64>,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    last_write_time: u64,
+    #[cfg(windows)]
+    file_attributes: u32,
+    #[cfg(not(any(unix, windows)))]
+    modified_ns: Option<u128>,
+}
+
+impl Sha256FileIdentity {
+    fn from_path(path: &Path, metadata: &fs::Metadata) -> Self {
+        #[cfg(windows)]
+        let windows_id = crate::platform::windows_file_id(path);
+        #[cfg(not(windows))]
+        let _ = path;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+
+            Self {
+                len: metadata.len(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                mtime: metadata.mtime(),
+                mtime_nsec: metadata.mtime_nsec(),
+                ctime: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+
+            Self {
+                len: metadata.len(),
+                volume_serial: windows_id.map(|identity| identity.volume_serial_number),
+                file_index: windows_id.map(|identity| identity.file_index),
+                creation_time: metadata.creation_time(),
+                last_write_time: metadata.last_write_time(),
+                file_attributes: metadata.file_attributes(),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self {
+                len: metadata.len(),
+                modified_ns: metadata.modified().ok().and_then(|modified| {
+                    modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|duration| duration.as_nanos())
+                }),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sha256ReceiptCache {
+    entries: VecDeque<(Sha256FileIdentity, String)>,
+}
+
+fn sha256_receipt_cache() -> &'static Mutex<Sha256ReceiptCache> {
+    static CACHE: OnceLock<Mutex<Sha256ReceiptCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Sha256ReceiptCache::default()))
+}
+
+fn cached_sha256_receipt(identity: &Sha256FileIdentity) -> Option<String> {
+    let mut cache = sha256_receipt_cache().lock().ok()?;
+    let index = cache
+        .entries
+        .iter()
+        .position(|(cached_identity, _)| cached_identity == identity)?;
+    let entry = cache.entries.remove(index)?;
+    let digest = entry.1.clone();
+    cache.entries.push_back(entry);
+    Some(digest)
+}
+
+fn store_sha256_receipt(identity: Sha256FileIdentity, digest: &str) {
+    let Ok(mut cache) = sha256_receipt_cache().lock() else {
+        return;
+    };
+    cache
+        .entries
+        .retain(|(cached_identity, _)| cached_identity != &identity);
+    cache.entries.push_back((identity, digest.to_string()));
+    while cache.entries.len() > SHA256_RECEIPT_CAPACITY {
+        cache.entries.pop_front();
+    }
+}
+
+fn sha256_identity_at_path(path: &Path) -> Result<Sha256FileIdentity, String> {
+    fs::metadata(path)
+        .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
+        .map_err(|error| format!("无法复核更新文件路径身份 {}：{error}", path.display()))
+}
+
+#[cfg(test)]
+fn full_sha256_computations() -> u64 {
+    FULL_SHA256_COMPUTATIONS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn record_full_sha256_computation() {
+    FULL_SHA256_COMPUTATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn sha256_file_with_checkpoint<E>(
+    path: &Path,
+    mut checkpoint: impl FnMut() -> Result<(), E>,
+) -> Result<String, Sha256FileError<E>> {
+    checkpoint().map_err(Sha256FileError::Checkpoint)?;
+    let file = File::open(path).map_err(|error| {
+        Sha256FileError::Io(format!("无法读取更新文件 {}：{error}", path.display()))
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        Sha256FileError::Io(format!(
+            "无法读取更新文件元数据 {}：{error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.is_file() {
+        return Err(Sha256FileError::Io(format!(
+            "更新文件不是普通文件：{}",
+            path.display()
+        )));
+    }
+    let identity = Sha256FileIdentity::from_path(path, &metadata);
+    if let Some(digest) = cached_sha256_receipt(&identity) {
+        let current_identity = file
+            .metadata()
+            .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
+            .map_err(|error| {
+                Sha256FileError::Io(format!("无法复核更新文件身份 {}：{error}", path.display()))
+            })?;
+        if current_identity == identity {
+            if sha256_identity_at_path(path).map_err(Sha256FileError::Io)? != identity {
+                return Err(Sha256FileError::Changed);
+            }
+            checkpoint().map_err(Sha256FileError::Checkpoint)?;
+            return Ok(digest);
+        }
+    }
+
+    #[cfg(test)]
+    record_full_sha256_computation();
+
+    let mut reader = &file;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0_u8; SHA256_READ_CHUNK_BYTES];
     loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| format!("无法读取更新文件：{error}"))?;
+        checkpoint().map_err(Sha256FileError::Checkpoint)?;
+        let count = match reader.read(&mut buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(Sha256FileError::Io(format!(
+                    "无法读取更新文件 {}：{error}",
+                    path.display()
+                )));
+            }
+        };
         if count == 0 {
             break;
         }
         hasher.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let final_identity = file
+        .metadata()
+        .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
+        .map_err(|error| {
+            Sha256FileError::Io(format!("无法复核更新文件身份 {}：{error}", path.display()))
+        })?;
+    if final_identity != identity {
+        return Err(Sha256FileError::Changed);
+    }
+    if sha256_identity_at_path(path).map_err(Sha256FileError::Io)? != identity {
+        return Err(Sha256FileError::Changed);
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    store_sha256_receipt(identity, &digest);
+    checkpoint().map_err(Sha256FileError::Checkpoint)?;
+    Ok(digest)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1919,6 +2131,47 @@ semver = { version = "1" }
             validate_asset_url("https://github.com/other/Kite/releases/download/v0.6.13/Kite.exe")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn sha256_receipt_reuses_an_unchanged_identity_and_rejects_replacement() {
+        let directory = std::env::temp_dir().join(format!(
+            "kite-sha256-receipt-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).expect("create receipt test directory");
+        let path = directory.join("artifact.bin");
+        fs::write(&path, b"same-size-aaa").expect("write first artifact");
+
+        let before = full_sha256_computations();
+        let first = sha256_file(&path).expect("hash first artifact");
+        let after_first = full_sha256_computations();
+        assert_eq!(first, format!("{:x}", Sha256::digest(b"same-size-aaa")));
+        assert!(after_first > before);
+
+        let reused = sha256_file(&path).expect("reuse stable artifact receipt");
+        assert_eq!(reused, first);
+        assert_eq!(
+            full_sha256_computations(),
+            after_first,
+            "an unchanged file identity must reuse the receipt"
+        );
+
+        let replacement = directory.join("replacement.bin");
+        fs::write(&replacement, b"same-size-bbb").expect("write replacement artifact");
+        fs::remove_file(&path).expect("remove original artifact");
+        fs::rename(&replacement, &path).expect("replace artifact path");
+        let replaced = sha256_file(&path).expect("hash replacement artifact");
+        assert_eq!(replaced, format!("{:x}", Sha256::digest(b"same-size-bbb")));
+        assert!(
+            full_sha256_computations() > after_first,
+            "path replacement must invalidate the receipt"
+        );
+        let _ = fs::remove_dir_all(&directory);
     }
 
     #[cfg(target_os = "windows")]

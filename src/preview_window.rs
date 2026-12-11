@@ -278,7 +278,7 @@ impl PreviewTab {
     fn baseline(&self) -> &str {
         self.document
             .as_ref()
-            .map_or("", |document| document.text.as_str())
+            .map_or("", |document| document.text.as_ref())
     }
 
     fn refresh_dirty(&mut self, text: &str) {
@@ -561,7 +561,7 @@ impl PreviewWindow {
             let lines = tab.line_numbers;
             let whitespace = tab.show_whitespace;
             editor.update(cx, |editor, cx| {
-                editor.set_value(document.text, window, cx);
+                editor.set_value(document.text.to_string(), window, cx);
                 editor.set_soft_wrap(wrap, window, cx);
                 editor.set_line_number(lines, window, cx);
                 editor.set_show_whitespaces(whitespace, window, cx);

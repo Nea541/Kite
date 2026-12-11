@@ -46,6 +46,169 @@ struct MindmapDateDraft: Equatable {
 typealias MindmapNodeLayout = MindmapCoreSceneNode
 typealias MindmapLayout = MindmapCoreSceneLayout
 
+private struct MindmapViewportCacheKey: Equatable {
+    let layoutRevision: Int
+    let canvasWidth: CGFloat
+    let canvasHeight: CGFloat
+    let panWidth: CGFloat
+    let panHeight: CGFloat
+    let zoom: CGFloat
+    let strokeOverscan: CGFloat
+}
+
+private struct MindmapViewportSelection {
+    let nodeIDs: [String]
+    let nodeIDSet: Set<String>
+    let edgeIndices: [Int]
+}
+
+private struct MindmapDenseTileKey: Hashable {
+    let column: Int
+    let row: Int
+}
+
+private struct MindmapDenseTileBuilder {
+    var bounds = CGRect.null
+    var regularNodes = Path()
+    var rootNodes = Path()
+    var completeNodes = Path()
+    var regularExtremeNodes = Path()
+    var rootExtremeNodes = Path()
+    var completeExtremeNodes = Path()
+    var edges = Path()
+    var extremeEdges = Path()
+    var edgeCount = 0
+
+    mutating func include(_ rect: CGRect) {
+        bounds = bounds.isNull ? rect : bounds.union(rect)
+    }
+}
+
+private struct MindmapDenseTile {
+    let bounds: CGRect
+    let regularNodes: Path
+    let rootNodes: Path
+    let completeNodes: Path
+    let regularExtremeNodes: Path
+    let rootExtremeNodes: Path
+    let completeExtremeNodes: Path
+    let edges: Path
+    let extremeEdges: Path
+    let edgeCount: Int
+}
+
+private struct MindmapRetainedDenseScene {
+    let tiles: [MindmapDenseTile]
+
+    static let empty = Self(tiles: [])
+}
+
+private enum MindmapDenseSceneBuilder {
+    static let tileSize: CGFloat = 2_048
+
+    static func make(
+        layout: MindmapCoreSceneLayout,
+        topics: [String: MindmapTopic],
+        connectorKind: MindmapConnectorKindDto,
+        structure: MindmapGraphStructureDto
+    ) -> MindmapRetainedDenseScene {
+        var tiles: [MindmapDenseTileKey: MindmapDenseTileBuilder] = [:]
+        tiles.reserveCapacity(min(layout.nodes.count, 512))
+        for node in layout.nodes {
+            guard let topic = topics[node.id] else { continue }
+            let key = tileKey(node.rect.midX, node.rect.midY)
+            var tile = tiles[key] ?? MindmapDenseTileBuilder()
+            tile.include(node.rect)
+            let normalPath = Path(
+                roundedRect: node.rect,
+                cornerRadius: max(0, min(4, node.rect.height / 2))
+            )
+            let extremePath = Path(node.rect)
+            if topic.parentID == nil {
+                tile.rootNodes.addPath(normalPath)
+                tile.rootExtremeNodes.addPath(extremePath)
+            } else if topic.isComplete {
+                tile.completeNodes.addPath(normalPath)
+                tile.completeExtremeNodes.addPath(extremePath)
+            } else {
+                tile.regularNodes.addPath(normalPath)
+                tile.regularExtremeNodes.addPath(extremePath)
+            }
+            tiles[key] = tile
+        }
+        for edge in layout.edges {
+            let edgeBounds = CGRect(
+                x: min(edge.start.x, edge.end.x),
+                y: min(edge.start.y, edge.end.y),
+                width: abs(edge.end.x - edge.start.x),
+                height: abs(edge.end.y - edge.start.y)
+            ).insetBy(dx: -1, dy: -1)
+            let key = tileKey(edgeBounds.midX, edgeBounds.midY)
+            var tile = tiles[key] ?? MindmapDenseTileBuilder()
+            tile.include(edgeBounds)
+            addEdge(edge, to: &tile.edges, extreme: false,
+                    connectorKind: connectorKind, structure: structure)
+            addEdge(edge, to: &tile.extremeEdges, extreme: true,
+                    connectorKind: connectorKind, structure: structure)
+            tile.edgeCount += 1
+            tiles[key] = tile
+        }
+        return MindmapRetainedDenseScene(tiles: tiles.values.map {
+            MindmapDenseTile(
+                bounds: $0.bounds,
+                regularNodes: $0.regularNodes,
+                rootNodes: $0.rootNodes,
+                completeNodes: $0.completeNodes,
+                regularExtremeNodes: $0.regularExtremeNodes,
+                rootExtremeNodes: $0.rootExtremeNodes,
+                completeExtremeNodes: $0.completeExtremeNodes,
+                edges: $0.edges,
+                extremeEdges: $0.extremeEdges,
+                edgeCount: $0.edgeCount
+            )
+        })
+    }
+
+    private static func tileKey(_ x: CGFloat, _ y: CGFloat) -> MindmapDenseTileKey {
+        MindmapDenseTileKey(
+            column: Int(floor(x / tileSize)),
+            row: Int(floor(y / tileSize))
+        )
+    }
+
+    private static func addEdge(
+        _ edge: MindmapCoreSceneEdge,
+        to path: inout Path,
+        extreme: Bool,
+        connectorKind: MindmapConnectorKindDto,
+        structure: MindmapGraphStructureDto
+    ) {
+        path.move(to: edge.start)
+        switch connectorKind {
+        case .straight, .elbow, .roundedElbow:
+            path.addLine(to: edge.end)
+        case .curved, .unknown:
+            if extreme {
+                path.addLine(to: edge.end)
+            } else if structure == .orgChart {
+                let midY = (edge.start.y + edge.end.y) / 2
+                path.addCurve(
+                    to: edge.end,
+                    control1: CGPoint(x: edge.start.x, y: midY),
+                    control2: CGPoint(x: edge.end.x, y: midY)
+                )
+            } else {
+                let midX = (edge.start.x + edge.end.x) / 2
+                path.addCurve(
+                    to: edge.end,
+                    control1: CGPoint(x: midX, y: edge.start.y),
+                    control2: CGPoint(x: midX, y: edge.end.y)
+                )
+            }
+        }
+    }
+}
+
 @MainActor
 struct MindmapInspectorProjection {
     var topicFormat = MindmapTopicFormatDraft()
@@ -183,6 +346,9 @@ final class MindmapEditorModel: ObservableObject {
     @Published private(set) var canSaveAs = true
 
     private var viewportSize = CGSize(width: 1_000, height: 700)
+    private var layoutRevision = 0
+    private var viewportSelectionCache: (key: MindmapViewportCacheKey, selection: MindmapViewportSelection)?
+    private var denseSceneCache: (revision: Int, scene: MindmapRetainedDenseScene)?
     private var didFit = false
     private var copiedTopicJSON: String?
     private var undoStack: [MindmapSnapshot] = []
@@ -382,24 +548,79 @@ final class MindmapEditorModel: ObservableObject {
         perfInteraction = interaction
     }
 
-    func visibleNodeIDs(canvasSize: CGSize, overscan: CGFloat = 80) -> Set<String> {
-        guard canvasSize.width > 0, canvasSize.height > 0 else { return [] }
-        let scale = max(0.01, zoom)
-        let minX = -overscan
-        let minY = -overscan
-        let maxX = canvasSize.width + overscan
-        let maxY = canvasSize.height + overscan
-        var visible = Set<String>()
-        visible.reserveCapacity(min(layout.order.count, 2_000))
-        for id in layout.order {
-            guard let node = layout.nodeMap[id] else { continue }
-            let rect = screenRect(node.rect, canvasSize: canvasSize, scale: scale)
-            if rect.maxX >= minX && rect.minX <= maxX
-                && rect.maxY >= minY && rect.minY <= maxY {
-                visible.insert(id)
-            }
+    fileprivate func retainedDenseScene() -> MindmapRetainedDenseScene {
+        if let cached = denseSceneCache, cached.revision == layoutRevision {
+            return cached.scene
         }
-        return visible
+        let scene = MindmapDenseSceneBuilder.make(
+            layout: layout,
+            topics: topics,
+            connectorKind: renderedGraphDraft.connectorKind,
+            structure: renderedGraphDraft.structure
+        )
+        denseSceneCache = (layoutRevision, scene)
+        return scene
+    }
+
+    fileprivate func visibleViewportSelection(
+        canvasSize: CGSize,
+        overscan: CGFloat = 80
+    ) -> MindmapViewportSelection {
+        let strokeOverscan = max(2, connectorLineWidth * 3) / max(0.01, zoom)
+        let key = MindmapViewportCacheKey(
+            layoutRevision: layoutRevision,
+            canvasWidth: canvasSize.width,
+            canvasHeight: canvasSize.height,
+            panWidth: pan.width,
+            panHeight: pan.height,
+            zoom: zoom,
+            strokeOverscan: strokeOverscan
+        )
+        if let cached = viewportSelectionCache, cached.key == key {
+            return cached.selection
+        }
+
+        var nodeIDs = viewportSelectionCache?.selection.nodeIDs ?? []
+        nodeIDs.removeAll(keepingCapacity: true)
+        let nodeIndices = layout.visibleNodeIndices(
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: zoom,
+            overscan: overscan
+        )
+        nodeIDs.reserveCapacity(nodeIndices.count)
+        var nodeIDSet = Set<String>()
+        nodeIDSet.reserveCapacity(nodeIndices.count)
+        for index in nodeIndices {
+            let id = layout.nodes[index].id
+            nodeIDs.append(id)
+            nodeIDSet.insert(id)
+        }
+        let edgeIndices = layout.visibleEdgeIndices(
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: zoom,
+            overscan: overscan,
+            strokeOverscan: strokeOverscan
+        )
+        let selection = MindmapViewportSelection(
+            nodeIDs: nodeIDs,
+            nodeIDSet: nodeIDSet,
+            edgeIndices: edgeIndices
+        )
+        viewportSelectionCache = (key, selection)
+        return selection
+    }
+
+    func visibleNodeIDs(canvasSize: CGSize, overscan: CGFloat = 80) -> Set<String> {
+        visibleViewportSelection(canvasSize: canvasSize, overscan: overscan).nodeIDSet
+    }
+
+    private func installLayout(_ nextLayout: MindmapCoreSceneLayout) {
+        layout = nextLayout
+        layoutRevision &+= 1
+        viewportSelectionCache = nil
+        denseSceneCache = nil
     }
 
     func edgeIntersectsViewport(
@@ -1433,7 +1654,7 @@ final class MindmapEditorModel: ObservableObject {
         graphDraft = projection.graphDraft
         renderedGraphDraft = projection.graphDraft
         collapsedIDs = projection.collapsedIDs
-        layout = projection.layout
+        installLayout(projection.layout)
         if let sceneFailure, errorMessage == sceneFailure { errorMessage = nil }
         sceneFailure = nil
         selectedID = projection.selectedID
@@ -1807,7 +2028,7 @@ final class MindmapEditorModel: ObservableObject {
             )
             try candidate.validate(tree: tree, collapsed: collapsed)
             collapsedIDs = collapsed
-            layout = candidate
+            installLayout(candidate)
         } catch {
             reportSceneFailure(error)
         }
@@ -2690,26 +2911,29 @@ struct KiteMindmapEditorView: View {
                 y: canvasSize.height / 2 + model.pan.height
             )
             scene.scaleBy(x: model.zoom, y: model.zoom)
-            let visibleIDs = model.visibleNodeIDs(canvasSize: canvasSize)
+            let viewport = model.visibleViewportSelection(canvasSize: canvasSize)
+            let visibleIDs = viewport.nodeIDs
             var renderedEdges = 0
             let denseOverview = model.zoom <= 0.12 || visibleIDs.count >= 400
             if denseOverview {
                 renderedEdges = drawDenseOverviewEdges(
                     context: &scene,
+                    canvasSize: canvasSize,
+                    visibleNodeCount: visibleIDs.count
+                )
+                drawDenseOverviewNodes(
+                    context: &scene,
+                    canvasSize: canvasSize,
                     visibleIDs: visibleIDs
                 )
-                drawDenseOverviewNodes(context: &scene, visibleIDs: visibleIDs)
             } else {
-                for id in model.layout.order {
-                    guard let node = model.layout.nodeMap[id],
-                          let topic = model.topics[id],
-                          let edge = model.layout.edgesByChildID[id],
-                          let parent = model.layout.nodeMap[edge.parentID],
-                          model.edgeIntersectsViewport(parent, node, canvasSize: canvasSize) else { continue }
+                for index in viewport.edgeIndices {
+                    let edge = model.layout.edges[index]
+                    guard let topic = model.topics[edge.childID] else { continue }
                     drawEdge(context: &scene, edge: edge, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
                     renderedEdges += 1
                 }
-                for id in model.layout.order where visibleIDs.contains(id) {
+                for id in visibleIDs {
                     guard let node = model.layout.nodeMap[id],
                           let topic = model.topics[id] else { continue }
                     drawNode(context: &scene, topic: topic, layout: node)
@@ -3071,39 +3295,17 @@ struct KiteMindmapEditorView: View {
 
     private func drawDenseOverviewEdges(
         context: inout GraphicsContext,
-        visibleIDs: Set<String>
+        canvasSize: CGSize,
+        visibleNodeCount: Int
     ) -> Int {
         var path = Path()
         var count = 0
-        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
-        for id in visibleIDs {
-            guard let edge = model.layout.edgesByChildID[id] else { continue }
-            let start = edge.start
-            let end = edge.end
-            path.move(to: start)
-            switch model.renderedGraphDraft.connectorKind {
-            case .straight, .elbow, .roundedElbow:
-                path.addLine(to: end)
-            case .curved, .unknown:
-                if extremeOverview {
-                    path.addLine(to: end)
-                } else if model.renderedGraphDraft.structure == .orgChart {
-                    let midY = (start.y + end.y) / 2
-                    path.addCurve(
-                        to: end,
-                        control1: CGPoint(x: start.x, y: midY),
-                        control2: CGPoint(x: end.x, y: midY)
-                    )
-                } else {
-                    let midX = (start.x + end.x) / 2
-                    path.addCurve(
-                        to: end,
-                        control1: CGPoint(x: midX, y: start.y),
-                        control2: CGPoint(x: midX, y: end.y)
-                    )
-                }
-            }
-            count += 1
+        let extremeOverview = visibleNodeCount >= 3_000 || model.zoom <= 0.05
+        let retainedScene = model.retainedDenseScene()
+        for tile in retainedScene.tiles
+        where model.rectIntersectsViewport(tile.bounds, canvasSize: canvasSize) {
+            path.addPath(extremeOverview ? tile.extremeEdges : tile.edges)
+            count += tile.edgeCount
         }
         context.stroke(
             path,
@@ -3115,31 +3317,19 @@ struct KiteMindmapEditorView: View {
 
     private func drawDenseOverviewNodes(
         context: inout GraphicsContext,
-        visibleIDs: Set<String>
+        canvasSize: CGSize,
+        visibleIDs: [String]
     ) {
         var regular = Path()
         var roots = Path()
-        var selected = Path()
         var complete = Path()
         let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
-        for id in visibleIDs {
-            guard let node = model.layout.nodeMap[id],
-                  let topic = model.topics[id] else { continue }
-            let path = extremeOverview
-                ? Path(node.rect)
-                : Path(
-                    roundedRect: node.rect,
-                    cornerRadius: max(0, min(4, node.rect.height / 2))
-                )
-            if id == model.selectedID {
-                selected.addPath(path)
-            } else if topic.parentID == nil {
-                roots.addPath(path)
-            } else if topic.isComplete {
-                complete.addPath(path)
-            } else {
-                regular.addPath(path)
-            }
+        let retainedScene = model.retainedDenseScene()
+        for tile in retainedScene.tiles
+        where model.rectIntersectsViewport(tile.bounds, canvasSize: canvasSize) {
+            regular.addPath(extremeOverview ? tile.regularExtremeNodes : tile.regularNodes)
+            roots.addPath(extremeOverview ? tile.rootExtremeNodes : tile.rootNodes)
+            complete.addPath(extremeOverview ? tile.completeExtremeNodes : tile.completeNodes)
         }
         context.fill(regular, with: .color(Color(red: 0.985, green: 0.98, blue: 0.95)))
         context.fill(complete, with: .color(Color(red: 0.86, green: 0.88, blue: 0.84)))
@@ -3149,6 +3339,19 @@ struct KiteMindmapEditorView: View {
         }
         context.fill(roots, with: .color(Color(red: 0.10, green: 0.105, blue: 0.11)))
         context.stroke(roots, with: .color(.black.opacity(0.6)), lineWidth: 1)
+
+        var selected = Path()
+        for id in visibleIDs where id == model.selectedID {
+            guard let node = model.layout.nodeMap[id] else { continue }
+            selected.addPath(
+                extremeOverview
+                    ? Path(node.rect)
+                    : Path(
+                        roundedRect: node.rect,
+                        cornerRadius: max(0, min(4, node.rect.height / 2))
+                    )
+            )
+        }
         context.fill(selected, with: .color(Color(red: 1.0, green: 0.93, blue: 0.82)))
         context.stroke(selected, with: .color(Color(red: 0.72, green: 0.34, blue: 0.15)), lineWidth: 1.6)
     }

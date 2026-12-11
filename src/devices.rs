@@ -1,3 +1,11 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const DEVICE_CACHE_TTL: Duration = Duration::from_secs(2);
+const SNAPSHOT_STABILITY_ATTEMPTS: usize = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceSnapshot {
     pub volumes: Vec<StorageVolume>,
@@ -49,17 +57,152 @@ pub struct PortableDevice {
     pub shell_path: String,
 }
 
+struct CacheEntry {
+    snapshot: Arc<DeviceSnapshot>,
+    identity: platform::DeviceIdentity,
+    revision: u64,
+    refreshed_at: Instant,
+}
+
+struct DeviceCache {
+    entry: Mutex<Option<CacheEntry>>,
+    refresh_lock: Mutex<()>,
+    revision: AtomicU64,
+    pending_wake: Mutex<bool>,
+    wake: Condvar,
+    started: Once,
+    _watcher: OnceLock<platform::DeviceWatcher>,
+}
+
+impl DeviceCache {
+    fn new() -> Self {
+        Self {
+            entry: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
+            revision: AtomicU64::new(0),
+            pending_wake: Mutex::new(false),
+            wake: Condvar::new(),
+            started: Once::new(),
+            _watcher: OnceLock::new(),
+        }
+    }
+
+    fn ensure_started(&'static self) {
+        self.started.call_once(|| {
+            match platform::DeviceWatcher::new(self) {
+                Ok(watcher) => {
+                    let _ = self._watcher.set(watcher);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "device watcher unavailable; relying on identity checks and refresh: {error}"
+                    );
+                }
+            }
+            if let Err(error) = thread::Builder::new()
+                .name("kite-device-cache".to_string())
+                .spawn(move || self.run_background_refresh())
+            {
+                eprintln!("device cache background refresh unavailable: {error}");
+            }
+        });
+    }
+
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+    fn signal_change(&self) {
+        *self
+            .pending_wake
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.wake.notify_one();
+    }
+
+    fn run_background_refresh(&self) {
+        loop {
+            let pending = self
+                .pending_wake
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let _ = self
+                .wake
+                .wait_timeout_while(pending, DEVICE_CACHE_TTL, |pending| !*pending)
+                .unwrap_or_else(|error| error.into_inner());
+            *self
+                .pending_wake
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = false;
+            let _ = self.refresh(true);
+        }
+    }
+
+    fn current_snapshot(&self, identity: platform::DeviceIdentity) -> Option<Arc<DeviceSnapshot>> {
+        let entry = self.entry.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = entry.as_ref()?;
+        (entry.revision == self.revision.load(Ordering::Acquire)
+            && entry.identity == identity
+            && entry.refreshed_at.elapsed() < DEVICE_CACHE_TTL)
+            .then(|| entry.snapshot.clone())
+    }
+
+    fn refresh(&self, force: bool) -> Arc<DeviceSnapshot> {
+        let _refresh = self
+            .refresh_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+
+        if !force {
+            let identity = platform::snapshot_identity();
+            if let Some(snapshot) = self.current_snapshot(identity) {
+                return snapshot;
+            }
+        }
+
+        for _ in 0..SNAPSHOT_STABILITY_ATTEMPTS {
+            let revision_before = self.revision.load(Ordering::Acquire);
+            let identity_before = platform::snapshot_identity();
+            let snapshot = Arc::new(platform::snapshot());
+            let identity_after = platform::snapshot_identity();
+            let revision_after = self.revision.load(Ordering::Acquire);
+            if identity_before != identity_after || revision_before != revision_after {
+                continue;
+            }
+
+            *self.entry.lock().unwrap_or_else(|error| error.into_inner()) = Some(CacheEntry {
+                snapshot: snapshot.clone(),
+                identity: identity_after,
+                revision: revision_after,
+                refreshed_at: Instant::now(),
+            });
+            return snapshot;
+        }
+
+        // If devices are changing continuously, return an un-cached fresh result rather than
+        // publishing a snapshot that is known to be inconsistent with a concurrent event.
+        Arc::new(platform::snapshot())
+    }
+}
+
+static DEVICE_CACHE: OnceLock<DeviceCache> = OnceLock::new();
+
+fn device_cache() -> &'static DeviceCache {
+    DEVICE_CACHE.get_or_init(DeviceCache::new)
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
+    use super::{DeviceCache, DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
     use std::ptr;
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_Get_Device_IDW, DIGCF_PRESENT, GUID_DEVCLASS_WPD, SP_DEVINFO_DATA, SPDRP_DEVICEDESC,
-        SPDRP_FRIENDLYNAME, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
-        SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
+        CM_Get_Device_IDW, CM_NOTIFY_ACTION, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER,
+        CM_NOTIFY_FILTER_0, CM_NOTIFY_FILTER_0_0, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+        CM_Register_Notification, CM_Unregister_Notification, DIGCF_PRESENT, GUID_DEVCLASS_WPD,
+        HCMNOTIFICATION, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiGetDeviceRegistryPropertyW,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -69,14 +212,96 @@ mod platform {
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::{
-        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
-        STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+        GUID_DEVINTERFACE_VOLUME, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
     };
 
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
     const DRIVE_REMOTE: u32 = 4;
     const DRIVE_CDROM: u32 = 5;
+    const ERROR_SUCCESS: u32 = 0;
+    const GUID_DEVINTERFACE_WPD: windows_sys::core::GUID =
+        windows_sys::core::GUID::from_u128(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DeviceIdentity(u128);
+
+    pub struct DeviceWatcher {
+        notifications: Vec<usize>,
+    }
+
+    impl DeviceWatcher {
+        pub fn new(cache: &'static DeviceCache) -> Result<Self, String> {
+            let mut notifications = Vec::new();
+            let mut errors = Vec::new();
+            for guid in [GUID_DEVINTERFACE_VOLUME, GUID_DEVINTERFACE_WPD] {
+                match register_interface_notification(guid, cache) {
+                    Ok(notification) => notifications.push(notification as usize),
+                    Err(error) => errors.push(error),
+                }
+            }
+            if notifications.is_empty() {
+                return Err(errors.join("; "));
+            }
+            Ok(Self { notifications })
+        }
+    }
+
+    impl Drop for DeviceWatcher {
+        fn drop(&mut self) {
+            for notification in &self.notifications {
+                unsafe {
+                    CM_Unregister_Notification(*notification as HCMNOTIFICATION);
+                }
+            }
+        }
+    }
+
+    fn register_interface_notification(
+        class_guid: windows_sys::core::GUID,
+        cache: &'static DeviceCache,
+    ) -> Result<HCMNOTIFICATION, String> {
+        let filter = CM_NOTIFY_FILTER {
+            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+            Flags: 0,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            Reserved: 0,
+            u: CM_NOTIFY_FILTER_0 {
+                DeviceInterface: CM_NOTIFY_FILTER_0_0 {
+                    ClassGuid: class_guid,
+                },
+            },
+        };
+        let mut notification = ptr::null_mut();
+        let result = unsafe {
+            CM_Register_Notification(
+                &filter,
+                cache as *const DeviceCache as *const c_void,
+                Some(device_notification),
+                &mut notification,
+            )
+        };
+        if result == ERROR_SUCCESS {
+            Ok(notification)
+        } else {
+            Err(format!("CM_Register_Notification failed with {result}"))
+        }
+    }
+
+    unsafe extern "system" fn device_notification(
+        _notification: HCMNOTIFICATION,
+        context: *const c_void,
+        _action: CM_NOTIFY_ACTION,
+        _event_data: *const CM_NOTIFY_EVENT_DATA,
+        _event_data_size: u32,
+    ) -> u32 {
+        if !context.is_null() {
+            let cache = unsafe { &*(context.cast::<DeviceCache>()) };
+            cache.signal_change();
+        }
+        ERROR_SUCCESS
+    }
 
     #[derive(Default)]
     struct StorageDetails {
@@ -90,6 +315,10 @@ mod platform {
             volumes: storage_volumes(),
             portable_devices: portable_devices(),
         }
+    }
+
+    pub fn snapshot_identity() -> DeviceIdentity {
+        DeviceIdentity(unsafe { GetLogicalDrives() } as u128)
     }
 
     pub fn is_network_path(path: &Path) -> bool {
@@ -439,9 +668,83 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{DeviceSnapshot, StorageVolume, VolumeKind};
+    use super::{DeviceCache, DeviceSnapshot, StorageVolume, VolumeKind};
+    use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+    use std::ffi::CStr;
+    use std::mem::size_of;
     use std::path::Path;
     use sysinfo::Disks;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DeviceIdentity(u128);
+
+    pub struct DeviceWatcher {
+        _watcher: RecommendedWatcher,
+    }
+
+    impl DeviceWatcher {
+        pub fn new(cache: &'static DeviceCache) -> Result<Self, String> {
+            let mut watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    if let Ok(event) = event
+                        && !matches!(event.kind, notify::EventKind::Access(_))
+                    {
+                        cache.signal_change();
+                    }
+                })
+                .map_err(|error| format!("recommended watcher: {error}"))?;
+            watcher
+                .watch(Path::new("/Volumes"), RecursiveMode::NonRecursive)
+                .map_err(|error| format!("watch /Volumes: {error}"))?;
+            Ok(Self { _watcher: watcher })
+        }
+    }
+
+    pub fn snapshot_identity() -> DeviceIdentity {
+        let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        if count <= 0 {
+            return DeviceIdentity(0);
+        }
+        let capacity = count as usize;
+        let byte_len = capacity.saturating_mul(size_of::<libc::statfs>());
+        let Ok(byte_len) = i32::try_from(byte_len) else {
+            return DeviceIdentity(0);
+        };
+        let mut filesystems = Vec::<libc::statfs>::with_capacity(capacity);
+        let count =
+            unsafe { libc::getfsstat(filesystems.as_mut_ptr(), byte_len, libc::MNT_NOWAIT) };
+        if count <= 0 {
+            return DeviceIdentity(0);
+        }
+        unsafe {
+            filesystems.set_len(count as usize);
+        }
+
+        let mut first = 0xcbf2_9ce4_8422_2325u64;
+        let mut second = 0x9e37_79b9_7f4a_7c15u64;
+        mix(&mut first, &(count as u64).to_le_bytes());
+        mix(&mut second, &(count as u64).to_le_bytes());
+        for filesystem in &filesystems {
+            let mount = unsafe { CStr::from_ptr(filesystem.f_mntonname.as_ptr()) }.to_bytes();
+            let kind = unsafe { CStr::from_ptr(filesystem.f_fstypename.as_ptr()) }.to_bytes();
+            mix(&mut first, mount);
+            mix(&mut first, kind);
+            mix(&mut first, &filesystem.f_flags.to_le_bytes());
+            mix(&mut second, kind);
+            mix(&mut second, mount);
+            mix(&mut second, &filesystem.f_flags.to_le_bytes());
+        }
+        DeviceIdentity((first as u128) | ((second as u128) << 64))
+    }
+
+    fn mix(hash: &mut u64, bytes: &[u8]) {
+        *hash ^= bytes.len() as u64;
+        *hash = hash.wrapping_mul(0x100_0000_01b3);
+        for byte in bytes {
+            *hash ^= *byte as u64;
+            *hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+    }
 
     pub fn snapshot() -> DeviceSnapshot {
         let disks = Disks::new_with_refreshed_list();
@@ -489,8 +792,19 @@ mod platform {
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod platform {
-    use super::DeviceSnapshot;
+    use super::{DeviceCache, DeviceSnapshot};
     use std::path::Path;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DeviceIdentity;
+
+    pub struct DeviceWatcher;
+
+    impl DeviceWatcher {
+        pub fn new(_cache: &'static DeviceCache) -> Result<Self, String> {
+            Err("device notifications are not implemented on this platform".to_string())
+        }
+    }
 
     pub fn snapshot() -> DeviceSnapshot {
         DeviceSnapshot {
@@ -499,12 +813,24 @@ mod platform {
         }
     }
 
+    pub fn snapshot_identity() -> DeviceIdentity {
+        DeviceIdentity
+    }
+
     pub fn is_network_path(_path: &Path) -> bool {
         false
     }
 }
 
-pub use platform::snapshot;
+pub fn snapshot() -> DeviceSnapshot {
+    let cache = device_cache();
+    cache.ensure_started();
+    let identity = platform::snapshot_identity();
+    if let Some(snapshot) = cache.current_snapshot(identity) {
+        return snapshot.as_ref().clone();
+    }
+    cache.refresh(false).as_ref().clone()
+}
 
 pub fn is_network_path(path: &std::path::Path) -> bool {
     platform::is_network_path(path)
@@ -541,5 +867,41 @@ mod tests {
     fn volume_capacity_requires_free_and_total_space() {
         assert_eq!(volume(Some(300), None).capacity_label(), None);
         assert_eq!(volume(None, Some(512)).capacity_label(), None);
+    }
+
+    #[test]
+    fn device_identity_is_stable_without_mount_changes() {
+        let first = super::platform::snapshot_identity();
+        let second = super::platform::snapshot_identity();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    #[ignore = "focused volume enumeration cache measurement"]
+    fn volume_enumeration_cache_latency() {
+        let cold_started = std::time::Instant::now();
+        let cold = super::snapshot();
+        let cold_elapsed = cold_started.elapsed();
+        assert!(
+            !cold.volumes.is_empty() || cfg!(not(any(target_os = "windows", target_os = "macos")))
+        );
+
+        let mut samples = Vec::with_capacity(2_000);
+        for _ in 0..2_000 {
+            let started = std::time::Instant::now();
+            let snapshot = std::hint::black_box(super::snapshot());
+            samples.push(started.elapsed());
+            std::hint::black_box(snapshot);
+        }
+        samples.sort_unstable();
+        let p50 = samples[samples.len() / 2];
+        let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
+        println!(
+            "volume_enumeration cold={:.3}ms p50={:.3}ms p95={:.3}ms samples={}",
+            cold_elapsed.as_secs_f64() * 1_000.0,
+            p50.as_secs_f64() * 1_000.0,
+            p95.as_secs_f64() * 1_000.0,
+            samples.len()
+        );
     }
 }

@@ -1021,6 +1021,37 @@ fn updater_verify_reports_local_scope_and_size_failure() {
         "local"
     );
 
+    let replacement = root.join("replacement.bin");
+    fs::write(&replacement, b"local-changed").expect("write replacement artifact");
+    fs::remove_file(&path).expect("remove verified artifact");
+    fs::rename(&replacement, &path).expect("replace verified artifact");
+    let changed = invoke_terminal(
+        &mut api,
+        "updater_verify",
+        json!({
+            "artifact_path": path,
+            "expected": {
+                "artifact_id": null,
+                "release_tag": null,
+                "version": null,
+                "channel": null,
+                "target": "windows-x86_64",
+                "asset_name": "artifact.bin",
+                "asset_url": null,
+                "size": 13,
+                "sha256": hash,
+                "release_bound": false
+            },
+            "wait_ms": 0,
+        }),
+        confirmed_context("updater-verify-replaced-artifact"),
+    );
+    assert_eq!(changed.data["operation"]["state"], "failed");
+    assert_eq!(
+        changed.data["operation"]["error"]["code"],
+        "updater_checksum_mismatch"
+    );
+
     let mismatch = invoke_terminal(
         &mut api,
         "updater_verify",
@@ -1046,6 +1077,43 @@ fn updater_verify_reports_local_scope_and_size_failure() {
     assert_eq!(
         mismatch.data["operation"]["error"]["code"],
         "updater_size_mismatch"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(feature = "performance")]
+#[test]
+#[ignore = "manual focused measurement for the large-file verification receipt"]
+fn updater_sha256_large_file_receipt_latency() {
+    const FILE_BYTES: u64 = 256 * 1024 * 1024;
+    let root = temporary_root("sha256-receipt-latency");
+    fs::create_dir_all(&root).expect("create receipt performance directory");
+    let path = root.join("large.bin");
+    let file = fs::File::create(&path).expect("create large receipt fixture");
+    file.set_len(FILE_BYTES)
+        .expect("size large receipt fixture");
+    drop(file);
+
+    let cold_started = Instant::now();
+    let expected = kite_core::updater::sha256_file_for_performance(&path)
+        .expect("warm large verification receipt");
+    let cold_ms = cold_started.elapsed().as_secs_f64() * 1_000.0;
+    let mut durations = Vec::new();
+    for _ in 0..10 {
+        let started = Instant::now();
+        let digest = kite_core::updater::sha256_file_for_performance(&path)
+            .expect("reuse large verification receipt");
+        durations.push(started.elapsed().as_secs_f64() * 1_000.0);
+        assert_eq!(digest, expected);
+    }
+    durations.sort_by(f64::total_cmp);
+    let p50 = durations[durations.len() / 2];
+    let p95_index = ((durations.len() - 1) as f64 * 0.95).ceil() as usize;
+    eprintln!(
+        "sha256 identity receipt, {} MiB: cold={cold_ms:.3} ms p50={p50:.3} ms p95={:.3} ms samples={}",
+        FILE_BYTES / 1024 / 1024,
+        durations[p95_index],
+        durations.len()
     );
     let _ = fs::remove_dir_all(root);
 }

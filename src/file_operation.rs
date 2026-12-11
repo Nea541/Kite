@@ -1,8 +1,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
@@ -11,6 +11,11 @@ use crate::fs::unique_destination;
 
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
+const MAX_COPY_WORKERS: usize = 8;
+const FAST_CLONE_MAX_ITEMS: u64 = 4_096;
+const FAST_CLONE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+static NEXT_TEMP_CLONE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FileOperationKind {
@@ -169,7 +174,7 @@ impl FileOperationCancellation {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct ScanSummary {
     items: u64,
     bytes: u64,
@@ -180,6 +185,40 @@ struct PreparedCopy {
     source: PathBuf,
     destination: PathBuf,
     scan: ScanSummary,
+}
+
+#[derive(Debug)]
+struct DirectoryTask {
+    destination: PathBuf,
+    permissions: fs::Permissions,
+}
+
+#[derive(Debug)]
+struct FileTask {
+    source: PathBuf,
+    destination: PathBuf,
+    bytes: u64,
+    permissions: fs::Permissions,
+}
+
+#[derive(Debug, Default)]
+struct CopyPlan {
+    directories: Vec<DirectoryTask>,
+    files: Vec<FileTask>,
+}
+
+#[derive(Default)]
+struct ParallelCopyProgress {
+    items: AtomicU64,
+    bytes: AtomicU64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FastCloneOutcome {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Cloned,
+    Unsupported,
+    Failed(String),
 }
 
 #[derive(Debug)]
@@ -286,6 +325,25 @@ impl<'a> ProgressTracker<'a> {
 
     fn complete_item(&mut self) {
         self.state.completed_items = self.state.completed_items.saturating_add(1);
+        self.emit(false);
+    }
+
+    fn complete_work(&mut self, items: u64, bytes: u64) {
+        self.state.completed_items = self.state.completed_items.saturating_add(items);
+        self.state.completed_bytes = self.state.completed_bytes.saturating_add(bytes);
+        self.emit(true);
+    }
+
+    fn sync_parallel_work(
+        &mut self,
+        base_items: u64,
+        base_bytes: u64,
+        progress: &ParallelCopyProgress,
+    ) {
+        self.state.completed_items =
+            base_items.saturating_add(progress.items.load(Ordering::Relaxed));
+        self.state.completed_bytes =
+            base_bytes.saturating_add(progress.bytes.load(Ordering::Relaxed));
         self.emit(false);
     }
 
@@ -400,6 +458,36 @@ pub fn copy_entries_with_progress(
             continue;
         }
         tracker.start_item(&item.source, Some(&item.destination));
+        if clone_candidate(item.scan) {
+            match try_fast_clone(&item.source, &item.destination) {
+                FastCloneOutcome::Cloned => {
+                    if cancellation.is_cancelled() {
+                        cleanup_partial_destination(&item.destination);
+                        items.push(FileOperationItemResult::cancelled(
+                            item.source,
+                            Some(item.destination),
+                        ));
+                    } else {
+                        tracker.complete_work(item.scan.items, item.scan.bytes);
+                        items.push(FileOperationItemResult::completed(
+                            item.source,
+                            item.destination,
+                        ));
+                    }
+                    continue;
+                }
+                FastCloneOutcome::Unsupported => {}
+                FastCloneOutcome::Failed(error) => {
+                    cleanup_partial_destination(&item.destination);
+                    items.push(FileOperationItemResult::failed(
+                        item.source,
+                        Some(item.destination),
+                        error,
+                    ));
+                    continue;
+                }
+            }
+        }
         match copy_entry(&item.source, &item.destination, &cancellation, &mut tracker) {
             Ok(()) => {
                 items.push(FileOperationItemResult::completed(
@@ -510,7 +598,25 @@ pub fn move_entries_with_progress(
                 };
                 tracker.add_work(scan.items, scan.bytes);
                 tracker.set_phase(FileOperationPhase::Transferring, false);
-                match copy_entry(source, &destination, &cancellation, &mut tracker) {
+                let copy_result = if clone_candidate(scan) {
+                    match try_fast_clone(source, &destination) {
+                        FastCloneOutcome::Cloned => {
+                            if cancellation.is_cancelled() {
+                                Err(StepError::Cancelled)
+                            } else {
+                                tracker.complete_work(scan.items, scan.bytes);
+                                Ok(())
+                            }
+                        }
+                        FastCloneOutcome::Unsupported => {
+                            copy_entry(source, &destination, &cancellation, &mut tracker)
+                        }
+                        FastCloneOutcome::Failed(error) => Err(StepError::Failed(error)),
+                    }
+                } else {
+                    copy_entry(source, &destination, &cancellation, &mut tracker)
+                };
+                match copy_result {
                     Ok(()) => {
                         tracker.set_phase(FileOperationPhase::DeletingSource, true);
                         match remove_entry_with_progress(source, &mut tracker) {
@@ -704,6 +810,98 @@ fn scan_source(
     Ok(summary)
 }
 
+fn clone_candidate(scan: ScanSummary) -> bool {
+    scan.items <= FAST_CLONE_MAX_ITEMS && scan.bytes <= FAST_CLONE_MAX_BYTES
+}
+
+#[cfg(target_os = "macos")]
+fn temp_clone_path(destination: &Path) -> PathBuf {
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let id = NEXT_TEMP_CLONE_ID.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".kite-clone-{}-{id}.tmp", std::process::id()))
+}
+
+pub(crate) fn try_fast_clone(source: &Path, destination: &Path) -> FastCloneOutcome {
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) => return FastCloneOutcome::Failed(format!("无法读取源项目：{error}")),
+    };
+    if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
+        return FastCloneOutcome::Unsupported;
+    }
+    if destination.exists() {
+        return FastCloneOutcome::Failed("目标已存在，拒绝覆盖".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        clonefile_atomically(source, destination)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (source, destination);
+        FastCloneOutcome::Unsupported
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clonefile_atomically(source: &Path, destination: &Path) -> FastCloneOutcome {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn c_path(path: &Path) -> Result<CString, String> {
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| "路径包含无效的 NUL 字节".to_string())
+    }
+
+    let source = match c_path(source) {
+        Ok(path) => path,
+        Err(error) => return FastCloneOutcome::Failed(error),
+    };
+    let temporary = temp_clone_path(destination);
+    let temporary_c = match c_path(&temporary) {
+        Ok(path) => path,
+        Err(error) => return FastCloneOutcome::Failed(error),
+    };
+    let destination_c = match c_path(destination) {
+        Ok(path) => path,
+        Err(error) => return FastCloneOutcome::Failed(error),
+    };
+
+    // clonefile makes APFS a copy-on-write snapshot without exposing a partially copied tree.
+    // The temporary name keeps the destination path absent until the whole clone is complete.
+    let cloned = unsafe { libc::clonefile(source.as_ptr(), temporary_c.as_ptr(), 0) };
+    if cloned != 0 {
+        let error = std::io::Error::last_os_error();
+        cleanup_partial_destination(&temporary);
+        return match error.raw_os_error() {
+            Some(code)
+                if code == libc::ENOTSUP
+                    || code == libc::EOPNOTSUPP
+                    || code == libc::EXDEV
+                    || code == libc::ENOSYS =>
+            {
+                FastCloneOutcome::Unsupported
+            }
+            _ => FastCloneOutcome::Failed(format!("无法创建 APFS 克隆：{error}")),
+        };
+    }
+
+    let renamed = unsafe {
+        libc::renamex_np(
+            temporary_c.as_ptr(),
+            destination_c.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if renamed == 0 {
+        return FastCloneOutcome::Cloned;
+    }
+    let error = std::io::Error::last_os_error();
+    cleanup_partial_destination(&temporary);
+    FastCloneOutcome::Failed(format!("无法提交克隆目标：{error}"))
+}
+
 fn copy_entry(
     source: &Path,
     destination: &Path,
@@ -722,30 +920,243 @@ fn copy_entry(
     if metadata.is_dir() {
         fs::create_dir(destination)
             .map_err(|error| StepError::Failed(format!("无法创建目标文件夹：{error}")))?;
-        let mut entries = fs::read_dir(source)
-            .map_err(|error| StepError::Failed(format!("无法读取源文件夹：{error}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| StepError::Failed(format!("读取源文件夹失败：{error}")))?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            if cancellation.is_cancelled() {
-                return Err(StepError::Cancelled);
-            }
-            copy_entry(
-                &entry.path(),
-                &destination.join(entry.file_name()),
-                cancellation,
-                tracker,
-            )?;
-        }
-        let _ = fs::set_permissions(destination, metadata.permissions());
-        tracker.complete_item();
-        Ok(())
+        copy_directory_bounded(
+            source,
+            destination,
+            metadata.permissions(),
+            cancellation,
+            tracker,
+        )
     } else {
         copy_file(source, destination, &metadata, cancellation, tracker)?;
         tracker.complete_item();
         Ok(())
     }
+}
+
+fn copy_directory_bounded(
+    source: &Path,
+    destination: &Path,
+    permissions: fs::Permissions,
+    cancellation: &FileOperationCancellation,
+    tracker: &mut ProgressTracker<'_>,
+) -> Result<(), StepError> {
+    let mut plan = CopyPlan::default();
+    plan.directories.push(DirectoryTask {
+        destination: destination.to_path_buf(),
+        permissions,
+    });
+    collect_copy_plan(source, destination, cancellation, &mut plan)?;
+
+    for directory in &plan.directories[1..] {
+        if cancellation.is_cancelled() {
+            return Err(StepError::Cancelled);
+        }
+        fs::create_dir(&directory.destination)
+            .map_err(|error| StepError::Failed(format!("无法创建目标文件夹：{error}")))?;
+    }
+
+    let base_items = tracker.state.completed_items;
+    let base_bytes = tracker.state.completed_bytes;
+    let total_bytes = plan.files.iter().map(|task| task.bytes).sum::<u64>();
+    let worker_count = plan
+        .files
+        .len()
+        .min(
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1),
+        )
+        .min(MAX_COPY_WORKERS);
+
+    if worker_count <= 1 {
+        for task in &plan.files {
+            if cancellation.is_cancelled() {
+                return Err(StepError::Cancelled);
+            }
+            let metadata = fs::symlink_metadata(&task.source)
+                .map_err(|error| StepError::Failed(format!("无法读取源项目：{error}")))?;
+            copy_file(
+                &task.source,
+                &task.destination,
+                &metadata,
+                cancellation,
+                tracker,
+            )?;
+            tracker.complete_item();
+        }
+    } else {
+        copy_files_bounded(
+            &plan.files,
+            cancellation,
+            tracker,
+            base_items,
+            base_bytes,
+            worker_count,
+        )?;
+    }
+
+    for directory in plan.directories.iter().rev() {
+        let _ = fs::set_permissions(&directory.destination, directory.permissions.clone());
+    }
+    let completed_directories = plan.directories.len() as u64;
+    if worker_count <= 1 {
+        tracker.complete_work(completed_directories, 0);
+    } else {
+        tracker.complete_work(
+            completed_directories,
+            total_bytes.saturating_sub(tracker.state.completed_bytes.saturating_sub(base_bytes)),
+        );
+    }
+    Ok(())
+}
+
+fn collect_copy_plan(
+    source: &Path,
+    destination: &Path,
+    cancellation: &FileOperationCancellation,
+    plan: &mut CopyPlan,
+) -> Result<(), StepError> {
+    let mut entries = fs::read_dir(source)
+        .map_err(|error| StepError::Failed(format!("无法读取源文件夹：{error}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| StepError::Failed(format!("读取源文件夹失败：{error}")))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        if cancellation.is_cancelled() {
+            return Err(StepError::Cancelled);
+        }
+        let child_source = entry.path();
+        let child_destination = destination.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&child_source)
+            .map_err(|error| StepError::Failed(format!("无法读取源项目：{error}")))?;
+        if metadata.file_type().is_symlink() {
+            return Err(StepError::Failed("暂不支持复制或移动符号链接".to_string()));
+        }
+        if metadata.is_dir() {
+            plan.directories.push(DirectoryTask {
+                destination: child_destination.clone(),
+                permissions: metadata.permissions(),
+            });
+            collect_copy_plan(&child_source, &child_destination, cancellation, plan)?;
+        } else if metadata.is_file() {
+            plan.files.push(FileTask {
+                source: child_source,
+                destination: child_destination,
+                bytes: metadata.len(),
+                permissions: metadata.permissions(),
+            });
+        } else {
+            return Err(StepError::Failed(
+                "源文件夹包含不支持的特殊文件".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_files_bounded(
+    files: &[FileTask],
+    cancellation: &FileOperationCancellation,
+    tracker: &mut ProgressTracker<'_>,
+    base_items: u64,
+    base_bytes: u64,
+    worker_count: usize,
+) -> Result<(), StepError> {
+    let next = AtomicUsize::new(0);
+    let progress = ParallelCopyProgress::default();
+    let failed = AtomicBool::new(false);
+    let first_error = Mutex::new(None::<String>);
+
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            workers.push(scope.spawn(|| {
+                loop {
+                    if cancellation.is_cancelled() || failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(task) = files.get(index) else {
+                        break;
+                    };
+                    let metadata = match fs::symlink_metadata(&task.source) {
+                        Ok(metadata) => metadata,
+                        Err(error) => {
+                            failed.store(true, Ordering::Relaxed);
+                            *first_error
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) =
+                                Some(format!("无法读取源项目：{error}"));
+                            break;
+                        }
+                    };
+                    let result = copy_file_contents(
+                        &task.source,
+                        &task.destination,
+                        &metadata,
+                        || cancellation.is_cancelled() || failed.load(Ordering::Relaxed),
+                        |count| {
+                            let _ = progress.bytes.fetch_add(count, Ordering::Relaxed);
+                        },
+                    );
+                    match result {
+                        Ok(()) => {
+                            match fs::set_permissions(&task.destination, task.permissions.clone()) {
+                                Ok(()) => {
+                                    progress.items.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Err(error) => {
+                                    failed.store(true, Ordering::Relaxed);
+                                    *first_error
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner()) =
+                                        Some(format!("无法保留文件权限：{error}"));
+                                    break;
+                                }
+                            }
+                        }
+                        Err(StepError::Cancelled) => break,
+                        Err(StepError::Failed(error)) => {
+                            failed.store(true, Ordering::Relaxed);
+                            *first_error
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
+
+        while workers.iter().any(|worker| !worker.is_finished()) {
+            tracker.sync_parallel_work(base_items, base_bytes, &progress);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for worker in workers {
+            if worker.join().is_err() {
+                failed.store(true, Ordering::Relaxed);
+                let mut slot = first_error
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if slot.is_none() {
+                    *slot = Some("复制工作线程异常退出".to_string());
+                }
+            }
+        }
+    });
+
+    tracker.sync_parallel_work(base_items, base_bytes, &progress);
+    if cancellation.is_cancelled() {
+        return Err(StepError::Cancelled);
+    }
+    if let Some(error) = first_error
+        .into_inner()
+        .unwrap_or_else(|poison| poison.into_inner())
+    {
+        return Err(StepError::Failed(error));
+    }
+    Ok(())
 }
 
 fn copy_file(
@@ -754,6 +1165,22 @@ fn copy_file(
     metadata: &fs::Metadata,
     cancellation: &FileOperationCancellation,
     tracker: &mut ProgressTracker<'_>,
+) -> Result<(), StepError> {
+    copy_file_contents(
+        source,
+        destination,
+        metadata,
+        || cancellation.is_cancelled(),
+        |bytes| tracker.advance_bytes(bytes),
+    )
+}
+
+fn copy_file_contents(
+    source: &Path,
+    destination: &Path,
+    metadata: &fs::Metadata,
+    cancelled: impl Fn() -> bool,
+    mut advance_bytes: impl FnMut(u64),
 ) -> Result<(), StepError> {
     let mut input = File::open(source)
         .map_err(|error| StepError::Failed(format!("无法打开源文件：{error}")))?;
@@ -764,7 +1191,7 @@ fn copy_file(
         .map_err(|error| StepError::Failed(format!("无法创建目标文件：{error}")))?;
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     loop {
-        if cancellation.is_cancelled() {
+        if cancelled() {
             return Err(StepError::Cancelled);
         }
         let read = input
@@ -776,7 +1203,7 @@ fn copy_file(
         output
             .write_all(&buffer[..read])
             .map_err(|error| StepError::Failed(format!("写入目标文件失败：{error}")))?;
-        tracker.advance_bytes(read as u64);
+        advance_bytes(read as u64);
     }
     output
         .flush()
@@ -999,6 +1426,84 @@ mod tests {
         assert!(snapshots.iter().all(|progress| {
             progress.phase != FileOperationPhase::Scanning
                 || progress.current_source.as_deref() == Some(source.as_path())
+        }));
+        fs::remove_dir_all(root).expect("clean test root");
+    }
+
+    #[test]
+    fn bounded_directory_copy_reports_every_item_and_byte() {
+        let root = test_root("bounded-copy");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&source).expect("create source");
+        fs::create_dir(&destination).expect("create destination");
+        let payload = vec![7_u8; 64];
+        for index in 0..48 {
+            fs::write(source.join(format!("item-{index:03}.bin")), &payload)
+                .expect("write source file");
+        }
+        let mut snapshots = Vec::new();
+        let cancellation = FileOperationCancellation::default();
+        let mut record_progress = |progress| snapshots.push(progress);
+        let mut tracker = ProgressTracker::new(FileOperationKind::Copy, &mut record_progress);
+        tracker.begin_transfer(49, 48 * payload.len() as u64);
+
+        copy_directory_bounded(
+            &source,
+            &destination,
+            fs::metadata(&source)
+                .expect("source metadata")
+                .permissions(),
+            &cancellation,
+            &mut tracker,
+        )
+        .expect("copy bounded directory");
+
+        let completed_items = tracker.state.completed_items;
+        let completed_bytes = tracker.state.completed_bytes;
+        assert_eq!(completed_items, 49);
+        assert_eq!(completed_bytes, 48 * payload.len() as u64);
+        for index in 0..48 {
+            assert_eq!(
+                fs::read(destination.join(format!("item-{index:03}.bin")))
+                    .expect("read copied file"),
+                payload
+            );
+        }
+        drop(tracker);
+        drop(record_progress);
+        let last = snapshots.last().expect("progress snapshot");
+        assert_eq!(last.completed_items, 49);
+        assert_eq!(last.completed_bytes, 48 * payload.len() as u64);
+        fs::remove_dir_all(root).expect("clean test root");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apfs_clone_commits_complete_tree_without_temporary_residue() {
+        let root = test_root("apfs-clone");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&source).expect("create source");
+        fs::write(source.join("one.txt"), b"one").expect("write source file");
+        fs::create_dir(source.join("nested")).expect("create nested source");
+        fs::write(source.join("nested/two.txt"), b"two").expect("write nested source file");
+
+        assert_eq!(
+            try_fast_clone(&source, &destination),
+            FastCloneOutcome::Cloned
+        );
+        assert_eq!(fs::read(destination.join("one.txt")).unwrap(), b"one");
+        assert_eq!(
+            fs::read(destination.join("nested/two.txt")).unwrap(),
+            b"two"
+        );
+        assert!(fs::read_dir(&root).expect("read root").all(|entry| {
+            !entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".kite-clone-")
         }));
         fs::remove_dir_all(root).expect("clean test root");
     }

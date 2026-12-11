@@ -37,7 +37,8 @@ pub use kite_core::document::{
 use kite_core::document_capability::logical_content_sha256;
 pub use kite_core::favorites::FavoriteEntryDto;
 pub use kite_core::fs::{
-    DirectorySnapshot, EntryKind, FileEntry, SearchSnapshot, SortKey, sort_entries, worse_status,
+    DirectorySnapshot, EntryKind, FileEntry, SearchSnapshot, SortKey, sort_entries,
+    sort_entries_if_needed, worse_status,
 };
 pub use kite_core::git::remote::{
     GitCredentials, GitFailure, GitFailureKind, GitFileChange as RemoteGitFileChange,
@@ -51,7 +52,7 @@ pub use kite_core::tool_registry::{
 };
 pub use kite_core::workbench::{
     DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
-    WorkbenchTabKind, document_paths_equal,
+    WorkbenchTabKind, document_paths_equal, plan_restored_files_tabs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

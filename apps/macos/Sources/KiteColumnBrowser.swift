@@ -99,8 +99,15 @@ struct KiteColumnBrowser: View {
                                     viewportWidth: columnViewport.size.width,
                                     animated: false
                                 )
-                                model.syncColumnDirectoryWatchers()
-                                PerformanceTrace.markOnce("macos.first_content")
+                                model.markFirstContentIfStable()
+                            }
+                            .onChange(of: model.firstContentGeneration) { _ in
+                                model.markFirstContentIfStable()
+                                scrollToActiveColumn(
+                                    proxy,
+                                    viewportWidth: columnViewport.size.width,
+                                    animated: false
+                                )
                             }
                             .onChange(of: model.columns.map(\.id)) { _ in
                                 model.syncColumnDirectoryWatchers()

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -39,10 +39,10 @@ use crate::mindmap_content_ui::{self, MindmapAttachmentRef, MindmapContentSnapsh
 use crate::mindmap_ui_model::{
     MINDMAP_CANVAS_OVERSCAN, MindmapBoundaryVisual, MindmapLayout, MindmapNavigationDirection,
     MindmapNodeLayout, MindmapOutlineRow, MindmapOverlayRect, MindmapRange,
-    MindmapRelationshipVisual, MindmapSelection, MindmapSummaryVisual, MindmapTopic, MindmapTree,
-    MindmapViewport, letter_spacing_preview, measurement_number, missing_font_family,
-    overlay_rect_for_topic_ids, resolve_render_font, system_date_pattern, system_font_families,
-    topic_json,
+    MindmapRelationshipVisual, MindmapSceneIndex, MindmapSelection, MindmapSummaryVisual,
+    MindmapTopic, MindmapTree, MindmapViewport, letter_spacing_preview, measurement_number,
+    missing_font_family, overlay_rect_for_topic_ids, resolve_render_font, system_date_pattern,
+    system_font_families, topic_json,
 };
 use crate::windows_capability_ui as capability;
 
@@ -371,6 +371,17 @@ struct AdvancedOverlayRender {
     summaries: Vec<SummaryOverlayRender>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MindmapViewportCacheKey {
+    layout_revision: u64,
+    canvas_width: f32,
+    canvas_height: f32,
+    pan_x: f32,
+    pan_y: f32,
+    zoom: f32,
+    edge_padding: f32,
+}
+
 pub struct MindmapWindow {
     path: PathBuf,
     embedded: bool,
@@ -379,6 +390,12 @@ pub struct MindmapWindow {
     sheet_index: usize,
     tree: MindmapTree,
     layout: MindmapLayout,
+    scene_index: MindmapSceneIndex,
+    layout_revision: u64,
+    viewport_cache_key: Option<MindmapViewportCacheKey>,
+    visible_node_indices: Vec<usize>,
+    visible_edge_indices: Vec<usize>,
+    render_edges: Rc<Vec<EdgeRender>>,
     selection: MindmapSelection,
     collapsed: BTreeSet<String>,
     search_input: Entity<InputState>,
@@ -671,6 +688,12 @@ impl MindmapWindow {
             sheet_index: 0,
             tree: MindmapTree::default(),
             layout: MindmapLayout::default(),
+            scene_index: MindmapSceneIndex::default(),
+            layout_revision: 0,
+            viewport_cache_key: None,
+            visible_node_indices: Vec::new(),
+            visible_edge_indices: Vec::new(),
+            render_edges: Rc::new(Vec::new()),
             selection: MindmapSelection::default(),
             collapsed: BTreeSet::new(),
             search_input,
@@ -1060,7 +1083,7 @@ impl MindmapWindow {
         );
         match result {
             Ok(layout) => {
-                self.layout = layout;
+                self.replace_layout(layout);
                 self.reconcile_selection_to_layout();
                 if self
                     .error
@@ -1399,7 +1422,7 @@ impl MindmapWindow {
         self.collapsed = prepared.collapsed;
         self.document = prepared.document;
         self.tree = prepared.tree;
-        self.layout = prepared.layout;
+        self.replace_layout(prepared.layout);
         self.selection = prepared.selection;
         self.graph = prepared.graph;
         self.outline_rows = prepared.outline_rows;
@@ -2401,6 +2424,51 @@ impl MindmapWindow {
         cx.notify();
     }
 
+    fn replace_layout(&mut self, layout: MindmapLayout) {
+        self.layout = layout;
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        self.scene_index.rebuild(&self.layout);
+        self.invalidate_viewport_cache();
+    }
+
+    fn invalidate_viewport_cache(&mut self) {
+        self.viewport_cache_key = None;
+        self.visible_node_indices.clear();
+        self.visible_edge_indices.clear();
+        if let Some(edges) = Rc::get_mut(&mut self.render_edges) {
+            edges.clear();
+        } else {
+            self.render_edges = Rc::new(Vec::new());
+        }
+    }
+
+    fn refresh_viewport_cache(&mut self, viewport: &MindmapViewport, edge_padding: f32) {
+        let key = MindmapViewportCacheKey {
+            layout_revision: self.layout_revision,
+            canvas_width: self.canvas_size.0,
+            canvas_height: self.canvas_size.1,
+            pan_x: self.pan.x.as_f32(),
+            pan_y: self.pan.y.as_f32(),
+            zoom: self.zoom,
+            edge_padding,
+        };
+        if self.viewport_cache_key == Some(key) {
+            return;
+        }
+        self.scene_index.collect_visible_node_indices(
+            &self.layout,
+            viewport,
+            &mut self.visible_node_indices,
+        );
+        self.scene_index.collect_visible_edge_indices(
+            &self.layout,
+            viewport,
+            edge_padding,
+            &mut self.visible_edge_indices,
+        );
+        self.viewport_cache_key = Some(key);
+    }
+
     fn mark_interaction(&mut self, interaction: MindmapFrameInteraction) {
         if self.pending_interaction.is_none() {
             self.pending_interaction = Some((interaction, Instant::now()));
@@ -2441,7 +2509,9 @@ impl MindmapWindow {
         }
         let factor = next_zoom / self.zoom;
         self.zoom = next_zoom;
-        self.layout = self.layout.scaled(factor);
+        self.layout.scale_in_place(factor);
+        self.scene_index.scale_in_place(factor);
+        self.invalidate_viewport_cache();
     }
 
     fn toggle_branch(&mut self, expand_all: bool, cx: &mut Context<Self>) {
@@ -3894,17 +3964,13 @@ impl MindmapWindow {
             corner_radius: self.graph.corner_radius as f32 * self.zoom,
             pattern: self.graph.pattern.clone(),
         };
-        let edges = self.render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
+        let edge_cull_padding = edge_style.width.max(1.0) * 2.0 + edge_style.corner_radius.max(0.0);
+        self.refresh_viewport_cache(&viewport_rect, edge_cull_padding);
+        self.refresh_render_edges(origin_x, origin_y, &viewport_rect, &edge_style, cx);
+        let edges = self.render_edges.clone();
         let advanced = self.render_advanced_overlays(origin_x, origin_y);
 
-        let visible_nodes = self
-            .layout
-            .nodes
-            .iter()
-            .filter(|node| {
-                viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
-            })
-            .count();
+        let visible_nodes = self.visible_node_indices.len();
         let dense_canvas = should_use_dense_canvas(zoom, visible_nodes);
         let paint_dense_edges = should_paint_dense_edges(zoom);
         let paint_clustered_markers = use_clustered_dense_markers(zoom);
@@ -3912,13 +3978,12 @@ impl MindmapWindow {
             parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
         let dense_selection_color = cx.theme().primary;
         let mut rendered_nodes = 0usize;
-        let mut nodes = Vec::new();
-        let mut dense_nodes = Vec::new();
-        for node in &self.layout.nodes {
-            if !viewport_rect.intersects_rect(node.center_x, node.center_y, node.width, node.height)
-            {
+        let mut nodes = Vec::with_capacity(visible_nodes);
+        let mut dense_nodes = Vec::with_capacity(visible_nodes);
+        for node_index in &self.visible_node_indices {
+            let Some(node) = self.layout.nodes.get(*node_index) else {
                 continue;
-            }
+            };
             let Some(topic) = self.tree.topics.get(&node.id) else {
                 continue;
             };
@@ -4180,7 +4245,7 @@ impl MindmapWindow {
                                 let canvas_width = bounds.size.width.as_f32();
                                 let canvas_height = bounds.size.height.as_f32();
                                 let mut builder = PathBuilder::stroke(px(stroke_width));
-                                for edge in &edges {
+                                for edge in edges.iter() {
                                     let Some((from_x, from_y, to_x, to_y)) = clip_segment_to_bounds(
                                         edge.from_x,
                                         edge.from_y,
@@ -4207,7 +4272,7 @@ impl MindmapWindow {
                                 }
                             }
                         } else {
-                            for edge in &edges {
+                            for edge in edges.iter() {
                                 let mut builder = PathBuilder::stroke(px(paint_style.width));
                                 if let Some(dash_array) =
                                     connector_dash_array(&paint_style.pattern, paint_style.width)
@@ -4702,17 +4767,23 @@ impl MindmapWindow {
             .into_any_element()
     }
 
-    fn render_edges(
-        &self,
+    fn refresh_render_edges(
+        &mut self,
         origin_x: f32,
         origin_y: f32,
         viewport: &MindmapViewport,
         style: &EdgePaintStyle,
         cx: &App,
-    ) -> Vec<EdgeRender> {
+    ) {
         let base_color = parse_hex_color(&self.graph.color).unwrap_or_else(|| cx.theme().border);
         let cull_padding = style.width.max(1.0) * 2.0 + style.corner_radius.max(0.0);
-        let mut rendered = Vec::new();
+        let rendered = Rc::make_mut(&mut self.render_edges);
+        rendered.clear();
+        rendered.reserve(if self.layout.edges.is_empty() {
+            self.visible_node_indices.len()
+        } else {
+            self.visible_edge_indices.len()
+        });
 
         let mut push_edge = |child_id: &str, start_x: f32, start_y: f32, end_x: f32, end_y: f32| {
             if !viewport.intersects_segment(start_x, start_y, end_x, end_y, cull_padding) {
@@ -4736,7 +4807,10 @@ impl MindmapWindow {
         };
 
         if !self.layout.edges.is_empty() {
-            for edge in &self.layout.edges {
+            for edge_index in &self.visible_edge_indices {
+                let Some(edge) = self.layout.edges.get(*edge_index) else {
+                    continue;
+                };
                 push_edge(
                     &edge.child_id,
                     edge.anchors.start_x,
@@ -4747,19 +4821,17 @@ impl MindmapWindow {
             }
         } else {
             // Fallback layouts used for unsaved edits do not carry a Core edge
-            // array. Index nodes once rather than doing two linear scans per
-            // child, which made a 3k-node repaint quadratic.
-            let nodes = self
-                .layout
-                .nodes
-                .iter()
-                .map(|node| (node.id.as_str(), node))
-                .collect::<HashMap<_, _>>();
+            // array. Reuse the retained node-id index instead of allocating a
+            // temporary map on every interaction frame.
             for child in &self.layout.nodes {
                 let Some(parent_id) = child.parent_id.as_deref() else {
                     continue;
                 };
-                let Some(parent) = nodes.get(parent_id) else {
+                let Some(parent) = self
+                    .scene_index
+                    .node(parent_id)
+                    .and_then(|index| self.layout.nodes.get(index))
+                else {
                     continue;
                 };
                 if self.graph.structure == MindmapGraphStructureDto::OrgChart {
@@ -4789,7 +4861,6 @@ impl MindmapWindow {
                 }
             }
         }
-        rendered
     }
 
     fn render_advanced_overlays(&self, origin_x: f32, origin_y: f32) -> AdvancedOverlayRender {

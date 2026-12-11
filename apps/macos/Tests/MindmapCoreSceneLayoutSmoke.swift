@@ -69,6 +69,23 @@ struct MindmapCoreSceneLayoutSmoke {
 
         let canvasSize = CGSize(width: 1_000, height: 700)
         let viewport = CGRect(origin: .zero, size: canvasSize)
+        let visibleNodes = layout.visibleNodeIndices(
+            canvasSize: canvasSize,
+            pan: .zero,
+            zoom: 1,
+            overscan: 80
+        )
+        let visibleEdges = layout.visibleEdgeIndices(
+            canvasSize: canvasSize,
+            pan: .zero,
+            zoom: 1,
+            overscan: 80,
+            strokeOverscan: 4
+        )
+        guard visibleNodes == [0, 1], visibleEdges == [0],
+              layout.edgeIndicesByMinY == [0] else {
+            fail("Retained scene index did not preserve layout order during viewport culling")
+        }
         let transformed = MindmapViewportCulling.screenPoint(
             CGPoint(x: 100, y: 50),
             canvasSize: canvasSize,
