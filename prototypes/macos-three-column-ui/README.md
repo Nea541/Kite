@@ -25,6 +25,13 @@ V1 历史存档：<http://127.0.0.1:8777/v1/>。
 
 V1/V2 均为单文件、无外部运行依赖。
 
+## 在线 Demo
+
+- Interaction V2：<https://nea541.github.io/Kite/>
+- Document Layout Lab：<https://nea541.github.io/Kite/document-layout-lab/>
+
+GitHub Pages 由 `.github/workflows/pages.yml` 在 `main` 分支更新后自动发布。
+
 ## 查询参数
 
 - `?theme=light`：浅色外观
