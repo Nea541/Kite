@@ -769,14 +769,21 @@ final class KiteCapabilityClient: @unchecked Sendable {
         limit: UInt64? = nil,
         offset: UInt64? = nil
     ) throws -> DirectoryListingDto {
-        try core.listDirectoryOptions(
-            path: path,
-            sortBy: sortBy,
-            ascending: ascending,
-            includeVcs: includeVcs,
-            limit: limit,
-            offset: offset
-        )
+        do {
+            return try core.listDirectoryOptions(
+                path: path,
+                sortBy: sortBy,
+                ascending: ascending,
+                includeVcs: includeVcs,
+                limit: limit,
+                offset: offset
+            )
+        } catch let error as KiteError {
+            if case let .OperationFailed(message) = error {
+                throw KiteCapabilityClientError.operationFailed(message)
+            }
+            throw error
+        }
     }
 
     func runFileOperation(

@@ -716,7 +716,9 @@ private struct KiteBrowserColumn: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if column.isLoading {
+            if let loadError = column.loadError {
+                directoryErrorState(loadError)
+            } else if column.isLoading {
                 loadingState
             } else if column.entries.isEmpty {
                 emptyState
@@ -1204,6 +1206,52 @@ private struct KiteBrowserColumn: View {
         .padding(24)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("正在加载 \(column.title)")
+    }
+
+    private func directoryErrorState(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 24, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.orange)
+
+            Text("无法打开文件夹")
+                .font(.system(size: 13, weight: .semibold))
+
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+
+            HStack(spacing: 8) {
+                Button("重试") {
+                    model.retryDirectoryColumn(index)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("在 Finder 中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([
+                        URL(fileURLWithPath: column.path)
+                    ])
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+
+            if message.contains("拒绝访问") || message.contains("系统保护") {
+                Button("打开权限设置") {
+                    KitePermissionsOnboardingWindowController.show(force: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("无法打开文件夹 \(column.title)：\(message)")
     }
 }
 

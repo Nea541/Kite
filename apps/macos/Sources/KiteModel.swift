@@ -198,6 +198,7 @@ struct BrowserColumn: Identifiable {
     var entries: [BrowserEntry]
     var isLoading: Bool
     var isLoadingMore: Bool
+    var loadError: String?
     var skipped: UInt64
     var totalEntries: UInt64
     var gitAvailable: Bool
@@ -222,6 +223,7 @@ struct BrowserColumn: Identifiable {
         svnAvailable: Bool,
         selectedPath: String? = nil,
         isLoading: Bool = false,
+        loadError: String? = nil,
         rule: StoredColumnViewRule = .default,
         totalEntries: UInt64? = nil
     ) {
@@ -231,6 +233,7 @@ struct BrowserColumn: Identifiable {
         self.entries = []
         self.isLoading = isLoading
         self.isLoadingMore = false
+        self.loadError = loadError
         self.skipped = skipped
         self.totalEntries = totalEntries ?? UInt64(entries.count)
         self.gitAvailable = gitAvailable
@@ -424,6 +427,7 @@ struct BrowserColumn: Identifiable {
             seen.insert($0.path).inserted
         })
         isLoadingMore = false
+        loadError = nil
         self.skipped = skipped
         self.gitAvailable = gitAvailable
         self.svnAvailable = svnAvailable
@@ -441,6 +445,7 @@ struct BrowserColumn: Identifiable {
         directoryEntries = entries
         isLoading = false
         isLoadingMore = false
+        loadError = nil
         self.skipped = skipped
         self.totalEntries = totalEntries ?? UInt64(entries.count)
         self.gitAvailable = gitAvailable
@@ -1518,6 +1523,40 @@ final class KiteModel: ObservableObject {
             return
         }
 
+        loadDirectoryColumn(
+            path: path,
+            tabID: tabID,
+            columnIndex: index + 1,
+            generation: generation
+        )
+    }
+
+    func retryDirectoryColumn(_ columnIndex: Int) {
+        guard let tabIndex = activeTabIndex,
+              tabs[tabIndex].columns.indices.contains(columnIndex) else {
+            return
+        }
+        cancelPendingDirectoryNavigation()
+        let path = tabs[tabIndex].columns[columnIndex].path
+        let tabID = tabs[tabIndex].id
+        tabs[tabIndex].columns[columnIndex].isLoading = true
+        tabs[tabIndex].columns[columnIndex].loadError = nil
+        errorMessage = nil
+        let generation = directoryNavigationGeneration
+        loadDirectoryColumn(
+            path: path,
+            tabID: tabID,
+            columnIndex: columnIndex,
+            generation: generation
+        )
+    }
+
+    private func loadDirectoryColumn(
+        path: String,
+        tabID: UUID,
+        columnIndex: Int,
+        generation: UInt64
+    ) {
         let capability = self.capability
         directoryNavigationTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
@@ -1537,9 +1576,8 @@ final class KiteModel: ObservableObject {
                   self.directoryNavigationGeneration == generation,
                   self.activeTabID == tabID,
                   let currentTabIndex = self.activeTabIndex,
-                  self.tabs[currentTabIndex].columns.indices.contains(index + 1),
-                  self.tabs[currentTabIndex].columns[index + 1].path == path,
-                  self.tabs[currentTabIndex].columns[index].selectedPath == path else {
+                  self.tabs[currentTabIndex].columns.indices.contains(columnIndex),
+                  self.tabs[currentTabIndex].columns[columnIndex].path == path else {
                 PerformanceTrace.mark("macos.directory_navigation_discarded")
                 return
             }
@@ -1549,7 +1587,7 @@ final class KiteModel: ObservableObject {
                 PerformanceTrace.mark("macos.directory_navigation_listing_ready")
                 let column = self.column(from: listing)
                 PerformanceTrace.mark("macos.directory_navigation_column_ready")
-                self.tabs[currentTabIndex].columns[index + 1] = column
+                self.tabs[currentTabIndex].columns[columnIndex] = column
                 PerformanceTrace.mark("macos.directory_navigation_column_assigned")
                 self.tabs[currentTabIndex].address = listing.path
                 self.errorMessage = nil
@@ -1559,9 +1597,10 @@ final class KiteModel: ObservableObject {
                     self.schedulePostNavigationRefresh()
                 }
             case .failure(let error):
-                self.tabs[currentTabIndex].columns.remove(at: index + 1)
-                self.tabs[currentTabIndex].address = self.tabs[currentTabIndex].columns.last?.path ?? ""
-                self.errorMessage = error.localizedDescription
+                self.tabs[currentTabIndex].columns[columnIndex].isLoading = false
+                self.tabs[currentTabIndex].columns[columnIndex].loadError = error.localizedDescription
+                self.tabs[currentTabIndex].address = path
+                self.errorMessage = nil
                 PerformanceTrace.mark("macos.directory_navigation_failed")
             }
 
@@ -2400,7 +2439,11 @@ final class KiteModel: ObservableObject {
         }
 
         let tabID = tabs[tabIndex].id
-        let paths = tabs[tabIndex].columns.map(\.path)
+        let indexedPaths = tabs[tabIndex].columns.enumerated().compactMap {
+            index, column in column.loadError == nil ? (index, column.path) : nil
+        }
+        guard !indexedPaths.isEmpty else { return }
+        let paths = indexedPaths.map(\.1)
         let capability = self.capability
         columnAutoRefreshGeneration &+= 1
         let generation = columnAutoRefreshGeneration
@@ -2423,12 +2466,16 @@ final class KiteModel: ObservableObject {
                   self.columnAutoRefreshGeneration == generation,
                   self.activeTabID == tabID,
                   let currentIndex = self.activeTabIndex,
-                  self.tabs[currentIndex].columns.map(\.path) == paths else {
+                  self.tabs[currentIndex].columns.enumerated().compactMap({
+                      index, column in column.loadError == nil ? (index, column.path) : nil
+                  }).map(\.1) == paths else {
                 return
             }
 
             var changed = false
-            for (index, listing) in listings.enumerated() {
+            for (position, listing) in listings.enumerated()
+            where indexedPaths.indices.contains(position) {
+                let index = indexedPaths[position].0
                 guard let listing,
                       self.tabs[currentIndex].columns.indices.contains(index),
                       self.tabs[currentIndex].columns[index].path == listing.path else {
@@ -3404,7 +3451,11 @@ final class KiteModel: ObservableObject {
         }
 
         let tabID = tabs[tabIndex].id
-        let paths = tabs[tabIndex].columns.map(\.path)
+        let indexedPaths = tabs[tabIndex].columns.enumerated().compactMap {
+            index, column in column.loadError == nil ? (index, column.path) : nil
+        }
+        guard !indexedPaths.isEmpty else { return }
+        let paths = indexedPaths.map(\.1)
         let capability = self.capability
         let core = self.core
         columnRefreshGeneration &+= 1
@@ -3436,7 +3487,9 @@ final class KiteModel: ObservableObject {
                   self.columnRefreshGeneration == generation,
                   self.activeTabID == tabID,
                   let currentTabIndex = self.activeTabIndex,
-                  self.tabs[currentTabIndex].columns.map(\.path) == paths else {
+                  self.tabs[currentTabIndex].columns.enumerated().compactMap({
+                      index, column in column.loadError == nil ? (index, column.path) : nil
+                  }).map(\.1) == paths else {
                 PerformanceTrace.mark("macos.column_refresh_discarded")
                 return
             }
@@ -3444,8 +3497,10 @@ final class KiteModel: ObservableObject {
             switch result {
             case .success(let (listings, volumes)):
                 var refreshedColumns = self.tabs[currentTabIndex].columns
-                for (index, prepared) in listings.enumerated()
-                where refreshedColumns.indices.contains(index) {
+                for (position, prepared) in listings.enumerated()
+                where indexedPaths.indices.contains(position) {
+                    let index = indexedPaths[position].0
+                    guard refreshedColumns.indices.contains(index) else { continue }
                     let (listing, entries) = prepared
                     refreshedColumns[index].updateListing(
                         entries: entries,
