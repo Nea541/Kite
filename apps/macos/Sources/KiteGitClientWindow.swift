@@ -15,9 +15,35 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
         let saved = workspace.model.loadGitClientWindowState(repositoryRoot: workspace.repositoryRoot)
         let width = max(CGFloat(saved?.width ?? 1_180), 900)
         let height = max(CGFloat(saved?.height ?? 760), 620)
+        let title = "Git — \(URL(fileURLWithPath: workspace.repositoryRoot).lastPathComponent)"
+        let navigator = KiteInteractionV2Integration.shared.navigator(
+            tool: .git,
+            workingDirectory: workspace.repositoryRoot,
+            windowTitle: title
+        )
+        navigator.onOpenEntry = { [weak workspace] entry in
+            guard let workspace else { return }
+            let root = URL(fileURLWithPath: workspace.repositoryRoot).standardizedFileURL.path
+            let file = URL(fileURLWithPath: entry.path).standardizedFileURL.path
+            let prefix = root == "/" ? "/" : root + "/"
+            let relative = file.hasPrefix(prefix) ? String(file.dropFirst(prefix.count)) : entry.name
+            if let change = workspace.changes?.files.first(where: { $0.path == relative }) {
+                workspace.section = .changes
+                workspace.selectedPath = change.path
+                workspace.selectedGroup = change.group
+                workspace.selectedIsDirectory = false
+            } else {
+                _ = KiteInteractionV2Integration.shared.openDocument(path: entry.path)
+            }
+        }
         let hosting = NSHostingController(
             rootView: AnyView(
-                KiteGitWorkspaceHostView(workspace: workspace)
+                EditorNavigatorShell(model: navigator) {
+                    KiteGitWorkspaceHostView(
+                        workspace: workspace,
+                        embedsInWorkbench: true
+                    )
+                }
             )
         )
         let gitWindow = NSWindow(
@@ -26,7 +52,7 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
             backing: .buffered,
             defer: false
         )
-        gitWindow.title = "Git — \(URL(fileURLWithPath: workspace.repositoryRoot).lastPathComponent)"
+        gitWindow.title = title
         gitWindow.titlebarAppearsTransparent = true
         gitWindow.minSize = NSSize(width: 900, height: 620)
         gitWindow.isReleasedWhenClosed = false
@@ -40,7 +66,12 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func show(model: KiteModel, repositoryPath: String) {
+    static func show(
+        model: KiteModel,
+        repositoryPath: String,
+        section: KiteGitWorkspaceSection = .changes,
+        logScope: GitGraphScopeDto? = nil
+    ) {
         Task { @MainActor in
             let root = await model.gitRepositoryRoot(path: repositoryPath) ?? repositoryPath
             let canonical = canonicalKiteRepositoryRoot(root)
@@ -50,6 +81,11 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
                 repositoryRoot: canonical,
                 savedState: saved
             )
+            workspace.section = section
+            if let logScope {
+                workspace.logModel.setScope(logScope)
+                Task { await workspace.logModel.reload() }
+            }
             if let existing = controllers[canonical] {
                 existing.showWindow(nil)
                 existing.window?.makeKeyAndOrderFront(nil)
@@ -274,6 +310,7 @@ struct KiteGitClientWindowView: View {
                         diffPanel
                             .frame(minWidth: 520, maxWidth: .infinity)
                     }
+                    commitDock
                     Rectangle()
                         .fill(Color.primary.opacity(0.07))
                         .frame(height: 0.5)
@@ -413,14 +450,6 @@ struct KiteGitClientWindowView: View {
                 .disabled(isBusy)
                 .keyboardShortcut("k", modifiers: [.command, .option])
 
-                Button("提交") {
-                    commit()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(isBusy || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut("k", modifiers: [.command])
-
                 Button("贮藏") {
                     runVcsOperation(.stash, label: "Git 贮藏")
                 }
@@ -509,45 +538,126 @@ struct KiteGitClientWindowView: View {
                     }
                 }
             }
+        }
+    }
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.07))
-                .frame(height: 0.5)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("提交信息")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                TextEditor(text: $workspace.commitMessage)
-                    .font(.system(size: 11))
-                    .frame(height: 78)
-                    .scrollContentBackground(.hidden)
-                    .padding(4)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    }
-                HStack {
-                    Text("⌘K 提交")
-                        .font(.system(size: 9.5))
+    private var commitDock: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Text("提交信息")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("⌘K")
+                        .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.tertiary)
-                    Spacer()
+                    Spacer(minLength: 4)
                     Button("高级…") {
                         showCommitOptions = true
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
                     .controlSize(.small)
                     .disabled(isBusy)
+                }
+
+                TextEditor(text: $workspace.commitMessage)
+                    .font(.system(size: 10.5))
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    }
+
+                HStack(spacing: 7) {
+                    Text(countsLabel)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
                     Button("提交") {
                         commit()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(isBusy || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut("k", modifiers: [.command])
                 }
             }
-            .padding(12)
+            .padding(9)
+            .frame(width: 330)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.07))
+                .frame(width: 0.5)
+
+            commitDiffPreview
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: 132)
+        .background(.ultraThinMaterial)
+    }
+
+    private var commitDiffPreview: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(selectedPath ?? "Diff 预览")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if let diff {
+                    Text("\(diff.hunks.reduce(0) { $0 + $1.lines.count }) 行")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if let diff {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(diff.hunks.flatMap(\.lines).prefix(8).enumerated()), id: \.offset) { _, line in
+                            HStack(spacing: 6) {
+                                Text(commitDiffPrefix(line.kind))
+                                    .foregroundStyle(commitDiffColor(line.kind))
+                                Text(line.text.isEmpty ? " " : line.text)
+                                    .foregroundStyle(commitDiffColor(line.kind))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            } else {
+                Text(selectedIsDirectory ? "目录选择会应用到其下全部变更。" : "选择文件后在这里预览 Diff。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private func commitDiffPrefix(_ kind: GitHunkLineKindDto) -> String {
+        switch kind {
+        case .added: return "+"
+        case .removed: return "−"
+        case .context: return " "
+        }
+    }
+
+    private func commitDiffColor(_ kind: GitHunkLineKindDto) -> Color {
+        switch kind {
+        case .added: return .green
+        case .removed: return .red
+        case .context: return .secondary
         }
     }
 

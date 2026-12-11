@@ -2151,13 +2151,23 @@ struct KiteMindmapEditorView: View {
                         }
                     }
                     HStack(spacing: 0) {
-                        if model.showSidebar && !model.zenMode {
-                            sidebar
-                            Rectangle()
-                                .fill(Color.white.opacity(0.08))
-                                .frame(width: 1)
+                        if embedsInWorkbench {
+                            canvas
+                            if model.showSidebar && !model.zenMode {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.08))
+                                    .frame(width: 1)
+                                sidebar
+                            }
+                        } else {
+                            if model.showSidebar && !model.zenMode {
+                                sidebar
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.08))
+                                    .frame(width: 1)
+                            }
+                            canvas
                         }
-                        canvas
                     }
                     if !model.zenMode || model.sceneFailure != nil {
                         Divider().overlay(Color.white.opacity(0.08))
@@ -3622,23 +3632,43 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        self.model = try MindmapEditorModel(path: normalized, capability: KiteMindmapWindowController.capability,
-                                           autosavesHistory: false)
+        let editorModel = try MindmapEditorModel(
+            path: normalized,
+            capability: KiteMindmapWindowController.capability,
+            autosavesHistory: false
+        )
+        self.model = editorModel
+        let title = "Mindmap — \(URL(fileURLWithPath: normalized).lastPathComponent)"
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_360, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "Mindmap — \(URL(fileURLWithPath: normalized).lastPathComponent)"
+        window.title = title
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 900, height: 620)
         window.tabbingMode = .preferred
         window.tabbingIdentifier = "com.wyz541.kite.mindmap-editor"
+        let workingDirectory = URL(fileURLWithPath: normalized).deletingLastPathComponent().path
+        let activeFile = EditorNavigatorEntry(
+            path: normalized,
+            name: URL(fileURLWithPath: normalized).lastPathComponent,
+            isDirectory: false,
+            kindLabel: "XMind"
+        )
+        let navigator = KiteInteractionV2Integration.shared.navigator(
+            tool: .mindmap,
+            workingDirectory: workingDirectory,
+            windowTitle: title,
+            activeFile: activeFile
+        )
         window.contentViewController = NSHostingController(
-            rootView: KiteMindmapEditorView(model: model)
+            rootView: EditorNavigatorShell(model: navigator) {
+                KiteMindmapEditorView(model: editorModel, embedsInWorkbench: true)
+            }
         )
         window.setFrameAutosaveName("KiteMindmapEditorWindow")
         super.init(window: window)

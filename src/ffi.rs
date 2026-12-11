@@ -38,7 +38,9 @@ use crate::file_operation::{
     self, FileOperationCancellation, FileOperationItemStatus, FileOperationKind,
     FileOperationOutcome, FileOperationPhase, FileOperationProgress,
 };
-use crate::fs::{EntryKind, FileEntry, SortSpec, VcsStatus, load_directory, transfer_entry};
+use crate::fs::{
+    EntryKind, FileEntry, SortKey, SortSpec, VcsStatus, load_directory, transfer_entry,
+};
 use crate::git::GitEventSink as _;
 use crate::git::log::{
     self as git_log, GitChangedFile as GitLogChangedFile, GitCommitDetails, GitGraphRow,
@@ -99,6 +101,7 @@ pub struct DirectoryListingDto {
     pub path: String,
     pub entries: Vec<DirectoryEntryDto>,
     pub skipped: u64,
+    pub total_entries: u64,
     pub git_available: bool,
     pub svn_available: bool,
 }
@@ -2343,6 +2346,64 @@ impl KiteCore {
             path: snapshot.path.to_string_lossy().into_owned(),
             entries: entries.iter().map(entry_dto).collect(),
             skipped: snapshot.skipped as u64,
+            total_entries: entries.len() as u64,
+            git_available: vcs.git_available(),
+            svn_available: vcs.svn_available(),
+        })
+    }
+
+    pub fn list_directory_options(
+        &self,
+        path: String,
+        sort_by: String,
+        ascending: bool,
+        include_vcs: bool,
+        limit: Option<u64>,
+        offset: Option<u64>,
+    ) -> Result<DirectoryListingDto, KiteError> {
+        let sort = SortSpec {
+            key: match sort_by.as_str() {
+                "name" => SortKey::Name,
+                "modified" => SortKey::Modified,
+                "kind" => SortKey::Kind,
+                "size" => SortKey::Size,
+                other => {
+                    return Err(KiteError::operation(format!(
+                        "sort_by must be name, modified, kind, or size; got {other}"
+                    )));
+                }
+            },
+            ascending,
+        };
+        let mut snapshot =
+            load_directory(&PathBuf::from(&path), sort).map_err(KiteError::operation)?;
+        let total_entries = snapshot.entries.len() as u64;
+        let offset = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        if offset >= snapshot.entries.len() {
+            snapshot.entries.clear();
+        } else {
+            if offset > 0 {
+                snapshot.entries.drain(..offset);
+            }
+            if let Some(limit) = limit {
+                let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                snapshot.entries.truncate(limit);
+            }
+        }
+        let vcs = if include_vcs {
+            load_vcs_snapshot(&snapshot.path)
+        } else {
+            crate::vcs::VcsSnapshot::default()
+        };
+        let mut entries = snapshot.entries;
+        if include_vcs {
+            apply_statuses(&mut entries, &snapshot.path, &vcs);
+        }
+        Ok(DirectoryListingDto {
+            path: snapshot.path.to_string_lossy().into_owned(),
+            entries: entries.iter().map(entry_dto).collect(),
+            skipped: snapshot.skipped as u64,
+            total_entries,
             git_available: vcs.git_available(),
             svn_available: vcs.svn_available(),
         })

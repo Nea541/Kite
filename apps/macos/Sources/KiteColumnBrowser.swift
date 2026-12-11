@@ -50,165 +50,225 @@ struct KiteColumnBrowser: View {
     @State private var detailedColumnWidth = KiteTheme.detailedColumnWidth
 
     var body: some View {
-        GeometryReader { viewport in
-            let overlaysRightPane = showsPreview && viewport.size.width < 860
-            ZStack(alignment: .trailing) {
-                HStack(spacing: showsColumnDetails ? 8 : 10) {
-                    GeometryReader { columnViewport in
-                        ScrollViewReader { proxy in
-                            ScrollView(.horizontal) {
-                                HStack(alignment: .top, spacing: 8) {
-                                    ForEach(Array(model.columns.enumerated()), id: \.element.id) { index, column in
-                                        let isActive = index == model.columns.count - 1
-                                        KiteBrowserColumn(
-                                            model: model,
-                                            column: column,
-                                            index: index,
-                                            isActive: isActive,
-                                            showsDetails: showsColumnDetails && isActive,
-                                            showsDateColumn: dateColumnBinding,
-                                            showsKindColumn: kindColumnBinding,
-                                            showsSizeColumn: sizeColumnBinding,
-                                            preferredColumnWidth: preferredColumnWidthBinding,
-                                            columnWidth: showsColumnDetails && isActive
-                                                ? detailedColumnWidth
-                                                : KiteTheme.columnWidth,
-                                            onToggleDetails: {
-                                                withAnimation(.snappy(duration: 0.22)) {
-                                                    showsColumnDetails.toggle()
-                                                }
-                                            },
-                                            onShowDetails: {
-                                                withAnimation(.snappy(duration: 0.22)) {
-                                                    showsColumnDetails = true
-                                                }
-                                            }
-                                        )
-                                    }
+        GeometryReader { _ in
+            let fusedColumnCount = min(2, model.columns.count)
+            let standaloneColumns = Array(
+                model.columns.dropLast(fusedColumnCount).enumerated()
+            )
+            let fusedColumns = Array(model.columns.suffix(2))
+            HStack(spacing: KiteColumnBrowserMetrics.paneSpacing) {
+                GeometryReader { columnViewport in
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            HStack(
+                                alignment: .top,
+                                spacing: KiteColumnBrowserMetrics.columnSpacing
+                            ) {
+                                ForEach(standaloneColumns, id: \.element.id) { item in
+                                    browserColumn(
+                                        item.element,
+                                        index: item.offset,
+                                        isActive: item.offset == model.columns.count - 1,
+                                        joinsFusedGlassSurface: false
+                                    )
                                 }
-                                .padding(.vertical, 1)
-                                // Keep short column sets at the leading edge instead of the trailing anchor.
-                                .frame(minWidth: columnViewport.size.width, alignment: .leading)
-                                .background(KiteShiftWheelHorizontalScroller())
+
+                                if fusedColumns.count == 2 {
+                                    fusedColumnPair(fusedColumns)
+                                } else if let column = fusedColumns.first {
+                                    browserColumn(
+                                        column,
+                                        index: 0,
+                                        isActive: true,
+                                        joinsFusedGlassSurface: false
+                                    )
+                                }
                             }
-                            .scrollIndicators(.hidden)
-                            .kiteDefaultTrailingAnchor()
-                            .onAppear {
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                                model.markFirstContentIfStable()
-                            }
-                            .onChange(of: model.firstContentGeneration) { _ in
-                                model.markFirstContentIfStable()
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                            }
-                            .onChange(of: model.columns.map(\.id)) { _ in
-                                model.syncColumnDirectoryWatchers()
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: showsPreview) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                            }
-                            .onChange(of: rightPaneMode) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: false
-                                )
-                            }
-                            .onChange(of: model.selectedColumnEntry?.path) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
-                                agent.updateFollowedSelection(
-                                    entries: model.selectedColumnEntries
-                                )
-                            }
-                            .onChange(of: agent.contextMode) { _ in
-                                agent.updateFollowedSelection(
-                                    entries: model.selectedColumnEntries
-                                )
-                            }
-                            .onChange(of: showsColumnDetails) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: detailedColumnWidth) { _ in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: columnViewport.size.width,
-                                    animated: true
-                                )
-                            }
-                            .onChange(of: showsDateColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: showsKindColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: showsSizeColumn) { _ in
-                                scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
-                            }
-                            .onChange(of: columnViewport.size.width) { width in
-                                scrollToActiveColumn(
-                                    proxy,
-                                    viewportWidth: width,
-                                    animated: false
-                                )
-                            }
+                            .padding(.vertical, 1)
+                            // Keep short column sets at the leading edge instead of the trailing anchor.
+                            .frame(minWidth: columnViewport.size.width, alignment: .leading)
+                            .background(KiteShiftWheelHorizontalScroller())
+                        }
+                        .scrollIndicators(.hidden)
+                        .kiteDefaultTrailingAnchor()
+                        .onAppear {
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                            model.syncColumnDirectoryWatchers()
+                            PerformanceTrace.markOnce("macos.first_interactive")
+                            model.markFirstContentIfStable()
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: model.columns.map(\.id)) { _ in
+                            model.syncColumnDirectoryWatchers()
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: model.firstContentGeneration) { _ in
+                            model.markFirstContentIfStable()
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: model.columns.map(\.isLoading)) { _ in
+                            markContentReadyIfNeeded()
+                        }
+                        .onChange(of: showsPreview) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                        }
+                        .onChange(of: rightPaneMode) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: false
+                            )
+                        }
+                        .onChange(of: model.selectedColumnEntry?.path) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
+                            agent.updateFollowedSelection(
+                                entries: model.selectedColumnEntries
+                            )
+                        }
+                        .onChange(of: agent.contextMode) { _ in
+                            agent.updateFollowedSelection(
+                                entries: model.selectedColumnEntries
+                            )
+                        }
+                        .onChange(of: showsColumnDetails) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: detailedColumnWidth) { _ in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: columnViewport.size.width,
+                                animated: true
+                            )
+                        }
+                        .onChange(of: showsDateColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: showsKindColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: showsSizeColumn) { _ in
+                            scrollToActiveColumn(proxy, viewportWidth: columnViewport.size.width, animated: true)
+                        }
+                        .onChange(of: columnViewport.size.width) { width in
+                            scrollToActiveColumn(
+                                proxy,
+                                viewportWidth: width,
+                                animated: false
+                            )
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-
-                    if showsPreview && !overlaysRightPane {
-                        rightPaneView
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                            .clipped()
-                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
 
-                if overlaysRightPane {
-                    Color.black.opacity(0.10)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-
+                if showsPreview {
                     rightPaneView
-                        .frame(width: min(rightPaneWidth, max(300, viewport.size.width * 0.88)))
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .frame(width: rightPaneWidth)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                        .clipped()
                 }
             }
         }
         .animation(.snappy(duration: 0.22), value: showsColumnDetails)
         .animation(.snappy(duration: 0.22), value: detailedColumnWidth)
-        .animation(.snappy(duration: 0.22), value: showsPreview)
         .animation(.snappy(duration: 0.22), value: rightPaneMode)
         .task(id: detailsMeasurementKey) {
             await measureDetailedColumnWidth()
         }
+    }
+
+    private func browserColumn(
+        _ column: BrowserColumn,
+        index: Int,
+        isActive: Bool,
+        joinsFusedGlassSurface: Bool
+    ) -> some View {
+        KiteBrowserColumn(
+            model: model,
+            column: column,
+            index: index,
+            isActive: isActive,
+            showsDetails: showsColumnDetails && isActive,
+            showsDateColumn: dateColumnBinding,
+            showsKindColumn: kindColumnBinding,
+            showsSizeColumn: sizeColumnBinding,
+            preferredColumnWidth: preferredColumnWidthBinding,
+            columnWidth: showsColumnDetails && isActive
+                ? detailedColumnWidth
+                : KiteTheme.columnWidth,
+            usesLazyRendering: model.usesInteractiveColumnRendering,
+            joinsFusedGlassSurface: joinsFusedGlassSurface,
+            onToggleDetails: {
+                withAnimation(.snappy(duration: 0.22)) {
+                    showsColumnDetails.toggle()
+                }
+            },
+            onShowDetails: {
+                withAnimation(.snappy(duration: 0.22)) {
+                    showsColumnDetails = true
+                }
+            }
+        )
+    }
+
+    private func fusedColumnPair(_ columns: [BrowserColumn]) -> some View {
+        let firstIndex = max(model.columns.count - 2, 0)
+        return KiteFusedGlassColumnPair {
+            browserColumn(
+                columns[0],
+                index: firstIndex,
+                isActive: false,
+                joinsFusedGlassSurface: true
+            )
+            .id(columns[0].id)
+
+            KiteFusedGlassDivider()
+
+            browserColumn(
+                columns[1],
+                index: firstIndex + 1,
+                isActive: true,
+                joinsFusedGlassSurface: true
+            )
+            .id(columns[1].id)
+        }
+    }
+
+    private func markContentReadyIfNeeded() {
+        guard !model.columns.isEmpty,
+              model.columns.allSatisfy({ !$0.isLoading }) else {
+            return
+        }
+        PerformanceTrace.markOnce("macos.first_content")
     }
 
     private var rightPaneWidth: CGFloat {
@@ -225,7 +285,19 @@ struct KiteColumnBrowser: View {
                 showsPreview = false
             }
         case .preview:
-            if let selectedEntry = model.selectedColumnEntry {
+            let selectedEntries = model.selectedColumnEntries
+            if selectedEntries.count > 1 {
+                KiteMultiSelectionPreviewPane(
+                    model: model,
+                    entries: selectedEntries,
+                    onShowAgent: {
+                        rightPaneMode = .agent
+                    },
+                    onClose: {
+                        showsPreview = false
+                    }
+                )
+            } else if let selectedEntry = model.selectedColumnEntry {
                 KitePreviewPane(
                     model: model,
                     entry: selectedEntry,
@@ -257,7 +329,9 @@ struct KiteColumnBrowser: View {
             showsSizeColumn: showsSizeColumn,
             preferredColumnWidth: preferredColumnWidth,
             columnID: model.columns.last?.id,
-            entries: model.columns.last?.entries ?? []
+            entryCount: model.columns.last?.entries.count ?? 0,
+            firstEntryPath: model.columns.last?.entries.first?.path,
+            lastEntryPath: model.columns.last?.entries.last?.path
         )
     }
 
@@ -315,7 +389,9 @@ private struct ColumnDetailsMeasurementKey: Equatable {
     let showsSizeColumn: Bool
     let preferredColumnWidth: Double
     let columnID: String?
-    let entries: [BrowserEntry]
+    let entryCount: Int
+    let firstEntryPath: String?
+    let lastEntryPath: String?
 }
 
 private struct KiteShiftWheelHorizontalScroller: NSViewRepresentable {
@@ -495,6 +571,116 @@ private enum KiteColumnDetailsLayout {
     }
 }
 
+private enum KiteColumnBrowserMetrics {
+    static let columnSpacing: CGFloat = 4
+    static let paneSpacing: CGFloat = 6
+}
+
+private struct KiteFusedGlassColumnPair<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private let content: Content
+    private let cornerRadius: CGFloat = 20
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        KiteGlassEffectContainer(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                content
+            }
+            .frame(maxHeight: .infinity)
+            .kiteGlass(.panel, cornerRadius: cornerRadius)
+            .overlay {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.20 : 0.52),
+                                Color.primary.opacity(0.08),
+                                Color.white.opacity(colorScheme == .dark ? 0.08 : 0.20),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.12),
+                                Color.clear,
+                                Color.white.opacity(colorScheme == .dark ? 0.02 : 0.05),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .blendMode(.plusLighter)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.09), radius: 14, y: 4)
+        }
+    }
+}
+
+private struct KiteFusedGlassDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color.primary.opacity(0.025),
+                        Color.primary.opacity(0.13),
+                        Color.white.opacity(0.16),
+                        Color.primary.opacity(0.04),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .frame(width: 0.6)
+            .frame(maxHeight: .infinity)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct KiteBrowserColumnSurfaceModifier: ViewModifier {
+    let isActive: Bool
+    let joinsFusedGlassSurface: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if joinsFusedGlassSurface {
+            content
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+            content
+                .background(
+                    Color(nsColor: .controlBackgroundColor).opacity(0.42),
+                    in: shape
+                )
+                .background(.ultraThinMaterial, in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        isActive
+                            ? Color.accentColor.opacity(0.22)
+                            : Color.primary.opacity(0.07),
+                        lineWidth: 0.7
+                    )
+                }
+                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+        }
+    }
+}
+
 private struct KiteBrowserColumn: View {
     @ObservedObject var model: KiteModel
     let column: BrowserColumn
@@ -506,10 +692,10 @@ private struct KiteBrowserColumn: View {
     @Binding var showsSizeColumn: Bool
     @Binding var preferredColumnWidth: Double
     let columnWidth: CGFloat
+    let usesLazyRendering: Bool
+    let joinsFusedGlassSurface: Bool
     let onToggleDetails: () -> Void
     let onShowDetails: () -> Void
-
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -518,11 +704,6 @@ private struct KiteBrowserColumn: View {
                 .fill(Color.primary.opacity(0.06))
                 .frame(height: 0.5)
                 .padding(.horizontal, 10)
-
-            if isSearchOpen {
-                searchBar
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
 
             if showsDetails {
                 detailsHeader
@@ -535,22 +716,13 @@ private struct KiteBrowserColumn: View {
                 emptyState
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            if column.group == .none {
-                                ForEach(column.entries) { entry in
-                                    columnRow(.entry(entry))
-                                }
-                            } else {
-                                ForEach(column.displayRows) { row in
-                                    columnRow(row)
-                                }
-                            }
+                    Group {
+                        if usesLazyRendering {
+                            interactiveColumnScroll(proxy)
+                        } else {
+                            virtualizedColumnList(proxy)
                         }
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 5)
                     }
-                    .scrollIndicators(.hidden)
                     .onChange(of: column.searchQuery) { _ in
                         let firstMatchID = column.entries.first?.id
                         guard let firstMatchID else { return }
@@ -572,22 +744,13 @@ private struct KiteBrowserColumn: View {
         }
         .frame(width: columnWidth)
         .frame(maxHeight: .infinity)
-        .background(
-            Color(nsColor: .controlBackgroundColor).opacity(0.42),
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        .contentShape(Rectangle())
+        .modifier(
+            KiteBrowserColumnSurfaceModifier(
+                isActive: isActive,
+                joinsFusedGlassSurface: joinsFusedGlassSurface
+            )
         )
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.07),
-                    lineWidth: 0.7
-                )
-        }
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
         .animation(.snappy(duration: 0.22), value: showsDetails)
         .animation(.snappy(duration: 0.18), value: model.activeColumnSearchPath)
         .onHover { hovered in
@@ -595,17 +758,6 @@ private struct KiteBrowserColumn: View {
                 let path = column.path
                 model.markColumnHovered(index: index)
                 model.noteColumnHover(path: path)
-            }
-        }
-        .onChange(of: model.activeColumnSearchPath) { activePath in
-            let shouldFocus = activePath == column.path
-            DispatchQueue.main.async {
-                searchFocused = shouldFocus
-            }
-        }
-        .onAppear {
-            DispatchQueue.main.async {
-                searchFocused = model.activeColumnSearchPath == column.path
             }
         }
         .modifier(
@@ -624,7 +776,7 @@ private struct KiteBrowserColumn: View {
             )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(column.title)，\(column.entries.count) 个项目")
+        .accessibilityLabel("\(column.title)，\(column.totalEntries) 个项目")
     }
 
     private var header: some View {
@@ -641,50 +793,6 @@ private struct KiteBrowserColumn: View {
 
             Spacer(minLength: 4)
 
-            Text("\(column.entries.count)")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Color.primary.opacity(0.055), in: Capsule())
-
-            if column.searchTruncated {
-                Text("1000+")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.tertiary)
-            }
-
-            Button {
-                model.toggleColumnSearch(path: column.path)
-            } label: {
-                Image(systemName: isSearchOpen ? "xmark" : "magnifyingglass")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isSearchOpen ? Color.accentColor : Color.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help(isSearchOpen ? "关闭分栏搜索" : "搜索此分栏及子目录")
-            .accessibilityLabel(isSearchOpen ? "关闭分栏搜索" : "搜索此分栏及子目录")
-
-            Button {
-                model.toggleColumnSort(index: index)
-            } label: {
-                Image(systemName: column.sortAscending ? "arrow.up" : "arrow.down")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(column.searchQuery != nil)
-            .help(column.searchQuery != nil
-                ? "搜索结果按匹配度排序"
-                : (column.sortAscending ? "当前升序，点击改为降序" : "当前降序，点击改为升序"))
-            .accessibilityLabel(column.searchQuery != nil
-                ? "搜索结果按匹配度排序"
-                : (column.sortAscending ? "切换为降序排序" : "切换为升序排序"))
-
             if isActive {
                 Button(action: onToggleDetails) {
                     Image(systemName: showsDetails ? "rectangle.grid.2x2.fill" : "rectangle.grid.2x2")
@@ -700,8 +808,8 @@ private struct KiteBrowserColumn: View {
 
             columnRulesMenu
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .frame(height: 39)
         .overlay(alignment: .bottomLeading) {
             if isActive {
@@ -720,76 +828,70 @@ private struct KiteBrowserColumn: View {
         }
     }
 
+    private func interactiveColumnScroll(_ proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                columnRows
+                pagingFooter
+            }
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func virtualizedColumnList(_ proxy: ScrollViewProxy) -> some View {
+        List {
+            columnRows
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            pagingFooter
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private var columnRows: some View {
+        if column.group == .none {
+            ForEach(column.entries) { entry in
+                columnRow(.entry(entry))
+            }
+        } else {
+            ForEach(column.displayRows) { row in
+                columnRow(row)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pagingFooter: some View {
+        if column.isLoadingMore {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("加载更多…")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 6)
+        } else {
+            Color.clear
+                .frame(height: 1)
+                .onAppear {
+                    model.loadMoreEntries(columnIndex: index)
+                }
+        }
+    }
+
     private var isSearchOpen: Bool {
         model.activeColumnSearchPath == column.path
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(searchFocused ? Color.accentColor : Color.secondary)
-
-            TextField(
-                "搜索当前分栏及子目录",
-                text: Binding(
-                    get: { model.columnSearchText },
-                    set: { model.setColumnSearchText($0) }
-                )
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 11.5))
-            .focused($searchFocused)
-            .onSubmit {
-                model.submitColumnSearch(path: column.path)
-            }
-
-            if model.columnSearchLoading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-
-            searchCloseButton
-        }
-        .padding(.horizontal, 9)
-        .frame(height: 30)
-        .background(
-            Color(nsColor: .textBackgroundColor).opacity(0.52),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    searchFocused
-                        ? Color.accentColor.opacity(0.38)
-                        : Color.primary.opacity(0.08),
-                    lineWidth: 0.75
-                )
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.018))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.045))
-                .frame(height: 0.5)
-        }
-        .onExitCommand {
-            model.clearColumnSearch(path: column.path)
-        }
-    }
-
-    private var searchCloseButton: some View {
-        Button {
-            model.clearColumnSearch(path: column.path)
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
-        }
-        .buttonStyle(.plain)
-        .help("关闭分栏搜索")
-        .accessibilityLabel("关闭分栏搜索")
     }
 
     @ViewBuilder
@@ -815,7 +917,7 @@ private struct KiteBrowserColumn: View {
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .frame(height: 24)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -847,9 +949,15 @@ private struct KiteBrowserColumn: View {
             Menu {
                 ForEach(BrowserColumnSortKey.allCases) { key in
                     Button {
-                        model.setColumnSortKey(index: index, key: key)
+                        model.toggleColumnSort(index: index, key: key)
                     } label: {
-                        ruleLabel(key.title, selected: column.sortKey == key)
+                        HStack {
+                            Text(key.title)
+                            Spacer()
+                            if column.sortKey == key {
+                                Image(systemName: column.sortAscending ? "arrow.up" : "arrow.down")
+                            }
+                        }
                     }
                 }
             } label: {
@@ -994,7 +1102,7 @@ private struct KiteBrowserColumn: View {
         }
         .font(.system(size: 9.5, weight: .semibold))
         .foregroundStyle(.tertiary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(height: 24)
         .background(Color.primary.opacity(0.025))
         .overlay(alignment: .bottom) {
@@ -1137,6 +1245,7 @@ private struct KiteBrowserRow: View {
     let showsSizeColumn: Bool
 
     @State private var isHovering = false
+    @State private var directoryPrefetchTask: Task<Void, Never>?
 
     var body: some View {
         Button {
@@ -1146,7 +1255,7 @@ private struct KiteBrowserRow: View {
                 modifiers: NSEvent.modifierFlags
             )
         } label: {
-            HStack(spacing: showsDetails ? KiteColumnDetailsLayout.spacing : 9) {
+            HStack(spacing: showsDetails ? KiteColumnDetailsLayout.spacing : 7) {
                 nameCell
 
                 if showsDetails && showsDateColumn {
@@ -1177,7 +1286,7 @@ private struct KiteBrowserRow: View {
                         .frame(width: KiteColumnDetailsLayout.sizeWidth, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .frame(height: 32)
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .background {
@@ -1191,7 +1300,25 @@ private struct KiteBrowserRow: View {
             }
         }
         .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .onHover { hovered in
+            isHovering = hovered
+            if hovered {
+                model.prepareInteractiveColumnRendering()
+            }
+            directoryPrefetchTask?.cancel()
+            directoryPrefetchTask = nil
+            guard hovered, entry.isDirectory else { return }
+            let path = entry.path
+            directoryPrefetchTask = Task {
+                try? await Task.sleep(for: .milliseconds(70))
+                guard !Task.isCancelled else { return }
+                model.prefetchDirectory(path: path)
+            }
+        }
+        .onDisappear {
+            directoryPrefetchTask?.cancel()
+            directoryPrefetchTask = nil
+        }
         .onDrag {
             KitePlatform.fileDragItemProvider(
                 paths: model.dragPaths(column: columnIndex, entry: entry),

@@ -75,10 +75,10 @@ RUST_USE_RE = re.compile(
 RUST_PATH_RE = re.compile(
     r"\b(?:kite_core|crate)\s*::\s*([A-Za-z_][A-Za-z0-9_]*)\s*::\s*([A-Za-z_][A-Za-z0-9_]*)"
 )
-# The generic capability envelope and the legacy clone bridge are approved only
-# inside the dedicated Swift capability facade. Other domain-shaped UniFFI
-# methods remain fingerprinted outside that client boundary.
-SWIFT_CAPABILITY_METHODS = {"invokeCapability", "gitClone"}
+# The generic capability envelope, legacy clone bridge, and typed high-volume
+# directory listing are approved only inside the dedicated Swift capability
+# facade. Other domain-shaped UniFFI methods remain fingerprinted outside it.
+SWIFT_CAPABILITY_METHODS = {"invokeCapability", "gitClone", "listDirectoryOptions"}
 SWIFT_CORE_CALL_RE = re.compile(r"\bcore\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 SWIFT_KITECORE_CALL_RE = re.compile(
     r"\bKiteCore\s*\(\s*\)\.([A-Za-z_][A-Za-z0-9_]*)\s*\("

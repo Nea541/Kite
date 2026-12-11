@@ -317,7 +317,10 @@ mod tests {
                 },
             )
             .expect("save as through Core");
-        assert_eq!(saved.path, destination.to_string_lossy());
+        assert_eq!(
+            fs::canonicalize(&saved.path).expect("canonicalize saved path"),
+            fs::canonicalize(&destination).expect("canonicalize expected destination")
+        );
         assert_eq!(
             fs::read_to_string(&source).expect("read source"),
             "original\n"

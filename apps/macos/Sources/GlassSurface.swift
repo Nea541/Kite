@@ -224,6 +224,62 @@ struct KiteWindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+enum KiteNavigationSurfaceLayer {
+    case base
+    case raised
+}
+
+struct KiteNavigationSurface: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var layer: KiteNavigationSurfaceLayer = .base
+
+    private var neutralTint: LinearGradient {
+        if colorScheme == .dark {
+            return LinearGradient(
+                colors: [
+                    Color(red: 22 / 255, green: 24 / 255, blue: 30 / 255)
+                        .opacity(0.52),
+                    Color(red: 16 / 255, green: 18 / 255, blue: 24 / 255)
+                        .opacity(0.34),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        return LinearGradient(
+            colors: [
+                Color.white.opacity(0.46),
+                Color(red: 242 / 255, green: 243 / 255, blue: 246 / 255)
+                    .opacity(0.28),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private var elevationTint: Color {
+        switch layer {
+        case .base:
+            return .clear
+        case .raised:
+            return colorScheme == .dark
+                ? Color.white.opacity(0.035)
+                : Color.white.opacity(0.12)
+        }
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(.thinMaterial)
+            .overlay {
+                Rectangle().fill(neutralTint)
+            }
+            .overlay {
+                Rectangle().fill(elevationTint)
+            }
+    }
+}
+
 struct KiteGlassBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -321,4 +377,9 @@ enum KiteTheme {
     static let toolbarControlHeight: CGFloat = 40
     static let windowChromeHeight: CGFloat = 52
     static let toolbarLeadingWidth: CGFloat = sidebarWidth + contentGap - toolbarGap
+}
+
+enum KiteWorkspaceExpansionMotion {
+    static let duration: TimeInterval = 0.24
+    static let animation = Animation.easeOut(duration: duration)
 }

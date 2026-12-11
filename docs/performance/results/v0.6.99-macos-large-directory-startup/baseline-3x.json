@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "generated_at_unix_ms": 1796795399060,
+  "platform": "darwin",
+  "platform_release": "27.0.0",
+  "platform_machine": "arm64",
+  "host": {
+    "os": "darwin",
+    "os_version": "macOS",
+    "architecture": "arm64",
+    "cpu_model": "Generic Apple Silicon",
+    "memory_bytes": 0
+  },
+  "app_name": "Kite.app",
+  "app_versions": [
+    "0.6.99"
+  ],
+  "profile": "startup",
+  "fixture_entries": 10000,
+  "target_event": "macos.first_content",
+  "method": {
+    "launch": "new process for every sample",
+    "first_process": "run 0 starts after fixture creation",
+    "warm_restart": "later runs reuse OS caches",
+    "cache_control": "OS caches are not purged",
+    "time_origin": "wall clock immediately before process creation",
+    "first_content": "first SwiftUI KiteColumnBrowser onAppear after the initial directory is loaded",
+    "rss": "process resident memory polled every 20 ms; maximum observed value"
+  },
+  "summary": {
+    "launch_to_first_content": {
+      "sample_count": 3,
+      "min_ms": 1464.0,
+      "p50_ms": 1481.0,
+      "p95_ms": 1650.2,
+      "max_ms": 1669.0,
+      "mean_ms": 1538.0
+    },
+    "entry_to_first_content": {
+      "sample_count": 3,
+      "min_ms": 1356.0,
+      "p50_ms": 1358.0,
+      "p95_ms": 1522.7,
+      "max_ms": 1541.0,
+      "mean_ms": 1418.3333333333333
+    },
+    "peak_rss_bytes_max": 234078208,
+    "phase_summaries": {
+      "first_process": {
+        "launch_to_first_content": {
+          "sample_count": 1,
+          "min_ms": 1669.0,
+          "p50_ms": 1669.0,
+          "p95_ms": 1669.0,
+          "max_ms": 1669.0,
+          "mean_ms": 1669.0
+        },
+        "entry_to_first_content": {
+          "sample_count": 1,
+          "min_ms": 1541.0,
+          "p50_ms": 1541.0,
+          "p95_ms": 1541.0,
+          "max_ms": 1541.0,
+          "mean_ms": 1541.0
+        },
+        "peak_rss_bytes_max": 234078208
+      },
+      "warm_restart": {
+        "launch_to_first_content": {
+          "sample_count": 2,
+          "min_ms": 1464.0,
+          "p50_ms": 1472.5,
+          "p95_ms": 1480.15,
+          "max_ms": 1481.0,
+          "mean_ms": 1472.5
+        },
+        "entry_to_first_content": {
+          "sample_count": 2,
+          "min_ms": 1356.0,
+          "p50_ms": 1357.0,
+          "p95_ms": 1357.8999999999999,
+          "max_ms": 1358.0,
+          "mean_ms": 1357.0
+        },
+        "peak_rss_bytes_max": 230211584
+      }
+    }
+  },
+  "runs": [
+    {
+      "status": "ok",
+      "pid": 9810,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 1669,
+      "entry_to_first_content_ms": 1541.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 234078208,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 9810,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795394488,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 705,
+          "event": "macos.model_ready",
+          "pid": 9810,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795395194,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1541,
+          "event": "macos.first_content",
+          "pid": 9810,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795396030,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1541,
+          "event": "macos.content_view_appeared",
+          "pid": 9810,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795396030,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 0,
+      "phase": "first_process"
+    },
+    {
+      "status": "ok",
+      "pid": 10117,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 1481,
+      "entry_to_first_content_ms": 1356.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 230211584,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 10117,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795396173,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 619,
+          "event": "macos.model_ready",
+          "pid": 10117,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795396792,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1356,
+          "event": "macos.first_content",
+          "pid": 10117,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795397529,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1356,
+          "event": "macos.content_view_appeared",
+          "pid": 10117,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795397529,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 1,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 10605,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 1464,
+      "entry_to_first_content_ms": 1358.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 226263040,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 10605,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795397664,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 612,
+          "event": "macos.model_ready",
+          "pid": 10605,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795398277,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1358,
+          "event": "macos.first_content",
+          "pid": 10605,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795399023,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1359,
+          "event": "macos.content_view_appeared",
+          "pid": 10605,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796795399024,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 2,
+      "phase": "warm_restart"
+    }
+  ],
+  "errors": []
+}

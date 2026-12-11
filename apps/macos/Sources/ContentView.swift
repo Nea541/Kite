@@ -2,11 +2,40 @@ import AppKit
 import Combine
 import SwiftUI
 
+private struct KiteSidebarToggleButton: View {
+    let title: String
+    let systemName: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .semibold))
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 34, height: 34)
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(isHovering ? Color.primary.opacity(0.075) : Color.clear)
+                }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isHovering ? Color.primary : Color.secondary)
+        .onHover { isHovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("sidebar.toggle")
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: KiteModel
     let embedsInWorkbench: Bool
     @ObservedObject private var gitService = KiteGitService.shared
     @StateObject private var agent = KiteAgentPanelModel()
+    @StateObject private var v2: KiteMainWorkbenchV2Coordinator
 
     private var showsSidebar: Bool {
         get { model.preferences.sidebarVisible }
@@ -28,197 +57,304 @@ struct ContentView: View {
     init(model: KiteModel, embedsInWorkbench: Bool = false) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        _v2 = StateObject(wrappedValue: KiteMainWorkbenchV2Coordinator(model: model))
     }
 
     var body: some View {
-        ZStack {
+        rootContent
+            .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 660)
+            .ignoresSafeArea(.container, edges: embedsInWorkbench ? Edge.Set() : .top)
+            .background {
+                KiteWindowConfigurator()
+                if !embedsInWorkbench {
+                    KiteWindowWorkspaceExpansionBridge(
+                        model: v2.extensionWorkspace,
+                        rightPaneExpansionWidth: showsPreview
+                            ? (rightPaneMode == .agent
+                                ? KiteTheme.agentWidth
+                                : KiteTheme.previewWidth)
+                            : 0
+                    )
+                }
+                KiteGlobalKeyboardMonitor(handler: handleKeyboardEvent)
+            }
+            .onAppear(perform: handleAppear)
+            .onChange(of: model.focusedAddressRequest) { _ in
+                beginAddressEditing()
+            }
+            .onChange(of: model.currentPath) { _ in
+                v2.synchronize(model: model)
+                synchronizeAgentContext()
+            }
+            .onChange(of: model.tabs.map(\.id)) { _ in
+                v2.synchronize(model: model)
+            }
+            .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
+                synchronizeAgentContext()
+            }
+            .onChange(of: v2.curtainModel.query) { query in
+                v2.updateCurtainQuery(query)
+            }
+            .onChange(of: agent.presentationToken) { _ in
+                showsPreview = true
+                rightPaneMode = .agent
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .kiteAgentProfilesDidChange)) { _ in
+                agent.refreshAgentProfiles(core: model.core)
+            }
+            .animation(.snappy(duration: 0.22), value: showsSidebar)
+            .environmentObject(agent)
+    }
+
+    private var rootContent: some View {
+        ZStack(alignment: .topLeading) {
             if embedsInWorkbench {
                 Color.clear
             } else {
                 KiteGlassBackdrop()
             }
 
-            VStack(spacing: 0) {
-                tabBarHeader
-                header
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    sidebarColumn
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
 
-                HStack(spacing: KiteTheme.contentGap) {
-                    if showsSidebar {
-                        KiteSidebar(model: model)
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    }
+                fileWorkspace
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
-                    VStack(spacing: KiteTheme.contentGap) {
-                        KiteColumnBrowser(
-                            model: model,
-                            showsPreview: showsPreviewBinding,
-                            rightPaneMode: $rightPaneMode
-                        )
+            if !embedsInWorkbench && !showsSidebar {
+                windowSidebarRevealToggle
+            }
+        }
+    }
+
+    private var windowSidebarToggle: some View {
+        KiteSidebarToggleButton(
+            title: "隐藏侧边栏",
+            systemName: "sidebar.left"
+        ) {
+            withAnimation(.snappy(duration: 0.22)) {
+                showsSidebar.toggle()
+            }
+        }
+    }
+
+    private var windowSidebarRevealToggle: some View {
+        KiteSidebarToggleButton(
+            title: "显示侧边栏",
+            systemName: "sidebar.left"
+        ) {
+            withAnimation(.snappy(duration: 0.22)) {
+                showsSidebar.toggle()
+            }
+        }
+        .padding(.leading, KiteTheme.trafficLightInset + 2)
+        .padding(.top, 2)
+    }
+
+    private func handleAppear() {
+        PerformanceTrace.markOnce("macos.content_view_appeared")
+        v2.activate()
+        model.setActiveWorkbenchTab("files")
+        KiteInteractionV2Integration.shared.install(model: model)
+        KiteInteractionV2Integration.shared.setAgentOpener { [weak model, weak agent] folderPath in
+            guard let model, let agent else { return false }
+            return KiteAgentWindowController.show(
+                model: model,
+                agent: agent,
+                folderPath: folderPath,
+                navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+            )
+        }
+        v2.synchronize(model: model)
+        agent.contextMode = .followSelection
+        synchronizeAgentContext()
+    }
+
+    private func synchronizeAgentContext() {
+        let selected = model.selectedColumnEntries
+        if !selected.isEmpty {
+            agent.updateFollowedSelection(entries: selected)
+        } else if agent.contextMode == .followSelection,
+                  model.currentPath != agent.selectedFolderPath {
+            agent.workspace.selectFolder(model.currentPath)
+        }
+    }
+
+    private func handleKeyboardEvent(_ event: NSEvent) -> Bool {
+        if let shortcut = KiteFileSessionTabShortcut.parse(event: event) {
+            switch shortcut {
+            case .index(let index):
+                guard model.tabs.indices.contains(index) else { return false }
+                model.activateTab(id: model.tabs[index].id)
+                return true
+            case .cycle(let forward):
+                if forward {
+                    model.nextTab()
+                } else {
+                    model.previousTab()
+                }
+                return true
+            }
+        }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "a" {
+            return v2.addCurrentSelectionToStaging()
+        }
+        return model.handleGlobalKey(event)
+    }
+
+    private var sidebarColumn: some View {
+        VStack(spacing: 0) {
+            if !embedsInWorkbench {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    windowSidebarToggle
+                }
+                .padding(.trailing, 4)
+                .frame(height: 36)
+            }
+
+            KiteSidebar(model: model)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(width: KiteTheme.sidebarWidth)
+        .background {
+            KiteNavigationSurface()
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5)
+        }
+    }
+
+    private var fileWorkspace: some View {
+        VStack(spacing: 0) {
+            tabBarHeader
+            Divider()
+
+            HStack(spacing: 0) {
+                KiteExtensionWorkspaceView(model: v2.extensionWorkspace)
+
+                Divider()
+
+                ZStack(alignment: .top) {
+                    VStack(spacing: 0) {
+                        toolbar
+                        Divider()
+                        pathBar
+                        Divider()
+
+                        if model.isInitialWorkspaceLoading {
+                            initialWorkspaceLoadingState
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            KiteColumnBrowser(
+                                model: model,
+                                showsPreview: showsPreviewBinding,
+                                rightPaneMode: $rightPaneMode
+                            )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        Divider()
                         statusBar
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    KiteRecentDirectoryCurtain(model: v2.curtainModel)
+                        .padding(.top, 6)
                 }
-                .padding(.horizontal, KiteTheme.windowContentInset)
-                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 660)
-        .ignoresSafeArea(.container, edges: embedsInWorkbench ? Edge.Set() : .top)
-        .background {
-            KiteWindowConfigurator()
-            KiteGlobalKeyboardMonitor { event in
-                guard model.activeWorkbenchTabID == "files" else { return false }
-                return model.handleGlobalKey(event)
-            }
+    }
+
+    private var initialWorkspaceLoadingState: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text("正在载入目录…")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
         }
-        .onAppear {
-            PerformanceTrace.markOnce("macos.content_view_appeared")
-        }
-        .onChange(of: model.focusedAddressRequest) { _ in
-            beginAddressEditing()
-        }
-        .onChange(of: agent.presentationToken) { _ in
-            showsPreview = true
-            rightPaneMode = .agent
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .kiteAgentProfilesDidChange)) { _ in
-            agent.refreshAgentProfiles(core: model.core)
-        }
-        .animation(.snappy(duration: 0.22), value: showsSidebar)
-        .environmentObject(agent)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("正在载入目录")
     }
 
     private var chromeLeadingInset: CGFloat {
-        embedsInWorkbench ? 0 : KiteTheme.trafficLightInset
+        if showsSidebar || embedsInWorkbench { return 0 }
+        return KiteTheme.trafficLightInset
     }
 
     private var tabBarHeader: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             Color.clear
-                .frame(width: chromeLeadingInset, height: 38)
+                .frame(width: chromeLeadingInset, height: 32)
                 .contentShape(Rectangle())
 
             tabBar
-        }
-        .padding(.horizontal, KiteTheme.windowContentInset)
-        .padding(.bottom, 8)
-        .frame(height: KiteTheme.windowChromeHeight)
-    }
-
-    private var header: some View {
-        KiteGlassEffectContainer(spacing: KiteTheme.toolbarGap) {
-            HStack(spacing: KiteTheme.toolbarGap) {
-                toolbarLeadingControls
-                addressBar
-                actionControls
-            }
-            .padding(.horizontal, KiteTheme.windowContentInset)
-            .frame(height: KiteTheme.windowChromeHeight)
-        }
-    }
-
-    private var toolbarLeadingControls: some View {
-        HStack(spacing: KiteTheme.toolbarGap) {
-            Color.clear
-                .frame(
-                    width: chromeLeadingInset,
-                    height: KiteTheme.toolbarControlHeight
-                )
-                .contentShape(Rectangle())
-
-            KiteToolbarIconButton(
-                systemName: "sidebar.left",
-                title: showsSidebar ? "隐藏侧边栏" : "显示侧边栏",
-                isActive: showsSidebar
-            ) {
-                withAnimation(.snappy(duration: 0.22)) {
-                    showsSidebar.toggle()
-                }
-            }
-            .padding(.horizontal, 4)
-            .frame(width: 38, height: KiteTheme.toolbarControlHeight)
-            .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
-
-            KiteToolbarIconButton(
-                systemName: "rectangle.split.3x1",
-                title: "打开工作区编辑器"
-            ) {
-                KitePlatform.openWorkspaceEditor(model.currentPath, capability: model.capability)
-            }
-            .frame(width: 38, height: KiteTheme.toolbarControlHeight)
-            .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
-
-            navigationControls
             Spacer(minLength: 0)
         }
-        .frame(width: KiteTheme.toolbarLeadingWidth)
-        .frame(height: KiteTheme.toolbarControlHeight)
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .background(.bar)
     }
 
-    private var tabBar: some View {
-        KiteGlassEffectContainer(spacing: 7) {
-            HStack(spacing: 7) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 5) {
-                        ForEach(model.tabs) { tab in
-                            KiteTabItem(
-                                model: model,
-                                tab: tab,
-                                isActive: model.activeTabID == tab.id
-                            )
-                        }
-                    }
-                    .padding(.vertical, 3)
-                }
-                .scrollIndicators(.hidden)
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            toolbarNavigationIsland
 
-                KiteToolbarIconButton(
-                    systemName: "plus",
-                    title: "新建页签"
-                ) {
-                    model.newTab()
-                }
+            Spacer(minLength: 16)
 
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(width: 0.5, height: 18)
-                    .padding(.horizontal, 1)
+            toolbarActionIsland
+            toolbarMoreMenu
 
-                KiteToolbarIconButton(
-                    systemName: "rectangle.righthalf.inset.filled",
-                    title: showsPreview && rightPaneMode == .preview ? "隐藏预览" : "显示预览",
-                    isActive: showsPreview && rightPaneMode == .preview
-                ) {
-                    if showsPreview && rightPaneMode == .preview {
-                        showsPreview = false
-                    } else {
-                        showsPreview = true
-                        rightPaneMode = .preview
-                    }
-                }
-
-                KiteToolbarIconButton(
-                    systemName: "sparkles",
-                    title: showsPreview && rightPaneMode == .agent ? "隐藏 Agent" : "显示 Agent",
-                    isActive: showsPreview && rightPaneMode == .agent
-                ) {
-                    if showsPreview && rightPaneMode == .agent {
-                        showsPreview = false
-                    } else {
-                        showsPreview = true
-                        rightPaneMode = .agent
-                    }
-                }
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 38)
-            .kiteGlass(.panel, cornerRadius: 14)
+            KiteToolbarSearchField(model: model)
+                .frame(minWidth: 190, idealWidth: 235, maxWidth: 280)
         }
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(.bar)
     }
 
-    private var navigationControls: some View {
-        HStack(spacing: 2) {
+    private var pathBar: some View {
+        addressBar
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(
+                embedsInWorkbench
+                    ? Color.clear
+                    : Color(nsColor: .windowBackgroundColor).opacity(0.16)
+            )
+    }
+
+    private var toolbarNavigationIsland: some View {
+        HStack(spacing: 1) {
+            KiteToolbarIconButton(
+                systemName: "chevron.left",
+                title: "后退 (Command+[)",
+                isEnabled: model.canGoBack
+            ) {
+                model.goBack()
+            }
+
+            KiteToolbarIconButton(
+                systemName: "chevron.right",
+                title: "前进 (Command+])",
+                isEnabled: model.canGoForward
+            ) {
+                model.goForward()
+            }
+
+            Divider()
+                .frame(height: 16)
+                .padding(.horizontal, 1)
+
             KiteToolbarIconButton(
                 systemName: "arrow.up",
                 title: "上层文件夹 (Command+↑)",
@@ -234,9 +370,198 @@ struct ContentView: View {
                 model.refresh()
             }
         }
-        .padding(.horizontal, 4)
-        .frame(height: KiteTheme.toolbarControlHeight)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
+        .padding(.horizontal, 2)
+        .frame(height: 34)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private var toolbarActionIsland: some View {
+        HStack(spacing: 1) {
+            KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
+
+            KiteToolbarIconButton(
+                systemName: "sparkles",
+                title: "打开 Agent 窗口 (⌘⌥A)"
+            ) {
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: model.currentPath,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
+            }
+
+            KiteToolbarIconButton(
+                systemName: rightPaneMode == .agent ? "sparkles" : "sidebar.right",
+                title: showsPreview ? "隐藏检查器 (⌘⌥I)" : "显示检查器 (⌘⌥I)",
+                isActive: showsPreview
+            ) {
+                showsPreview.toggle()
+            }
+
+            toolbarOpenMenu
+        }
+        .padding(.horizontal, 2)
+        .frame(height: 34)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private var toolbarOpenMenu: some View {
+        let selectedEntries = model.selectedColumnEntries
+        return Menu {
+            Button("打开所选项目") {
+                guard let entry = selectedEntries.first, selectedEntries.count == 1 else { return }
+                openToolbarEntry(entry)
+            }
+            .disabled(selectedEntries.count != 1)
+
+            Button("快速查看") {
+                guard let entry = selectedEntries.first,
+                      selectedEntries.count == 1,
+                      !entry.isDirectory else { return }
+                KitePlatform.openPreviewEntry(entry.path)
+            }
+            .disabled(selectedEntries.count != 1 || selectedEntries.first?.isDirectory == true)
+
+            Divider()
+
+            Button("打开 Git 客户端") {
+                KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
+            }
+            .disabled(model.columns.last?.gitAvailable != true)
+
+            Button("打开 Mindmap…") {
+                KiteMindmapWindowController.chooseAndOpen()
+            }
+
+            Button("在 Agent 中询问当前目录") {
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: model.currentPath,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "rectangle.portrait.and.arrow.forward")
+                    .font(.system(size: 12, weight: .medium))
+                Text("打开")
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 30)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("打开文件、工具或 Agent")
+    }
+
+    private var toolbarMoreMenu: some View {
+        let selectedEntries = model.selectedColumnEntries
+        let selectedPaths = selectedEntries.map(\.path)
+        return Menu {
+            Button(currentFolderIsFavorite ? "取消收藏当前文件夹" : "收藏当前文件夹") {
+                model.toggleFavorite(
+                    path: model.currentPath,
+                    name: currentFolderName,
+                    isDirectory: true
+                )
+            }
+
+            Divider()
+
+            Button(selectedEntries.count > 1 ? "拷贝所选项目" : "拷贝选中项目") {
+                model.copyFiles(selectedPaths)
+            }
+            .disabled(selectedEntries.isEmpty)
+
+            Button(selectedEntries.count > 1 ? "剪切所选项目" : "剪切选中项目") {
+                model.cutFiles(selectedPaths)
+            }
+            .disabled(selectedEntries.isEmpty)
+
+            Button("粘贴文件") {
+                model.pasteFiles(into: model.currentPath)
+            }
+
+            Button("新建文件夹") {
+                model.createFolder(in: model.currentPath)
+            }
+            .disabled(!KitePlatform.canModify(model.currentPath))
+
+            Divider()
+
+            Button("全局搜索…") {
+                KiteGlobalSearchWindowController.shared.show(model: model)
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 14, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .frame(width: 30, height: 30)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多文件操作")
+        .accessibilityLabel("更多文件操作")
+    }
+
+    private func openToolbarEntry(_ entry: BrowserEntry) {
+        if entry.isDirectory {
+            model.loadRoot(entry.path)
+        } else {
+            KitePlatform.open(entry.path)
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 2) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(model.tabs) { tab in
+                        KiteTabItem(
+                            model: model,
+                            tab: tab,
+                            isActive: model.activeTabID == tab.id,
+                            closeOthers: { v2.closeOtherTabs(keeping: tab.id) },
+                            duplicate: { v2.duplicateTab(tab) }
+                        )
+                    }
+
+                    Button {
+                        v2.presentNewTabCurtain()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(width: 25, height: 25)
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .help("新建页签（打开近期目录）")
+                    .accessibilityLabel("新建页签")
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var addressBar: some View {
@@ -270,20 +595,15 @@ struct ContentView: View {
             } else {
                 breadcrumbs
                     .frame(maxWidth: .infinity, alignment: .leading)
-
-                KiteToolbarIconButton(
-                    systemName: "pencil",
-                    title: "编辑路径 (Command+L)"
-                ) {
-                    beginAddressEditing()
-                }
-                .scaleEffect(0.88)
+                    .onTapGesture(count: 2) {
+                        beginAddressEditing()
+                    }
             }
         }
-        .padding(.horizontal, 5)
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity)
-        .frame(height: KiteTheme.toolbarControlHeight)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
+        .frame(height: 26)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         // Auxiliary Surface: path-bar editing and location actions are not file targets.
         .contextMenu {
             Button("编辑路径") { beginAddressEditing() }
@@ -332,108 +652,6 @@ struct ContentView: View {
         .scrollIndicators(.hidden)
     }
 
-    private var actionControls: some View {
-        let selectedEntries = model.selectedColumnEntries
-        let selectedPaths = selectedEntries.map(\.path)
-        return HStack(spacing: 2) {
-            KiteGitBranchButton(model: model)
-            KiteGitMenu(model: model, path: model.currentPath)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-            KiteToolbarIconButton(
-                systemName: "magnifyingglass",
-                title: "全局搜索 (⌘⇧F)",
-                isActive: KiteGlobalSearchWindowController.shared.isVisible
-            ) {
-                KiteGlobalSearchWindowController.shared.show(model: model)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "point.3.connected.trianglepath.dotted",
-                title: "打开 Mindmap (⌘⇧M)"
-            ) {
-                KiteMindmapWindowController.chooseAndOpen()
-            }
-
-            if model.columns.last?.gitAvailable == true {
-                KiteToolbarIconButton(
-                    systemName: "point.3.connected.trianglepath.dotted",
-                    title: "打开 Git Graph"
-                ) {
-                    model.openGitLog(path: model.currentPath, scope: .repository)
-                }
-                KiteToolbarIconButton(
-                    systemName: "arrow.triangle.branch",
-                    title: "打开 Git 客户端 (⌘⇧G)"
-                ) {
-                    KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
-                }
-            }
-            KiteToolbarIconButton(
-                systemName: currentFolderIsFavorite ? "star.fill" : "star",
-                title: currentFolderIsFavorite ? "取消收藏当前文件夹" : "收藏当前文件夹",
-                isActive: currentFolderIsFavorite
-            ) {
-                model.toggleFavorite(
-                    path: model.currentPath,
-                    name: currentFolderName,
-                    isDirectory: true
-                )
-            }
-
-            if selectedEntries.count == 1, let selectedEntry = selectedEntries.first {
-                KiteToolbarIconButton(
-                    systemName: selectedEntry.isDirectory
-                        ? "arrow.down.right"
-                        : "arrow.up.forward.app",
-                    title: selectedEntry.isDirectory ? "进入文件夹" : "打开文件"
-                ) {
-                    if selectedEntry.isDirectory {
-                        model.loadRoot(selectedEntry.path)
-                    } else {
-                        KitePlatform.open(selectedEntry.path)
-                    }
-                }
-            }
-
-            KiteToolbarIconButton(
-                systemName: "doc.on.doc",
-                title: selectedEntries.count > 1 ? "拷贝所选项目" : "拷贝选中项目",
-                isEnabled: !selectedEntries.isEmpty
-            ) {
-                model.copyFiles(selectedPaths)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "scissors",
-                title: selectedEntries.count > 1 ? "剪切所选项目" : "剪切选中项目",
-                isEnabled: !selectedEntries.isEmpty
-            ) {
-                model.cutFiles(selectedPaths)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "doc.on.clipboard",
-                title: "粘贴文件"
-            ) {
-                model.pasteFiles(into: model.currentPath)
-            }
-
-            KiteToolbarIconButton(
-                systemName: "folder.badge.plus",
-                title: "新建文件夹",
-                isEnabled: KitePlatform.canModify(model.currentPath)
-            ) {
-                model.createFolder(in: model.currentPath)
-            }
-        }
-        .padding(.horizontal, 4)
-        .frame(height: KiteTheme.toolbarControlHeight)
-        .fixedSize(horizontal: true, vertical: false)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.controlRadius)
-    }
-
     private var currentFolderIsFavorite: Bool {
         model.isFavorite(path: model.currentPath)
     }
@@ -453,15 +671,41 @@ struct ContentView: View {
             .filter { !$0.isDirectory }
             .reduce(UInt64(0)) { $0 &+ $1.size }
         return HStack(spacing: 8) {
-            Image(systemName: statusSystemImage)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(statusAccent)
+            if showsPrimaryStatusMessage {
+                Image(systemName: statusSystemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(statusAccent)
 
-            Text(statusText)
-                .font(.system(size: 10.5))
-                .foregroundStyle(statusAccent)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                Text(statusText)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(statusAccent)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            HStack(spacing: 5) {
+                if model.errorMessage == nil {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 5, height: 5)
+                }
+
+                Text("\(model.columns.last?.totalEntries ?? 0) 个项目")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            if !selectedEntries.isEmpty {
+                Text("\(selectedEntries.count) 已选择")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let availableText {
+                Text("· \(availableText) 可用")
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
 
             if let download = model.updateDownload {
                 if let fraction = download.fraction {
@@ -500,31 +744,16 @@ struct ContentView: View {
                 .disabled(operation.progress.cancelled)
             }
 
-            Spacer(minLength: 8)
-
-            if selectedEntries.count > 1 {
-                Text(
-                    "已选择 \(selectedEntries.count) 项 · "
-                        + ByteCountFormatter.string(
-                            fromByteCount: Int64(clamping: selectedBytes),
-                            countStyle: .file
-                        )
-                )
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } else if let selectedEntry = selectedEntries.first {
-                Text(selectedEntry.name)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            if !selectedEntries.isEmpty, selectedBytes > 0 {
+                Text(ByteCountFormatter.string(
+                    fromByteCount: Int64(clamping: selectedBytes),
+                    countStyle: .file
+                ))
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundStyle(.tertiary)
             }
 
-            Text("\(model.columns.last?.entries.count ?? 0) 个项目")
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
 
             if let skipped = model.columns.last?.skipped, skipped > 0 {
                 Text("已跳过 \(skipped)")
@@ -546,14 +775,43 @@ struct ContentView: View {
                 KiteStatusBadge(title: "SVN", systemImage: "arrow.triangle.branch")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 30)
-        .kiteGlass(.panel, cornerRadius: 12)
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     private var canNavigateUp: Bool {
         URL(fileURLWithPath: model.currentPath).deletingLastPathComponent().path
             != model.currentPath
+    }
+
+    private var showsPrimaryStatusMessage: Bool {
+        model.errorMessage != nil
+            || model.gitStatusMessage != nil
+            || model.updateStatusMessage != nil
+            || model.updateInProgress
+    }
+
+    private var availableText: String? {
+        guard let freeBytes = currentVolumeFreeBytes else { return nil }
+        return ByteCountFormatter.string(
+            fromByteCount: Int64(clamping: freeBytes),
+            countStyle: .file
+        )
+    }
+
+    private var currentVolumeFreeBytes: UInt64? {
+        let currentPath = model.currentPath
+        let candidates = model.volumes.filter { volume in
+            let root = URL(fileURLWithPath: volume.path).standardizedFileURL.path
+            if root == "/" { return currentPath.hasPrefix("/") }
+            return currentPath == root || currentPath.hasPrefix(root + "/")
+        }
+        return candidates.max { left, right in
+            left.path.count < right.path.count
+        }?.freeBytes
     }
 
     private var statusText: String {
@@ -639,10 +897,98 @@ struct ContentView: View {
     }
 }
 
+private struct KiteToolbarSearchField: View {
+    @ObservedObject var model: KiteModel
+    @FocusState private var focused: Bool
+
+    private var isSearching: Bool {
+        model.activeColumnSearchPath != nil
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(focused ? Color.accentColor : Color.secondary)
+
+            TextField(
+                "搜索当前目录",
+                text: Binding(
+                    get: { model.columnSearchText },
+                    set: { text in
+                        if model.activeColumnSearchPath == nil {
+                            model.beginColumnSearch()
+                        }
+                        model.setColumnSearchText(text)
+                    }
+                )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 11.5))
+            .focused($focused)
+            .onSubmit {
+                guard let path = model.activeColumnSearchPath else { return }
+                model.submitColumnSearch(path: path)
+            }
+
+            if model.columnSearchLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            if isSearching {
+                Button {
+                    if let path = model.activeColumnSearchPath {
+                        model.clearColumnSearch(path: path)
+                    }
+                    focused = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭搜索")
+                .accessibilityLabel("关闭搜索")
+            } else {
+                Text("⌘F")
+                    .font(.system(size: 9, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    focused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.07),
+                    lineWidth: 0.75
+                )
+        }
+        .onChange(of: model.focusedColumnSearchRequest) { _ in
+            focused = true
+        }
+        .onExitCommand {
+            if let path = model.activeColumnSearchPath {
+                model.clearColumnSearch(path: path)
+            }
+            focused = false
+        }
+        .help("搜索当前目录 (⌘F)")
+        .accessibilityLabel("搜索当前目录")
+    }
+}
+
 private struct KiteTabItem: View {
     @ObservedObject var model: KiteModel
     let tab: BrowserTab
     let isActive: Bool
+    let closeOthers: () -> Void
+    let duplicate: () -> Void
 
     @State private var isHovering = false
 
@@ -685,23 +1031,56 @@ private struct KiteTabItem: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 5)
-        .frame(width: 174, height: 28)
+        .frame(width: 154, height: 26)
         .background {
             if isActive {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .kiteGlass(.selection, cornerRadius: 9)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .kiteGlass(.selection, cornerRadius: 8)
             } else if isHovering {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.primary.opacity(0.055))
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onHover { isHovering = $0 }
         // Auxiliary Surface: tab controls remain separate from the file context Composer.
         .contextMenu {
-            Button("关闭页签") { model.closeTab(id: tab.id) }
-                .disabled(!model.canCloseTab)
-            Button("新建页签") { model.newTab() }
+            let state = KiteTabContextMenuState(
+                title: tab.title,
+                path: tab.currentPath,
+                canClose: model.canCloseTab,
+                canCloseOthers: model.tabs.count > 1
+            )
+            ForEach(Array(KiteTabContextMenuPlanner.groups(for: state).enumerated()), id: \.offset) { _, group in
+                if let title = group.title {
+                    Text(title)
+                }
+                ForEach(group.items, id: \.command) { item in
+                    Button(item.title) {
+                        perform(item.command)
+                    }
+                    .disabled(!item.enabled)
+                }
+            }
+        }
+    }
+
+    private func perform(_ command: KiteTabContextMenuCommand) {
+        switch command {
+        case .activate:
+            model.activateTab(id: tab.id)
+        case .close:
+            model.closeTab(id: tab.id)
+        case .closeOthers:
+            closeOthers()
+        case .duplicate:
+            duplicate()
+        case .copyPath:
+            KitePlatform.copyPath(tab.currentPath)
+        case .reveal:
+            KitePlatform.revealInFinder(tab.currentPath)
+        case .systemNative:
+            KitePlatform.revealInFinder(tab.currentPath)
         }
     }
 }

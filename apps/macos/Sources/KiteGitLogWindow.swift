@@ -457,31 +457,12 @@ final class KiteGitLogWindowController: NSWindowController, NSWindowDelegate {
         path: String,
         scope: GitGraphScopeDto = .repository
     ) {
-        Task { @MainActor in
-            let root = await model.gitRepositoryRoot(path: path) ?? path
-            let canonical = canonicalKiteRepositoryRoot(root)
-            let workspace = KiteGitWorkspaceRegistry.shared.workspace(
-                model: model,
-                repositoryRoot: canonical,
-                initialScope: scope
-            )
-            workspace.section = .log
-            workspace.logModel.setScope(scope)
-            Task { await workspace.logModel.reload() }
-
-            if let existing = controllers[canonical] {
-                existing.showWindow(nil)
-                existing.window?.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
-                return
-            }
-
-            let controller = KiteGitLogWindowController(workspace: workspace)
-            controllers[canonical] = controller
-            controller.showWindow(nil)
-            controller.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        KiteGitClientWindowController.show(
+            model: model,
+            repositoryPath: path,
+            section: .log,
+            logScope: scope
+        )
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -877,7 +858,9 @@ private extension KiteGitLogWindowView {
             }
         }
         .frame(width: 224)
-        .background(Color.primary.opacity(0.025))
+        .background {
+            KiteNavigationSurface()
+        }
     }
 
     func navButton(

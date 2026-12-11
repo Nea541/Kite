@@ -4087,11 +4087,18 @@ impl CoreApi {
             },
             ascending: optional_bool(arguments, "ascending")?.unwrap_or(true),
         };
+        let include_vcs = optional_bool(arguments, "include_vcs")?.unwrap_or(true);
         let snapshot =
             load_directory(&path, sort).map_err(|error| CoreError::new("files_list", error))?;
-        let vcs = crate::vcs::load_vcs_snapshot(&snapshot.path);
+        let vcs = if include_vcs {
+            crate::vcs::load_vcs_snapshot(&snapshot.path)
+        } else {
+            crate::vcs::VcsSnapshot::default()
+        };
         let mut entries = snapshot.entries;
-        crate::vcs::apply_statuses(&mut entries, &snapshot.path, &vcs);
+        if include_vcs {
+            crate::vcs::apply_statuses(&mut entries, &snapshot.path, &vcs);
+        }
         let entries = entries.iter().map(file_entry_value).collect::<Vec<_>>();
         Ok(json!({
             "path": snapshot.path,

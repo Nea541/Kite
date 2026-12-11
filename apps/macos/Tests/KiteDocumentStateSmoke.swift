@@ -3,6 +3,19 @@ import Foundation
 @main
 struct KiteDocumentStateSmoke {
     static func main() {
+        expect(
+            KiteDocumentModePolicy.panes(for: .live) == [.live],
+            "live must be a single rendered document surface"
+        )
+        expect(
+            KiteDocumentModePolicy.panes(for: .split) == [.source, .preview],
+            "split must be source plus read-only preview"
+        )
+        expect(
+            !KiteDocumentModePolicy.allowsEditing(mode: .preview, isReadOnly: false),
+            "preview surface must be read-only"
+        )
+
         let baseline = String(repeating: "a", count: 64)
         let changed = String(repeating: "b", count: 64)
 

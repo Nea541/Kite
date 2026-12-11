@@ -1,0 +1,1392 @@
+{
+  "schema_version": 1,
+  "generated_at_unix_ms": 1796806817848,
+  "platform": "darwin",
+  "platform_release": "27.0.0",
+  "platform_machine": "arm64",
+  "host": {
+    "os": "darwin",
+    "os_version": "macOS",
+    "architecture": "arm64",
+    "cpu_model": "Generic Apple Silicon",
+    "memory_bytes": 0
+  },
+  "app_name": "Kite.app",
+  "app_versions": [
+    "0.6.99"
+  ],
+  "profile": "startup",
+  "fixture_entries": 10000,
+  "target_event": "macos.first_content",
+  "method": {
+    "launch": "new process for every sample",
+    "first_process": "run 0 starts after fixture creation",
+    "warm_restart": "later runs reuse OS caches",
+    "cache_control": "OS caches are not purged",
+    "time_origin": "wall clock immediately before process creation",
+    "first_content": "first SwiftUI KiteColumnBrowser onAppear after the initial directory is loaded",
+    "rss": "process resident memory polled every 20 ms; maximum observed value"
+  },
+  "summary": {
+    "launch_to_first_content": {
+      "sample_count": 10,
+      "min_ms": 680.0,
+      "p50_ms": 765.0,
+      "p95_ms": 1068.0999999999995,
+      "max_ms": 1249.0,
+      "mean_ms": 817.3
+    },
+    "entry_to_first_content": {
+      "sample_count": 10,
+      "min_ms": 568.0,
+      "p50_ms": 656.0,
+      "p95_ms": 943.8499999999996,
+      "max_ms": 1127.0,
+      "mean_ms": 692.5
+    },
+    "peak_rss_bytes_max": 170622976,
+    "phase_summaries": {
+      "first_process": {
+        "launch_to_first_content": {
+          "sample_count": 1,
+          "min_ms": 1249.0,
+          "p50_ms": 1249.0,
+          "p95_ms": 1249.0,
+          "max_ms": 1249.0,
+          "mean_ms": 1249.0
+        },
+        "entry_to_first_content": {
+          "sample_count": 1,
+          "min_ms": 1127.0,
+          "p50_ms": 1127.0,
+          "p95_ms": 1127.0,
+          "max_ms": 1127.0,
+          "mean_ms": 1127.0
+        },
+        "peak_rss_bytes_max": 170622976
+      },
+      "warm_restart": {
+        "launch_to_first_content": {
+          "sample_count": 9,
+          "min_ms": 680.0,
+          "p50_ms": 762.0,
+          "p95_ms": 843.0,
+          "max_ms": 847.0,
+          "mean_ms": 769.3333333333334
+        },
+        "entry_to_first_content": {
+          "sample_count": 9,
+          "min_ms": 568.0,
+          "p50_ms": 655.0,
+          "p95_ms": 712.4000000000001,
+          "max_ms": 720.0,
+          "mean_ms": 644.2222222222222
+        },
+        "peak_rss_bytes_max": 169820160
+      }
+    }
+  },
+  "runs": [
+    {
+      "status": "ok",
+      "pid": 49476,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 1249,
+      "entry_to_first_content_ms": 1127.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 170622976,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809495,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 20,
+          "event": "macos.preferences_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809516,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 22,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809517,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 22,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809518,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 23,
+          "event": "macos.model_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809518,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 145,
+          "event": "macos.initial_listing_start",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809640,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 385,
+          "event": "macos.content_view_appeared",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806809880,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 507,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810003,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1036,
+          "event": "macos.initial_listing_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810532,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1037,
+          "event": "macos.initial_columns_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810532,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1037,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810533,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1127,
+          "event": "macos.first_interactive",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810622,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 1127,
+          "event": "macos.first_content",
+          "pid": 49476,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810623,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 0,
+      "phase": "first_process"
+    },
+    {
+      "status": "ok",
+      "pid": 49537,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 847,
+      "entry_to_first_content_ms": 701.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 168869888,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810793,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810798,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810798,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810799,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810799,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 115,
+          "event": "macos.initial_listing_start",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806810908,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 345,
+          "event": "macos.content_view_appeared",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811138,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 588,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811381,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 588,
+          "event": "macos.initial_listing_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811382,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 589,
+          "event": "macos.initial_columns_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811382,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 589,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811382,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 701,
+          "event": "macos.first_interactive",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811494,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 701,
+          "event": "macos.first_content",
+          "pid": 49537,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811495,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 1,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49574,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 731,
+      "entry_to_first_content_ms": 604.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 160333824,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811648,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811653,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811653,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811654,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.model_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811654,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 115,
+          "event": "macos.initial_listing_start",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811764,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 332,
+          "event": "macos.content_view_appeared",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806811980,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 491,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812139,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 491,
+          "event": "macos.initial_listing_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812139,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 491,
+          "event": "macos.initial_columns_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812140,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 492,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812140,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 603,
+          "event": "macos.first_interactive",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812252,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 604,
+          "event": "macos.first_content",
+          "pid": 49574,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812252,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 2,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49611,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 768,
+      "entry_to_first_content_ms": 655.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 168230912,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812399,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812405,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812405,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812405,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812406,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 100,
+          "event": "macos.initial_listing_start",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812500,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 322,
+          "event": "macos.content_view_appeared",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812721,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 553,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812953,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 553,
+          "event": "macos.initial_listing_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812953,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 554,
+          "event": "macos.initial_columns_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812953,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 554,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806812954,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 655,
+          "event": "macos.first_interactive",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813055,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 655,
+          "event": "macos.first_content",
+          "pid": 49611,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813055,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 3,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49646,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 807,
+      "entry_to_first_content_ms": 680.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 168181760,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813216,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813221,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813222,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813222,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813222,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 105,
+          "event": "macos.initial_listing_start",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813322,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 322,
+          "event": "macos.content_view_appeared",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813539,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 567,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813783,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 567,
+          "event": "macos.initial_listing_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813784,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 568,
+          "event": "macos.initial_columns_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813784,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 568,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813784,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 680,
+          "event": "macos.first_interactive",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813896,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 680,
+          "event": "macos.first_content",
+          "pid": 49646,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806813897,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 4,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49686,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 743,
+      "entry_to_first_content_ms": 617.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 161153024,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814049,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814054,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814054,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814055,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.model_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814055,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 106,
+          "event": "macos.initial_listing_start",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814155,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 330,
+          "event": "macos.content_view_appeared",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814380,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 497,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814546,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 497,
+          "event": "macos.initial_listing_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814547,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 497,
+          "event": "macos.initial_columns_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814547,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 498,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814547,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 616,
+          "event": "macos.first_interactive",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814666,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 617,
+          "event": "macos.first_content",
+          "pid": 49686,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814666,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 5,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49720,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 837,
+      "entry_to_first_content_ms": 720.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 169820160,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814800,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814806,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814806,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814806,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814806,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 98,
+          "event": "macos.initial_listing_start",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806814899,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 322,
+          "event": "macos.content_view_appeared",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815122,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 614,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815415,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 614,
+          "event": "macos.initial_listing_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815415,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 615,
+          "event": "macos.initial_columns_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815415,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 615,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815415,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 720,
+          "event": "macos.first_interactive",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815520,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 720,
+          "event": "macos.first_content",
+          "pid": 49720,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815520,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 6,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49778,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 749,
+      "entry_to_first_content_ms": 596.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 161923072,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815710,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815716,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815716,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815716,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815717,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 130,
+          "event": "macos.initial_listing_start",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806815841,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 360,
+          "event": "macos.content_view_appeared",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816071,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 494,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816205,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 494,
+          "event": "macos.initial_listing_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816205,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 495,
+          "event": "macos.initial_columns_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816205,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 495,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816206,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 596,
+          "event": "macos.first_interactive",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816307,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 596,
+          "event": "macos.first_content",
+          "pid": 49778,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816307,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 7,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49814,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 680,
+      "entry_to_first_content_ms": 568.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 162512896,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816448,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816454,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816454,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816455,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816455,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 108,
+          "event": "macos.initial_listing_start",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816556,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 331,
+          "event": "macos.content_view_appeared",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816780,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 464,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816913,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 465,
+          "event": "macos.initial_listing_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816913,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 465,
+          "event": "macos.initial_columns_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816914,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 465,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806816914,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 568,
+          "event": "macos.first_interactive",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817016,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 568,
+          "event": "macos.first_content",
+          "pid": 49814,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817017,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 8,
+      "phase": "warm_restart"
+    },
+    {
+      "status": "ok",
+      "pid": 49851,
+      "version": "0.6.99",
+      "launch_to_first_content_ms": 762,
+      "entry_to_first_content_ms": 657.0,
+      "launch_to_process_entry_ms": null,
+      "peak_rss_bytes": 167428096,
+      "events": [
+        {
+          "elapsed_ms": 0,
+          "event": "macos.model_start",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817157,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.preferences_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817162,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 5,
+          "event": "macos.placeholder_tab_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817162,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.initial_watchers_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817163,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 6,
+          "event": "macos.model_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817163,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 100,
+          "event": "macos.initial_listing_start",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817257,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 323,
+          "event": "macos.content_view_appeared",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817480,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 547,
+          "event": "macos.deferred_metadata_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817705,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 548,
+          "event": "macos.initial_listing_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817705,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 548,
+          "event": "macos.initial_columns_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817706,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 549,
+          "event": "macos.initial_tabs_ready",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817706,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 657,
+          "event": "macos.first_interactive",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817814,
+          "version": "0.6.99"
+        },
+        {
+          "elapsed_ms": 657,
+          "event": "macos.first_content",
+          "pid": 49851,
+          "platform": "macos",
+          "schema_version": 1,
+          "timestamp_unix_ms": 1796806817814,
+          "version": "0.6.99"
+        }
+      ],
+      "run_index": 9,
+      "phase": "warm_restart"
+    }
+  ],
+  "errors": []
+}

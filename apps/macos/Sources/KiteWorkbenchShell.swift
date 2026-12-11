@@ -41,7 +41,10 @@ final class KiteWorkbenchShellModel: ObservableObject {
 
     init(model: KiteModel) {
         self.model = model
-        self.mode = KiteWorkbenchMode(rawValue: model.activeWorkbenchTabID) ?? .files
+        self.mode = .files
+        if model.activeWorkbenchTabID != KiteWorkbenchMode.files.rawValue {
+            model.setActiveWorkbenchTab(KiteWorkbenchMode.files.rawValue)
+        }
     }
 
     func selectMode(_ mode: KiteWorkbenchMode, in hostWindow: NSWindow? = nil) {
@@ -206,329 +209,39 @@ final class KiteWorkbenchShellContextModel: ObservableObject {
 }
 
 @MainActor
-struct KiteWorkbenchShell<Files: View, Git: View, Documents: View>: View {
+struct KiteWorkbenchShell<Files: View>: View {
     @ObservedObject private var model: KiteModel
     @StateObject private var shell: KiteWorkbenchShellModel
-    @StateObject private var context: KiteWorkbenchShellContextModel
     @StateObject private var hostContext: KiteWorkbenchHostContext
 
     private let files: Files
-    private let git: Git
-    private let documents: Documents
 
-    init(
-        model: KiteModel,
-        @ViewBuilder files: () -> Files,
-        @ViewBuilder git: () -> Git,
-        @ViewBuilder documents: () -> Documents
-    ) {
+    init(model: KiteModel, @ViewBuilder files: () -> Files) {
         self.model = model
         self.files = files()
-        self.git = git()
-        self.documents = documents()
         _shell = StateObject(wrappedValue: KiteWorkbenchShellModel(model: model))
-        _context = StateObject(wrappedValue: KiteWorkbenchShellContextModel())
         _hostContext = StateObject(wrappedValue: KiteWorkbenchHostContext())
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            modeBar
-            contextBar
-            workspaceStack
-        }
-        .background(KiteGlassBackdrop())
-        .background(KiteWorkbenchWindowBridge(hostContext: hostContext))
-        .environmentObject(hostContext)
-        .onAppear {
-            hostContext.model = model
-            hostContext.shellModel = shell
-            hostContext.windowTitle = windowTitle
-            KiteWorkbenchCommandRouter.shared.register(hostContext)
-            if shell.mode == .documents {
-                KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
+        files
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(KiteGlassBackdrop())
+            .background(KiteWorkbenchWindowBridge(hostContext: hostContext))
+            .environmentObject(hostContext)
+            .onAppear {
+                hostContext.model = model
+                hostContext.shellModel = shell
+                hostContext.windowTitle = windowTitle
+                KiteWorkbenchCommandRouter.shared.register(hostContext)
             }
-        }
-        .onChange(of: windowTitle) { title in
-            hostContext.windowTitle = title
-            hostContext.window?.title = title
-        }
-        .task(id: contextRefreshKey) {
-            await context.refreshGitContext(
-                model: model,
-                path: model.currentPath,
-                includeScope: shell.mode == .git
-            )
-        }
-    }
-
-    private var modeBar: some View {
-        KiteGlassEffectContainer(spacing: 4) {
-            HStack(spacing: 4) {
-                Color.clear
-                    .frame(width: KiteTheme.trafficLightInset, height: 1)
-                    .contentShape(Rectangle())
-
-                ForEach(KiteWorkbenchMode.allCases) { item in
-                    Button {
-                        shell.selectMode(item, in: hostContext.window)
-                    } label: {
-                        Label(item.title, systemImage: item.systemImage)
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(shell.mode == item ? Color.accentColor : Color.primary)
-                    .kiteGlass(
-                        shell.mode == item ? .selection : .clear,
-                        cornerRadius: 9
-                    )
-                    .accessibilityIdentifier("workbench.mode.\(item.rawValue)")
-                    .accessibilityLabel("\(item.title) workspace")
-                    .accessibilityValue(shell.mode == item ? "selected" : "not selected")
-                    .accessibilityHint("Switch with \(item.shortcutHint)")
-                    .accessibilityAddTraits(shell.mode == item ? .isSelected : [])
-                }
+            .onChange(of: windowTitle) { title in
+                hostContext.windowTitle = title
+                hostContext.window?.title = title
             }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workbench.modes")
-        .accessibilityLabel("Workbench modes")
-    }
-
-    private var workspaceStack: some View {
-        ZStack {
-            files
-                .opacity(shell.mode == .files ? 1 : 0)
-                .allowsHitTesting(shell.mode == .files)
-                .disabled(shell.mode != .files)
-                .accessibilityHidden(shell.mode != .files)
-
-            git
-                .opacity(shell.mode == .git ? 1 : 0)
-                .allowsHitTesting(shell.mode == .git)
-                .disabled(shell.mode != .git)
-                .accessibilityHidden(shell.mode != .git)
-
-            documents
-                .opacity(shell.mode == .documents ? 1 : 0)
-                .allowsHitTesting(shell.mode == .documents)
-                .disabled(shell.mode != .documents)
-                .accessibilityHidden(shell.mode != .documents)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var contextBar: some View {
-        HStack(spacing: 8) {
-            contextPill(
-                systemImage: shell.mode.systemImage,
-                title: shell.mode.title,
-                help: "\(shell.mode.title) workspace",
-                identifier: "workbench.context.mode",
-                priority: 3
-            )
-
-            Divider()
-                .frame(height: 12)
-
-            contextPill(
-                systemImage: "folder",
-                title: projectName,
-                help: projectRoot,
-                identifier: "workbench.context.project",
-                priority: 2
-            )
-
-            contextPill(
-                systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                title: locationTitle,
-                help: model.currentPath,
-                identifier: "workbench.context.path",
-                priority: 0
-            )
-
-            if let repositoryName = context.repositoryName {
-                Divider()
-                    .frame(height: 12)
-                contextPill(
-                    systemImage: "externaldrive.connected.to.line.below",
-                    title: repositoryName,
-                    help: context.repositoryRoot ?? repositoryName,
-                    identifier: "workbench.context.repository",
-                    priority: 2
-                )
-                if let branch = context.branchDisplay {
-                    contextPill(
-                        systemImage: "arrow.triangle.branch",
-                        title: branch,
-                        help: "Current Git branch",
-                        identifier: "workbench.context.branch",
-                        priority: 2
-                    )
-                }
-            }
-
-            if shell.mode == .git, let scopeTitle = context.scopeTitle {
-                HStack(spacing: 4) {
-                    Image(systemName: "scope")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text(scopeTitle)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Button {
-                        context.clearGitScope()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 9))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear Git scope")
-                }
-                .font(.caption)
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                .help("Clear Git scope and return to the repository")
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("workbench.context.scope")
-                .accessibilityLabel("Git scope \(scopeTitle)")
-            }
-
-            Spacer(minLength: 4)
-
-            if shell.mode == .documents {
-                if let documentTitle = hostContext.documentContextTitle {
-                    Divider()
-                        .frame(height: 12)
-                    contextPill(
-                        systemImage: "doc.text",
-                        title: documentTitle,
-                        help: documentTitle,
-                        identifier: "workbench.context.document",
-                        priority: 4
-                    )
-                    Text(
-                        hostContext.documentContextIsReadOnly
-                            ? "Read-only"
-                            : (hostContext.documentContextIsDirty ? "● Unsaved" : "Saved")
-                    )
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(
-                            hostContext.documentContextIsDirty || hostContext.documentContextIsReadOnly
-                                ? Color.orange
-                                : Color.secondary
-                        )
-                        .accessibilityIdentifier("workbench.context.dirty")
-                        .accessibilityValue(
-                            hostContext.documentContextIsReadOnly
-                                ? "read only"
-                                : (hostContext.documentContextIsDirty ? "unsaved changes" : "saved")
-                        )
-                } else {
-                    Text("No active document")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("workbench.context.document")
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 30)
-        .kiteGlass(.control, cornerRadius: 10)
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-        .padding(.bottom, 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("workbench.context")
-        .accessibilityLabel(contextAccessibilityLabel)
-    }
-
-    private var contextRefreshKey: String {
-        "\(shell.mode.rawValue)|\(model.currentPath)|\(model.activeTabID?.uuidString ?? "")"
-    }
-
-    private var projectRoot: String {
-        model.activeTab?.columns.first?.path ?? model.currentPath
-    }
-
-    private var projectName: String {
-        KiteWorkbenchContextPolicy.projectName(rootPath: projectRoot)
-    }
-
-    private var locationTitle: String {
-        let location = KiteWorkbenchContextPolicy.relativeLocation(
-            currentPath: model.currentPath,
-            rootPath: projectRoot
-        )
-        return location.isEmpty ? "No current path" : location
     }
 
     private var windowTitle: String {
-        KiteWorkbenchContextPolicy.windowTitle(
-            mode: shell.mode.rawValue,
-            projectName: projectName,
-            location: locationTitle,
-            repositoryName: context.repositoryName,
-            branch: context.branchDisplay,
-            documentTitle: hostContext.documentContextTitle,
-            isDirty: hostContext.documentContextIsDirty
-        )
-    }
-
-    private var contextAccessibilityLabel: String {
-        var fields = [
-            "\(shell.mode.title) workspace",
-            "Project \(projectName), \(projectRoot)",
-            "Location \(locationTitle)",
-        ]
-        if let repositoryName = context.repositoryName {
-            fields.append("Repository \(repositoryName)")
-        }
-        if let branch = context.branchDisplay {
-            fields.append("Branch \(branch)")
-        }
-        if shell.mode == .git, let scopeTitle = context.scopeTitle {
-            fields.append("Scope \(scopeTitle)")
-        }
-        if shell.mode == .documents {
-            if let documentTitle = hostContext.documentContextTitle {
-                fields.append("Document \(documentTitle)")
-                fields.append(
-                    hostContext.documentContextIsReadOnly
-                        ? "Read-only"
-                        : (hostContext.documentContextIsDirty ? "Unsaved changes" : "Saved")
-                )
-            } else {
-                fields.append("No active document")
-            }
-        }
-        return fields.joined(separator: ", ")
-    }
-
-    private func contextPill(
-        systemImage: String,
-        title: String,
-        help: String,
-        identifier: String,
-        priority: Double
-    ) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(help)
-            .layoutPriority(priority)
-            .accessibilityIdentifier(identifier)
-            .accessibilityLabel(title)
-            .accessibilityHint(help)
+        "Kite — " + KiteWorkbenchContextPolicy.projectName(rootPath: model.currentPath)
     }
 }

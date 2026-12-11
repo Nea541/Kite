@@ -22,7 +22,12 @@ struct KiteGlobalKeyboardMonitor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard monitor == nil, window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, self.handler?(event) == true else { return event }
+                guard let self,
+                      let window = self.window,
+                      event.window === window,
+                      self.handler?(event) == true else {
+                    return event
+                }
                 return nil
             }
         }

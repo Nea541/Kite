@@ -761,20 +761,21 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     // MARK: - Files
 
-    func filesList(path: String, sortBy: String, ascending: Bool) throws -> DirectoryListingDto {
-        let result = try invoke("files_list", arguments: [
-            "path": path,
-            "sort_by": sortBy,
-            "ascending": ascending,
-        ])
-        let object = result.object
-        let entries = (object["entries"] as? [[String: Any]] ?? []).map(kiteDirectoryEntry)
-        return DirectoryListingDto(
-            path: kiteString(object, "path", fallback: path),
-            entries: entries,
-            skipped: kiteUInt64(object, "skipped"),
-            gitAvailable: kiteBool(object, "git_available", fallback: false),
-            svnAvailable: kiteBool(object, "svn_available", fallback: false)
+    func filesList(
+        path: String,
+        sortBy: String,
+        ascending: Bool,
+        includeVcs: Bool = true,
+        limit: UInt64? = nil,
+        offset: UInt64? = nil
+    ) throws -> DirectoryListingDto {
+        try core.listDirectoryOptions(
+            path: path,
+            sortBy: sortBy,
+            ascending: ascending,
+            includeVcs: includeVcs,
+            limit: limit,
+            offset: offset
         )
     }
 
@@ -879,7 +880,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
 
     func searchDirectory(path: String, query: String) throws -> DirectorySearchDto? {
         let result = try searchNames(
-            roots: [path], query: query, kind: "all", modifiedWithinSeconds: nil, limit: 2_000
+            roots: [path], query: query, kind: "all", modifiedWithinSeconds: nil, limit: 1_000
         )
         return DirectorySearchDto(
             path: path, query: result.query, entries: result.entries, truncated: result.truncated
