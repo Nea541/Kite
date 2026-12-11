@@ -1,11 +1,14 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -22,15 +25,43 @@ struct VcsPathStatus {
     status: VcsStatus,
 }
 
+#[derive(Clone, Debug)]
+struct VcsStatusIndex {
+    view_root: PathBuf,
+    exact: HashMap<String, VcsStatus>,
+    directories: HashMap<String, VcsStatus>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct VcsSnapshot {
     git: Vec<VcsPathStatus>,
     svn: Vec<VcsPathStatus>,
     git_available: bool,
     svn_available: bool,
+    git_index: Option<Arc<VcsStatusIndex>>,
+    svn_index: Option<Arc<VcsStatusIndex>>,
 }
 
 impl VcsSnapshot {
+    fn new(
+        view_root: &Path,
+        git: Vec<VcsPathStatus>,
+        svn: Vec<VcsPathStatus>,
+        git_available: bool,
+        svn_available: bool,
+    ) -> Self {
+        let git_index = Arc::new(index_statuses(&git, view_root));
+        let svn_index = Arc::new(index_statuses(&svn, view_root));
+        Self {
+            git,
+            svn,
+            git_available,
+            svn_available,
+            git_index: Some(git_index),
+            svn_index: Some(svn_index),
+        }
+    }
+
     pub fn git_available(&self) -> bool {
         self.git_available
     }
@@ -124,39 +155,42 @@ impl VcsQuery {
 }
 
 pub fn load_vcs_snapshot(view_root: &Path) -> VcsSnapshot {
-    let (git_available, git) = git_statuses(view_root);
-    let (svn_available, svn) = svn_statuses(view_root);
-    VcsSnapshot {
-        git,
-        svn,
-        git_available,
-        svn_available,
-    }
+    let view_root = dunce::canonicalize(view_root).unwrap_or_else(|_| view_root.to_path_buf());
+    cached_vcs_snapshot(&view_root)
 }
 
 pub fn apply_statuses(entries: &mut [FileEntry], view_root: &Path, snapshot: &VcsSnapshot) {
-    let (git_exact, git_directories) = index_statuses(&snapshot.git, view_root);
-    let (svn_exact, svn_directories) = index_statuses(&snapshot.svn, view_root);
+    let normalized_root =
+        dunce::canonicalize(view_root).unwrap_or_else(|_| view_root.to_path_buf());
+    let git_index = snapshot
+        .git_index
+        .as_deref()
+        .filter(|index| index.view_root == normalized_root)
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(index_statuses(&snapshot.git, view_root)));
+    let svn_index = snapshot
+        .svn_index
+        .as_deref()
+        .filter(|index| index.view_root == normalized_root)
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(index_statuses(&snapshot.svn, view_root)));
 
     for entry in entries {
         let key = path_key(&entry.path);
         let git_aggregate = entry
             .is_dir()
-            .then(|| git_directories.get(&key).copied())
+            .then(|| git_index.directories.get(&key).copied())
             .flatten();
         let svn_aggregate = entry
             .is_dir()
-            .then(|| svn_directories.get(&key).copied())
+            .then(|| svn_index.directories.get(&key).copied())
             .flatten();
-        entry.git_status = worse_status(git_exact.get(&key).copied(), git_aggregate);
-        entry.svn_status = worse_status(svn_exact.get(&key).copied(), svn_aggregate);
+        entry.git_status = worse_status(git_index.exact.get(&key).copied(), git_aggregate);
+        entry.svn_status = worse_status(svn_index.exact.get(&key).copied(), svn_aggregate);
     }
 }
 
-fn index_statuses(
-    statuses: &[VcsPathStatus],
-    view_root: &Path,
-) -> (HashMap<String, VcsStatus>, HashMap<String, VcsStatus>) {
+fn index_statuses(statuses: &[VcsPathStatus], view_root: &Path) -> VcsStatusIndex {
     let mut exact = HashMap::new();
     let mut directories = HashMap::new();
 
@@ -180,7 +214,11 @@ fn index_statuses(
         }
     }
 
-    (exact, directories)
+    VcsStatusIndex {
+        view_root: view_root.to_path_buf(),
+        exact,
+        directories,
+    }
 }
 
 fn merge_status(map: &mut HashMap<String, VcsStatus>, key: String, status: VcsStatus) {
@@ -190,25 +228,330 @@ fn merge_status(map: &mut HashMap<String, VcsStatus>, key: String, status: VcsSt
     }
 }
 
-fn git_statuses(view_root: &Path) -> (bool, Vec<VcsPathStatus>) {
-    let Some(root_output) = run_command("git", view_root, &["rev-parse", "--show-toplevel"]) else {
-        return (false, Vec::new());
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    last_write_time: u64,
+}
+
+impl FileIdentity {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            dev: {
+                use std::os::unix::fs::MetadataExt;
+                metadata.dev()
+            },
+            #[cfg(unix)]
+            ino: {
+                use std::os::unix::fs::MetadataExt;
+                metadata.ino()
+            },
+            #[cfg(unix)]
+            ctime: {
+                use std::os::unix::fs::MetadataExt;
+                metadata.ctime()
+            },
+            #[cfg(unix)]
+            ctime_nsec: {
+                use std::os::unix::fs::MetadataExt;
+                metadata.ctime_nsec()
+            },
+            #[cfg(windows)]
+            creation_time: {
+                use std::os::windows::fs::MetadataExt;
+                metadata.creation_time()
+            },
+            #[cfg(windows)]
+            last_write_time: {
+                use std::os::windows::fs::MetadataExt;
+                metadata.last_write_time()
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitCacheIdentity {
+    work_tree: Option<FileIdentity>,
+    git_dir: Option<FileIdentity>,
+    common_dir: Option<FileIdentity>,
+    index: Option<FileIdentity>,
+    head: Option<FileIdentity>,
+}
+
+impl GitCacheIdentity {
+    fn read(repository: &DiscoveredGitRepository) -> Self {
+        Self {
+            work_tree: FileIdentity::read(&repository.work_tree),
+            git_dir: FileIdentity::read(&repository.git_dir),
+            common_dir: FileIdentity::read(&repository.common_dir),
+            index: FileIdentity::read(&repository.git_dir.join("index")),
+            head: FileIdentity::read(&repository.git_dir.join("HEAD")),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DiscoveredGitRepository {
+    work_tree: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+struct CachedVcsSnapshot {
+    snapshot: VcsSnapshot,
+    generation: u64,
+    identity: GitCacheIdentity,
+    stored_at: Instant,
+}
+
+struct VcsCacheEntry {
+    repository: DiscoveredGitRepository,
+    generation: Arc<AtomicU64>,
+    cached: Mutex<Option<CachedVcsSnapshot>>,
+    refresh: Mutex<()>,
+    _watcher: RecommendedWatcher,
+}
+
+impl VcsCacheEntry {
+    fn new(repository: DiscoveredGitRepository) -> Result<Self, String> {
+        let generation = Arc::new(AtomicU64::new(1));
+        let callback_generation = generation.clone();
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if !matches!(event, Ok(ref event) if matches!(&event.kind, EventKind::Access(_))) {
+                    callback_generation.fetch_add(1, Ordering::Release);
+                }
+            })
+            .map_err(|error| format!("无法监听 Git 状态缓存：{error}"))?;
+
+        let mut watched = Vec::new();
+        for path in [
+            &repository.work_tree,
+            &repository.git_dir,
+            &repository.common_dir,
+        ] {
+            let path = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if !path.exists() || watched.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            watcher
+                .watch(&path, RecursiveMode::Recursive)
+                .map_err(|error| format!("无法监听 {}：{error}", path.display()))?;
+            watched.push(path);
+        }
+
+        Ok(Self {
+            repository,
+            generation,
+            cached: Mutex::new(None),
+            refresh: Mutex::new(()),
+            _watcher: watcher,
+        })
+    }
+
+    fn load(&self, view_root: &Path) -> VcsSnapshot {
+        let _refresh = self
+            .refresh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = GitCacheIdentity::read(&self.repository);
+        let generation = self.generation.load(Ordering::Acquire);
+
+        if let Some(cached) = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            && cached.generation == generation
+            && cached.identity == identity
+            && cached.stored_at.elapsed() < VCS_CACHE_TTL
+        {
+            return cached.snapshot.clone();
+        }
+
+        let mut snapshot = self.compute(view_root);
+        let mut final_identity = GitCacheIdentity::read(&self.repository);
+        let mut final_generation = self.generation.load(Ordering::Acquire);
+
+        if final_generation != generation {
+            snapshot = self.compute(view_root);
+            final_identity = GitCacheIdentity::read(&self.repository);
+            final_generation = self.generation.load(Ordering::Acquire);
+        }
+
+        if final_generation == generation {
+            *self
+                .cached
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedVcsSnapshot {
+                snapshot: snapshot.clone(),
+                generation: final_generation,
+                identity: final_identity,
+                stored_at: Instant::now(),
+            });
+        }
+
+        snapshot
+    }
+
+    fn compute(&self, view_root: &Path) -> VcsSnapshot {
+        let git = git_statuses_for_root(&self.repository.work_tree);
+        let (svn_available, svn) = svn_statuses(view_root);
+        VcsSnapshot::new(view_root, git, svn, true, svn_available)
+    }
+
+    fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        *self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        path.starts_with(&self.repository.work_tree)
+            || path.starts_with(&self.repository.git_dir)
+            || path.starts_with(&self.repository.common_dir)
+    }
+}
+
+const VCS_CACHE_ENTRIES: usize = 64;
+const VCS_CACHE_TTL: Duration = Duration::from_secs(15);
+
+fn vcs_cache() -> &'static Mutex<HashMap<PathBuf, Arc<VcsCacheEntry>>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<VcsCacheEntry>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_vcs_snapshot(view_root: &Path) -> VcsSnapshot {
+    let existing = vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(view_root)
+        .cloned();
+    if let Some(entry) = existing {
+        return entry.load(view_root);
+    }
+
+    let Some(repository) = discover_git_repository(view_root) else {
+        let (svn_available, svn) = svn_statuses(view_root);
+        return VcsSnapshot::new(view_root, Vec::new(), svn, false, svn_available);
     };
-    if !root_output.status.success() {
-        return (false, Vec::new());
+    let entry = match VcsCacheEntry::new(repository.clone()) {
+        Ok(entry) => Arc::new(entry),
+        Err(_) => {
+            let git = git_statuses_for_root(&repository.work_tree);
+            let (svn_available, svn) = svn_statuses(view_root);
+            return VcsSnapshot::new(view_root, git, svn, true, svn_available);
+        }
+    };
+    let entry = {
+        let mut cache = vcs_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = cache.get(view_root).cloned() {
+            existing
+        } else {
+            if cache.len() >= VCS_CACHE_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(view_root.to_path_buf(), entry.clone());
+            entry
+        }
+    };
+    entry.load(view_root)
+}
+
+fn discover_git_repository(view_root: &Path) -> Option<DiscoveredGitRepository> {
+    let start = working_directory(view_root);
+    let output = run_command(
+        "git",
+        start,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--is-inside-work-tree",
+        ],
+    )?;
+    if !output.status.success() {
+        return None;
     }
 
-    let root_text = String::from_utf8_lossy(&root_output.stdout)
-        .trim()
-        .to_string();
-    if root_text.is_empty() {
-        return (false, Vec::new());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let work_tree = PathBuf::from(lines.next()?);
+    let git_dir = PathBuf::from(lines.next()?);
+    let common_dir = PathBuf::from(lines.next()?);
+    if lines.next()? != "true" {
+        return None;
     }
-    let root = dunce::canonicalize(&root_text).unwrap_or_else(|_| PathBuf::from(root_text));
+    let absolute = |path: PathBuf| {
+        let path = if path.is_absolute() {
+            path
+        } else {
+            start.join(path)
+        };
+        dunce::canonicalize(&path).unwrap_or(path)
+    };
+    Some(DiscoveredGitRepository {
+        work_tree: absolute(work_tree),
+        git_dir: absolute(git_dir),
+        common_dir: absolute(common_dir),
+    })
+}
 
+fn invalidate_vcs_cache_for_path(path: &Path) {
+    let path = absolute_cache_path(path);
+    let entries = vcs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    for entry in entries {
+        if entry.contains(&path) {
+            entry.invalidate();
+        }
+    }
+}
+
+fn absolute_cache_path(path: &Path) -> PathBuf {
+    if let Ok(path) = dunce::canonicalize(path) {
+        return path;
+    }
+    let parent = path
+        .parent()
+        .and_then(|parent| dunce::canonicalize(parent).ok());
+    match (parent, path.file_name()) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn git_statuses_for_root(root: &Path) -> Vec<VcsPathStatus> {
     let Some(status_output) = run_command(
         "git",
-        &root,
+        root,
         &[
             "status",
             "--porcelain=v1",
@@ -219,13 +562,13 @@ fn git_statuses(view_root: &Path) -> (bool, Vec<VcsPathStatus>) {
             ".",
         ],
     ) else {
-        return (true, Vec::new());
+        return Vec::new();
     };
     if !status_output.status.success() {
-        return (true, Vec::new());
+        return Vec::new();
     }
 
-    (true, parse_git_status(&status_output.stdout, &root))
+    parse_git_status(&status_output.stdout, root)
 }
 
 fn svn_statuses(view_root: &Path) -> (bool, Vec<VcsPathStatus>) {
@@ -388,7 +731,7 @@ fn run_vcs_operation_with_cancel(
     target: &Path,
     cancellation: Option<&Arc<AtomicBool>>,
 ) -> Result<String, String> {
-    match tool {
+    let result = match tool {
         VcsTool::Git => {
             let cancellation = cancellation
                 .cloned()
@@ -401,7 +744,11 @@ fn run_vcs_operation_with_cancel(
         VcsTool::Svn => {
             run_svn_operation(operation, target, cancellation.map(|flag| flag.as_ref()))
         }
+    };
+    if result.is_ok() {
+        invalidate_vcs_cache_for_path(target);
     }
+    result
 }
 
 pub fn run_vcs_query(tool: VcsTool, query: VcsQuery, target: &Path) -> Result<String, String> {
@@ -800,8 +1147,9 @@ mod tests {
     #[test]
     fn aggregates_nested_git_changes_on_parent_directory() {
         let root = PathBuf::from("C:\\repo");
-        let snapshot = VcsSnapshot {
-            git: vec![
+        let snapshot = VcsSnapshot::new(
+            &root,
+            vec![
                 VcsPathStatus {
                     path: root.join("src").join("nested").join("file.rs"),
                     status: VcsStatus::Modified,
@@ -811,10 +1159,10 @@ mod tests {
                     status: VcsStatus::Untracked,
                 },
             ],
-            svn: Vec::new(),
-            git_available: true,
-            svn_available: false,
-        };
+            Vec::new(),
+            true,
+            false,
+        );
         let mut entries = vec![
             entry_at(root.join("src"), EntryKind::Directory),
             entry_at(root.join("readme.md"), EntryKind::File),
@@ -896,6 +1244,90 @@ mod tests {
             })
         );
         std::fs::remove_dir_all(root).expect("clean git test root");
+    }
+
+    #[test]
+    fn cached_clean_snapshot_invalidates_on_tracked_file_change() {
+        if !command_available("git", &["--version"]) {
+            return;
+        }
+        let root = unique_temp_dir("git-cache-worktree");
+        std::fs::create_dir_all(&root).expect("create git cache root");
+        command_ok("git", &root, &["init", "--quiet"]);
+        command_ok(
+            "git",
+            &root,
+            &["config", "user.email", "kite@example.invalid"],
+        );
+        command_ok("git", &root, &["config", "user.name", "Kite Test"]);
+        let tracked = root.join("tracked.txt");
+        std::fs::write(&tracked, b"before").expect("write tracked file");
+        command_ok("git", &root, &["add", "tracked.txt"]);
+        command_ok("git", &root, &["commit", "--quiet", "-m", "initial"]);
+
+        let root = dunce::canonicalize(root).expect("canonical git cache root");
+        let tracked = dunce::canonicalize(&tracked).expect("canonical tracked file");
+        let clean = load_vcs_snapshot(&root);
+        assert_eq!(clean.git.len(), 0);
+        let warm = load_vcs_snapshot(&root);
+        assert_eq!(warm.git.len(), 0);
+
+        let entry = vcs_cache()
+            .lock()
+            .expect("vcs cache lock")
+            .get(&root)
+            .cloned()
+            .expect("cached git repository");
+        let generation = entry.generation.load(Ordering::Acquire);
+        std::fs::write(&tracked, b"after").expect("dirty tracked file");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while entry.generation.load(Ordering::Acquire) == generation && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_ne!(
+            entry.generation.load(Ordering::Acquire),
+            generation,
+            "tracked file change did not invalidate the status cache"
+        );
+
+        let dirty = load_vcs_snapshot(&root);
+        assert!(dirty.git.iter().any(|item| {
+            path_key(&item.path) == path_key(&tracked) && item.status == VcsStatus::Modified
+        }));
+        std::fs::remove_dir_all(root).expect("clean git cache root");
+    }
+
+    #[test]
+    fn index_identity_invalidates_cached_snapshot_after_staging() {
+        if !command_available("git", &["--version"]) {
+            return;
+        }
+        let root = unique_temp_dir("git-cache-index");
+        std::fs::create_dir_all(&root).expect("create git index cache root");
+        command_ok("git", &root, &["init", "--quiet"]);
+        command_ok(
+            "git",
+            &root,
+            &["config", "user.email", "kite@example.invalid"],
+        );
+        command_ok("git", &root, &["config", "user.name", "Kite Test"]);
+        let tracked = root.join("tracked.txt");
+        std::fs::write(&tracked, b"before").expect("write tracked file");
+        command_ok("git", &root, &["add", "tracked.txt"]);
+        command_ok("git", &root, &["commit", "--quiet", "-m", "initial"]);
+        let root = dunce::canonicalize(root).expect("canonical git index cache root");
+        let tracked = dunce::canonicalize(&tracked).expect("canonical tracked file");
+
+        assert_eq!(load_vcs_snapshot(&root).git.len(), 0);
+        std::fs::write(&tracked, b"staged").expect("modify tracked file");
+        command_ok("git", &root, &["add", "tracked.txt"]);
+
+        let staged = load_vcs_snapshot(&root);
+        assert!(staged.git.iter().any(|item| {
+            path_key(&item.path) == path_key(&tracked) && item.status == VcsStatus::Modified
+        }));
+        std::fs::remove_dir_all(root).expect("clean git index cache root");
     }
 
     #[test]

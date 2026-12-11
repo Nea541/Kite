@@ -4,7 +4,7 @@
 //! outline rows, copyable topic JSON, and a deterministic screen layout from the
 //! lossless `content.json` document supplied by Rust Core.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1786,35 +1786,34 @@ impl MindmapLayout {
     /// layout while changing zoom instead of reopening and reparsing the XMind
     /// package on every wheel or keyboard zoom step.
     pub fn scaled(&self, factor: f32) -> Self {
+        let mut layout = self.clone();
+        layout.scale_in_place(factor);
+        layout
+    }
+
+    /// Apply a uniform zoom transform to the retained scene without allocating
+    /// replacement node/edge vectors. The relative ordering of nodes and edge
+    /// bounds is preserved, so a `MindmapSceneIndex` remains valid across zoom.
+    pub fn scale_in_place(&mut self, factor: f32) {
         if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= f32::EPSILON {
-            return self.clone();
+            return;
         }
         let scale_point = |x: f32, y: f32| (x * factor, y * factor);
-        let mut nodes = self.nodes.clone();
-        for node in &mut nodes {
+        for node in &mut self.nodes {
             (node.center_x, node.center_y) = scale_point(node.center_x, node.center_y);
             node.width = (node.width * factor).max(0.0);
             node.height = (node.height * factor).max(0.0);
         }
-        let mut edges = self.edges.clone();
-        for edge in &mut edges {
+        for edge in &mut self.edges {
             (edge.anchors.start_x, edge.anchors.start_y) =
                 scale_point(edge.anchors.start_x, edge.anchors.start_y);
             (edge.anchors.end_x, edge.anchors.end_y) =
                 scale_point(edge.anchors.end_x, edge.anchors.end_y);
         }
-        let (min_x, min_y) = scale_point(self.min_x, self.min_y);
-        let (max_x, max_y) = scale_point(self.max_x, self.max_y);
-        Self {
-            nodes,
-            edges,
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-            width: (self.width * factor).max(0.0),
-            height: (self.height * factor).max(0.0),
-        }
+        (self.min_x, self.min_y) = scale_point(self.min_x, self.min_y);
+        (self.max_x, self.max_y) = scale_point(self.max_x, self.max_y);
+        self.width = (self.width * factor).max(0.0);
+        self.height = (self.height * factor).max(0.0);
     }
 
     /// Project the Core-owned scene JSON into the existing GPUI renderer types.
@@ -2011,6 +2010,158 @@ impl MindmapLayout {
                 end_y: child.center_y,
             })
         }
+    }
+}
+
+/// Immutable broad-phase index for a retained mindmap scene.
+///
+/// Native renderers can reuse this index across pan/zoom frames. Queries keep
+/// the scene's stable render order and only inspect the vertical band that can
+/// intersect the viewport plus the narrow overscan allowance.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MindmapSceneIndex {
+    nodes_by_min_y: Vec<usize>,
+    nodes_by_id: HashMap<String, usize>,
+    edges_by_child: HashMap<String, usize>,
+    edges_by_min_y: Vec<usize>,
+    max_node_height: f32,
+    max_edge_height: f32,
+}
+
+impl MindmapSceneIndex {
+    pub fn new(layout: &MindmapLayout) -> Self {
+        let mut index = Self::default();
+        index.rebuild(layout);
+        index
+    }
+
+    pub fn rebuild(&mut self, layout: &MindmapLayout) {
+        self.nodes_by_min_y.clear();
+        self.nodes_by_min_y.extend(0..layout.nodes.len());
+        self.nodes_by_id.clear();
+        self.nodes_by_id.reserve(layout.nodes.len());
+        for (index, node) in layout.nodes.iter().enumerate() {
+            self.nodes_by_id.entry(node.id.clone()).or_insert(index);
+        }
+        self.max_node_height = layout
+            .nodes
+            .iter()
+            .map(|node| node.height.max(0.0))
+            .fold(0.0, f32::max);
+        self.nodes_by_min_y.sort_unstable_by(|left, right| {
+            let left = &layout.nodes[*left];
+            let right = &layout.nodes[*right];
+            (left.center_y - left.height / 2.0).total_cmp(&(right.center_y - right.height / 2.0))
+        });
+
+        self.edges_by_child.clear();
+        self.edges_by_child.reserve(layout.edges.len());
+        for (edge_index, edge) in layout.edges.iter().enumerate() {
+            self.edges_by_child
+                .entry(edge.child_id.clone())
+                .or_insert(edge_index);
+        }
+        self.edges_by_min_y.clear();
+        self.edges_by_min_y.extend(0..layout.edges.len());
+        self.max_edge_height = layout
+            .edges
+            .iter()
+            .map(|edge| (edge.anchors.start_y - edge.anchors.end_y).abs().max(0.0))
+            .fold(0.0, f32::max);
+        self.edges_by_min_y.sort_unstable_by(|left, right| {
+            let left = &layout.edges[*left].anchors;
+            let right = &layout.edges[*right].anchors;
+            left.start_y
+                .min(left.end_y)
+                .total_cmp(&right.start_y.min(right.end_y))
+        });
+    }
+
+    /// Scale cached vertical extents after `MindmapLayout::scale_in_place`.
+    pub fn scale_in_place(&mut self, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= f32::EPSILON {
+            return;
+        }
+        self.max_node_height = (self.max_node_height * factor).max(0.0);
+        self.max_edge_height = (self.max_edge_height * factor).max(0.0);
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes_by_min_y.len()
+    }
+
+    pub fn node(&self, id: &str) -> Option<usize> {
+        self.nodes_by_id.get(id).copied()
+    }
+
+    pub fn edge(&self, child_id: &str) -> Option<usize> {
+        self.edges_by_child.get(child_id).copied()
+    }
+
+    pub fn collect_visible_node_indices(
+        &self,
+        layout: &MindmapLayout,
+        viewport: &MindmapViewport,
+        output: &mut Vec<usize>,
+    ) {
+        output.clear();
+        if self.nodes_by_min_y.len() != layout.nodes.len() || layout.nodes.is_empty() {
+            return;
+        }
+        let first_top = viewport.min_y - self.max_node_height;
+        let start = self.nodes_by_min_y.partition_point(|index| {
+            let node = &layout.nodes[*index];
+            node.center_y - node.height / 2.0 < first_top
+        });
+        for index in &self.nodes_by_min_y[start..] {
+            let node = &layout.nodes[*index];
+            let top = node.center_y - node.height / 2.0;
+            if top > viewport.max_y {
+                break;
+            }
+            if viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height) {
+                output.push(*index);
+            }
+        }
+        // Rendering iterates the retained layout order; keep that exact order
+        // so culling never changes overlap/z-order or selection hit order.
+        output.sort_unstable();
+    }
+
+    pub fn collect_visible_edge_indices(
+        &self,
+        layout: &MindmapLayout,
+        viewport: &MindmapViewport,
+        padding: f32,
+        output: &mut Vec<usize>,
+    ) {
+        output.clear();
+        if self.edges_by_min_y.len() != layout.edges.len() || layout.edges.is_empty() {
+            return;
+        }
+        let padding = padding.max(0.0);
+        let first_top = viewport.min_y - self.max_edge_height - padding;
+        let start = self.edges_by_min_y.partition_point(|index| {
+            let anchors = &layout.edges[*index].anchors;
+            anchors.start_y.min(anchors.end_y) < first_top
+        });
+        for index in &self.edges_by_min_y[start..] {
+            let edge = &layout.edges[*index];
+            let top = edge.anchors.start_y.min(edge.anchors.end_y);
+            if top > viewport.max_y + padding {
+                break;
+            }
+            if viewport.intersects_segment(
+                edge.anchors.start_x,
+                edge.anchors.start_y,
+                edge.anchors.end_x,
+                edge.anchors.end_y,
+                padding,
+            ) {
+                output.push(*index);
+            }
+        }
+        output.sort_unstable();
     }
 }
 
@@ -2536,6 +2687,107 @@ mod tests {
         let large = tree.layout(&collapsed, MindmapGraphStructureDto::LogicRight, 1.5);
         assert!(large.width > small.width);
         assert!(large.height > small.height);
+    }
+
+    #[test]
+    fn retained_scene_index_matches_linear_viewport_culling_in_layout_order() {
+        let children = (1..=512)
+            .map(|index| {
+                json!({
+                    "id": format!("node-{index:04}"),
+                    "title": format!("Topic {index:04}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let content = json!([{
+            "id": "sheet",
+            "rootTopic": {
+                "id": "root",
+                "title": "Root",
+                "children": {"attached": children}
+            }
+        }]);
+        let tree = MindmapTree::from_content_json(&content.to_string()).unwrap();
+        let mut layout = tree.layout(&BTreeSet::new(), MindmapGraphStructureDto::LogicRight, 0.82);
+        let node_positions = layout
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node))
+            .collect::<HashMap<_, _>>();
+        layout.edges = layout
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let parent_id = node.parent_id.clone()?;
+                let parent = node_positions.get(parent_id.as_str())?;
+                Some(MindmapEdgeLayout {
+                    parent_id,
+                    child_id: node.id.clone(),
+                    anchors: MindmapEdgeAnchors {
+                        start_x: parent.center_x + parent.width / 2.0,
+                        start_y: parent.center_y,
+                        end_x: node.center_x - node.width / 2.0,
+                        end_y: node.center_y,
+                    },
+                })
+            })
+            .collect();
+        let mut index = MindmapSceneIndex::new(&layout);
+        let mut actual_nodes = Vec::new();
+        let mut actual_edges = Vec::new();
+        for (canvas_height, pan_y) in [
+            (180.0, 0.0),
+            (320.0, -1_200.0),
+            (540.0, 900.0),
+            (760.0, 2_400.0),
+        ] {
+            let viewport =
+                MindmapViewport::from_canvas(1180.0, canvas_height, &layout, 0.0, pan_y, 80.0);
+            index.collect_visible_node_indices(&layout, &viewport, &mut actual_nodes);
+            let expected_nodes = layout
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| {
+                    viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            assert_eq!(actual_nodes, expected_nodes);
+
+            index.collect_visible_edge_indices(&layout, &viewport, 4.0, &mut actual_edges);
+            let expected_edges = layout
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| {
+                    viewport.intersects_segment(
+                        edge.anchors.start_x,
+                        edge.anchors.start_y,
+                        edge.anchors.end_x,
+                        edge.anchors.end_y,
+                        4.0,
+                    )
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            assert_eq!(actual_edges, expected_edges);
+        }
+
+        layout.scale_in_place(1.5);
+        index.scale_in_place(1.5);
+        let viewport = MindmapViewport::from_canvas(1180.0, 760.0, &layout, 0.0, 0.0, 80.0);
+        index.collect_visible_node_indices(&layout, &viewport, &mut actual_nodes);
+        let expected_nodes = layout
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| {
+                viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        assert_eq!(actual_nodes, expected_nodes);
     }
 
     #[test]

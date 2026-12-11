@@ -432,6 +432,14 @@ impl FilesOperation {
         Ok(())
     }
 
+    fn complete_work(&self, items: u64, bytes: u64) -> Result<(), CoreError> {
+        let mut inner = self.lock()?;
+        inner.progress.completed_items = inner.progress.completed_items.saturating_add(items);
+        inner.progress.completed_bytes = inner.progress.completed_bytes.saturating_add(bytes);
+        self.touch(&mut inner);
+        Ok(())
+    }
+
     fn add_conflict(&self) -> Result<(), CoreError> {
         let mut inner = self.lock()?;
         inner.conflicts = inner.conflicts.saturating_add(1);
@@ -1141,9 +1149,9 @@ fn run_copy_move(
             &item.source,
             &item.plan,
             request.kind,
+            item.scan,
             deadline_unix_ms,
         );
-        let item_scan = item.scan;
         match result {
             Ok(()) => {
                 let _ = operation.set_item(
@@ -1189,7 +1197,6 @@ fn run_copy_move(
                 );
             }
         }
-        let _ = item_scan;
     }
     let _ = operation.finish(timed_out);
 }
@@ -1699,6 +1706,7 @@ fn transfer_one(
     source: &Path,
     plan: &TargetPlan,
     kind: FilesKind,
+    scan: ScanSummary,
     deadline_unix_ms: Option<u64>,
 ) -> Result<(), EngineError> {
     let backup = if plan.replace {
@@ -1712,7 +1720,13 @@ fn transfer_one(
         None
     };
     let result = match kind {
-        FilesKind::Copy => copy_tree(operation, source, &plan.destination, deadline_unix_ms),
+        FilesKind::Copy => copy_tree(
+            operation,
+            source,
+            &plan.destination,
+            Some(scan),
+            deadline_unix_ms,
+        ),
         FilesKind::Move => move_tree(operation, source, &plan.destination, deadline_unix_ms),
         _ => unreachable!("copy/move request expected"),
     };
@@ -1817,6 +1831,7 @@ fn copy_tree(
     operation: &FilesOperation,
     source: &Path,
     destination: &Path,
+    scan: Option<ScanSummary>,
     deadline_unix_ms: Option<u64>,
 ) -> Result<(), EngineError> {
     checkpoint(operation, deadline_unix_ms)?;
@@ -1838,6 +1853,36 @@ fn copy_tree(
             ),
             ItemEffect::None,
         ));
+    }
+    if let Some(scan) = scan.filter(|scan| scan.items <= 4_096 && scan.bytes <= 512 * 1024 * 1024) {
+        match crate::file_operation::try_fast_clone(source, destination) {
+            crate::file_operation::FastCloneOutcome::Cloned => {
+                if operation.cancel.load(Ordering::SeqCst) {
+                    let _ = cleanup_new_destination(destination, operation);
+                    return Err(EngineError::Cancelled(ItemEffect::None));
+                }
+                if deadline_unix_ms.is_some_and(|deadline| unix_ms() >= deadline) {
+                    let _ = cleanup_new_destination(destination, operation);
+                    return Err(EngineError::Timeout(ItemEffect::None));
+                }
+                let _ = operation.complete_work(scan.items, scan.bytes);
+                return Ok(());
+            }
+            crate::file_operation::FastCloneOutcome::Unsupported => {}
+            crate::file_operation::FastCloneOutcome::Failed(error) => {
+                return Err(EngineError::Failed(
+                    item_error(
+                        "filesystem_io",
+                        CoreErrorKind::External,
+                        error,
+                        true,
+                        "Check filesystem support, free space, and permissions, then retry.",
+                        json!({ "source": source.to_string_lossy() }),
+                    ),
+                    ItemEffect::None,
+                ));
+            }
+        }
     }
     if metadata.is_file() {
         copy_file(operation, source, destination, &metadata, deadline_unix_ms)?;
@@ -1923,6 +1968,7 @@ fn copy_directory_contents(
                 operation,
                 &child_source,
                 &child_destination,
+                None,
                 deadline_unix_ms,
             )?;
         } else if child_metadata.is_file() {
@@ -2031,7 +2077,7 @@ fn move_tree(
         }
         Err(error) if is_cross_device(&error) => {
             let scan = scan_source(source, operation, deadline_unix_ms)?;
-            copy_tree(operation, source, destination, deadline_unix_ms)?;
+            copy_tree(operation, source, destination, Some(scan), deadline_unix_ms)?;
             verify_transfer(source, destination).map_err(|error| {
                 let _ = cleanup_new_destination(destination, operation);
                 EngineError::Failed(error, ItemEffect::Partial)
@@ -3176,4 +3222,57 @@ fn system_time_ms(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .map(|duration| duration.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "kite-files-capability-{name}-{}-{}",
+            std::process::id(),
+            unix_ms()
+        ));
+        fs::create_dir_all(&root).expect("create test root");
+        root
+    }
+
+    #[test]
+    fn copy_completes_scan_work_in_one_progress_batch() {
+        let root = test_root("copy-work");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("nested")).expect("create source tree");
+        fs::write(source.join("root.txt"), b"root").expect("write root file");
+        fs::write(source.join("nested/child.txt"), b"child").expect("write child file");
+
+        let operation = FilesOperation::new(
+            "test-operation".to_string(),
+            FilesKind::Copy,
+            std::slice::from_ref(&source),
+        );
+        operation.start().expect("start operation");
+        let scan = match scan_source(&source, &operation, None) {
+            Ok(scan) => scan,
+            Err(_) => panic!("scan source failed"),
+        };
+        operation
+            .set_totals(scan.items, Some(scan.bytes))
+            .expect("set totals");
+
+        if copy_tree(&operation, &source, &destination, Some(scan), None).is_err() {
+            panic!("copy source tree failed");
+        }
+
+        let inner = operation.lock().expect("operation state");
+        assert_eq!(inner.progress.completed_items, scan.items);
+        assert_eq!(inner.progress.completed_bytes, scan.bytes);
+        assert_eq!(
+            fs::read(destination.join("nested/child.txt")).expect("read copied child"),
+            b"child"
+        );
+        drop(inner);
+        fs::remove_dir_all(root).expect("clean test root");
+    }
 }

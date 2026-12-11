@@ -870,13 +870,15 @@ final class KiteModel: ObservableObject {
 
     private var loadingMoreColumnPaths: Set<String> = []
 
-    private var initialTabLoadTask: Task<Void, Never>?
-    private var deferredMetadataTask: Task<Void, Never>?
+    private var tabHydrationTasks: [UUID: Task<Void, Never>] = [:]
+    private var tabHydrationGenerations: [UUID: UInt64] = [:]
+    private var peripheralStateTask: Task<Void, Never>?
     private lazy var columnDirectoryWatcher = DirectoryWatcher { [weak self] in
         self?.directoryContentsDidChange()
     }
 
     @Published private(set) var tabs: [BrowserTab] = []
+    @Published private(set) var firstContentGeneration: UInt64 = 0
     @Published private(set) var activeWorkbenchTabID = "files"
     @Published private(set) var workbenchDocuments: [KiteWorkbenchDocumentSession] = []
     @Published private(set) var activeWorkbenchDocumentID: String?
@@ -925,12 +927,10 @@ final class KiteModel: ObservableObject {
         )
         self.gitAutoFetchEnabled = preferences.gitAutoFetch
         PerformanceTrace.mark("macos.preferences_ready")
-        installInitialPlaceholderTab()
-        PerformanceTrace.mark("macos.placeholder_tab_ready")
-        syncColumnDirectoryWatchers()
-        PerformanceTrace.mark("macos.initial_watchers_ready")
-        scheduleInitialTabLoad()
-        scheduleDeferredMetadataLoad()
+        restoreOrCreateTabs()
+        PerformanceTrace.mark("macos.tabs_ready")
+        loadPeripheralStateInBackground()
+        updateContentSearchPowerPolicy()
         scheduleGitAutoFetch()
         contentSearchPowerPolicyTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -952,8 +952,10 @@ final class KiteModel: ObservableObject {
         directoryNavigationTask?.cancel()
         columnRefreshTask?.cancel()
         gitAutoFetchTask?.cancel()
-        initialTabLoadTask?.cancel()
-        deferredMetadataTask?.cancel()
+        peripheralStateTask?.cancel()
+        for task in tabHydrationTasks.values {
+            task.cancel()
+        }
         if let columnKeyMonitor {
             NSEvent.removeMonitor(columnKeyMonitor)
         }
@@ -1146,6 +1148,12 @@ final class KiteModel: ObservableObject {
         activeTab?.isInitialWorkspaceLoading ?? true
     }
 
+    func markFirstContentIfStable() {
+        guard let column = activeTab?.columns.last, !column.isLoading else { return }
+        syncColumnDirectoryWatchers()
+        PerformanceTrace.markOnce("macos.first_content")
+    }
+
     var canCloseTab: Bool { tabs.count > 1 }
 
     func newTab(path: String? = nil) {
@@ -1168,10 +1176,13 @@ final class KiteModel: ObservableObject {
         cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         let closingID = tabs[index].id
+        invalidateTabHydration(tabID: closingID)
         tabs.remove(at: index)
         if activeTabID == closingID {
             let nextIndex = min(index, tabs.count - 1)
-            activeTabID = tabs[nextIndex].id
+            let nextID = tabs[nextIndex].id
+            activeTabID = nextID
+            scheduleTabHydration(tabID: nextID)
         }
         return true
     }
@@ -1186,8 +1197,11 @@ final class KiteModel: ObservableObject {
             resetColumnSearchUI()
         }
         tabs.remove(at: index)
+        invalidateTabHydration(tabID: id)
         if wasActive {
-            activeTabID = tabs[min(index, tabs.count - 1)].id
+            let nextID = tabs[min(index, tabs.count - 1)].id
+            activeTabID = nextID
+            scheduleTabHydration(tabID: nextID)
         }
     }
 
@@ -1196,20 +1210,25 @@ final class KiteModel: ObservableObject {
         cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
         activeTabID = id
+        scheduleTabHydration(tabID: id)
     }
 
     func nextTab() {
         guard tabs.count > 1, let index = activeTabIndex else { return }
         cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
-        activeTabID = tabs[(index + 1) % tabs.count].id
+        let nextID = tabs[(index + 1) % tabs.count].id
+        activeTabID = nextID
+        scheduleTabHydration(tabID: nextID)
     }
 
     func previousTab() {
         guard tabs.count > 1, let index = activeTabIndex else { return }
         cancelPendingDirectoryNavigation()
         resetColumnSearchUI()
-        activeTabID = tabs[(index + tabs.count - 1) % tabs.count].id
+        let previousID = tabs[(index + tabs.count - 1) % tabs.count].id
+        activeTabID = previousID
+        scheduleTabHydration(tabID: previousID)
     }
 
     func submitAddress(_ input: String) {
@@ -1239,6 +1258,7 @@ final class KiteModel: ObservableObject {
             newTab(path: path)
             return
         }
+        invalidateTabHydration(tabID: tabs[index].id)
         let previous = tabs[index]
         do {
             var tab = try makeTab(path: path, id: previous.id)
@@ -4033,107 +4053,184 @@ final class KiteModel: ObservableObject {
         )
     }
 
-    private func installInitialPlaceholderTab() {
-        let path = (ProcessInfo.processInfo.environment["KITE_PERF_START_PATH"]
-            .flatMap { $0.isEmpty ? nil : $0 })
-            ?? core.defaultDirectory()
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        let id = UUID()
-        let tab = BrowserTab(
-            id: id,
-            columns: [
-                BrowserColumn(
-                    path: standardized,
-                    entries: [],
-                    skipped: 0,
-                    gitAvailable: false,
-                    svnAvailable: false,
-                    isLoading: true,
-                    rule: storedColumnViewRule(for: standardized)
+    private func loadPeripheralStateInBackground() {
+        peripheralStateTask?.cancel()
+        let core = self.core
+        peripheralStateTask = Task { [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                (core.favorites(), core.devices().volumes)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.favorites = loaded.0
+            self.volumes = loaded.1
+            self.peripheralStateTask = nil
+            PerformanceTrace.mark("macos.deferred_metadata_ready")
+        }
+    }
+
+    private func restoreOrCreateTabs() {
+        let fallbackPath = core.defaultDirectory()
+        if let performancePath = ProcessInfo.processInfo.environment["KITE_PERF_START_PATH"],
+           !performancePath.isEmpty {
+            if Self.isDirectory(performancePath) {
+                installRestoredTabs(paths: [performancePath], activeIndex: 0)
+                return
+            }
+            errorMessage = "启动路径不存在或不是文件夹：\(performancePath)"
+        }
+        let restoresSession = preferences.restoreSession
+        if restoresSession,
+           let state = try? capability.restoreSession(fallbackDirectory: fallbackPath) {
+            restoreWorkbenchState(from: state)
+            let requestedIndex = min(Int(state.activeTab), max(state.tabs.count - 1, 0))
+            let validTabs = state.tabs.enumerated().filter {
+                Self.isDirectory($0.element.currentDirectory)
+            }
+            if !validTabs.isEmpty {
+                let requestedPosition = validTabs.firstIndex {
+                    $0.offset == requestedIndex
+                } ?? min(requestedIndex, validTabs.count - 1)
+                installRestoredTabs(
+                    paths: validTabs.map { $0.element.currentDirectory },
+                    activeIndex: requestedPosition
                 )
-            ],
-            address: standardized,
-            lastOperatedColumnPath: standardized
-        )
-        tabs = [tab]
-        activeTabID = id
+                return
+            }
+        }
+
+        installRestoredTabs(paths: [fallbackPath], activeIndex: 0)
         errorMessage = nil
     }
 
-    private func scheduleInitialTabLoad() {
-        guard let placeholder = tabs.first else { return }
-        let placeholderID = placeholder.id
-        let fallbackPath = placeholder.currentPath
+    private func installRestoredTabs(paths: [String], activeIndex: Int) {
+        guard !paths.isEmpty else { return }
+        tabs = paths.map { placeholderTab(path: $0) }
+        let active = min(max(activeIndex, 0), tabs.count - 1)
+        activeTabID = tabs[active].id
+        errorMessage = nil
+        scheduleTabHydration(tabID: tabs[active].id)
+        PerformanceTrace.mark("macos.initial_tabs_ready")
+    }
+
+    private func placeholderTab(path: String, id: UUID = UUID()) -> BrowserTab {
+        let column = BrowserColumn(
+            path: path,
+            entries: [],
+            skipped: 0,
+            gitAvailable: false,
+            svnAvailable: false,
+            isLoading: true,
+            rule: storedColumnViewRule(for: path)
+        )
+        return BrowserTab(
+            id: id,
+            columns: [column],
+            address: path,
+            lastOperatedColumnPath: path
+        )
+    }
+
+    private func scheduleTabHydration(tabID: UUID) {
+        guard let tabIndex = tabs.firstIndex(where: { $0.id == tabID }),
+              tabs[tabIndex].columns.count == 1,
+              tabs[tabIndex].columns[0].isLoading,
+              tabHydrationTasks[tabID] == nil else {
+            return
+        }
+        let path = tabs[tabIndex].currentPath
         let capability = self.capability
-        let performancePath = ProcessInfo.processInfo.environment["KITE_PERF_START_PATH"]
-            .flatMap { $0.isEmpty ? nil : $0 }
-        let shouldRestoreSession = performancePath == nil && preferences.restoreSession
-
-        initialTabLoadTask = Task { [weak self] in
-            guard let self else { return }
-            let state: SessionStateDto? = if shouldRestoreSession {
-                await Task.detached(priority: .userInitiated) {
-                    try? capability.restoreSession(fallbackDirectory: fallbackPath)
-                }.value
-            } else {
-                nil
-            }
-            guard !Task.isCancelled else { return }
-
-            let requestedPaths: [String]
-            let requestedActiveIndex: Int
-            if let performancePath {
-                requestedPaths = [performancePath]
-                requestedActiveIndex = 0
-            } else if let state, !state.tabs.isEmpty {
-                requestedPaths = state.tabs.map(\.currentDirectory)
-                requestedActiveIndex = min(Int(state.activeTab), requestedPaths.count - 1)
-            } else {
-                requestedPaths = [fallbackPath]
-                requestedActiveIndex = 0
-            }
-
-            var loadedTabs: [BrowserTab] = []
-            for path in requestedPaths {
-                guard !Task.isCancelled else { return }
-                if let tab = try? await self.makeTabAsync(path: path) {
-                    loadedTabs.append(tab)
+        tabHydrationGenerations[tabID, default: 0] &+= 1
+        let generation = tabHydrationGenerations[tabID, default: 0]
+        PerformanceTrace.mark("macos.tab_hydration_start")
+        tabHydrationTasks[tabID] = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try capability.filesList(
+                        path: path,
+                        sortBy: "name",
+                        ascending: true,
+                        includeVcs: false,
+                        limit: 160
+                    )
                 }
-            }
-            guard !Task.isCancelled,
-                  !loadedTabs.isEmpty,
-                  self.tabs.count == 1,
-                  self.tabs[0].id == placeholderID,
-                  self.activeTabID == placeholderID,
-                  self.tabs[0].columns.allSatisfy(\.isLoading) else {
-                PerformanceTrace.mark("macos.initial_tabs_discarded")
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.tabHydrationTasks[tabID] = nil
+            guard self.tabHydrationGenerations[tabID] == generation,
+                  let currentIndex = self.tabs.firstIndex(where: { $0.id == tabID }),
+                  self.tabs[currentIndex].currentPath == path else {
+                PerformanceTrace.mark("macos.tab_hydration_discarded")
                 return
             }
-
-            if let state {
-                self.restoreWorkbenchState(from: state)
+            switch result {
+            case .success(let listing):
+                self.tabs[currentIndex].columns = [self.column(from: listing)]
+                self.tabs[currentIndex].address = listing.path
+                self.tabs[currentIndex].lastOperatedColumnPath = listing.path
+                self.errorMessage = nil
+                self.firstContentGeneration &+= 1
+                self.syncColumnDirectoryWatchers()
+                PerformanceTrace.mark("macos.first_directory_loaded")
+                self.loadAncestorColumns(
+                    tabID: tabID,
+                    path: listing.path,
+                    generation: generation
+                )
+            case .failure(let error):
+                self.tabs[currentIndex].columns[0].isLoading = false
+                self.errorMessage = error.localizedDescription
+                self.firstContentGeneration &+= 1
+                PerformanceTrace.mark("macos.first_directory_failed")
             }
-            self.tabs = loadedTabs
-            self.activeTabID = loadedTabs[min(requestedActiveIndex, loadedTabs.count - 1)].id
-            self.errorMessage = nil
-            self.syncColumnDirectoryWatchers()
-            PerformanceTrace.mark("macos.initial_tabs_ready")
-            self.schedulePostLoadStatusRefresh()
         }
     }
 
-    private func scheduleDeferredMetadataLoad() {
-        let core = self.core
-        deferredMetadataTask = Task { [weak self] in
-            let metadata = await Task.detached(priority: .utility) {
-                (core.favorites(), core.devices().volumes)
+    private func loadAncestorColumns(tabID: UUID, path: String, generation: UInt64) {
+        let ancestors = ancestorPaths(for: path).dropLast()
+        guard !ancestors.isEmpty else { return }
+        let capability = self.capability
+        Task { [weak self] in
+            let listings = await Task.detached(priority: .utility) {
+                ancestors.compactMap { ancestor in
+                    try? capability.filesList(
+                        path: ancestor,
+                        sortBy: "name",
+                        ascending: true,
+                        includeVcs: false,
+                        limit: 80
+                    )
+                }
             }.value
-            guard let self, !Task.isCancelled else { return }
-            self.favorites = metadata.0
-            self.volumes = metadata.1
-            self.updateContentSearchPowerPolicy()
-            PerformanceTrace.mark("macos.deferred_metadata_ready")
+            guard !Task.isCancelled, let self else { return }
+            guard self.tabHydrationGenerations[tabID] == generation,
+                  let currentIndex = self.tabs.firstIndex(where: { $0.id == tabID }),
+                  self.tabs[currentIndex].currentPath == path,
+                  self.tabs[currentIndex].columns.count == 1 else {
+                return
+            }
+            var columns = listings.map(self.column(from:))
+            columns.append(self.tabs[currentIndex].columns[0])
+            if columns.count > 1 {
+                for index in 0..<(columns.count - 1) {
+                    columns[index].select(path: columns[index + 1].path, mode: .replace)
+                }
+            }
+            self.tabs[currentIndex].columns = columns
+            self.firstContentGeneration &+= 1
+            self.syncColumnDirectoryWatchers()
+            PerformanceTrace.mark("macos.ancestor_columns_loaded")
         }
+    }
+
+    private func invalidateTabHydration(tabID: UUID) {
+        tabHydrationTasks.removeValue(forKey: tabID)?.cancel()
+        tabHydrationGenerations[tabID, default: 0] &+= 1
+    }
+
+    private static func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
     }
 
     private func schedulePostNavigationRefresh() {
@@ -4142,64 +4239,6 @@ final class KiteModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.refreshVisibleColumns()
         }
-    }
-
-    private func schedulePostLoadStatusRefresh() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard let self, !Task.isCancelled else { return }
-            self.refreshVisibleColumns()
-        }
-    }
-
-
-    private func makeTabAsync(path: String, id: UUID = UUID()) async throws -> BrowserTab {
-        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
-        let ancestors = ancestorPaths(for: standardized)
-        let capability = self.capability
-        PerformanceTrace.mark("macos.initial_listing_start")
-        let result = try await Task.detached(priority: .userInitiated) {
-            let current = try capability.filesList(
-                path: standardized,
-                sortBy: "name",
-                ascending: true,
-                includeVcs: false,
-                limit: 160
-            )
-            var ancestorListings: [DirectoryListingDto] = []
-            ancestorListings.reserveCapacity(max(0, ancestors.count - 1))
-            for ancestor in ancestors.dropLast() {
-                if let listing = try? capability.filesList(
-                    path: ancestor,
-                    sortBy: "name",
-                    ascending: true,
-                    includeVcs: false,
-                    limit: 80
-                ) {
-                    ancestorListings.append(listing)
-                }
-            }
-            return (current, ancestorListings)
-        }.value
-        PerformanceTrace.mark("macos.initial_listing_ready")
-
-        var restoredColumns = result.1.map(column(from:))
-        restoredColumns.append(column(from: result.0))
-        if restoredColumns.count > 1 {
-            for index in 0..<(restoredColumns.count - 1) {
-                restoredColumns[index].select(
-                    path: restoredColumns[index + 1].path,
-                    mode: .replace
-                )
-            }
-        }
-        PerformanceTrace.mark("macos.initial_columns_ready")
-        return BrowserTab(
-            id: id,
-            columns: restoredColumns,
-            address: result.0.path,
-            lastOperatedColumnPath: result.0.path
-        )
     }
 
     private func makeTab(path: String, id: UUID = UUID()) throws -> BrowserTab {

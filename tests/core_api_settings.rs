@@ -546,6 +546,53 @@ fn session_legacy_active_document_alias_survives_migration() {
 }
 
 #[test]
+fn session_get_cache_is_invalidated_by_external_file_replacement() {
+    let root = temporary_root("session-cache-invalidates");
+    let first = root.join("first");
+    let second = root.join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let mut api = api_for(&root);
+
+    invoke(
+        &mut api,
+        "session_save",
+        json!({ "session": files_session(&first, std::slice::from_ref(&first), 0) }),
+        "session-cache-first-save",
+    );
+    let cached = invoke(
+        &mut api,
+        "session_get",
+        json!({}),
+        "session-cache-first-get",
+    );
+    assert_eq!(
+        cached["session"]["workspaces"][0]["tabs"][0]["state"]["current_directory"],
+        first.to_string_lossy().as_ref()
+    );
+
+    let replacement = root.join("session.next");
+    fs::write(
+        &replacement,
+        serde_json::to_vec(&files_session(&second, std::slice::from_ref(&second), 0)).unwrap(),
+    )
+    .unwrap();
+    fs::rename(&replacement, root.join("session.json")).unwrap();
+
+    let reloaded = invoke(
+        &mut api,
+        "session_get",
+        json!({}),
+        "session-cache-second-get",
+    );
+    assert_eq!(
+        reloaded["session"]["workspaces"][0]["tabs"][0]["state"]["current_directory"],
+        second.to_string_lossy().as_ref()
+    );
+    cleanup(&root);
+}
+
+#[test]
 fn session_restore_repairs_parent_replacement_and_preserves_file() {
     let root = temporary_root("session-restore");
     let project = root.join("project");

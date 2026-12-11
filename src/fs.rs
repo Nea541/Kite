@@ -1,15 +1,23 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, UNIX_EPOCH};
+
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStringExt;
 
 use chrono::{DateTime, Local};
 use ignore::{WalkBuilder, WalkState};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use thread_priority::{ThreadPriority, get_current_thread_priority, set_current_thread_priority};
 
@@ -18,6 +26,8 @@ use crate::search_filters::SearchFilters;
 pub const SEARCH_RESULT_LIMIT: usize = 1_000;
 
 const DIRECTORY_SEARCH_THREADS: usize = 2;
+const DIRECTORY_SEARCH_CACHE_LIMIT: usize = 8;
+const DIRECTORY_SEARCH_QUERY_CACHE_LIMIT: usize = 24;
 const GLOBAL_NAME_SEARCH_THREADS: usize = 1;
 const GLOBAL_NAME_SEARCH_ROOT_THREADS: usize = 3;
 
@@ -26,6 +36,11 @@ thread_local! {
     pub(crate) static GLOBAL_NAME_SEARCH_WALKS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
+
+#[cfg(target_os = "macos")]
+const VNODE_DIRECTORY: u32 = 2;
+#[cfg(target_os = "macos")]
+const VNODE_SYMLINK: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
@@ -190,6 +205,342 @@ pub struct SearchSnapshot {
     pub truncated: bool,
 }
 
+struct IndexedDirectorySearchEntry {
+    entry: FileEntry,
+    name_lower: String,
+    name_len: usize,
+    depth: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectorySearchQueryKey {
+    query: String,
+    sort: SortSpec,
+}
+
+#[derive(Clone)]
+struct CachedDirectorySearchQuery {
+    key: DirectorySearchQueryKey,
+    entries: Vec<FileEntry>,
+    truncated: bool,
+}
+
+struct DirectorySearchIndexState {
+    revision: Option<u64>,
+    entries: Vec<IndexedDirectorySearchEntry>,
+    queries: VecDeque<CachedDirectorySearchQuery>,
+}
+
+struct DirectorySearchIndexSlot {
+    root: PathBuf,
+    revision: Arc<AtomicU64>,
+    _watcher: Mutex<RecommendedWatcher>,
+    state: Mutex<DirectorySearchIndexState>,
+}
+
+struct CachedDirectorySearchSlot {
+    slot: Arc<DirectorySearchIndexSlot>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct DirectorySearchCacheRegistry {
+    slots: HashMap<PathBuf, CachedDirectorySearchSlot>,
+    clock: u64,
+}
+
+static DIRECTORY_SEARCH_CACHE: OnceLock<Mutex<DirectorySearchCacheRegistry>> = OnceLock::new();
+
+impl DirectorySearchIndexSlot {
+    fn new(root: &Path) -> Result<Self, String> {
+        let revision = Arc::new(AtomicU64::new(0));
+        let watched_revision = Arc::clone(&revision);
+        let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+            let Ok(event) = result else {
+                return;
+            };
+            if !matches!(event.kind, EventKind::Access(_)) {
+                watched_revision.fetch_add(1, AtomicOrdering::AcqRel);
+            }
+        })
+        .map_err(|error| format!("cannot start directory search watcher: {error}"))?;
+        let mut watcher = watcher;
+        watcher
+            .watch(root, RecursiveMode::Recursive)
+            .map_err(|error| format!("cannot watch directory search root: {error}"))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            revision,
+            _watcher: Mutex::new(watcher),
+            state: Mutex::new(DirectorySearchIndexState {
+                revision: None,
+                entries: Vec::new(),
+                queries: VecDeque::new(),
+            }),
+        })
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        sort: SortSpec,
+        cancel: &AtomicBool,
+    ) -> Result<Option<SearchSnapshot>, String> {
+        let key = DirectorySearchQueryKey {
+            query: query.to_string(),
+            sort,
+        };
+        for _ in 0..3 {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return Ok(None);
+            }
+            let revision = self.revision.load(AtomicOrdering::Acquire);
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "directory search cache lock is unavailable".to_string())?;
+
+            if state.revision != Some(revision) {
+                let entries = build_directory_search_index(&self.root, cancel);
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    return Ok(None);
+                }
+                let after = self.revision.load(AtomicOrdering::Acquire);
+                if after != revision {
+                    continue;
+                }
+                state.entries = entries;
+                state.revision = Some(revision);
+                state.queries.clear();
+            }
+
+            if let Some(position) = state.queries.iter().position(|cached| cached.key == key) {
+                let cached = state
+                    .queries
+                    .remove(position)
+                    .ok_or_else(|| "directory search cache entry disappeared".to_string())?;
+                let snapshot = SearchSnapshot {
+                    root: self.root.clone(),
+                    query: cached.key.query.clone(),
+                    entries: cached.entries.clone(),
+                    truncated: cached.truncated,
+                };
+                state.queries.push_back(cached);
+                if self.revision.load(AtomicOrdering::Acquire) != revision {
+                    continue;
+                }
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    return Ok(None);
+                }
+                return Ok(Some(snapshot));
+            }
+
+            let Some((entries, truncated)) =
+                rank_indexed_search_entries(&state.entries, &key.query, sort, cancel)
+            else {
+                return Ok(None);
+            };
+            if self.revision.load(AtomicOrdering::Acquire) != revision {
+                continue;
+            }
+            let cached = CachedDirectorySearchQuery {
+                key: key.clone(),
+                entries: entries.clone(),
+                truncated,
+            };
+            state.queries.push_back(cached);
+            while state.queries.len() > DIRECTORY_SEARCH_QUERY_CACHE_LIMIT {
+                state.queries.pop_front();
+            }
+            drop(state);
+            return Ok(Some(SearchSnapshot {
+                root: self.root.clone(),
+                query: key.query,
+                entries,
+                truncated,
+            }));
+        }
+        Err("directory search changed repeatedly while building its index".to_string())
+    }
+}
+
+fn directory_search_cache_slot(root: &Path) -> Option<Arc<DirectorySearchIndexSlot>> {
+    let key = root.to_path_buf();
+    let registry =
+        DIRECTORY_SEARCH_CACHE.get_or_init(|| Mutex::new(DirectorySearchCacheRegistry::default()));
+    {
+        let mut registry = registry.lock().ok()?;
+        registry.clock = registry.clock.wrapping_add(1);
+        let now = registry.clock;
+        if let Some(cached) = registry.slots.get_mut(&key) {
+            cached.last_used = now;
+            return Some(Arc::clone(&cached.slot));
+        }
+    }
+
+    let slot = Arc::new(DirectorySearchIndexSlot::new(root).ok()?);
+    let mut registry = registry.lock().ok()?;
+    registry.clock = registry.clock.wrapping_add(1);
+    let now = registry.clock;
+    if let Some(cached) = registry.slots.get_mut(&key) {
+        cached.last_used = now;
+        return Some(Arc::clone(&cached.slot));
+    }
+    registry.slots.insert(
+        key.clone(),
+        CachedDirectorySearchSlot {
+            slot: Arc::clone(&slot),
+            last_used: now,
+        },
+    );
+    while registry.slots.len() > DIRECTORY_SEARCH_CACHE_LIMIT {
+        let evicted = registry
+            .slots
+            .iter()
+            .filter(|(path, _)| path.as_path() != root)
+            .min_by_key(|(_, cached)| cached.last_used)
+            .map(|(path, _)| path.clone());
+        let Some(evicted) = evicted else {
+            break;
+        };
+        registry.slots.remove(&evicted);
+    }
+    Some(slot)
+}
+
+fn build_directory_search_index(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Vec<IndexedDirectorySearchEntry> {
+    let entries = Arc::new(Mutex::new(Vec::<IndexedDirectorySearchEntry>::new()));
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .standard_filters(false)
+        .hidden(true)
+        .follow_links(false)
+        .threads(DIRECTORY_SEARCH_THREADS)
+        .same_file_system(false);
+    builder.filter_entry(|entry| {
+        entry.depth() == 0
+            || !entry
+                .file_type()
+                .is_some_and(|file_type| file_type.is_dir())
+            || !is_generated_search_directory(entry.path())
+    });
+    builder.build_parallel().run(|| {
+        let entries = Arc::clone(&entries);
+        Box::new(move |result| handle_directory_search_index_entry(result, root, &entries, cancel))
+    });
+    Arc::try_unwrap(entries)
+        .map(|entries| entries.into_inner().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+fn handle_directory_search_index_entry(
+    result: Result<ignore::DirEntry, ignore::Error>,
+    root: &Path,
+    entries: &Mutex<Vec<IndexedDirectorySearchEntry>>,
+    cancel: &AtomicBool,
+) -> WalkState {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        return WalkState::Quit;
+    }
+    let Ok(item) = result else {
+        return WalkState::Continue;
+    };
+    if item.depth() == 0 {
+        return WalkState::Continue;
+    }
+    let name = item.file_name().to_string_lossy().into_owned();
+    let is_dir = item.file_type().is_some_and(|file_type| file_type.is_dir());
+    if is_hidden_name(&name) {
+        return if is_dir {
+            WalkState::Skip
+        } else {
+            WalkState::Continue
+        };
+    }
+    let Ok(metadata) = item.metadata() else {
+        return if is_dir {
+            WalkState::Skip
+        } else {
+            WalkState::Continue
+        };
+    };
+    if is_hidden(&metadata, &name) {
+        return if is_dir {
+            WalkState::Skip
+        } else {
+            WalkState::Continue
+        };
+    }
+
+    let path = item.path().to_path_buf();
+    let depth = path
+        .strip_prefix(root)
+        .map(|relative| relative.components().count().saturating_sub(1))
+        .unwrap_or(usize::MAX);
+    let name_lower = name.to_lowercase();
+    let name_len = name_lower.chars().count();
+    let entry = file_entry_from_metadata(path, name, &metadata);
+    let Ok(mut entries) = entries.lock() else {
+        return WalkState::Quit;
+    };
+    entries.push(IndexedDirectorySearchEntry {
+        entry,
+        name_lower,
+        name_len,
+        depth,
+    });
+    WalkState::Continue
+}
+
+fn rank_indexed_search_entries(
+    entries: &[IndexedDirectorySearchEntry],
+    query: &str,
+    sort: SortSpec,
+    cancel: &AtomicBool,
+) -> Option<(Vec<FileEntry>, bool)> {
+    let query_lower = query.to_lowercase();
+    let mut ranked = Vec::<(SearchRank, &IndexedDirectorySearchEntry)>::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if index & 0xff == 0 && cancel.load(AtomicOrdering::Relaxed) {
+            return None;
+        }
+        let Some(position) = entry.name_lower.find(&query_lower) else {
+            continue;
+        };
+        ranked.push((
+            SearchRank {
+                tier: search_match_tier(&entry.name_lower, &query_lower, position),
+                depth: entry.depth,
+                position,
+                name_len: entry.name_len,
+            },
+            entry,
+        ));
+        if ranked.len() > SEARCH_RESULT_LIMIT {
+            break;
+        }
+    }
+
+    let truncated = ranked.len() > SEARCH_RESULT_LIMIT;
+    ranked.sort_by(|(left_rank, left), (right_rank, right)| {
+        left_rank
+            .cmp(right_rank)
+            .then_with(|| compare_entries(&left.entry, &right.entry, sort))
+            .then_with(|| left.entry.path.cmp(&right.entry.path))
+    });
+    ranked.truncate(SEARCH_RESULT_LIMIT);
+    Some((
+        ranked
+            .into_iter()
+            .map(|(_, entry)| entry.entry.clone())
+            .collect(),
+        truncated,
+    ))
+}
+
 #[derive(Clone, Debug)]
 pub struct GlobalNameSearchSnapshot {
     pub roots: Vec<PathBuf>,
@@ -227,8 +578,28 @@ pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, 
             .map_err(|error| format!("无法确定当前文件夹：{error}"))?
             .join(path)
     };
-    let reader = fs::read_dir(&path).map_err(|error| folder_error("读取", &error))?;
-    let mut entries = Vec::new();
+    let (mut entries, skipped) = load_directory_entries(&path)?;
+    sort_entries(&mut entries, sort);
+    Ok(DirectorySnapshot {
+        path,
+        entries,
+        skipped,
+    })
+}
+
+fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(entries) =
+        load_directory_bulk(path).map_err(|error| folder_error("读取", &error))?
+    {
+        return Ok(entries);
+    }
+    load_directory_portable(path)
+}
+
+fn load_directory_portable(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
+    let reader = fs::read_dir(path).map_err(|error| folder_error("读取", &error))?;
+    let mut entries = Vec::with_capacity(reader.size_hint().0.max(16));
     let mut skipped = 0usize;
 
     for item in reader {
@@ -236,24 +607,25 @@ pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, 
             skipped += 1;
             continue;
         };
-        let entry_path = item.path();
         let name = item.file_name().to_string_lossy().into_owned();
-        let file_type = match item.file_type() {
-            Ok(file_type) => file_type,
+        #[cfg(not(target_os = "windows"))]
+        if is_hidden_name(&name) {
+            continue;
+        }
+        // DirEntry::metadata uses the directory entry's own file information and does not
+        // follow symlinks. It avoids constructing a second path-based metadata lookup.
+        let link_metadata = match item.metadata() {
+            Ok(metadata) => metadata,
             Err(_) => {
                 skipped += 1;
                 continue;
             }
         };
-        let link_metadata = fs::symlink_metadata(&entry_path);
-        let Ok(link_metadata) = link_metadata else {
-            skipped += 1;
-            continue;
-        };
         if is_hidden(&link_metadata, &name) {
             continue;
         }
-        let metadata = if file_type.is_symlink() {
+        let entry_path = item.path();
+        let metadata = if link_metadata.file_type().is_symlink() {
             fs::metadata(&entry_path)
         } else {
             Ok(link_metadata)
@@ -265,12 +637,227 @@ pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, 
         entries.push(file_entry_from_metadata(entry_path, name, &metadata));
     }
 
-    sort_entries(&mut entries, sort);
-    Ok(DirectorySnapshot {
-        path,
-        entries,
-        skipped,
-    })
+    Ok((entries, skipped))
+}
+
+/// macOS can return names, object types, modification times, and data lengths for many
+/// directory entries in one `getattrlistbulk` call. This avoids one `lstat` per item while
+/// preserving the directory listing's filtering and symlink-following behavior.
+#[cfg(target_os = "macos")]
+fn load_directory_bulk(path: &Path) -> io::Result<Option<(Vec<FileEntry>, usize)>> {
+    const BUFFER_WORDS: usize = 32 * 1024;
+
+    let directory = fs::File::open(path)?;
+    let mut attributes = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_RETURNED_ATTRS
+            | libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_MODTIME,
+        volattr: 0,
+        dirattr: libc::ATTR_DIR_DATALENGTH,
+        fileattr: libc::ATTR_FILE_DATALENGTH,
+        forkattr: 0,
+    };
+    let mut buffer = vec![0_u64; BUFFER_WORDS];
+    let mut entries = Vec::new();
+    let mut skipped = 0usize;
+
+    loop {
+        // SAFETY: the descriptor is open for the duration of the call; the attribute list and
+        // word-aligned output buffer are valid for their full advertised sizes.
+        let count = unsafe {
+            libc::getattrlistbulk(
+                directory.as_raw_fd(),
+                (&raw mut attributes).cast(),
+                buffer.as_mut_ptr().cast(),
+                std::mem::size_of_val(buffer.as_slice()),
+                0,
+            )
+        };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if entries.is_empty()
+                && matches!(
+                    error.raw_os_error(),
+                    Some(code)
+                        if code == libc::ENOTSUP
+                            || code == libc::EOPNOTSUPP
+                            || code == libc::EINVAL
+                )
+            {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        if count == 0 {
+            break;
+        }
+
+        // SAFETY: getattrlistbulk initialized at least the returned records in the buffer; the
+        // u64 backing storage is converted to bytes only for bounds-checked native-endian reads.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                buffer.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(buffer.as_slice()),
+            )
+        };
+        let mut offset = 0usize;
+        for _ in 0..count {
+            let Some(length) = read_u32(bytes, offset) else {
+                skipped += 1;
+                break;
+            };
+            let length = length as usize;
+            let end = match offset.checked_add(length) {
+                Some(end) if length >= 24 && end <= bytes.len() => end,
+                _ => {
+                    skipped += 1;
+                    break;
+                }
+            };
+            match parse_bulk_entry(&bytes[offset..end], path) {
+                Ok(Some(entry)) => entries.push(entry),
+                Ok(None) => {}
+                Err(_) => skipped += 1,
+            }
+            offset = end;
+        }
+    }
+
+    Ok(Some((entries, skipped)))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_bulk_entry(record: &[u8], root: &Path) -> io::Result<Option<FileEntry>> {
+    let returned_common = read_u32(record, 4).ok_or_else(invalid_attribute_data)?;
+    let returned_dir = read_u32(record, 12).ok_or_else(invalid_attribute_data)?;
+    let returned_file = read_u32(record, 16).ok_or_else(invalid_attribute_data)?;
+    let mut offset = 24usize;
+
+    let name_reference = offset;
+    let name_pointer = record
+        .get(offset..offset + 8)
+        .ok_or_else(invalid_attribute_data)?;
+    let name_offset = i32::from_ne_bytes(
+        name_pointer[0..4]
+            .try_into()
+            .map_err(|_| invalid_attribute_data())?,
+    );
+    let name_length = u32::from_ne_bytes(
+        name_pointer[4..8]
+            .try_into()
+            .map_err(|_| invalid_attribute_data())?,
+    ) as usize;
+    offset += 8;
+    if returned_common & libc::ATTR_CMN_NAME == 0 || name_length == 0 {
+        return Err(invalid_attribute_data());
+    }
+    let name_start = (name_reference as isize)
+        .checked_add(name_offset as isize)
+        .filter(|value| *value >= 0)
+        .map(|value| value as usize)
+        .ok_or_else(invalid_attribute_data)?;
+    let name_end = name_start
+        .checked_add(name_length)
+        .filter(|value| *value <= record.len())
+        .ok_or_else(invalid_attribute_data)?;
+    let mut raw_name = record[name_start..name_end].to_vec();
+    if raw_name.last() == Some(&0) {
+        raw_name.pop();
+    }
+    let name = String::from_utf8_lossy(&raw_name).into_owned();
+    if is_hidden_name(&name) {
+        return Ok(None);
+    }
+
+    let object_type = if returned_common & libc::ATTR_CMN_OBJTYPE != 0 {
+        let value = read_u32(record, offset).ok_or_else(invalid_attribute_data)?;
+        offset += 4;
+        Some(value)
+    } else {
+        None
+    };
+    let modified = if returned_common & libc::ATTR_CMN_MODTIME != 0 {
+        let seconds = read_i64(record, offset).ok_or_else(invalid_attribute_data)?;
+        let nanos = read_i64(record, offset + 8).ok_or_else(invalid_attribute_data)?;
+        offset += 16;
+        system_time_from_timespec(seconds, nanos)
+    } else {
+        None
+    };
+    let size = if returned_dir & libc::ATTR_DIR_DATALENGTH != 0
+        || returned_file & libc::ATTR_FILE_DATALENGTH != 0
+    {
+        let value = read_i64(record, offset).ok_or_else(invalid_attribute_data)?;
+        Some(value)
+    } else {
+        None
+    };
+
+    let mut entry_path = root.to_path_buf();
+    entry_path.push(std::ffi::OsString::from_vec(raw_name));
+    let is_symlink = object_type == Some(VNODE_SYMLINK);
+    if is_symlink || size.is_none() || modified.is_none() {
+        let Ok(metadata) = fs::metadata(&entry_path) else {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        };
+        return Ok(Some(file_entry_from_metadata(entry_path, name, &metadata)));
+    }
+
+    let kind = if object_type == Some(VNODE_DIRECTORY) {
+        EntryKind::Directory
+    } else {
+        EntryKind::File
+    };
+    let size = size
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(invalid_attribute_data)?;
+    let extension = entry_path
+        .extension()
+        .map(|value| value.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    Ok(Some(FileEntry {
+        path: entry_path,
+        name,
+        kind,
+        size,
+        modified,
+        extension,
+        git_status: None,
+        svn_status: None,
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let value = bytes.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_ne_bytes(value.try_into().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn read_i64(bytes: &[u8], offset: usize) -> Option<i64> {
+    let value = bytes.get(offset..offset.checked_add(8)?)?;
+    Some(i64::from_ne_bytes(value.try_into().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+fn invalid_attribute_data() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
+#[cfg(target_os = "macos")]
+fn system_time_from_timespec(seconds: i64, nanos: i64) -> Option<SystemTime> {
+    if !(0..1_000_000_000).contains(&nanos) {
+        return None;
+    }
+    let total_nanos = i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
+    if total_nanos >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_nanos(total_nanos as u64))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_nanos((-total_nanos) as u64))
+    }
 }
 
 fn folder_error(action: &str, error: &io::Error) -> String {
@@ -288,6 +875,15 @@ pub fn search_directory(
     sort: SortSpec,
     cancel: &AtomicBool,
 ) -> Result<Option<SearchSnapshot>, String> {
+    let query = query.trim();
+    if query.is_empty() || cancel.load(AtomicOrdering::Relaxed) {
+        return Ok(None);
+    }
+    if let Some(slot) = directory_search_cache_slot(root)
+        && let Ok(result) = slot.search(query, sort, cancel)
+    {
+        return Ok(result);
+    }
     search_directory_inner(
         root,
         query,
@@ -738,8 +1334,134 @@ fn compare_entries(left: &FileEntry, right: &FileEntry, spec: SortSpec) -> Order
     })
 }
 
+struct PreparedSortEntry<'a> {
+    is_dir: bool,
+    name_lower: Cow<'a, str>,
+    name: &'a str,
+    extension: &'a str,
+    size: u64,
+    modified: Option<SystemTime>,
+    vcs_rank: u8,
+}
+
+impl<'a> PreparedSortEntry<'a> {
+    fn new(entry: &'a FileEntry) -> Self {
+        let name_lower = if entry.name.chars().any(char::is_uppercase) {
+            Cow::Owned(entry.name.to_lowercase())
+        } else {
+            Cow::Borrowed(entry.name.as_str())
+        };
+        Self {
+            is_dir: entry.is_dir(),
+            name_lower,
+            name: &entry.name,
+            extension: &entry.extension,
+            size: entry.size,
+            modified: entry.modified,
+            vcs_rank: entry.vcs_rank(),
+        }
+    }
+}
+
+fn compare_prepared_entries(
+    left: &PreparedSortEntry<'_>,
+    right: &PreparedSortEntry<'_>,
+    spec: SortSpec,
+) -> Ordering {
+    let group = match (left.is_dir, right.is_dir) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => Ordering::Equal,
+    };
+    group.then_with(|| {
+        let order = match spec.key {
+            SortKey::Name => left
+                .name_lower
+                .cmp(&right.name_lower)
+                .then_with(|| left.name.cmp(right.name)),
+            SortKey::Vcs => left.vcs_rank.cmp(&right.vcs_rank),
+            SortKey::Modified => left.modified.cmp(&right.modified),
+            SortKey::Kind => left.extension.cmp(right.extension).then_with(|| {
+                left.name_lower
+                    .cmp(&right.name_lower)
+                    .then_with(|| left.name.cmp(right.name))
+            }),
+            SortKey::Size => left.size.cmp(&right.size),
+        };
+        if spec.ascending {
+            order
+        } else {
+            order.reverse()
+        }
+    })
+}
+
+fn apply_permutation<T>(values: &mut [T], mut order: Vec<usize>) {
+    // `order[new_index]` is the old index that moves here. Invert it before applying swaps:
+    // `order[old_index]` then says where that value currently needs to go.
+    let mut source_at_destination = order;
+    order = vec![0; source_at_destination.len()];
+    for (destination, source) in source_at_destination.drain(..).enumerate() {
+        order[source] = destination;
+    }
+    for index in 0..order.len() {
+        while order[index] != index {
+            let target = order[index];
+            values.swap(index, target);
+            order.swap(index, target);
+        }
+    }
+}
+
+fn prepared_order(keys: &[PreparedSortEntry<'_>], spec: SortSpec) -> Vec<usize> {
+    let mut order = (0..keys.len()).collect::<Vec<_>>();
+    order.sort_by(|left, right| compare_prepared_entries(&keys[*left], &keys[*right], spec));
+    order
+}
+
 pub fn sort_entries(entries: &mut [FileEntry], spec: SortSpec) {
-    entries.sort_by(|left, right| compare_entries(left, right, spec));
+    if entries.len() < 2 {
+        return;
+    }
+
+    // Comparison-based sorting otherwise lowercases both names at every comparison. Prepare
+    // the expensive keys once, sort indices, then apply the permutation without cloning entries.
+    let order = {
+        let keys = entries
+            .iter()
+            .map(PreparedSortEntry::new)
+            .collect::<Vec<_>>();
+        prepared_order(&keys, spec)
+    };
+    apply_permutation(entries, order);
+}
+
+/// Sorts only when the prepared comparison keys are not already monotonic. UI layers receive
+/// listings already sorted by the core loader, so this avoids preparing and sorting them again.
+#[cfg_attr(not(feature = "windows-ui"), allow(dead_code))]
+pub fn sort_entries_if_needed(entries: &mut [FileEntry], spec: SortSpec) -> bool {
+    if entries.len() < 2 {
+        return false;
+    }
+    let order = {
+        let keys = entries
+            .iter()
+            .map(PreparedSortEntry::new)
+            .collect::<Vec<_>>();
+        if keys
+            .windows(2)
+            .all(|pair| compare_prepared_entries(&pair[0], &pair[1], spec).is_le())
+        {
+            None
+        } else {
+            Some(prepared_order(&keys, spec))
+        }
+    };
+    let Some(order) = order else {
+        return false;
+    };
+    apply_permutation(entries, order);
+    true
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -1126,6 +1848,57 @@ mod tests {
     }
 
     #[test]
+    fn optimized_sort_matches_reference_order_for_every_key() {
+        let mut entries = vec![
+            entry("delta.txt", EntryKind::File, 30),
+            entry("Alpha.txt", EntryKind::File, 10),
+            entry("folder-b", EntryKind::Directory, 5),
+            entry("alpha.rs", EntryKind::File, 10),
+            entry("Folder-A", EntryKind::Directory, 5),
+            entry("beta.txt", EntryKind::File, 20),
+        ];
+        entries[0].modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(4));
+        entries[1].modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(2));
+        entries[2].modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+        entries[3].modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3));
+        entries[5].git_status = Some(VcsStatus::Modified);
+
+        for key in [
+            SortKey::Name,
+            SortKey::Vcs,
+            SortKey::Modified,
+            SortKey::Kind,
+            SortKey::Size,
+        ] {
+            for ascending in [true, false] {
+                let spec = SortSpec { key, ascending };
+                let mut expected = entries.clone();
+                expected.sort_by(|left, right| compare_entries(left, right, spec));
+                let mut actual = entries.clone();
+                sort_entries(&mut actual, spec);
+                assert_eq!(actual, expected, "{key:?} ascending={ascending}");
+            }
+        }
+    }
+
+    #[test]
+    fn sort_entries_if_needed_is_idempotent() {
+        let mut entries = vec![
+            entry("zeta.txt", EntryKind::File, 1),
+            entry("Alpha.txt", EntryKind::File, 1),
+        ];
+        assert!(sort_entries_if_needed(&mut entries, SortSpec::default()));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha.txt", "zeta.txt"]
+        );
+        assert!(!sort_entries_if_needed(&mut entries, SortSpec::default()));
+    }
+
+    #[test]
     fn sorts_by_size_without_mixing_file_types() {
         let mut entries = vec![
             entry("small.txt", EntryKind::File, 1),
@@ -1149,6 +1922,61 @@ mod tests {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1536), "1.5 KB");
         assert_eq!(format_size(2 * 1024 * 1024), "2.0 MB");
+    }
+
+    #[test]
+    #[ignore = "run explicitly for the runtime performance matrix"]
+    fn benchmark_load_directory_50000_name_sort() {
+        use std::time::Instant;
+
+        const ENTRY_COUNT: usize = 50_000;
+        const SAMPLES: usize = 20;
+        const WARMUPS: usize = 3;
+
+        let root = std::env::temp_dir().join(format!(
+            "kite-load-directory-50000-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create benchmark directory");
+        for index in 0..ENTRY_COUNT {
+            let name = if index % 101 == 0 {
+                format!("needle-{index:06}.txt")
+            } else {
+                format!("file-{index:06}.txt")
+            };
+            fs::write(root.join(name), b"x").expect("write benchmark entry");
+        }
+
+        let mut samples = Vec::with_capacity(SAMPLES);
+        for iteration in 0..(WARMUPS + SAMPLES) {
+            let started = Instant::now();
+            let snapshot =
+                load_directory(&root, SortSpec::default()).expect("load benchmark directory");
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(snapshot.entries.len(), ENTRY_COUNT);
+            if iteration >= WARMUPS {
+                samples.push(elapsed_ms);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        let percentile = |fraction: f64| {
+            let index = ((samples.len() - 1) as f64 * fraction).round() as usize;
+            samples[index]
+        };
+        eprintln!(
+            "load_directory_50000_name_sort: p50={:.3} ms p95={:.3} ms min={:.3} ms max={:.3} ms n={}",
+            percentile(0.50),
+            percentile(0.95),
+            samples[0],
+            samples[samples.len() - 1],
+            samples.len()
+        );
+
+        fs::remove_dir_all(root).expect("remove benchmark directory");
     }
 
     #[cfg(target_os = "windows")]
@@ -1227,6 +2055,78 @@ mod tests {
         fs::remove_dir_all(root).expect("clean test folder");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn loads_symlink_target_metadata() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "kite-symlink-metadata-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("target-folder")).expect("create target folder");
+        fs::write(root.join("target.txt"), b"target").expect("write target file");
+        symlink("target.txt", root.join("linked.txt")).expect("create file symlink");
+        symlink("target-folder", root.join("linked-folder")).expect("create folder symlink");
+
+        let snapshot = load_directory(&root, SortSpec::default()).expect("load directory");
+        let linked_file = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.name == "linked.txt")
+            .expect("linked file");
+        assert_eq!(linked_file.kind, EntryKind::File);
+        assert_eq!(linked_file.size, 6);
+        let linked_folder = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.name == "linked-folder")
+            .expect("linked folder");
+        assert_eq!(linked_folder.kind, EntryKind::Directory);
+
+        fs::remove_dir_all(root).expect("clean test directory");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bulk_directory_listing_matches_portable_listing() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "kite-bulk-listing-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("directory")).expect("create directory");
+        fs::create_dir_all(root.join(".hidden")).expect("create hidden directory");
+        fs::write(root.join("alpha.txt"), b"alpha").expect("write alpha");
+        fs::write(root.join("MixedCase.RS"), b"source").expect("write mixed case");
+        fs::write(root.join("附件.txt"), b"unicode").expect("write unicode");
+        fs::write(root.join(".hidden-file"), b"hidden").expect("write hidden file");
+        symlink("alpha.txt", root.join("linked.txt")).expect("create symlink");
+
+        let (mut bulk, bulk_skipped) = load_directory_bulk(&root)
+            .expect("bulk list")
+            .expect("bulk listing support");
+        let (mut portable, portable_skipped) =
+            load_directory_portable(&root).expect("portable list");
+        sort_entries(&mut bulk, SortSpec::default());
+        sort_entries(&mut portable, SortSpec::default());
+
+        assert_eq!(bulk, portable);
+        assert_eq!(bulk_skipped, portable_skipped);
+        assert_eq!(bulk.len(), 5);
+
+        fs::remove_dir_all(root).expect("clean test directory");
+    }
+
     #[test]
     fn loads_and_searches_a_temporary_directory() {
         let root = std::env::temp_dir().join(format!(
@@ -1248,6 +2148,19 @@ mod tests {
         let snapshot = load_directory(&root, SortSpec::default()).expect("load directory");
         assert!(snapshot.entries.iter().any(|item| item.name == "hello.txt"));
         assert!(snapshot.entries.iter().any(|item| item.name == "nested"));
+        assert!(
+            snapshot
+                .entries
+                .iter()
+                .all(|item| !item.name.starts_with('.'))
+        );
+        let hello = snapshot
+            .entries
+            .iter()
+            .find(|item| item.name == "hello.txt")
+            .expect("hello entry");
+        assert_eq!(hello.size, 5);
+        assert!(hello.modified.is_some());
 
         let cancel = AtomicBool::new(false);
         let result = search_directory(&root, "target", SortSpec::default(), &cancel)

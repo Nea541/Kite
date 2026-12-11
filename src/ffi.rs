@@ -5235,7 +5235,7 @@ fn git_compare_file_dto(file: GitCompareFile) -> GitCompareFileDto {
 fn text_document_dto(document: TextDocument) -> TextDocumentDto {
     TextDocumentDto {
         path: document.path.to_string_lossy().into_owned(),
-        text: document.text,
+        text: document.text.to_string(),
         language: document.language,
         line_ending: document.line_ending.as_str().to_string(),
         has_bom: document.has_bom,
@@ -6102,6 +6102,17 @@ mod tests {
 
     #[test]
     fn core_searches_file_content_and_returns_lines() {
+        let index_dir = std::env::temp_dir().join(format!(
+            "kite-core-content-index-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        // SAFETY: this test binary runs the FFI test serially when it touches this shared
+        // process setting; no other thread reads it while it is changed.
+        unsafe { std::env::set_var("KITE_CONTENT_INDEX_DIR", &index_dir) };
         let directory = std::env::temp_dir().join(format!(
             "kite-core-content-search-{}-{}",
             std::process::id(),
@@ -6132,6 +6143,7 @@ mod tests {
             .expect("content search succeeds")
             .expect("content search returns a result");
         let _ = std::fs::remove_dir_all(&directory);
+        let _ = std::fs::remove_dir_all(&index_dir);
 
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].name, "notes.txt");

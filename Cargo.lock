@@ -4160,6 +4160,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "markdown",
+ "memmap2",
  "notify",
  "open",
  "raw-window-handle",

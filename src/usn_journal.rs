@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
@@ -24,6 +25,8 @@ use windows::Win32::System::Ioctl::{
 use windows::core::HSTRING;
 
 const READ_BUFFER_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BATCH_RECORDS: usize = 65_536;
 const ERROR_HANDLE_EOF: i32 = 38;
 const ERROR_WRITE_PROTECT: i32 = 19;
 
@@ -159,92 +162,118 @@ impl JournalVolume {
     }
 
     fn read_available(&self, journal_id: u64, start_usn: i64) -> Result<UsnReadBatch, String> {
-        let request = READ_USN_JOURNAL_DATA_V0 {
+        let mut request = READ_USN_JOURNAL_DATA_V0 {
             StartUsn: start_usn,
-            ReasonMask: u32::MAX,
+            ReasonMask: UPSERT_REASONS | REMOVE_REASONS,
             ReturnOnlyOnClose: 0,
             Timeout: 0,
             BytesToWaitFor: 0,
             UsnJournalID: journal_id,
         };
         let mut buffer = vec![0u8; READ_BUFFER_BYTES];
-        let mut returned = 0u32;
-        if let Err(error) = unsafe {
-            DeviceIoControl(
-                self.handle.0,
-                FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
-                Some((&request as *const READ_USN_JOURNAL_DATA_V0).cast()),
-                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
-                Some(buffer.as_mut_ptr().cast::<c_void>()),
-                buffer.len() as u32,
-                Some(&mut returned),
-                None,
-            )
-        } {
-            if is_end_of_journal(&error) {
-                return Ok(UsnReadBatch {
-                    changes: Vec::new(),
-                    next_usn: start_usn,
-                });
+        let mut cursor = start_usn;
+        let mut returned_bytes = 0usize;
+        let mut parsed_records = 0usize;
+        let mut changes_by_path = HashMap::<PathBuf, UsnChange>::new();
+        let mut resolved_paths = HashMap::<FileId, PathBuf>::new();
+
+        while returned_bytes < MAX_BATCH_BYTES && parsed_records < MAX_BATCH_RECORDS {
+            let mut returned = 0u32;
+            if let Err(error) = unsafe {
+                DeviceIoControl(
+                    self.handle.0,
+                    FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+                    Some((&request as *const READ_USN_JOURNAL_DATA_V0).cast()),
+                    size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                    Some(buffer.as_mut_ptr().cast::<c_void>()),
+                    buffer.len() as u32,
+                    Some(&mut returned),
+                    None,
+                )
+            } {
+                if is_end_of_journal(&error) {
+                    break;
+                }
+                return Err(format!("无法读取 USN Journal：{error}"));
             }
-            return Err(format!("无法读取 USN Journal：{error}"));
-        }
-        let returned = returned as usize;
-        if returned < size_of::<i64>() {
-            return Ok(UsnReadBatch {
-                changes: Vec::new(),
-                next_usn: start_usn,
-            });
-        }
-        let next_usn = read_i64(&buffer, 0)?;
-        let mut changes = Vec::new();
-        let mut offset = size_of::<i64>();
-        while offset + size_of::<u32>() <= returned {
-            let record_length = read_u32(&buffer, offset)? as usize;
-            if record_length < 8 || offset + record_length > returned {
-                return Err("USN Journal 记录长度无效".to_string());
+            let returned = returned as usize;
+            if returned < size_of::<i64>() {
+                break;
             }
-            if let Some(record) = ParsedRecord::parse(&buffer[offset..offset + record_length])? {
-                let kind = if record.reason & REMOVE_REASONS != 0 {
-                    Some(UsnChangeKind::Remove)
-                } else if record.reason & UPSERT_REASONS != 0 {
-                    Some(UsnChangeKind::Upsert)
-                } else {
-                    None
-                };
-                if let Some(kind) = kind {
-                    let path = if record.name.is_empty() {
-                        if kind == UsnChangeKind::Remove {
-                            offset += record_length;
-                            continue;
-                        }
-                        match self.resolve_path(record.file_id) {
-                            Ok(path) => path,
-                            Err(_) => {
+            let next_usn = read_i64(&buffer, 0)?;
+            let mut offset = size_of::<i64>();
+            while offset + size_of::<u32>() <= returned {
+                let record_length = read_u32(&buffer, offset)? as usize;
+                if record_length < 8 || offset + record_length > returned {
+                    return Err("USN Journal 记录长度无效".to_string());
+                }
+                parsed_records += 1;
+                if let Some(record) = ParsedRecord::parse(&buffer[offset..offset + record_length])?
+                {
+                    let kind = if record.reason & REMOVE_REASONS != 0 {
+                        Some(UsnChangeKind::Remove)
+                    } else if record.reason & UPSERT_REASONS != 0 {
+                        Some(UsnChangeKind::Upsert)
+                    } else {
+                        None
+                    };
+                    if let Some(kind) = kind {
+                        let path = if record.name.is_empty() {
+                            if kind == UsnChangeKind::Remove {
                                 offset += record_length;
                                 continue;
                             }
+                            match lookup_or_resolve(&mut resolved_paths, record.file_id, || {
+                                self.resolve_path(record.file_id)
+                            }) {
+                                Ok(path) => path,
+                                Err(_) => {
+                                    offset += record_length;
+                                    continue;
+                                }
+                            }
+                        } else {
+                            match lookup_or_resolve(&mut resolved_paths, record.parent_id, || {
+                                self.resolve_path(record.parent_id)
+                            }) {
+                                Ok(parent) => parent.join(&record.name),
+                                Err(parent_error) => {
+                                    lookup_or_resolve(&mut resolved_paths, record.file_id, || {
+                                        self.resolve_path(record.file_id)
+                                    })
+                                    .map_err(|_| parent_error)?
+                                }
+                            }
+                        };
+                        if path_is_within(&path, &self.root) {
+                            merge_change(
+                                &mut changes_by_path,
+                                UsnChange {
+                                    path,
+                                    kind,
+                                    usn: record.usn,
+                                },
+                            );
                         }
-                    } else {
-                        match self.resolve_path(record.parent_id) {
-                            Ok(parent) => parent.join(&record.name),
-                            Err(parent_error) => self
-                                .resolve_path(record.file_id)
-                                .map_err(|_| parent_error)?,
-                        }
-                    };
-                    if path_is_within(&path, &self.root) {
-                        changes.push(UsnChange {
-                            path,
-                            kind,
-                            usn: record.usn,
-                        });
                     }
                 }
+                offset += record_length;
             }
-            offset += record_length;
+            returned_bytes = returned_bytes.saturating_add(returned);
+            if next_usn <= cursor {
+                break;
+            }
+            cursor = next_usn;
+            request.StartUsn = cursor;
+            if returned < buffer.len() || parsed_records >= MAX_BATCH_RECORDS {
+                break;
+            }
         }
-        Ok(UsnReadBatch { changes, next_usn })
+
+        Ok(UsnReadBatch {
+            changes: sorted_changes(changes_by_path),
+            next_usn: cursor,
+        })
     }
 
     fn resolve_path(&self, file_id: FileId) -> Result<PathBuf, String> {
@@ -261,24 +290,30 @@ impl JournalVolume {
         }
         .map_err(|error| format!("无法按文件 ID 打开路径：{error}"))?;
         let handle = OwnedHandle(handle);
-        let mut buffer = vec![0u16; 32_768];
-        let length = unsafe { GetFinalPathNameByHandleW(handle.0, &mut buffer, VOLUME_NAME_DOS) };
+        let mut short_buffer = [0u16; 1024];
+        let length =
+            unsafe { GetFinalPathNameByHandleW(handle.0, &mut short_buffer, VOLUME_NAME_DOS) };
         if length == 0 {
             return Err("无法读取文件 ID 对应的路径".to_string());
         }
-        if length as usize > buffer.len() {
-            buffer.resize(length as usize + 1, 0);
+        if length as usize >= short_buffer.len() {
+            let mut long_buffer = vec![0u16; length as usize + 1];
             let retry =
-                unsafe { GetFinalPathNameByHandleW(handle.0, &mut buffer, VOLUME_NAME_DOS) };
-            if retry == 0 || retry as usize > buffer.len() {
+                unsafe { GetFinalPathNameByHandleW(handle.0, &mut long_buffer, VOLUME_NAME_DOS) };
+            if retry == 0 || retry as usize > long_buffer.len() {
                 return Err("无法读取文件 ID 对应的长路径".to_string());
             }
+            let end = long_buffer
+                .iter()
+                .position(|value| *value == 0)
+                .unwrap_or(retry as usize);
+            return Ok(normalize_nt_path(OsString::from_wide(&long_buffer[..end])));
         }
-        let end = buffer
+        let end = short_buffer
             .iter()
             .position(|value| *value == 0)
             .unwrap_or(length as usize);
-        Ok(normalize_nt_path(OsString::from_wide(&buffer[..end])))
+        Ok(normalize_nt_path(OsString::from_wide(&short_buffer[..end])))
     }
 }
 
@@ -337,7 +372,7 @@ impl JournalReader {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FileId {
     Standard(u64),
     Extended([u8; 16]),
@@ -433,6 +468,29 @@ pub fn volume_root(root: &Path) -> Option<PathBuf> {
         "{}:\\",
         (bytes[0] as char).to_ascii_uppercase()
     )))
+}
+
+fn merge_change(changes: &mut HashMap<PathBuf, UsnChange>, change: UsnChange) {
+    changes.insert(change.path.clone(), change);
+}
+
+fn sorted_changes(changes: HashMap<PathBuf, UsnChange>) -> Vec<UsnChange> {
+    let mut changes = changes.into_values().collect::<Vec<_>>();
+    changes.sort_unstable_by_key(|change| change.usn);
+    changes
+}
+
+fn lookup_or_resolve(
+    cache: &mut HashMap<FileId, PathBuf>,
+    file_id: FileId,
+    resolve: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = cache.get(&file_id) {
+        return Ok(path.clone());
+    }
+    let path = resolve()?;
+    cache.insert(file_id, path.clone());
+    Ok(path)
 }
 
 fn cursor_is_valid(cursor: JournalCursor, journal: JournalInfo) -> bool {
@@ -552,6 +610,78 @@ mod tests {
             record[start..start + 2].copy_from_slice(&value.to_le_bytes());
         }
         record
+    }
+
+    #[test]
+    fn merges_repeated_paths_to_their_final_event_in_usn_order() {
+        let repeated = PathBuf::from(r"C:\project\watched.txt");
+        let other = PathBuf::from(r"C:\project\other.txt");
+        let mut changes = HashMap::new();
+        merge_change(
+            &mut changes,
+            UsnChange {
+                path: repeated.clone(),
+                kind: UsnChangeKind::Upsert,
+                usn: 100,
+            },
+        );
+        merge_change(
+            &mut changes,
+            UsnChange {
+                path: other.clone(),
+                kind: UsnChangeKind::Upsert,
+                usn: 101,
+            },
+        );
+        merge_change(
+            &mut changes,
+            UsnChange {
+                path: repeated.clone(),
+                kind: UsnChangeKind::Remove,
+                usn: 102,
+            },
+        );
+        merge_change(
+            &mut changes,
+            UsnChange {
+                path: repeated.clone(),
+                kind: UsnChangeKind::Upsert,
+                usn: 103,
+            },
+        );
+
+        assert_eq!(
+            sorted_changes(changes),
+            vec![
+                UsnChange {
+                    path: other,
+                    kind: UsnChangeKind::Upsert,
+                    usn: 101,
+                },
+                UsnChange {
+                    path: repeated,
+                    kind: UsnChangeKind::Upsert,
+                    usn: 103,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolves_each_file_id_at_most_once_per_batch() {
+        let file_id = FileId::Standard(42);
+        let path = PathBuf::from(r"C:\project\reports");
+        let mut cache = HashMap::new();
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            let resolved = lookup_or_resolve(&mut cache, file_id, || {
+                calls.set(calls.get() + 1);
+                Ok(path.clone())
+            })
+            .expect("resolve cached path");
+            assert_eq!(resolved, path);
+        }
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

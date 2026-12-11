@@ -290,6 +290,40 @@ impl WorkbenchTab {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoredFilesTabPlan {
+    pub slots: Vec<(usize, bool)>,
+    pub active_index: Option<usize>,
+    pub invalid_paths: Vec<String>,
+}
+
+/// Plans file-tab restoration without touching any directory contents.
+///
+/// The returned slots preserve the saved order while marking exactly one tab
+/// for eager hydration. Missing paths are reported exactly as before and do
+/// not alter the relative order of the surviving tabs.
+pub fn plan_restored_files_tabs(paths: &[String], requested_active: usize) -> RestoredFilesTabPlan {
+    let mut slots = Vec::with_capacity(paths.len());
+    let mut invalid_paths = Vec::new();
+    let mut active_index = None;
+    for (index, path) in paths.iter().enumerate() {
+        if !Path::new(path).is_dir() {
+            invalid_paths.push(path.clone());
+            continue;
+        }
+        let is_active = index == requested_active;
+        if is_active {
+            active_index = Some(slots.len());
+        }
+        slots.push((index, is_active));
+    }
+    RestoredFilesTabPlan {
+        slots,
+        active_index,
+        invalid_paths,
+    }
+}
+
 pub fn builtin_workbench_tabs() -> Vec<WorkbenchTab> {
     vec![
         WorkbenchTab::new(WorkbenchTabKind::Files),
@@ -594,5 +628,36 @@ mod tests {
             Some(&documents.documents[source_index])
         );
         let _ = fs::remove_dir_all(source.parent().expect("parent"));
+    }
+
+    #[test]
+    fn restored_files_plan_hydrates_only_the_active_slot() {
+        let first = temp_file("first.txt", "first");
+        let second = temp_file("second.txt", "second");
+        let paths = vec![
+            first.parent().unwrap().to_string_lossy().into_owned(),
+            second.parent().unwrap().to_string_lossy().into_owned(),
+        ];
+        let plan = plan_restored_files_tabs(&paths, 1);
+        assert_eq!(plan.slots, vec![(0, false), (1, true)]);
+        assert_eq!(plan.active_index, Some(1));
+        assert!(plan.invalid_paths.is_empty());
+        let _ = fs::remove_dir_all(first.parent().expect("parent"));
+        let _ = fs::remove_dir_all(second.parent().expect("parent"));
+    }
+
+    #[test]
+    fn restored_files_plan_matches_missing_active_fallback() {
+        let first = temp_file("first.txt", "first");
+        let missing = first.parent().unwrap().join("missing");
+        let paths = vec![
+            first.parent().unwrap().to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        ];
+        let plan = plan_restored_files_tabs(&paths, 1);
+        assert_eq!(plan.slots, vec![(0, false)]);
+        assert_eq!(plan.active_index, None);
+        assert_eq!(plan.invalid_paths, vec![missing.to_string_lossy()]);
+        let _ = fs::remove_dir_all(first.parent().expect("parent"));
     }
 }

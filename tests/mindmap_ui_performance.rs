@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use kite_core::mindmap::XmindPackage;
 use kite_core::mindmap_ffi::MindmapGraphStructureDto;
 use kite_core::mindmap_ui_model::{
-    MINDMAP_CANVAS_OVERSCAN, MINDMAP_OUTLINE_SEARCH_LIMIT, MindmapTree, MindmapViewport,
+    MINDMAP_CANVAS_OVERSCAN, MINDMAP_OUTLINE_SEARCH_LIMIT, MindmapSceneIndex, MindmapTree,
+    MindmapViewport,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -55,6 +56,27 @@ fn count_visible(
             viewport.intersects_rect(node.center_x, node.center_y, node.width, node.height)
         })
         .count()
+}
+
+fn count_visible_indexed(
+    layout: &kite_core::mindmap_ui_model::MindmapLayout,
+    index: &MindmapSceneIndex,
+    visible: &mut Vec<usize>,
+    canvas_width: f32,
+    canvas_height: f32,
+    pan_x: f32,
+    pan_y: f32,
+) -> usize {
+    let viewport = MindmapViewport::from_canvas(
+        canvas_width,
+        canvas_height,
+        layout,
+        pan_x,
+        pan_y,
+        MINDMAP_CANVAS_OVERSCAN,
+    );
+    index.collect_visible_node_indices(layout, &viewport, visible);
+    visible.len()
 }
 
 fn percentile_95(mut samples: Vec<f64>) -> f64 {
@@ -142,8 +164,19 @@ fn five_thousand_nodes_remain_visible_and_culling_meets_frame_budgets() {
     let layout = tree.layout(&BTreeSet::new(), MindmapGraphStructureDto::LogicRight, 0.82);
     let open_elapsed = started.elapsed();
     assert_eq!(layout.nodes.len(), 5_000);
-    let initial_visible = count_visible(&layout, 1180.0, 760.0, 0.0, 0.0);
+    let index = MindmapSceneIndex::new(&layout);
+    let mut visible_indices = Vec::new();
+    let initial_visible = count_visible_indexed(
+        &layout,
+        &index,
+        &mut visible_indices,
+        1180.0,
+        760.0,
+        0.0,
+        0.0,
+    );
     assert!(initial_visible > 0, "5000-node canvas must not be blank");
+    let allocation_capacity = visible_indices.capacity();
 
     for (target_visible, budget_ms) in [(500usize, 16.7), (2_000usize, 33.0)] {
         let ratio = target_visible as f32 / layout.nodes.len() as f32;
@@ -155,7 +188,15 @@ fn five_thousand_nodes_remain_visible_and_culling_meets_frame_budgets() {
             let progress = frame as f32 / 119.0;
             let pan_y = (progress - 0.5) * layout.height.max(1.0);
             let started = Instant::now();
-            let rendered = count_visible(&layout, 1180.0, canvas_height, 0.0, pan_y);
+            let rendered = count_visible_indexed(
+                &layout,
+                &index,
+                &mut visible_indices,
+                1180.0,
+                canvas_height,
+                0.0,
+                pan_y,
+            );
             rendered_peak = rendered_peak.max(rendered);
             rendered_min = rendered_min.min(rendered);
             samples.push(started.elapsed().as_secs_f64() * 1_000.0);
@@ -177,6 +218,10 @@ fn five_thousand_nodes_remain_visible_and_culling_meets_frame_budgets() {
             "viewport rendered {rendered_peak} nodes for a ~{target_visible}-node window"
         );
     }
+    assert!(
+        visible_indices.capacity() >= allocation_capacity,
+        "viewport query unexpectedly discarded its reusable allocation"
+    );
     assert!(
         open_elapsed < Duration::from_secs(10),
         "5000-node synthetic model setup took {open_elapsed:?}"

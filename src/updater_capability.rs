@@ -16,13 +16,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use url::Url;
 use zip::ZipArchive;
 
 use crate::core_api::{CoreError, CoreErrorKind};
 use crate::updater::{
-    parse_release_version, parse_sha256, request_agents_for, sha256_file, validate_asset_name,
+    Sha256FileError, parse_release_version, parse_sha256, request_agents_for, sha256_file,
+    sha256_file_with_checkpoint, validate_asset_name,
 };
 
 const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
@@ -2601,6 +2601,18 @@ fn run_install(
     operation.checkpoint()?;
     operation.set_phase(OperationPhase::Staging)?;
     validate_update_package(&artifact_path, &artifact)?;
+    operation.checkpoint()?;
+    // Reuse the receipt only while the file identity is unchanged. This closes
+    // the gap between package validation and handing the artifact to a helper.
+    let staged_sha256 = sha256_file_for_operation(&artifact_path, &operation)?;
+    if staged_sha256 != artifact.sha256 {
+        return Err(updater_error(
+            "updater_artifact_changed",
+            CoreErrorKind::Conflict,
+            true,
+            "artifact changed after validation: SHA-256 no longer matches",
+        ));
+    }
     operation.update_progress(
         ProgressSnapshot {
             unit: "steps",
@@ -3102,32 +3114,21 @@ fn sha256_file_for_operation(
     path: &Path,
     operation: &UpdaterOperation,
 ) -> Result<String, CoreError> {
-    let mut file = File::open(path).map_err(|error| {
-        updater_error(
+    sha256_file_with_checkpoint(path, || operation.checkpoint()).map_err(|error| match error {
+        Sha256FileError::Io(message) => updater_error(
             "updater_artifact_unreadable",
             CoreErrorKind::Forbidden,
             false,
-            format!("cannot open artifact for verification: {error}"),
-        )
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-    loop {
-        operation.checkpoint()?;
-        let count = file.read(&mut buffer).map_err(|error| {
-            updater_error(
-                "updater_artifact_unreadable",
-                CoreErrorKind::Forbidden,
-                false,
-                format!("cannot read artifact for verification: {error}"),
-            )
-        })?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+            message,
+        ),
+        Sha256FileError::Changed => updater_error(
+            "updater_artifact_changed",
+            CoreErrorKind::Conflict,
+            true,
+            "artifact content or identity changed during SHA-256 verification",
+        ),
+        Sha256FileError::Checkpoint(error) => error,
+    })
 }
 
 fn existing_artifact_matches(path: &Path, artifact: &ArtifactRef) -> Result<bool, CoreError> {

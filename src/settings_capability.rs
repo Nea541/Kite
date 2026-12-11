@@ -8,15 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::core_api::{CoreError, CoreErrorKind};
-use crate::session::{GitClientWindowSessionDto, SessionStateDto, SessionTabDto};
+use crate::session::{self, GitClientWindowSessionDto, SessionStateDto, SessionTabDto};
 use crate::tool_registry::ToolPolicy;
 use crate::ui_preferences::{AppearancePreference, ColumnViewRule, UiPreferences};
 use crate::workbench::{WORKBENCH_TAB_FILES, WorkbenchTab, WorkbenchTabKind};
@@ -33,6 +33,7 @@ const MAX_WORKSPACES: usize = 64;
 const MAX_TABS_PER_WORKSPACE: usize = 64;
 const MAX_WINDOWS: usize = 64;
 const MIN_VISIBLE_WINDOW_PIXELS: i64 = 80;
+const MAX_CACHED_SESSIONS: usize = 8;
 
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -1184,6 +1185,7 @@ pub struct SessionTabDescriptor {
     pub state: Map<String, Value>,
 }
 
+#[derive(Clone)]
 struct LoadedSession {
     document: Option<SessionDocument>,
     found: bool,
@@ -1206,6 +1208,64 @@ impl LoadedSession {
             rotate_backup: false,
         }
     }
+}
+
+#[derive(Clone)]
+struct CachedSettingsSession {
+    path: PathBuf,
+    identity: session::FileIdentity,
+    loaded: LoadedSession,
+}
+
+static SETTINGS_SESSION_CACHE: OnceLock<Mutex<Vec<CachedSettingsSession>>> = OnceLock::new();
+
+fn settings_session_cache() -> &'static Mutex<Vec<CachedSettingsSession>> {
+    SETTINGS_SESSION_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn cache_loaded_session(path: &Path, identity: session::FileIdentity, loaded: &LoadedSession) {
+    let mut cache = settings_session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.retain(|entry| entry.path != path);
+    cache.push(CachedSettingsSession {
+        path: path.to_path_buf(),
+        identity,
+        loaded: loaded.clone(),
+    });
+    if cache.len() > MAX_CACHED_SESSIONS {
+        let excess = cache.len() - MAX_CACHED_SESSIONS;
+        cache.drain(..excess);
+    }
+}
+
+fn cached_loaded_session(path: &Path, identity: &session::FileIdentity) -> Option<LoadedSession> {
+    let cache = settings_session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .iter()
+        .find(|entry| entry.path == path && &entry.identity == identity)
+        .map(|entry| entry.loaded.clone())
+}
+
+fn cache_written_session(path: &Path, document: &SessionDocument) {
+    let Some(identity) = session::file_identity(path) else {
+        return;
+    };
+    cache_loaded_session(
+        path,
+        identity,
+        &LoadedSession {
+            document: Some(document.clone()),
+            found: true,
+            source: "primary",
+            source_schema_version: SESSION_SCHEMA_VERSION,
+            migrated: false,
+            warnings: Vec::new(),
+            rotate_backup: true,
+        },
+    );
 }
 
 impl SettingsCapability {
@@ -1243,10 +1303,10 @@ impl SettingsCapability {
         document.schema_version = SESSION_SCHEMA_VERSION;
         document.active_workspace_id = canonical_active_workspace_id(&document)?;
         normalize_session_active_tabs(&mut document)?;
-        let before = loaded.document.clone();
-        let content_changed = before.as_ref().is_none_or(|before| {
-            session_without_metadata(before) != session_without_metadata(&document)
-        });
+        let content_changed = loaded
+            .document
+            .as_ref()
+            .is_none_or(|before| !session_content_equal(before, &document));
         if !content_changed {
             loaded.document = Some(document);
             loaded.found = true;
@@ -1265,21 +1325,33 @@ impl SettingsCapability {
 
     fn load_session(&self) -> Result<LoadedSession, CoreError> {
         let path = &self.paths.session;
+        let identity = session::file_identity(path);
+        if let Some(identity) = identity.as_ref()
+            && let Some(loaded) = cached_loaded_session(path, identity)
+        {
+            return Ok(loaded);
+        }
         let backup = backup_path(path);
         if !path.exists() {
             return Ok(LoadedSession::none());
         }
         let primary = read_bounded(path, MAX_SESSION_BYTES, "session_too_large");
         match primary.and_then(|bytes| parse_session_bytes(&bytes, true)) {
-            Ok(parsed) => Ok(LoadedSession {
-                document: Some(parsed.document),
-                found: true,
-                source: "primary",
-                source_schema_version: parsed.source_schema_version,
-                migrated: parsed.migrated,
-                warnings: parsed.warnings,
-                rotate_backup: true,
-            }),
+            Ok(parsed) => {
+                let loaded = LoadedSession {
+                    document: Some(parsed.document),
+                    found: true,
+                    source: "primary",
+                    source_schema_version: parsed.source_schema_version,
+                    migrated: parsed.migrated,
+                    warnings: parsed.warnings,
+                    rotate_backup: true,
+                };
+                if let Some(identity) = identity {
+                    cache_loaded_session(path, identity, &loaded);
+                }
+                Ok(loaded)
+            }
             Err(primary_error)
                 if !matches!(
                     primary_error.code.as_str(),
@@ -1315,7 +1387,7 @@ impl SettingsCapability {
         rotate_backup: bool,
     ) -> Result<(), CoreError> {
         let value = session_storage_value(document)?;
-        let bytes = serde_json::to_vec_pretty(&value)
+        let bytes = serde_json::to_vec(&value)
             .map_err(|error| CoreError::new("serialization", error.to_string()))?;
         if bytes.len() as u64 > MAX_SESSION_BYTES {
             return Err(session_too_large());
@@ -1325,7 +1397,9 @@ impl SettingsCapability {
             &bytes,
             rotate_backup,
             "session_write_failed",
-        )
+        )?;
+        cache_written_session(&self.paths.session, document);
+        Ok(())
     }
 }
 
@@ -1678,11 +1752,11 @@ fn registered_session_state_schema(schema: &str, version: u64) -> bool {
         )
 }
 
-fn session_without_metadata(document: &SessionDocument) -> SessionDocument {
-    let mut document = document.clone();
-    document.revision.clear();
-    document.saved_at_unix_ms = 0;
-    document
+fn session_content_equal(left: &SessionDocument, right: &SessionDocument) -> bool {
+    left.schema_version == right.schema_version
+        && left.active_workspace_id == right.active_workspace_id
+        && left.workspaces == right.workspaces
+        && left.git_client_windows == right.git_client_windows
 }
 
 fn session_success_data(loaded: &LoadedSession, include_git: bool) -> Value {
@@ -1707,7 +1781,6 @@ fn session_success_data(loaded: &LoadedSession, include_git: bool) -> Value {
 
 fn session_storage_value(document: &SessionDocument) -> Result<Value, CoreError> {
     validate_session_schemas(document)?;
-    normalize_session_active_tabs(&mut document.clone())?;
     let mut value = serde_json::to_value(document)
         .map_err(|error| CoreError::new("serialization", error.to_string()))?;
     let object = value

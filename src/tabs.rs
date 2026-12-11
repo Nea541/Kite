@@ -15,6 +15,7 @@ use crate::windows_capability_ui::{
     self as session, GitClientWindowState as GitClientWindowSessionDto,
     SessionState as SessionStateDto, SessionTab as SessionTabDto, WORKBENCH_TAB_DOCUMENTS,
     WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
+    plan_restored_files_tabs,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -181,23 +182,35 @@ impl KiteWindow {
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         let requested_active = usize::try_from(state.active_tab).unwrap_or(0);
-        let mut restored_active = None;
-        let mut invalid_paths = Vec::new();
-        for (index, tab) in state.tabs.iter().enumerate() {
-            let path = PathBuf::from(&tab.current_directory);
-            if !path.is_dir() {
-                invalid_paths.push(tab.current_directory.clone());
-                continue;
+        let paths = state
+            .tabs
+            .iter()
+            .map(|tab| tab.current_directory.clone())
+            .collect::<Vec<_>>();
+        let plan = plan_restored_files_tabs(&paths, requested_active);
+        if !plan.slots.is_empty() {
+            let active = plan
+                .active_index
+                .unwrap_or_else(|| requested_active.min(plan.slots.len() - 1));
+            self.active_files_index = active;
+
+            // Start the visible workspace first. Remaining tabs keep their
+            // original order and defer all directory/device work until selected.
+            let mut creation_order = Vec::with_capacity(plan.slots.len());
+            creation_order.push(active);
+            creation_order.extend((0..plan.slots.len()).filter(|index| *index != active));
+            for position in creation_order {
+                let (state_index, is_active) = plan.slots[position];
+                let tab = &state.tabs[state_index];
+                let view = if is_active {
+                    Self::create_restored_tab(tab, self.clipboard.clone(), window, cx)
+                } else {
+                    Self::create_deferred_restored_tab(tab, self.clipboard.clone(), window, cx)
+                };
+                self.attach_files_tab_at(position, view, window, cx);
             }
-            if index == requested_active {
-                restored_active = Some(self.files_tabs.len());
-            }
-            let view = Self::create_restored_tab(tab, self.clipboard.clone(), window, cx);
-            self.attach_files_tab(view, window, cx);
         }
-        self.active_files_index = restored_active
-            .unwrap_or_else(|| requested_active.min(self.files_tabs.len().saturating_sub(1)));
-        invalid_paths
+        plan.invalid_paths
     }
 
     fn attach_files_tab(
@@ -206,13 +219,25 @@ impl KiteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.attach_files_tab_at(self.files_tabs.len(), view, window, cx);
+    }
+
+    fn attach_files_tab_at(
+        &mut self,
+        index: usize,
+        view: Entity<KiteApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let subscription = self.subscribe_files_tab(&view, window, cx);
         let tab_subscription = self.subscribe_files_requests(&view, window, cx);
-        self.files_tabs.push(FilesTabEntry {
+        let entry = FilesTabEntry {
             view,
             _subscription: subscription,
             _tab_subscription: tab_subscription,
-        });
+        };
+        self.files_tabs
+            .insert(index.min(self.files_tabs.len()), entry);
     }
 
     fn register_close_persistence(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +320,15 @@ impl KiteWindow {
         cx: &mut App,
     ) -> Entity<KiteApp> {
         cx.new(|cx| KiteApp::new_restored(state, clipboard, window, cx))
+    }
+
+    fn create_deferred_restored_tab(
+        state: &SessionTabDto,
+        clipboard: SharedClipboard,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<KiteApp> {
+        cx.new(|cx| KiteApp::new_restored_deferred(state, clipboard, window, cx))
     }
 
     fn create_launch_tab(
@@ -544,6 +578,11 @@ impl KiteWindow {
         }
         self.active_files_index = index;
         self.active_mode = WorkbenchTabKind::Files;
+        if let Some(entry) = self.files_tabs.get(index) {
+            entry
+                .view
+                .update(cx, |app, cx| app.activate_deferred_startup(window, cx));
+        }
         self.files_tab_scroll.scroll_to_item(index);
         self.sync_active_clipboard(cx);
         self.focus_active(window, cx);
@@ -566,11 +605,7 @@ impl KiteWindow {
         };
         self.files_tabs.remove(index);
         self.active_files_index = next_active;
-        self.sync_active_clipboard(cx);
-        self.focus_active(window, cx);
-        self.update_window_title(window, cx);
-        self.persist_session(cx);
-        cx.notify();
+        self.activate_files_tab(next_active, window, cx);
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
