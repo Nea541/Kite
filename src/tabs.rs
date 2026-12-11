@@ -15,8 +15,8 @@ use crate::windows_capability_ui::{
     self as session, GitClientWindowState as GitClientWindowSessionDto,
     SessionState as SessionStateDto, SessionTab as SessionTabDto, WORKBENCH_TAB_DOCUMENTS,
     WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab, WorkbenchTabKind,
+    plan_restored_files_tabs,
 };
-use crate::workbench::plan_restored_files_tabs;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

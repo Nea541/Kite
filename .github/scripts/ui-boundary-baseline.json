@@ -330,10 +330,6 @@
     "src/shell_fs.rs\trust-import:fs:SortSpec": 1,
     "src/shell_fs.rs\trust-import:fs:sort_entries": 1,
     "src/shell_fs.rs\trust-path:platform:paths_equal": 1,
-    "src/table.rs\trust-call:fs:sort_entries_if_needed": 3,
-    "src/table.rs\trust-import:fs:sort_entries_if_needed": 1,
-    "src/table.rs\trust-path:context_menu_model:ContextSurface": 4,
-    "src/tabs.rs\trust-call:workbench:plan_restored_files_tabs": 1,
-    "src/tabs.rs\trust-import:workbench:plan_restored_files_tabs": 1
+    "src/table.rs\trust-path:context_menu_model:ContextSurface": 4
   }
 }

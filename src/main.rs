@@ -129,13 +129,15 @@ fn schedule_noncritical_startup(cx: &mut gpui_kit::App) {
         cx.background_executor()
             .timer(std::time::Duration::ZERO)
             .await;
-        if let Err(error) = capture_integration::install(cx) {
-            eprintln!("Kite capture integration unavailable: {error}");
-        }
-        capture_window::restore_pinned_windows(cx);
-        open_capture_acceptance(cx);
-        open_mindmap_acceptance_window(cx);
-        cx.activate(true);
+        cx.update(|cx| {
+            if let Err(error) = capture_integration::install(cx) {
+                eprintln!("Kite capture integration unavailable: {error}");
+            }
+            capture_window::restore_pinned_windows(cx);
+            open_capture_acceptance(cx);
+            open_mindmap_acceptance_window(cx);
+            cx.activate(true);
+        });
     })
     .detach();
 }

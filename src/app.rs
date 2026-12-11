@@ -1665,7 +1665,6 @@ impl KiteApp {
             ],
         };
         let main_app = cx.weak_entity();
-        let directory_watcher_owner = main_app.clone();
         app.agent_panel
             .update(cx, |panel, _cx| panel.set_main_app(main_app));
         let agent_available = agent_profile_default(&app.agent_profiles).is_some();
@@ -1684,9 +1683,9 @@ impl KiteApp {
                 window,
                 cx,
             );
-            cx.spawn(async move |cx| {
+            cx.spawn(async move |app, cx| {
                 cx.background_executor().timer(Duration::ZERO).await;
-                let _ = directory_watcher_owner.update(cx, |app, cx| {
+                let _ = app.update(cx, |app, cx| {
                     if app.directory_watcher.is_none() {
                         app.start_directory_watcher(cx);
                     }

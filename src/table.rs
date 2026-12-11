@@ -4,9 +4,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _, h_flex, v_flex
 use gpui_kit::*;
 
 use crate::context_menu::{ContextMenuCapabilities, ContextMenuTarget, render_context_menu};
-use crate::fs::sort_entries_if_needed;
 use crate::windows_capability_ui as ui_preferences;
-use crate::windows_capability_ui::{FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec};
+use crate::windows_capability_ui::{
+    FileEntry, FileVcsStatus as VcsStatus, SortKey, SortSpec, sort_entries_if_needed,
+};
 use crate::windows_capability_ui::{VcsStatusSnapshot, apply_vcs_statuses};
 use gpui_kit::assets::IconName;
 

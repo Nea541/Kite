@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -91,12 +91,6 @@ struct PreparedContentState {
     document: MindmapDocumentDto,
     tree: MindmapTree,
     layout: MindmapLayout,
-    scene_index: MindmapSceneIndex,
-    layout_revision: u64,
-    viewport_cache_key: Option<MindmapViewportCacheKey>,
-    visible_node_indices: Vec<usize>,
-    visible_edge_indices: Vec<usize>,
-    render_edges: Rc<Vec<EdgeRender>>,
     selection: MindmapSelection,
     graph: GraphDraft,
     outline_rows: Vec<MindmapOutlineRow>,
@@ -396,6 +390,12 @@ pub struct MindmapWindow {
     sheet_index: usize,
     tree: MindmapTree,
     layout: MindmapLayout,
+    scene_index: MindmapSceneIndex,
+    layout_revision: u64,
+    viewport_cache_key: Option<MindmapViewportCacheKey>,
+    visible_node_indices: Vec<usize>,
+    visible_edge_indices: Vec<usize>,
+    render_edges: Rc<Vec<EdgeRender>>,
     selection: MindmapSelection,
     collapsed: BTreeSet<String>,
     search_input: Entity<InputState>,
