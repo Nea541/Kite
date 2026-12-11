@@ -250,11 +250,52 @@
     .preview-inner th, .preview-inner td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; }
     .status { flex: none; height: 28px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border-top: 1px solid var(--line); color: var(--text-3); background: var(--chrome); font-size: 8.5px; }
     .status .right { margin-left: auto; font-family: var(--mono); }
-    .inspector { min-width: 0; overflow: auto; border-left: 1px solid var(--line); background: var(--panel); }
+    .inspector { min-width: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); }
     .window:not(.has-inspector) .inspector { display: none; }
-    .inspector-head { height: 36px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 10px; font-weight: 650; }
+    .inspector-head { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 9px; border-bottom: 1px solid var(--line); }
+    .inspector-tabs { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); }
+    .inspector-tabs button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.5px; font-weight: 650; cursor: pointer; }
+    .inspector-tabs button.active { color: var(--text); background: var(--editor); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
     .inspector-head .icon-btn { margin-left: auto; }
-    .inspector-body { padding: 12px; }
+    .inspector-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+    .inspector-pane[hidden] { display: none !important; }
+    .agent-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .agent-header { flex: none; padding: 10px 11px 8px; border-bottom: 1px solid var(--line); }
+    .agent-header-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .agent-folder-chip { min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 8px; background: var(--selection-soft); color: var(--text-2); font-size: 8.5px; }
+    .agent-folder-chip strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 650; }
+    .agent-model-pill { margin-left: auto; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8px; }
+    .agent-header-action { width: 23px; height: 23px; display: grid; place-items: center; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; cursor: pointer; }
+    .agent-header-action:hover { color: var(--text); background: var(--selection-soft); }
+    .agent-context-row { margin-top: 7px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .agent-context-chip { max-width: 100%; display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 6px; color: var(--text-3); background: color-mix(in srgb, var(--text) 4.5%, transparent); font-size: 8px; }
+    .agent-context-chip strong { max-width: 142px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-weight: 550; }
+    .agent-thread { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 12px 11px 16px; }
+    .agent-empty-note { align-self: stretch; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--text-3); background: color-mix(in srgb, var(--text) 3%, transparent); font-size: 8.5px; line-height: 1.55; }
+    .agent-message { display: flex; flex-direction: column; gap: 4px; font-size: 9px; line-height: 1.58; }
+    .agent-message.user { align-items: flex-end; }
+    .agent-message.user .agent-bubble { max-width: 91%; padding: 7px 9px; border-radius: 10px 10px 3px 10px; color: var(--text); background: var(--selection-soft); }
+    .agent-message.assistant { display: grid; grid-template-columns: 21px minmax(0, 1fr); gap: 7px; align-items: start; }
+    .agent-avatar { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 7px; color: var(--accent); background: var(--accent-soft); font-size: 10px; }
+    .agent-answer { min-width: 0; color: var(--text-2); }
+    .agent-answer strong { color: var(--text); font-weight: 680; }
+    .agent-answer p { margin: 0 0 6px; }
+    .agent-answer ul { margin: 5px 0 0; padding-left: 16px; }
+    .agent-answer li { margin: 3px 0; }
+    .agent-message-actions { margin-top: 4px; display: flex; gap: 6px; color: var(--text-3); font-size: 7.5px; }
+    .agent-message-actions button { border: 0; padding: 0; color: inherit; background: transparent; font-size: inherit; cursor: pointer; }
+    .agent-composer { flex: none; padding: 9px 10px 10px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--chrome) 78%, transparent); }
+    .agent-input-shell { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--editor); }
+    .agent-input-shell:focus-within { border-color: color-mix(in srgb, var(--selection) 45%, var(--line)); box-shadow: 0 0 0 2px var(--selection-soft); }
+    .agent-input { width: 100%; min-height: 48px; max-height: 110px; padding: 8px 9px 3px; resize: none; border: 0; outline: 0; color: var(--text-2); background: transparent; font: 500 9px/1.5 var(--sans); }
+    .agent-input::placeholder { color: var(--text-3); }
+    .agent-input-footer { min-height: 29px; display: flex; align-items: center; gap: 3px; padding: 3px 5px; }
+    .agent-tool-toggle { height: 22px; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 7.5px; cursor: pointer; }
+    .agent-tool-toggle.active { color: var(--selection); background: var(--selection-soft); }
+    .agent-composer-spacer { flex: 1; }
+    .agent-round-button, .agent-send-button { width: 23px; height: 23px; display: grid; place-items: center; border: 0; border-radius: 50%; color: var(--text-3); background: transparent; cursor: pointer; }
+    .agent-send-button { color: #fff; background: var(--selection); }
+    .agent-context-strip { margin-bottom: 5px; color: var(--text-3); font-size: 7.5px; }
     .section { padding: 12px 0; border-top: 1px solid var(--line); }
     .section:first-child { padding-top: 0; border-top: 0; }
     .section-label { margin-bottom: 8px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
@@ -444,9 +485,15 @@ DocumentWindowLayout {
           <div class="status"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
         </section>
 
-        <aside class="inspector" aria-label="文档检查器">
-          <div class="inspector-head">检查器 <button class="icon-btn" id="inspectorClose" type="button">›</button></div>
-          <div class="inspector-body">
+        <aside class="inspector" aria-label="文档检查器与 Agent">
+          <div class="inspector-head">
+            <div class="inspector-tabs" id="inspectorTabs" role="tablist" aria-label="右侧面板">
+              <button type="button" data-inspector-view="details" class="active" role="tab" aria-selected="true">检查器</button>
+              <button type="button" data-inspector-view="agent" role="tab" aria-selected="false">Agent</button>
+            </div>
+            <button class="icon-btn" id="inspectorClose" type="button" title="折叠右侧面板" aria-label="折叠右侧面板">›</button>
+          </div>
+          <div class="inspector-body" id="detailsInspector" data-inspector-pane="details">
             <section class="section">
               <div class="section-label">文件</div>
               <div class="file-summary"><div class="big-icon">≡</div><div><strong id="inspectorFileName">README.md</strong><span>Markdown</span></div></div>
@@ -475,6 +522,42 @@ DocumentWindowLayout {
               <div class="toggle-row"><span>分栏同步滚动</span><span class="toggle"></span></div>
             </section>
           </div>
+          <div class="agent-pane" id="agentInspector" data-inspector-pane="agent" hidden aria-label="Agent 会话">
+            <div class="agent-header">
+              <div class="agent-header-row">
+                <div class="agent-folder-chip"><span>⌘</span><strong>Design System</strong><em>docs</em></div>
+                <button class="agent-model-pill" type="button">Flash</button>
+                <button class="agent-header-action" type="button" title="新建 Agent 会话" aria-label="新建 Agent 会话">＋</button>
+                <button class="agent-header-action" type="button" title="在独立窗口中打开" aria-label="在独立窗口中打开">↗</button>
+              </div>
+              <div class="agent-context-row">
+                <span class="agent-context-chip">◫ <strong id="agentContextFile">README.md</strong></span>
+                <span class="agent-context-chip">⌘ 跟随主窗口目录</span>
+              </div>
+            </div>
+            <div class="agent-thread" id="agentThread" aria-live="polite">
+              <div class="agent-empty-note">Agent 与主窗口共享当前目录、选中文件和模型状态。切换文件后，上下文会同步更新。</div>
+              <div class="agent-message user"><div class="agent-bubble">帮我总结这个文档窗口的布局原则。</div></div>
+              <div class="agent-message assistant">
+                <div class="agent-avatar">✦</div>
+                <div class="agent-answer"><p><strong>布局优先级</strong></p><ul><li>编辑区保持主要视觉权重。</li><li>导航树负责定位当前文件。</li><li>检查器与 Agent 共用同一右侧面板。</li></ul><div class="agent-message-actions"><button type="button">复制</button><button type="button">重新生成</button></div></div>
+              </div>
+            </div>
+            <div class="agent-composer">
+              <div class="agent-context-strip">上下文 · <span id="agentFolderLabel">docs</span> / <span id="agentFileLabel">README.md</span></div>
+              <div class="agent-input-shell">
+                <textarea class="agent-input" id="agentInput" rows="2" placeholder="向 Agent 询问当前文档…"></textarea>
+                <div class="agent-input-footer">
+                  <button class="agent-tool-toggle active" type="button">✦ 思考</button>
+                  <button class="agent-tool-toggle" type="button">⌕ 搜索</button>
+                  <span class="agent-composer-spacer"></span>
+                  <button class="agent-round-button" type="button" title="添加当前文件" aria-label="添加当前文件">⌁</button>
+                  <button class="agent-round-button" type="button" title="语音输入" aria-label="语音输入">◉</button>
+                  <button class="agent-send-button" id="agentSend" type="button" title="发送" aria-label="发送">↑</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </aside>
       </div>
     </section>
@@ -493,6 +576,9 @@ DocumentWindowLayout {
     const sidebarSlider = document.getElementById("sidebarSlider");
     const sidebarValue = document.getElementById("sidebarValue");
     const widthSwitch = document.getElementById("widthSwitch");
+    const inspectorTabs = document.getElementById("inspectorTabs");
+    const detailsInspector = document.getElementById("detailsInspector");
+    const agentInspector = document.getElementById("agentInspector");
 
     const state = {
       preset: "focus",
@@ -581,12 +667,38 @@ DocumentWindowLayout {
       render();
     });
 
-    [inspectorToggle, canvasInspectorToggle, inspectorClose].forEach((button) => {
+    [inspectorToggle, canvasInspectorToggle].forEach((button) => {
       button.addEventListener("click", () => {
         state.inspector = !state.inspector;
         state.preset = "custom";
         render();
       });
+    });
+
+    inspectorClose.addEventListener("click", () => {
+      state.inspector = false;
+      state.preset = "custom";
+      render();
+    });
+
+    function setInspectorView(view) {
+      const showAgent = view === "agent";
+      inspectorTabs.querySelectorAll("[data-inspector-view]").forEach((button) => {
+        const active = button.dataset.inspectorView === view;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-selected", String(active));
+      });
+      detailsInspector.hidden = showAgent;
+      agentInspector.hidden = !showAgent;
+      if (!state.inspector) {
+        state.inspector = true;
+        render();
+      }
+    }
+
+    inspectorTabs.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-inspector-view]");
+      if (button) setInspectorView(button.dataset.inspectorView);
     });
 
     const gutter = document.getElementById("gutter");
@@ -620,7 +732,32 @@ DocumentWindowLayout {
         const name = row.dataset.doc;
         renderWindowPath(documentPaths[name] || ["~", name]);
         document.getElementById("inspectorFileName").textContent = name;
+        document.getElementById("agentContextFile").textContent = name;
+        document.getElementById("agentFileLabel").textContent = name;
+        const parts = documentPaths[name] || ["~", name];
+        document.getElementById("agentFolderLabel").textContent = parts.length > 2
+          ? parts.slice(1, -1).join(" / ")
+          : "Design System";
       });
+    });
+
+    const agentInput = document.getElementById("agentInput");
+    const agentSend = document.getElementById("agentSend");
+    agentSend.addEventListener("click", () => {
+      const value = agentInput.value.trim();
+      if (!value) return;
+      const thread = document.getElementById("agentThread");
+      const user = document.createElement("div");
+      user.className = "agent-message user";
+      user.innerHTML = '<div class="agent-bubble"></div>';
+      user.querySelector(".agent-bubble").textContent = value;
+      thread.appendChild(user);
+      agentInput.value = "";
+      const assistant = document.createElement("div");
+      assistant.className = "agent-message assistant";
+      assistant.innerHTML = '<div class="agent-avatar">✦</div><div class="agent-answer"><p>已收到。当前 Demo 复用主窗口 Agent 面板布局，生产接入时共享同一 Agent 会话模型。</p></div>';
+      thread.appendChild(assistant);
+      thread.scrollTop = thread.scrollHeight;
     });
 
     renderWindowPath(documentPaths["README.md"]);
