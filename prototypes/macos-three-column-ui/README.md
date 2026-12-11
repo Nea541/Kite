@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | Interaction V1 | 冻结历史存档 / Review Build 15 | [`v1/`](./v1/) |
 | Interaction V2 | 当前迭代 / Review Build 44 | [`v2/`](./v2/) |
+| Document Layout Lab | 独立 Documents 窗口布局实验 | [`document-layout-lab/`](./document-layout-lab/) |
 
 根入口 `index.html` 会保留查询参数并跳转到 V2。版本来源与边界见 [`VERSIONS.md`](./VERSIONS.md)，macOS 生产接线见 [`macos-interaction-v2-production.md`](../../docs/design/macos-interaction-v2-production.md)。
 
@@ -23,6 +24,13 @@ python3 -m http.server 8777 --bind 127.0.0.1
 V1 历史存档：<http://127.0.0.1:8777/v1/>。
 
 V1/V2 均为单文件、无外部运行依赖。
+
+## 在线 Demo
+
+- Interaction V2：<https://nea541.github.io/Kite/>
+- Document Layout Lab：<https://nea541.github.io/Kite/document-layout-lab/>
+
+GitHub Pages 由 `.github/workflows/pages.yml` 在 `main` 分支更新后自动发布。
 
 ## 查询参数
 

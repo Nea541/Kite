@@ -10,7 +10,7 @@ struct EditorNavigatorView: View {
 
     @FocusState private var focusedField: FocusedField?
     @State private var isEditingLocation = false
-    @State private var pendingActiveFileScroll = false
+    @State private var pendingActiveFileScroll = true
 
     private enum FocusedField: Hashable {
         case search
@@ -36,16 +36,20 @@ struct EditorNavigatorView: View {
             statusBar
                 .background(Color.primary.opacity(0.018))
         }
-        .frame(minWidth: 224, idealWidth: 252, maxWidth: 304)
+        .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
         .frame(maxHeight: .infinity)
         .background {
             KiteNavigationSurface()
         }
         .onAppear {
+            pendingActiveFileScroll = model.activeEntry != nil
             model.reloadIfNeeded()
         }
         .onChange(of: model.focusRequest) { request in
             handleFocusRequest(request)
+        }
+        .onChange(of: model.context.activeFile?.path) { _ in
+            pendingActiveFileScroll = model.activeEntry != nil
         }
     }
 
@@ -68,11 +72,13 @@ struct EditorNavigatorView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                Text(model.context.tool.title)
+                Text(model.context.folderName)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
+            .layoutPriority(1)
 
             Spacer(minLength: 4)
 
@@ -186,35 +192,67 @@ struct EditorNavigatorView: View {
                 }
             } else {
                 HStack(spacing: 4) {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 3) {
-                            ForEach(Array(model.context.breadcrumbs.enumerated()), id: \.element.id) { index, segment in
-                                if index > 0 {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 7.5, weight: .semibold))
-                                        .foregroundStyle(.quaternary)
-                                }
+                    ScrollViewReader { breadcrumbProxy in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 3) {
+                                ForEach(Array(model.context.breadcrumbs.enumerated()), id: \.element.id) { index, segment in
+                                    if index > 0 {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 7.5, weight: .semibold))
+                                            .foregroundStyle(.quaternary)
+                                    }
 
-                                Button {
-                                    model.locate(.directory(segment.path))
-                                } label: {
-                                    Text(segment.title)
-                                        .font(.system(size: 10.5, weight: segment.isHome ? .semibold : .regular))
-                                        .foregroundStyle(segment.path == model.context.workingDirectory ? .primary : .secondary)
-                                        .lineLimit(1)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("前往 \(segment.path)")
-                                .contextMenu {
-                                    directoryContextMenu(
-                                        path: segment.path,
-                                        name: segment.title
+                                    Button {
+                                        if segment.isFile {
+                                            model.locate(.file(segment.path))
+                                        } else {
+                                            model.locate(.directory(segment.path))
+                                        }
+                                    } label: {
+                                        Text(segment.title)
+                                            .font(.system(
+                                                size: 10.5,
+                                                weight: segment.isFile || segment.isHome ? .semibold : .regular
+                                            ))
+                                            .foregroundStyle(
+                                                segment.isFile || segment.path == model.context.workingDirectory
+                                                    ? .primary
+                                                    : .secondary
+                                            )
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(segment.id)
+                                    .help(segment.path)
+                                    .accessibilityLabel(
+                                        segment.isFile
+                                            ? "定位打开文件 \(segment.path)"
+                                            : "前往 \(segment.path)"
                                     )
+                                    .contextMenu {
+                                        if segment.isFile {
+                                            entryContextMenu(
+                                                for: model.activeEntry ?? model.context.activeFile
+                                                    ?? EditorNavigatorEntry(path: segment.path, isDirectory: false)
+                                            )
+                                        } else {
+                                            directoryContextMenu(
+                                                path: segment.path,
+                                                name: segment.title
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                        .scrollIndicators(.hidden)
+                        .onAppear {
+                            scrollBreadcrumbsToEnd(using: breadcrumbProxy)
+                        }
+                        .onChange(of: model.context.breadcrumbs.map(\.id)) { _ in
+                            scrollBreadcrumbsToEnd(using: breadcrumbProxy)
+                        }
                     }
-                    .scrollIndicators(.hidden)
 
                     EditorNavigatorIconButton(
                         title: "编辑位置路径",
@@ -238,36 +276,7 @@ struct EditorNavigatorView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    let sections = model.locationSections
-                    if !sections.standard.isEmpty {
-                        sectionTitle("位置")
-                        ForEach(sections.standard) { location in
-                            EditorNavigatorLocationRow(
-                                location: location,
-                                isSelected: EditorPath.canonical(location.path) == model.context.workingDirectory,
-                                contextMenu: locationContextMenu(for: location)
-                            ) {
-                                model.activate(location)
-                            }
-                        }
-                    }
-
-                    if !sections.volumes.isEmpty {
-                        sectionTitle("磁盘与网络")
-                            .padding(.top, 9)
-                        ForEach(sections.volumes) { location in
-                            EditorNavigatorLocationRow(
-                                location: location,
-                                isSelected: EditorPath.canonical(location.path) == model.context.workingDirectory,
-                                contextMenu: locationContextMenu(for: location)
-                            ) {
-                                model.activate(location)
-                            }
-                        }
-                    }
-
-                    sectionTitle("当前目录")
-                        .padding(.top, 10)
+                    currentDirectoryHeader
                         .contextMenu { currentDirectoryContextMenu }
 
                     if model.filteredEntries.isEmpty {
@@ -294,6 +303,35 @@ struct EditorNavigatorView: View {
                             .id(entry.id)
                         }
                     }
+
+                    let sections = model.locationSections
+                    if !sections.standard.isEmpty {
+                        sectionTitle("位置")
+                            .padding(.top, 14)
+                        ForEach(sections.standard) { location in
+                            EditorNavigatorLocationRow(
+                                location: location,
+                                isSelected: EditorPath.canonical(location.path) == model.context.workingDirectory,
+                                contextMenu: locationContextMenu(for: location)
+                            ) {
+                                model.activate(location)
+                            }
+                        }
+                    }
+
+                    if !sections.volumes.isEmpty {
+                        sectionTitle("磁盘与网络")
+                            .padding(.top, 9)
+                        ForEach(sections.volumes) { location in
+                            EditorNavigatorLocationRow(
+                                location: location,
+                                isSelected: EditorPath.canonical(location.path) == model.context.workingDirectory,
+                                contextMenu: locationContextMenu(for: location)
+                            ) {
+                                model.activate(location)
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 7)
@@ -312,6 +350,36 @@ struct EditorNavigatorView: View {
                 scrollToActiveFile(using: proxy)
             }
         }
+    }
+
+    private var currentDirectoryHeader: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 10)
+
+            Image(systemName: "folder.fill")
+                .font(.system(size: 12, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Color.accentColor)
+
+            Text(model.context.folderName)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            Text("\(model.filteredEntries.count)")
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 30)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6.5))
+        .help(model.context.displayPath)
+        .accessibilityLabel("当前目录 \(model.context.folderName)，\(model.filteredEntries.count) 项")
     }
 
     private var statusBar: some View {
@@ -336,12 +404,12 @@ struct EditorNavigatorView: View {
 
             Spacer(minLength: 4)
 
-            Text(model.context.displayPath)
+            Text(model.context.activeDisplayPath)
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(model.context.workingDirectory)
+                .help(model.context.activeFile?.path ?? model.context.workingDirectory)
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
@@ -357,13 +425,20 @@ struct EditorNavigatorView: View {
             .padding(.bottom, 2)
     }
 
+    private func scrollBreadcrumbsToEnd(using proxy: ScrollViewProxy) {
+        guard let lastID = model.context.breadcrumbs.last?.id else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(lastID, anchor: .trailing)
+        }
+    }
+
     private func scrollToActiveFile(using proxy: ScrollViewProxy) {
         guard let activeEntry = model.activeEntry,
               model.filteredEntries.contains(where: { $0.id == activeEntry.id }) else {
             return
         }
         pendingActiveFileScroll = false
-        withAnimation(.easeOut(duration: 0.16)) {
+        DispatchQueue.main.async {
             proxy.scrollTo(activeEntry.id, anchor: .center)
         }
     }

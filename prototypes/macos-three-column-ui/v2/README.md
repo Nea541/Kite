@@ -3,6 +3,7 @@
 这是当前持续迭代的交互版本，当前为 Review Build 44。
 
 - 入口：`/prototypes/macos-three-column-ui/v2/`
+- Document 布局实验：`/prototypes/macos-three-column-ui/document-layout-lab/`
 - 根入口 `../` 会自动保留查询参数并跳转到 V2。
 - V1 历史存档：`../v1/`
 

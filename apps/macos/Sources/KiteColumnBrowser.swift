@@ -103,11 +103,14 @@ struct KiteColumnBrowser: View {
                             markContentReadyIfNeeded()
                         }
                         .onChange(of: model.columns.map(\.id)) { _ in
+                            // Directory navigation commits the active column in one frame. Animating
+                            // this scroll competes with the scroll view's trailing anchor and makes
+                            // the target column visibly over-travel before settling.
                             model.syncColumnDirectoryWatchers()
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                             markContentReadyIfNeeded()
                         }
@@ -120,7 +123,12 @@ struct KiteColumnBrowser: View {
                             )
                             markContentReadyIfNeeded()
                         }
-                        .onChange(of: model.columns.map(\.isLoading)) { _ in
+                        .onChange(of: model.columns.map(\.isLoading)) { loadingStates in
+                            // Warm the scroll-backed list after content arrives. Switching containers
+                            // on hover changes the tree immediately before a click and causes a flash.
+                            if loadingStates.contains(false) {
+                                model.prepareInteractiveColumnRendering()
+                            }
                             markContentReadyIfNeeded()
                         }
                         .onChange(of: showsPreview) { _ in
@@ -141,7 +149,7 @@ struct KiteColumnBrowser: View {
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                         }
                         .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
@@ -165,7 +173,7 @@ struct KiteColumnBrowser: View {
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                         }
                         .onChange(of: showsDateColumn) { _ in
@@ -199,7 +207,6 @@ struct KiteColumnBrowser: View {
             }
         }
         .animation(.snappy(duration: 0.22), value: showsColumnDetails)
-        .animation(.snappy(duration: 0.22), value: detailedColumnWidth)
         .animation(.snappy(duration: 0.22), value: rightPaneMode)
         .task(id: detailsMeasurementKey) {
             await measureDetailedColumnWidth()
@@ -521,10 +528,9 @@ private extension Comparable {
 private extension View {
     @ViewBuilder
     func kiteDefaultTrailingAnchor() -> some View {
-        if #available(macOS 15.0, *) {
-            defaultScrollAnchor(.trailing)
-                .defaultScrollAnchor(.trailing, for: .sizeChanges)
-        } else if #available(macOS 14.0, *) {
+        if #available(macOS 14.0, *) {
+            // Set the initial edge only. Re-anchoring on every size change fights
+            // the explicit active-column scroll performed above.
             defaultScrollAnchor(.trailing)
         } else {
             self
@@ -710,7 +716,9 @@ private struct KiteBrowserColumn: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if column.isLoading {
+            if let loadError = column.loadError {
+                directoryErrorState(loadError)
+            } else if column.isLoading {
                 loadingState
             } else if column.entries.isEmpty {
                 emptyState
@@ -1199,6 +1207,52 @@ private struct KiteBrowserColumn: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("正在加载 \(column.title)")
     }
+
+    private func directoryErrorState(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 24, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.orange)
+
+            Text("无法打开文件夹")
+                .font(.system(size: 13, weight: .semibold))
+
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+
+            HStack(spacing: 8) {
+                Button("重试") {
+                    model.retryDirectoryColumn(index)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("在 Finder 中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([
+                        URL(fileURLWithPath: column.path)
+                    ])
+                }
+                .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+
+            if message.contains("拒绝访问") || message.contains("系统保护") {
+                Button("打开权限设置") {
+                    KitePermissionsOnboardingWindowController.show(force: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("无法打开文件夹 \(column.title)：\(message)")
+    }
 }
 
 private struct KiteFileDropModifier: ViewModifier {
@@ -1302,9 +1356,6 @@ private struct KiteBrowserRow: View {
         .buttonStyle(.plain)
         .onHover { hovered in
             isHovering = hovered
-            if hovered {
-                model.prepareInteractiveColumnRendering()
-            }
             directoryPrefetchTask?.cancel()
             directoryPrefetchTask = nil
             guard hovered, entry.isDirectory else { return }

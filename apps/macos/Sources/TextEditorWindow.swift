@@ -790,9 +790,10 @@ struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
     let saveAsHandler: (() -> Void)?
+    let minimumWorkspaceWidth: CGFloat
 
     @State private var mode: KiteDocumentViewMode
-    @State private var inspectorExpanded = true
+    @State private var inspectorExpanded = false
     @State private var confirmReload = false
     @State private var splitSyncEnabled = true
     @State private var splitScrollFraction = 0.0
@@ -802,10 +803,12 @@ struct TextEditorWindowView: View {
     init(
         model: TextEditorDocumentModel,
         embedsInWorkbench: Bool = false,
+        minimumWorkspaceWidth: CGFloat = 0,
         saveAsHandler: (() -> Void)? = nil
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
+        self.minimumWorkspaceWidth = minimumWorkspaceWidth
         self.saveAsHandler = saveAsHandler
         _mode = State(initialValue: model.isMarkdown ? .live : .source)
         _liveWebController = StateObject(wrappedValue: KiteMarkdownWebController())
@@ -848,7 +851,10 @@ struct TextEditorWindowView: View {
             }
             .padding(10)
         }
-        .frame(minWidth: embedsInWorkbench ? 0 : 720, minHeight: embedsInWorkbench ? 0 : 520)
+        .frame(
+            minWidth: max(embedsInWorkbench ? 0 : 720, minimumWorkspaceWidth),
+            minHeight: embedsInWorkbench ? 620 : 520
+        )
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_250_000_000)
@@ -2111,7 +2117,7 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         self.documentModel = try TextEditorDocumentModel(path: path, capability: capability)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+            contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -2120,7 +2126,7 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
-        window.minSize = NSSize(width: 720, height: 520)
+        window.minSize = NSSize(width: 960, height: 640)
         window.contentViewController = NSHostingController(
             rootView: TextEditorWindowView(model: documentModel)
         )

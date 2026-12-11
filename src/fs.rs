@@ -589,10 +589,11 @@ pub fn load_directory(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, 
 
 fn load_directory_entries(path: &Path) -> Result<(Vec<FileEntry>, usize), String> {
     #[cfg(target_os = "macos")]
-    if let Some(entries) =
-        load_directory_bulk(path).map_err(|error| folder_error("读取", &error))?
-    {
-        return Ok(entries);
+    match load_directory_bulk(path) {
+        Ok(Some(entries)) => return Ok(entries),
+        // The bulk attribute API is an optimization, not a capability boundary. Some
+        // mounted or protected directories reject it even when read_dir still works.
+        Ok(None) | Err(_) => {}
     }
     load_directory_portable(path)
 }

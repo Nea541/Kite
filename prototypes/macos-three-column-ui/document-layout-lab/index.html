@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kite Document Layout Lab</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ece8e3;
+      --chrome: rgba(246, 245, 243, .88);
+      --panel: rgba(250, 249, 247, .82);
+      --editor: #f8f8f7;
+      --preview: #fbfaf8;
+      --line: rgba(42, 36, 31, .11);
+      --line-strong: rgba(42, 36, 31, .18);
+      --text: #201b18;
+      --text-2: #5e5752;
+      --text-3: #8d857e;
+      --accent: #e66d37;
+      --accent-soft: rgba(230, 109, 55, .13);
+      --selection: #3f91db;
+      --selection-soft: rgba(63, 145, 219, .14);
+      --shadow: 0 28px 90px rgba(40, 31, 24, .22), 0 2px 10px rgba(40, 31, 24, .10);
+      --mono: "SFMono-Regular", "Cascadia Code", "Roboto Mono", Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      --window-width: 1440px;
+      --sidebar-width: 300px;
+      --inspector-width: 284px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #171513;
+        --chrome: rgba(31, 29, 27, .88);
+        --panel: rgba(35, 33, 31, .82);
+        --editor: #1f1d1b;
+        --preview: #23211f;
+        --line: rgba(255, 250, 245, .10);
+        --line-strong: rgba(255, 250, 245, .17);
+        --text: #f4eee8;
+        --text-2: #c4bbb3;
+        --text-3: #8f8780;
+        --accent: #ff8b55;
+        --accent-soft: rgba(255, 139, 85, .14);
+        --selection: #69b5f0;
+        --selection-soft: rgba(105, 181, 240, .15);
+        --shadow: 0 28px 100px rgba(0, 0, 0, .52), 0 2px 12px rgba(0, 0, 0, .35);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 12% 8%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 30%),
+        radial-gradient(circle at 92% 18%, color-mix(in srgb, var(--selection) 10%, transparent), transparent 28%),
+        var(--bg);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    .lab-bar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      min-height: 70px;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      padding: 12px 24px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--chrome) 92%, transparent);
+      backdrop-filter: blur(24px) saturate(1.18);
+    }
+    .lab-title { min-width: 230px; }
+    .lab-title strong { display: block; font-size: 14px; letter-spacing: -.015em; }
+    .lab-title span { display: block; margin-top: 3px; color: var(--text-3); font-size: 10px; }
+    .lab-group { display: flex; align-items: center; gap: 8px; }
+    .lab-group-label { color: var(--text-3); font-size: 9px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em; }
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--panel) 80%, transparent);
+    }
+    .segmented button {
+      border: 0;
+      border-radius: 7px;
+      padding: 6px 10px;
+      background: transparent;
+      color: var(--text-3);
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .segmented button.active { color: var(--text); background: var(--selection-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 18%, transparent); }
+    .slider-wrap { display: flex; align-items: center; gap: 7px; color: var(--text-3); font-size: 9px; }
+    .slider-wrap input { width: 108px; accent-color: var(--selection); }
+    .lab-spacer { flex: 1; }
+    .lab-toggle {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 6px 10px;
+      background: var(--panel);
+      cursor: pointer;
+      font-size: 10px;
+    }
+    .stage { padding: 34px 24px 80px; overflow: auto; }
+    .window {
+      width: min(var(--window-width), calc(100vw - 48px));
+      height: min(840px, calc(100vh - 138px));
+      min-height: 620px;
+      margin: 0 auto;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+      border-radius: 18px;
+      background: var(--chrome);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(30px) saturate(1.25);
+      transition: width .18s ease, grid-template-columns .18s ease;
+    }
+    .window-chrome {
+      height: 46px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 13px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--chrome) 84%, transparent);
+    }
+    .traffic { display: flex; gap: 7px; margin-right: 4px; }
+    .traffic i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+    .traffic i:nth-child(1) { background: #ff5f57; }
+    .traffic i:nth-child(2) { background: #febc2e; }
+    .traffic i:nth-child(3) { background: #28c840; }
+    .window-path { min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 9.5px; }
+    .window-path strong { color: var(--text); font-weight: 650; }
+    .window-path .chevron { opacity: .45; }
+    .window-badge { margin-left: auto; height: 22px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 6px; color: var(--text-3); background: var(--selection-soft); font-size: 8.5px; }
+    .app-grid {
+      height: calc(100% - 46px);
+      display: grid;
+      grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    }
+    .window.has-inspector .app-grid { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width); }
+    .navigator {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--line);
+      background: var(--panel);
+    }
+    .nav-head { padding: 14px 12px 10px; display: flex; align-items: center; gap: 9px; }
+    .nav-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--selection); background: var(--selection-soft); font-size: 13px; }
+    .nav-copy { min-width: 0; }
+    .nav-copy strong { display: block; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .nav-copy span { display: block; margin-top: 2px; color: var(--text-3); font-size: 8.5px; }
+    .nav-tools { margin-left: auto; display: flex; gap: 3px; }
+    .icon-btn {
+      width: 25px;
+      height: 25px;
+      display: inline-grid;
+      place-items: center;
+      border: 0;
+      border-radius: 6px;
+      color: var(--text-3);
+      background: transparent;
+      cursor: pointer;
+      font-size: 11px;
+    }
+    .icon-btn:hover { color: var(--text); background: var(--selection-soft); }
+    .search {
+      margin: 0 10px 8px;
+      height: 29px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 9px;
+      border-radius: 7px;
+      background: color-mix(in srgb, var(--text) 5.5%, transparent);
+      color: var(--text-3);
+      font-size: 9.5px;
+    }
+    .search span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .crumbs { margin: 0 10px 7px; display: flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 8.5px; overflow: hidden; }
+    .crumbs b { color: var(--text); font-weight: 650; white-space: nowrap; }
+    .crumbs span { white-space: nowrap; }
+    .tree { flex: 1; overflow: auto; padding: 4px 7px 12px; scrollbar-width: thin; }
+    .tree-row {
+      width: 100%;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 7px 0 calc(7px + var(--depth, 0) * 14px);
+      border: 0;
+      border-radius: 6px;
+      color: var(--text-2);
+      background: transparent;
+      text-align: left;
+      font-size: 9.5px;
+      cursor: pointer;
+    }
+    .tree-row:hover { color: var(--text); background: var(--selection-soft); }
+    .tree-row.active { color: var(--text); background: var(--selection-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 13%, transparent); }
+    .tree-row.directory { font-weight: 600; color: var(--text); }
+    .tree-row .chevron { width: 10px; color: var(--text-3); font-size: 7px; }
+    .tree-row .file-icon { width: 15px; color: var(--text-3); text-align: center; }
+    .tree-row.active .file-icon { color: var(--selection); }
+    .tree-row .name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tree-row .meta { color: var(--text-3); font-size: 8px; font-weight: 400; }
+    .nav-section { padding: 12px 12px 4px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+    .place { width: 100%; height: 27px; display: flex; align-items: center; gap: 7px; padding: 0 12px; border: 0; background: transparent; color: var(--text-2); font-size: 9.5px; text-align: left; }
+    .place i { width: 15px; color: var(--selection); text-align: center; }
+    .workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--editor); }
+    .tabs { flex: none; height: 34px; display: flex; align-items: flex-end; gap: 3px; padding: 4px 9px 0; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--chrome); }
+    .tab { height: 29px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; color: var(--text-3); background: transparent; font-size: 9px; white-space: nowrap; }
+    .tab.active { color: var(--text); border-color: var(--line); background: var(--editor); }
+    .tab .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .toolbar { flex: none; height: 40px; display: flex; align-items: center; gap: 5px; padding: 5px 9px; border-bottom: 1px solid var(--line); background: var(--chrome); }
+    .tool-rule { width: 1px; height: 18px; margin: 0 3px; background: var(--line); }
+    .toolbar .spacer { flex: 1; }
+    .mode-switch { display: flex; gap: 1px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); }
+    .mode-switch button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.5px; cursor: pointer; }
+    .mode-switch button.active { color: var(--text); background: var(--editor); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .save-state { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); font-size: 8.5px; }
+    .save-state::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--selection); }
+    .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+    .canvas.mode-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .canvas.mode-preview .editor-pane { display: none; }
+    .canvas.mode-edit .preview-pane { display: none; }
+    .editor-pane, .preview-pane { min-width: 0; min-height: 0; overflow: auto; }
+    .editor-pane { display: grid; grid-template-columns: 40px minmax(0, 1fr); background: var(--editor); }
+    .gutter { padding: 16px 8px 36px 0; border-right: 1px solid var(--line); color: var(--text-3); font: 500 10px/1.72 var(--mono); text-align: right; user-select: none; }
+    .source { margin: 0; padding: 16px 18px 36px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; font: 500 11px/1.72 var(--mono); }
+    .source .heading { color: var(--text); font-weight: 700; }
+    .source .accent { color: var(--accent); }
+    .source .selection { color: var(--selection); }
+    .preview-pane { padding: 34px clamp(26px, 4vw, 58px) 74px; background: var(--preview); }
+    .preview-inner { max-width: 680px; margin: 0 auto; color: var(--text-2); font-size: 12px; line-height: 1.75; }
+    .preview-meta { display: flex; gap: 7px; color: var(--text-3); font-size: 8.5px; }
+    .preview-inner h1 { margin: 15px 0 11px; color: var(--text); font-size: 34px; line-height: 1.08; letter-spacing: -.04em; }
+    .preview-inner h2 { margin: 26px 0 9px; color: var(--text); font-size: 18px; letter-spacing: -.02em; }
+    .preview-inner p { margin: 0 0 12px; }
+    .preview-inner blockquote { margin: 18px 0; padding: 3px 0 3px 14px; border-left: 2px solid var(--accent); color: var(--text-2); }
+    .preview-inner code { padding: 1px 5px; border-radius: 5px; color: var(--accent); background: color-mix(in srgb, var(--text) 5.5%, transparent); font: 500 10px/1.5 var(--mono); }
+    .preview-inner pre { margin: 16px 0; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); overflow: auto; }
+    .preview-inner table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+    .preview-inner th, .preview-inner td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+    .status { flex: none; height: 28px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border-top: 1px solid var(--line); color: var(--text-3); background: var(--chrome); font-size: 8.5px; }
+    .status .right { margin-left: auto; font-family: var(--mono); }
+    .inspector { min-width: 0; overflow: auto; border-left: 1px solid var(--line); background: var(--panel); }
+    .window:not(.has-inspector) .inspector { display: none; }
+    .inspector-head { height: 36px; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 10px; font-weight: 650; }
+    .inspector-head .icon-btn { margin-left: auto; }
+    .inspector-body { padding: 12px; }
+    .section { padding: 12px 0; border-top: 1px solid var(--line); }
+    .section:first-child { padding-top: 0; border-top: 0; }
+    .section-label { margin-bottom: 8px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+    .file-summary { display: flex; align-items: center; gap: 9px; }
+    .file-summary .big-icon { width: 33px; height: 33px; display: grid; place-items: center; border-radius: 8px; color: var(--selection); background: var(--selection-soft); }
+    .file-summary strong { display: block; font-size: 10.5px; }
+    .file-summary span { display: block; margin-top: 3px; color: var(--text-3); font-size: 8.5px; }
+    .meta-row { display: flex; justify-content: space-between; gap: 12px; margin-top: 7px; color: var(--text-3); font-size: 8.5px; }
+    .meta-row b { color: var(--text-2); font-weight: 550; text-align: right; }
+    .outline button { width: 100%; height: 25px; display: flex; align-items: center; gap: 6px; border: 0; border-radius: 6px; color: var(--text-2); background: transparent; text-align: left; font-size: 9px; }
+    .outline button:hover { color: var(--text); background: var(--selection-soft); }
+    .outline button span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .outline button .level { margin-left: auto; color: var(--text-3); font: 500 8px/1 var(--mono); }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; color: var(--text-2); font-size: 9px; }
+    .toggle { width: 28px; height: 16px; border-radius: 99px; background: var(--selection); position: relative; }
+    .toggle::after { content: ""; position: absolute; width: 12px; height: 12px; right: 2px; top: 2px; border-radius: 50%; background: white; }
+    .lab-note { width: min(1440px, calc(100vw - 48px)); margin: 18px auto 0; display: flex; align-items: center; gap: 12px; color: var(--text-3); font-size: 9.5px; }
+    .lab-note b { color: var(--text-2); }
+    @media (max-width: 1100px) {
+      .lab-bar { flex-wrap: wrap; }
+      .lab-title { min-width: 100%; }
+      .window { height: 760px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="lab-bar">
+    <div class="lab-title">
+      <strong>Document Layout Lab</strong>
+      <span>独立 Documents 窗口布局实验 · 不连接生产实现</span>
+    </div>
+    <div class="lab-group">
+      <span class="lab-group-label">Preset</span>
+      <div class="segmented" id="presetSwitch" aria-label="布局预设">
+        <button type="button" data-preset="focus" class="active">Focus</button>
+        <button type="button" data-preset="split">Split</button>
+        <button type="button" data-preset="review">Review</button>
+        <button type="button" data-preset="outline">Outline</button>
+      </div>
+    </div>
+    <div class="lab-group">
+      <span class="lab-group-label">Sidebar</span>
+      <label class="slider-wrap"><input id="sidebarSlider" type="range" min="240" max="360" value="300"><span id="sidebarValue">300</span></label>
+    </div>
+    <div class="lab-group">
+      <span class="lab-group-label">Inspector</span>
+      <button class="lab-toggle" id="inspectorToggle" type="button" aria-pressed="false">隐藏</button>
+    </div>
+    <div class="lab-spacer"></div>
+    <div class="segmented" id="widthSwitch" aria-label="窗口宽度">
+      <button type="button" data-width="1280">1280</button>
+      <button type="button" data-width="1440" class="active">1440</button>
+      <button type="button" data-width="1680">1680</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="window" id="demoWindow" aria-label="Document 窗口布局 Demo">
+      <div class="window-chrome">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <div class="window-path"><span>Design System</span><span class="chevron">›</span><span>docs</span><span class="chevron">›</span><strong id="windowFileName">README.md</strong></div>
+        <span class="window-badge">Layout Lab</span>
+      </div>
+      <div class="app-grid">
+        <aside class="navigator">
+          <div class="nav-head">
+            <div class="nav-icon">⌘</div>
+            <div class="nav-copy"><strong>Design System</strong><span>docs</span></div>
+            <div class="nav-tools"><button class="icon-btn" type="button" title="定位当前文件">◎</button><button class="icon-btn" type="button" title="刷新">↻</button></div>
+          </div>
+          <div class="search">⌕ <span>搜索当前目录</span></div>
+          <div class="crumbs"><span>~</span><span>›</span><span>Design System</span><span>›</span><span>docs</span><span>›</span><b>README.md</b></div>
+          <div class="tree" id="fileTree">
+            <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span></button>
+            <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">docs</span></button>
+            <button class="tree-row directory" type="button" style="--depth:2"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">guides</span></button>
+            <button class="tree-row active" type="button" style="--depth:3" data-doc="README.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">README.md</span><span class="meta">12 KB</span></button>
+            <button class="tree-row" type="button" style="--depth:3" data-doc="window-routing.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">window-routing.md</span><span class="meta">6 KB</span></button>
+            <button class="tree-row" type="button" style="--depth:2" data-doc="release-notes.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">release-notes.md</span><span class="meta">4 KB</span></button>
+            <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">›</span><span class="file-icon">▰</span><span class="name">prototypes</span></button>
+            <button class="tree-row" type="button" style="--depth:1" data-doc="UI_REFACTOR.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">UI_REFACTOR.md</span><span class="meta">8 KB</span></button>
+            <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">›</span><span class="file-icon">▰</span><span class="name">sources</span></button>
+          </div>
+          <div class="nav-section">位置</div>
+          <button class="place" type="button"><i>⌂</i><span>个人</span></button>
+          <button class="place" type="button"><i>□</i><span>桌面</span></button>
+          <button class="place" type="button"><i>▤</i><span>文稿</span></button>
+          <button class="place" type="button"><i>↓</i><span>下载</span></button>
+        </aside>
+
+        <section class="workspace">
+          <div class="tabs">
+            <button class="tab active" type="button"><span>≡</span><span>README.md</span><span class="dot"></span></button>
+            <button class="tab" type="button"><span>≡</span><span>window-routing.md</span></button>
+            <button class="tab" type="button"><span>≡</span><span>release-notes.md</span></button>
+            <button class="icon-btn" type="button" title="新建文档">＋</button>
+          </div>
+          <div class="toolbar">
+            <button class="icon-btn" type="button" title="保存">↥</button>
+            <button class="icon-btn" type="button" title="撤销">↶</button>
+            <button class="icon-btn" type="button" title="重做">↷</button>
+            <span class="tool-rule"></span>
+            <button class="icon-btn" type="button" title="查找">⌕</button>
+            <button class="icon-btn" type="button" title="替换">↻</button>
+            <span class="tool-rule"></span>
+            <button class="icon-btn" type="button" title="粗体"><b>B</b></button>
+            <button class="icon-btn" type="button" title="斜体"><i>I</i></button>
+            <button class="icon-btn" type="button" title="链接">↗</button>
+            <button class="icon-btn" type="button" title="代码">&lt;/&gt;</button>
+            <div class="spacer"></div>
+            <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="文档视图">
+              <button type="button" data-mode="edit" class="active">源码</button>
+              <button type="button" data-mode="split">分栏</button>
+              <button type="button" data-mode="preview">预览</button>
+            </div>
+            <span class="tool-rule"></span>
+            <span class="save-state">已保存</span>
+            <button class="icon-btn active" id="canvasInspectorToggle" type="button" title="检查器" aria-pressed="false">▥</button>
+          </div>
+          <div class="canvas mode-edit" id="canvas">
+            <section class="editor-pane" aria-label="Markdown 源码">
+              <pre class="gutter" id="gutter"></pre>
+              <pre class="source" id="source"><span class="heading"># Kite UI Refactor</span>
+
+<span class="accent">&gt;</span> 三栏主从结构不是三张卡片，而是一条从位置到内容再到判断的连续路径。
+
+<span class="heading">## 文档窗口目标</span>
+
+- 打开文件时自动展开并定位完整路径
+- 编辑区优先获得稳定宽度
+- 检查器按需出现，不挤占首屏
+- 工具栏只保留高频动作
+- 窗口打开后无需手动调整即可阅读
+
+<span class="heading">## Layout contract</span>
+
+| 区域 | 目标 |
+| --- | --- |
+| Navigator | 280–340 px |
+| Editor | ≥ 680 px |
+| Inspector | 260–300 px，可折叠 |
+
+```swift
+DocumentWindowLayout {
+    Sidebar(width: 300)
+    Editor(minWidth: 680)
+    OptionalInspector(width: 284)
+}
+```
+
+<span class="heading">## Review notes</span>
+
+<span class="selection">当前 Demo 只验证布局与信息层级，不连接真实文件系统。</span></pre>
+            </section>
+            <section class="preview-pane" aria-label="Markdown 预览">
+              <article class="preview-inner">
+                <div class="preview-meta"><span>Markdown</span><span>·</span><span>UTF-8</span><span>·</span><span>已保存</span></div>
+                <h1>Kite UI Refactor</h1>
+                <blockquote>三栏主从结构不是三张卡片，而是一条从位置到内容再到判断的连续路径。</blockquote>
+                <h2>文档窗口目标</h2>
+                <ul>
+                  <li>打开文件时自动展开并定位完整路径</li>
+                  <li>编辑区优先获得稳定宽度</li>
+                  <li>检查器按需出现，不挤占首屏</li>
+                  <li>工具栏只保留高频动作</li>
+                  <li>窗口打开后无需手动调整即可阅读</li>
+                </ul>
+                <h2>Layout contract</h2>
+                <table>
+                  <thead><tr><th>区域</th><th>目标</th></tr></thead>
+                  <tbody>
+                    <tr><td>Navigator</td><td>280–340 px</td></tr>
+                    <tr><td>Editor</td><td>≥ 680 px</td></tr>
+                    <tr><td>Inspector</td><td>260–300 px，可折叠</td></tr>
+                  </tbody>
+                </table>
+                <pre><code>DocumentWindowLayout {
+    Sidebar(width: 300)
+    Editor(minWidth: 680)
+    OptionalInspector(width: 284)
+}</code></pre>
+                <p>当前 Demo 只验证布局与信息层级，不连接真实文件系统。</p>
+              </article>
+            </section>
+          </div>
+          <div class="status"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right" id="statusPath">~/Design System/docs/guides/README.md</span></div>
+        </section>
+
+        <aside class="inspector" aria-label="文档检查器">
+          <div class="inspector-head">检查器 <button class="icon-btn" id="inspectorClose" type="button">›</button></div>
+          <div class="inspector-body">
+            <section class="section">
+              <div class="section-label">文件</div>
+              <div class="file-summary"><div class="big-icon">≡</div><div><strong id="inspectorFileName">README.md</strong><span>Markdown</span></div></div>
+              <div class="meta-row"><span>位置</span><b>guides</b></div>
+              <div class="meta-row"><span>大小</span><b>12 KB</b></div>
+              <div class="meta-row"><span>修改时间</span><b>刚刚</b></div>
+              <div class="meta-row"><span>编码</span><b>UTF-8 · LF</b></div>
+            </section>
+            <section class="section outline">
+              <div class="section-label">大纲</div>
+              <button type="button"><span>Kite UI Refactor</span><span class="level">H1</span></button>
+              <button type="button" style="padding-left:15px"><span>文档窗口目标</span><span class="level">H2</span></button>
+              <button type="button" style="padding-left:15px"><span>Layout contract</span><span class="level">H2</span></button>
+              <button type="button" style="padding-left:15px"><span>Review notes</span><span class="level">H2</span></button>
+            </section>
+            <section class="section">
+              <div class="section-label">统计</div>
+              <div class="meta-row"><span>字符</span><b>1,248</b></div>
+              <div class="meta-row"><span>行</span><b>46</b></div>
+              <div class="meta-row"><span>标题</span><b>4</b></div>
+              <div class="meta-row"><span>阅读</span><b>2 min</b></div>
+            </section>
+            <section class="section">
+              <div class="section-label">编辑器</div>
+              <div class="toggle-row"><span>自动保存</span><span class="toggle"></span></div>
+              <div class="toggle-row"><span>分栏同步滚动</span><span class="toggle"></span></div>
+            </section>
+          </div>
+        </aside>
+      </div>
+    </section>
+    <div class="lab-note"><b>Review 提示：</b>先选预设，再微调导航宽度和检查器；目标是保证编辑区始终获得主要视觉权重。</div>
+  </main>
+
+  <script>
+    const root = document.documentElement;
+    const demoWindow = document.getElementById("demoWindow");
+    const canvas = document.getElementById("canvas");
+    const presetSwitch = document.getElementById("presetSwitch");
+    const modeSwitch = document.getElementById("modeSwitch");
+    const inspectorToggle = document.getElementById("inspectorToggle");
+    const canvasInspectorToggle = document.getElementById("canvasInspectorToggle");
+    const inspectorClose = document.getElementById("inspectorClose");
+    const sidebarSlider = document.getElementById("sidebarSlider");
+    const sidebarValue = document.getElementById("sidebarValue");
+    const widthSwitch = document.getElementById("widthSwitch");
+
+    const state = {
+      preset: "focus",
+      mode: "edit",
+      inspector: false,
+      sidebar: 300,
+      width: 1440
+    };
+
+    function syncButtons(container, attribute, value) {
+      container.querySelectorAll("button").forEach((button) => {
+        button.classList.toggle("active", button.dataset[attribute] === String(value));
+      });
+    }
+
+    function render() {
+      const availableWidth = Math.min(state.width, window.innerWidth - 48);
+      const compact = availableWidth < 1500;
+      const effectiveSidebar = compact ? Math.min(state.sidebar, 280) : state.sidebar;
+      const effectiveInspector = compact ? 264 : 284;
+      root.style.setProperty("--sidebar-width", `${effectiveSidebar}px`);
+      root.style.setProperty("--inspector-width", `${effectiveInspector}px`);
+      root.style.setProperty("--window-width", `${state.width}px`);
+      demoWindow.classList.toggle("has-inspector", state.inspector);
+      sidebarSlider.value = state.sidebar;
+      sidebarValue.textContent = state.sidebar;
+      inspectorToggle.textContent = state.inspector ? "隐藏" : "显示";
+      inspectorToggle.setAttribute("aria-pressed", String(state.inspector));
+      canvasInspectorToggle.classList.toggle("active", state.inspector);
+      canvasInspectorToggle.setAttribute("aria-pressed", String(state.inspector));
+      syncButtons(presetSwitch, "preset", state.preset);
+      syncButtons(modeSwitch, "mode", state.mode);
+      syncButtons(widthSwitch, "width", state.width);
+      canvas.className = `canvas mode-${state.mode}`;
+    }
+
+    function applyPreset(name) {
+      state.preset = name;
+      if (name === "focus") {
+        state.mode = "edit";
+        state.inspector = false;
+        state.sidebar = 300;
+        state.width = 1440;
+      } else if (name === "split") {
+        state.mode = "split";
+        state.inspector = false;
+        state.sidebar = 280;
+        state.width = 1440;
+      } else if (name === "review") {
+        state.mode = "edit";
+        state.inspector = true;
+        state.sidebar = 300;
+        state.width = 1680;
+      } else if (name === "outline") {
+        state.mode = "split";
+        state.inspector = true;
+        state.sidebar = 340;
+        state.width = 1680;
+      }
+      render();
+    }
+
+    presetSwitch.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-preset]");
+      if (button) applyPreset(button.dataset.preset);
+    });
+
+    modeSwitch.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-mode]");
+      if (!button) return;
+      state.mode = button.dataset.mode;
+      state.preset = "custom";
+      render();
+    });
+
+    widthSwitch.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-width]");
+      if (!button) return;
+      state.width = Number(button.dataset.width);
+      render();
+    });
+
+    sidebarSlider.addEventListener("input", () => {
+      state.sidebar = Number(sidebarSlider.value);
+      state.preset = "custom";
+      render();
+    });
+
+    [inspectorToggle, canvasInspectorToggle, inspectorClose].forEach((button) => {
+      button.addEventListener("click", () => {
+        state.inspector = !state.inspector;
+        state.preset = "custom";
+        render();
+      });
+    });
+
+    const gutter = document.getElementById("gutter");
+    const source = document.getElementById("source");
+    const lineCount = source.textContent.split("\n").length;
+    gutter.textContent = Array.from({ length: lineCount }, (_, index) => index + 1).join("\n");
+
+    document.querySelectorAll("[data-doc]").forEach((row) => {
+      row.addEventListener("click", () => {
+        document.querySelectorAll("[data-doc]").forEach((item) => item.classList.remove("active"));
+        row.classList.add("active");
+        const name = row.dataset.doc;
+        document.getElementById("windowFileName").textContent = name;
+        document.getElementById("inspectorFileName").textContent = name;
+        document.getElementById("statusPath").textContent = `~/Design System/docs/guides/${name}`;
+      });
+    });
+
+    applyPreset("focus");
+    window.addEventListener("resize", render);
+  </script>
+</body>
+</html>
