@@ -245,7 +245,7 @@ WARNING: Application performed a reentrant operation in its NSTableView delegate
 构建最终 App：
 
 ```bash
-PATH=/Users/wyz/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH \
+PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH" \
   bash apps/macos/build.sh
 ```
 
@@ -264,7 +264,7 @@ python3 scripts/performance/startup.py \
 运行类型化分页测试：
 
 ```bash
-PATH=/Users/wyz/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH \
+PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH" \
   cargo test --locked --test core_api_ffi
 ```
 
