@@ -51,11 +51,6 @@ struct KiteColumnBrowser: View {
 
     var body: some View {
         GeometryReader { _ in
-            let fusedColumnCount = min(2, model.columns.count)
-            let standaloneColumns = Array(
-                model.columns.dropLast(fusedColumnCount).enumerated()
-            )
-            let fusedColumns = Array(model.columns.suffix(2))
             HStack(spacing: KiteColumnBrowserMetrics.paneSpacing) {
                 GeometryReader { columnViewport in
                     ScrollViewReader { proxy in
@@ -64,23 +59,11 @@ struct KiteColumnBrowser: View {
                                 alignment: .top,
                                 spacing: KiteColumnBrowserMetrics.columnSpacing
                             ) {
-                                ForEach(standaloneColumns, id: \.element.id) { item in
-                                    browserColumn(
-                                        item.element,
-                                        index: item.offset,
-                                        isActive: item.offset == model.columns.count - 1,
-                                        joinsFusedGlassSurface: false
-                                    )
-                                }
-
-                                if fusedColumns.count == 2 {
-                                    fusedColumnPair(fusedColumns)
-                                } else if let column = fusedColumns.first {
+                                ForEach(Array(model.columns.enumerated()), id: \.element.id) { index, column in
                                     browserColumn(
                                         column,
-                                        index: 0,
-                                        isActive: true,
-                                        joinsFusedGlassSurface: false
+                                        index: index,
+                                        isActive: index == model.columns.count - 1
                                     )
                                 }
                             }
@@ -103,11 +86,14 @@ struct KiteColumnBrowser: View {
                             markContentReadyIfNeeded()
                         }
                         .onChange(of: model.columns.map(\.id)) { _ in
+                            // Directory navigation commits the active column in one frame. Animating
+                            // this scroll competes with the scroll view's trailing anchor and makes
+                            // the target column visibly over-travel before settling.
                             model.syncColumnDirectoryWatchers()
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                             markContentReadyIfNeeded()
                         }
@@ -120,7 +106,12 @@ struct KiteColumnBrowser: View {
                             )
                             markContentReadyIfNeeded()
                         }
-                        .onChange(of: model.columns.map(\.isLoading)) { _ in
+                        .onChange(of: model.columns.map(\.isLoading)) { loadingStates in
+                            // Warm the scroll-backed list after content arrives. Switching containers
+                            // on hover changes the tree immediately before a click and causes a flash.
+                            if loadingStates.contains(false) {
+                                model.prepareInteractiveColumnRendering()
+                            }
                             markContentReadyIfNeeded()
                         }
                         .onChange(of: showsPreview) { _ in
@@ -141,7 +132,7 @@ struct KiteColumnBrowser: View {
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                         }
                         .onChange(of: model.selectedColumnEntries.map(\.path)) { _ in
@@ -165,7 +156,7 @@ struct KiteColumnBrowser: View {
                             scrollToActiveColumn(
                                 proxy,
                                 viewportWidth: columnViewport.size.width,
-                                animated: true
+                                animated: false
                             )
                         }
                         .onChange(of: showsDateColumn) { _ in
@@ -199,7 +190,6 @@ struct KiteColumnBrowser: View {
             }
         }
         .animation(.snappy(duration: 0.22), value: showsColumnDetails)
-        .animation(.snappy(duration: 0.22), value: detailedColumnWidth)
         .animation(.snappy(duration: 0.22), value: rightPaneMode)
         .task(id: detailsMeasurementKey) {
             await measureDetailedColumnWidth()
@@ -209,8 +199,7 @@ struct KiteColumnBrowser: View {
     private func browserColumn(
         _ column: BrowserColumn,
         index: Int,
-        isActive: Bool,
-        joinsFusedGlassSurface: Bool
+        isActive: Bool
     ) -> some View {
         KiteBrowserColumn(
             model: model,
@@ -226,7 +215,6 @@ struct KiteColumnBrowser: View {
                 ? detailedColumnWidth
                 : KiteTheme.columnWidth,
             usesLazyRendering: model.usesInteractiveColumnRendering,
-            joinsFusedGlassSurface: joinsFusedGlassSurface,
             onToggleDetails: {
                 withAnimation(.snappy(duration: 0.22)) {
                     showsColumnDetails.toggle()
@@ -238,29 +226,6 @@ struct KiteColumnBrowser: View {
                 }
             }
         )
-    }
-
-    private func fusedColumnPair(_ columns: [BrowserColumn]) -> some View {
-        let firstIndex = max(model.columns.count - 2, 0)
-        return KiteFusedGlassColumnPair {
-            browserColumn(
-                columns[0],
-                index: firstIndex,
-                isActive: false,
-                joinsFusedGlassSurface: true
-            )
-            .id(columns[0].id)
-
-            KiteFusedGlassDivider()
-
-            browserColumn(
-                columns[1],
-                index: firstIndex + 1,
-                isActive: true,
-                joinsFusedGlassSurface: true
-            )
-            .id(columns[1].id)
-        }
     }
 
     private func markContentReadyIfNeeded() {
@@ -521,10 +486,9 @@ private extension Comparable {
 private extension View {
     @ViewBuilder
     func kiteDefaultTrailingAnchor() -> some View {
-        if #available(macOS 15.0, *) {
-            defaultScrollAnchor(.trailing)
-                .defaultScrollAnchor(.trailing, for: .sizeChanges)
-        } else if #available(macOS 14.0, *) {
+        if #available(macOS 14.0, *) {
+            // Set the initial edge only. Re-anchoring on every size change fights
+            // the explicit active-column scroll performed above.
             defaultScrollAnchor(.trailing)
         } else {
             self
@@ -576,108 +540,26 @@ private enum KiteColumnBrowserMetrics {
     static let paneSpacing: CGFloat = 6
 }
 
-private struct KiteFusedGlassColumnPair<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let content: Content
-    private let cornerRadius: CGFloat = 20
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        KiteGlassEffectContainer(spacing: 0) {
-            HStack(alignment: .top, spacing: 0) {
-                content
-            }
-            .frame(maxHeight: .infinity)
-            .kiteGlass(.panel, cornerRadius: cornerRadius)
-            .overlay {
-                shape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.20 : 0.52),
-                                Color.primary.opacity(0.08),
-                                Color.white.opacity(colorScheme == .dark ? 0.08 : 0.20),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.12),
-                                Color.clear,
-                                Color.white.opacity(colorScheme == .dark ? 0.02 : 0.05),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .blendMode(.plusLighter)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.09), radius: 14, y: 4)
-        }
-    }
-}
-
-private struct KiteFusedGlassDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(
-                LinearGradient(
-                    colors: [
-                        Color.primary.opacity(0.025),
-                        Color.primary.opacity(0.13),
-                        Color.white.opacity(0.16),
-                        Color.primary.opacity(0.04),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .frame(width: 0.6)
-            .frame(maxHeight: .infinity)
-            .allowsHitTesting(false)
-    }
-}
-
 private struct KiteBrowserColumnSurfaceModifier: ViewModifier {
     let isActive: Bool
-    let joinsFusedGlassSurface: Bool
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if joinsFusedGlassSurface {
-            content
-        } else {
-            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-            content
-                .background(
-                    Color(nsColor: .controlBackgroundColor).opacity(0.42),
-                    in: shape
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        content
+            .background(
+                Color(nsColor: .controlBackgroundColor).opacity(0.42),
+                in: shape
+            )
+            .background(.ultraThinMaterial, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    isActive
+                        ? Color.accentColor.opacity(0.22)
+                        : Color.primary.opacity(0.07),
+                    lineWidth: 0.7
                 )
-                .background(.ultraThinMaterial, in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        isActive
-                            ? Color.accentColor.opacity(0.22)
-                            : Color.primary.opacity(0.07),
-                        lineWidth: 0.7
-                    )
-                }
-                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
-        }
+            }
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
     }
 }
 
@@ -693,7 +575,6 @@ private struct KiteBrowserColumn: View {
     @Binding var preferredColumnWidth: Double
     let columnWidth: CGFloat
     let usesLazyRendering: Bool
-    let joinsFusedGlassSurface: Bool
     let onToggleDetails: () -> Void
     let onShowDetails: () -> Void
 
@@ -745,12 +626,7 @@ private struct KiteBrowserColumn: View {
         .frame(width: columnWidth)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .modifier(
-            KiteBrowserColumnSurfaceModifier(
-                isActive: isActive,
-                joinsFusedGlassSurface: joinsFusedGlassSurface
-            )
-        )
+        .modifier(KiteBrowserColumnSurfaceModifier(isActive: isActive))
         .animation(.snappy(duration: 0.22), value: showsDetails)
         .animation(.snappy(duration: 0.18), value: model.activeColumnSearchPath)
         .onHover { hovered in
@@ -1302,9 +1178,6 @@ private struct KiteBrowserRow: View {
         .buttonStyle(.plain)
         .onHover { hovered in
             isHovering = hovered
-            if hovered {
-                model.prepareInteractiveColumnRendering()
-            }
             directoryPrefetchTask?.cancel()
             directoryPrefetchTask = nil
             guard hovered, entry.isDirectory else { return }
