@@ -470,6 +470,38 @@
       "acceptance": "Route preview inspect and document read/save through KiteCapabilityClient, remove these fingerprints, and pass macOS Preview/Edit smoke.",
       "release_blocking": true,
       "issue": "https://github.com/wyz541/Kite/issues/271"
+    },
+    {
+      "id": "windows-table-rs-rust-fs-sort-idempotence",
+      "platform": "windows",
+      "files": [
+        "src/table.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):fs:sort_entries_if_needed$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "The table checks whether already-loaded Core entries need sorting before presenting or re-sorting them; it owns no file state or side effects.",
+      "acceptance": "Keep the loader/sort implementation in Core and verify table ordering with UI compile and Swift/Rust parity smoke coverage.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "windows-tabs-rs-rust-workbench-restore-plan",
+      "platform": "windows",
+      "files": [
+        "src/tabs.rs"
+      ],
+      "fingerprint_patterns": [
+        "^rust-(?:import|path|call|reexport):workbench:plan_restored_files_tabs$"
+      ],
+      "category": "ui-only",
+      "owner": "ui-presentation",
+      "reason": "The tabs shell consumes a pure restoration plan to decide which visible tab hydrates eagerly; session parsing and normalization remain in Core.",
+      "acceptance": "Keep restored-tab state and persistence in Core, and verify eager/deferred tab hydration through the session and tab smoke suites.",
+      "release_blocking": false,
+      "issue": null
     }
   ]
 }
