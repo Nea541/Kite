@@ -226,8 +226,6 @@
     .mode-switch { display: flex; gap: 1px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); }
     .mode-switch button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.5px; cursor: pointer; }
     .mode-switch button.active { color: var(--text); background: var(--editor); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-    .save-state { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); font-size: 8.5px; }
-    .save-state::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--selection); }
     .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
     .canvas.mode-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .canvas.mode-preview .editor-pane { display: none; }
@@ -375,7 +373,6 @@
               <button type="button" data-mode="preview">预览</button>
             </div>
             <span class="tool-rule"></span>
-            <span class="save-state">已保存</span>
             <button class="icon-btn active" id="canvasInspectorToggle" type="button" title="检查器" aria-pressed="false">▥</button>
           </div>
           <div class="canvas mode-edit" id="canvas">
