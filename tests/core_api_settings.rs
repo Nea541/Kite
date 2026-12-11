@@ -557,7 +557,7 @@ fn session_get_cache_is_invalidated_by_external_file_replacement() {
     invoke(
         &mut api,
         "session_save",
-        json!({ "session": files_session(&first, &[first.clone()], 0) }),
+        json!({ "session": files_session(&first, std::slice::from_ref(&first), 0) }),
         "session-cache-first-save",
     );
     let cached = invoke(
@@ -574,7 +574,7 @@ fn session_get_cache_is_invalidated_by_external_file_replacement() {
     let replacement = root.join("session.next");
     fs::write(
         &replacement,
-        serde_json::to_vec(&files_session(&second, &[second.clone()], 0)).unwrap(),
+        serde_json::to_vec(&files_session(&second, std::slice::from_ref(&second), 0)).unwrap(),
     )
     .unwrap();
     fs::rename(&replacement, root.join("session.json")).unwrap();
