@@ -137,9 +137,11 @@
     .traffic i:nth-child(1) { background: #ff5f57; }
     .traffic i:nth-child(2) { background: #febc2e; }
     .traffic i:nth-child(3) { background: #28c840; }
-    .window-path { min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 9.5px; }
-    .window-path strong { color: var(--text); font-weight: 650; }
-    .window-path .chevron { opacity: .45; }
+    .window-path { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; color: var(--text-3); font-size: 10px; white-space: nowrap; }
+    .window-path span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .window-path .path-root { flex: none; color: var(--text-2); font-family: var(--mono); }
+    .window-path strong { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 680; white-space: nowrap; }
+    .window-path .chevron { flex: none; opacity: .42; }
     .window-badge { margin-left: auto; height: 22px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 6px; color: var(--text-3); background: var(--selection-soft); font-size: 8.5px; }
     .app-grid {
       height: calc(100% - 46px);
@@ -186,9 +188,6 @@
       font-size: 9.5px;
     }
     .search span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .crumbs { margin: 0 10px 7px; display: flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 8.5px; overflow: hidden; }
-    .crumbs b { color: var(--text); font-weight: 650; white-space: nowrap; }
-    .crumbs span { white-space: nowrap; }
     .tree { flex: 1; overflow: auto; padding: 4px 7px 12px; scrollbar-width: thin; }
     .tree-row {
       width: 100%;
@@ -321,7 +320,7 @@
     <section class="window" id="demoWindow" aria-label="Document 窗口布局 Demo">
       <div class="window-chrome">
         <div class="traffic"><i></i><i></i><i></i></div>
-        <div class="window-path"><span>Design System</span><span class="chevron">›</span><span>docs</span><span class="chevron">›</span><strong id="windowFileName">README.md</strong></div>
+        <div class="window-path" id="windowPath" aria-label="完整文件路径"></div>
         <span class="window-badge">Layout Lab</span>
       </div>
       <div class="app-grid">
@@ -332,7 +331,6 @@
             <div class="nav-tools"><button class="icon-btn" type="button" title="定位当前文件">◎</button><button class="icon-btn" type="button" title="刷新">↻</button></div>
           </div>
           <div class="search">⌕ <span>搜索当前目录</span></div>
-          <div class="crumbs"><span>~</span><span>›</span><span>Design System</span><span>›</span><span>docs</span><span>›</span><b>README.md</b></div>
           <div class="tree" id="fileTree">
             <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span></button>
             <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">docs</span></button>
@@ -446,7 +444,7 @@ DocumentWindowLayout {
               </article>
             </section>
           </div>
-          <div class="status"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right" id="statusPath">~/Design System/docs/guides/README.md</span></div>
+          <div class="status"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
         </section>
 
         <aside class="inspector" aria-label="文档检查器">
@@ -599,17 +597,36 @@ DocumentWindowLayout {
     const lineCount = source.textContent.split("\n").length;
     gutter.textContent = Array.from({ length: lineCount }, (_, index) => index + 1).join("\n");
 
+    const documentPaths = {
+      "README.md": ["~", "Design System", "docs", "guides", "README.md"],
+      "window-routing.md": ["~", "Design System", "docs", "guides", "window-routing.md"],
+      "release-notes.md": ["~", "Design System", "docs", "release-notes.md"],
+      "UI_REFACTOR.md": ["~", "Design System", "UI_REFACTOR.md"]
+    };
+
+    function renderWindowPath(parts) {
+      const container = document.getElementById("windowPath");
+      container.innerHTML = parts.map((part, index) => {
+        const isFile = index === parts.length - 1;
+        const node = isFile ? "<strong></strong>" : "<span></span>";
+        const className = index === 0 ? ' class="path-root"' : "";
+        return (index ? '<span class="chevron">›</span>' : "") +
+          (isFile ? `<strong>${part.replace(/[&<>"']/g, "")}</strong>` : `<span${className}>${part.replace(/[&<>"']/g, "")}</span>`);
+      }).join("");
+      container.setAttribute("aria-label", parts.join(" / "));
+    }
+
     document.querySelectorAll("[data-doc]").forEach((row) => {
       row.addEventListener("click", () => {
         document.querySelectorAll("[data-doc]").forEach((item) => item.classList.remove("active"));
         row.classList.add("active");
         const name = row.dataset.doc;
-        document.getElementById("windowFileName").textContent = name;
+        renderWindowPath(documentPaths[name] || ["~", name]);
         document.getElementById("inspectorFileName").textContent = name;
-        document.getElementById("statusPath").textContent = `~/Design System/docs/guides/${name}`;
       });
     });
 
+    renderWindowPath(documentPaths["README.md"]);
     applyPreset("focus");
     window.addEventListener("resize", render);
   </script>
