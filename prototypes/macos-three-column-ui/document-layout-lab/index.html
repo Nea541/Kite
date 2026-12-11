@@ -156,8 +156,8 @@
       border-right: 1px solid var(--line);
       background: var(--panel);
     }
-    .nav-controls { flex: none; display: flex; align-items: center; gap: 4px; padding: 10px 10px 8px; }
-    .nav-tools { flex: none; display: flex; gap: 2px; }
+    .file-tree-toolbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    .nav-tools { flex: none; display: flex; gap: 1px; }
     .icon-btn {
       width: 25px;
       height: 25px;
@@ -345,7 +345,7 @@
     body.annotate .preview-pane[data-layout-label]::before { top: 5px; bottom: auto; }
     body.annotate .inspector[data-layout-label]::before { top: 40px; left: 6px; }
     body.annotate .status[data-layout-label]::before { top: 2px; left: auto; right: 7px; }
-    body.annotate .nav-controls[data-layout-label]::before { top: 2px; left: 6px; }
+    body.annotate .file-tree-toolbar[data-layout-label]::before { top: 2px; left: 6px; }
     body.annotate .tree[data-layout-label]::before { top: 3px; left: 6px; }
     body.annotate .agent-header[data-layout-label]::before,
     body.annotate .agent-thread[data-layout-label]::before,
@@ -405,9 +405,14 @@
       </div>
       <div class="app-grid">
         <aside class="navigator" data-layout-label="NAVIGATION SIDEBAR">
-          <div class="nav-controls" data-layout-label="NAVIGATION CONTROLS">
+          <div class="file-tree-toolbar" data-layout-label="FILE TREE TOOLBAR" aria-label="文件树工具栏">
             <div class="search">⌕ <span>搜索当前目录</span></div>
-            <div class="nav-tools"><button class="icon-btn" type="button" title="定位当前文件">◎</button><button class="icon-btn" type="button" title="刷新">↻</button></div>
+            <div class="nav-tools">
+              <button class="icon-btn" type="button" title="新建文件或文件夹" aria-label="新建文件或文件夹">＋</button>
+              <button class="icon-btn" type="button" title="定位当前文件" aria-label="定位当前文件">◎</button>
+              <button class="icon-btn" type="button" title="刷新文件树" aria-label="刷新文件树">↻</button>
+              <button class="icon-btn" type="button" title="更多文件树操作" aria-label="更多文件树操作">…</button>
+            </div>
           </div>
           <div class="tree" id="fileTree" data-layout-label="FILE TREE">
             <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span></button>
