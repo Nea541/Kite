@@ -41,7 +41,11 @@ pub(crate) struct FileIdentity {
     file_index: Option<u64>,
 }
 
-pub(crate) fn file_identity(metadata: &fs::Metadata) -> FileIdentity {
+pub(crate) fn file_identity(path: &Path, metadata: &fs::Metadata) -> FileIdentity {
+    #[cfg(windows)]
+    let windows_id = crate::platform::windows_file_id(path);
+    #[cfg(not(windows))]
+    let _ = path;
     FileIdentity {
         len: metadata.len(),
         modified: metadata.modified().ok(),
@@ -56,9 +60,9 @@ pub(crate) fn file_identity(metadata: &fs::Metadata) -> FileIdentity {
         #[cfg(windows)]
         last_write_time: metadata.last_write_time(),
         #[cfg(windows)]
-        volume_serial_number: metadata.volume_serial_number(),
+        volume_serial_number: windows_id.map(|identity| identity.volume_serial_number),
         #[cfg(windows)]
-        file_index: metadata.file_index(),
+        file_index: windows_id.map(|identity| identity.file_index),
     }
 }
 

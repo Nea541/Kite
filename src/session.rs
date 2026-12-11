@@ -64,6 +64,8 @@ pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
     if !metadata.is_file() {
         return None;
     }
+    #[cfg(windows)]
+    let windows_id = crate::platform::windows_file_id(path);
     Some(FileIdentity {
         len: metadata.len(),
         #[cfg(unix)]
@@ -79,9 +81,9 @@ pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
         #[cfg(unix)]
         ctime_nsec: metadata.ctime_nsec(),
         #[cfg(windows)]
-        volume_serial_number: metadata.volume_serial_number(),
+        volume_serial_number: windows_id.map(|identity| identity.volume_serial_number),
         #[cfg(windows)]
-        file_index: metadata.file_index(),
+        file_index: windows_id.map(|identity| identity.file_index),
         #[cfg(windows)]
         creation_time: metadata.creation_time(),
         #[cfg(windows)]

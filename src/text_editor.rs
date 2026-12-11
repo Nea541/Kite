@@ -168,7 +168,7 @@ impl TextDocument {
             ));
         }
 
-        let identity = file_identity(&metadata);
+        let identity = file_identity(path, &metadata);
         if let Some(document) = cached_document(path, &identity) {
             return Ok(document);
         }

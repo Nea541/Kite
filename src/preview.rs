@@ -116,7 +116,7 @@ pub fn read_text_preview(path: &Path) -> Result<String, String> {
     let metadata = file
         .metadata()
         .map_err(|error| format!("无法读取预览：{error}"))?;
-    let identity = file_identity(&metadata);
+    let identity = file_identity(path, &metadata);
     if let Some(preview) = text_preview_cache()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

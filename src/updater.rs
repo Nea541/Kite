@@ -924,7 +924,11 @@ struct Sha256FileIdentity {
 }
 
 impl Sha256FileIdentity {
-    fn from_metadata(metadata: &fs::Metadata) -> Self {
+    fn from_path(path: &Path, metadata: &fs::Metadata) -> Self {
+        #[cfg(windows)]
+        let windows_id = crate::platform::windows_file_id(path);
+        #[cfg(not(windows))]
+        let _ = path;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
@@ -945,8 +949,8 @@ impl Sha256FileIdentity {
 
             Self {
                 len: metadata.len(),
-                volume_serial: metadata.volume_serial_number(),
-                file_index: metadata.file_index(),
+                volume_serial: windows_id.map(|identity| identity.volume_serial_number),
+                file_index: windows_id.map(|identity| identity.file_index),
                 creation_time: metadata.creation_time(),
                 last_write_time: metadata.last_write_time(),
                 file_attributes: metadata.file_attributes(),
@@ -1004,7 +1008,7 @@ fn store_sha256_receipt(identity: Sha256FileIdentity, digest: &str) {
 
 fn sha256_identity_at_path(path: &Path) -> Result<Sha256FileIdentity, String> {
     fs::metadata(path)
-        .map(|metadata| Sha256FileIdentity::from_metadata(&metadata))
+        .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
         .map_err(|error| format!("无法复核更新文件路径身份 {}：{error}", path.display()))
 }
 
@@ -1038,11 +1042,11 @@ pub(crate) fn sha256_file_with_checkpoint<E>(
             path.display()
         )));
     }
-    let identity = Sha256FileIdentity::from_metadata(&metadata);
+    let identity = Sha256FileIdentity::from_path(path, &metadata);
     if let Some(digest) = cached_sha256_receipt(&identity) {
         let current_identity = file
             .metadata()
-            .map(|metadata| Sha256FileIdentity::from_metadata(&metadata))
+            .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
             .map_err(|error| {
                 Sha256FileError::Io(format!("无法复核更新文件身份 {}：{error}", path.display()))
             })?;
@@ -1080,7 +1084,7 @@ pub(crate) fn sha256_file_with_checkpoint<E>(
     }
     let final_identity = file
         .metadata()
-        .map(|metadata| Sha256FileIdentity::from_metadata(&metadata))
+        .map(|metadata| Sha256FileIdentity::from_path(path, &metadata))
         .map_err(|error| {
             Sha256FileError::Io(format!("无法复核更新文件身份 {}：{error}", path.display()))
         })?;

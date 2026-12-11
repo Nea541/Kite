@@ -288,6 +288,8 @@ struct HistoryFileIdentity {
 impl HistoryFileIdentity {
     fn read(path: &Path) -> Option<Self> {
         let metadata = fs::metadata(path).ok()?;
+        #[cfg(windows)]
+        let windows_id = crate::platform::windows_file_id(path);
         Some(Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
@@ -304,9 +306,9 @@ impl HistoryFileIdentity {
             #[cfg(windows)]
             last_write_time: metadata.last_write_time(),
             #[cfg(windows)]
-            volume_serial_number: metadata.volume_serial_number(),
+            volume_serial_number: windows_id.map(|identity| identity.volume_serial_number),
             #[cfg(windows)]
-            file_index: metadata.file_index(),
+            file_index: windows_id.map(|identity| identity.file_index),
         })
     }
 
