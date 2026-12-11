@@ -68,6 +68,7 @@ enum EditorPath {
 
     static func breadcrumbs(
         for directory: String,
+        activeFile: String? = nil,
         home: String = EditorPath.homePath,
         rootTitle: String = "/"
     ) -> [EditorBreadcrumbSegment] {
@@ -98,6 +99,26 @@ enum EditorPath {
                 )
             )
         }
+
+        if let activeFile {
+            let canonicalFile = canonical(activeFile)
+            let parent = URL(fileURLWithPath: canonicalFile).deletingLastPathComponent().path
+            let isInsideDirectory = canonicalDirectory == "/"
+                || parent == canonicalDirectory
+                || parent.hasPrefix(canonicalDirectory + "/")
+            if isInsideDirectory, canonicalFile != canonicalDirectory {
+                let rawName = URL(fileURLWithPath: canonicalFile).lastPathComponent
+                segments.append(
+                    EditorBreadcrumbSegment(
+                        title: rawName.isEmpty ? canonicalFile : rawName,
+                        path: canonicalFile,
+                        isHome: false,
+                        isVolumeRoot: false,
+                        isFile: true
+                    )
+                )
+            }
+        }
         return segments
     }
 }
@@ -107,6 +128,21 @@ struct EditorBreadcrumbSegment: Identifiable, Hashable, Sendable {
     let path: String
     let isHome: Bool
     let isVolumeRoot: Bool
+    let isFile: Bool
+
+    init(
+        title: String,
+        path: String,
+        isHome: Bool,
+        isVolumeRoot: Bool,
+        isFile: Bool = false
+    ) {
+        self.title = title
+        self.path = path
+        self.isHome = isHome
+        self.isVolumeRoot = isVolumeRoot
+        self.isFile = isFile
+    }
 
     var id: String { path }
 }
@@ -223,6 +259,7 @@ struct EditorNavigatorContext: Hashable, Sendable {
     var activeFile: EditorNavigatorEntry?
     var breadcrumbs: [EditorBreadcrumbSegment]
     var locations: [EditorLocation]
+    let homePath: String
 
     init(
         tool: EditorToolIdentity,
@@ -244,15 +281,24 @@ struct EditorNavigatorContext: Hashable, Sendable {
         self.windowTitle = suppliedTitle.isEmpty ? fallbackTitle : suppliedTitle
         self.workingDirectory = canonicalDirectory
         self.activeFile = activeFile
+        self.homePath = EditorPath.canonical(homePath)
         self.breadcrumbs = EditorPath.breadcrumbs(
             for: canonicalDirectory,
-            home: homePath
+            activeFile: activeFile?.path,
+            home: self.homePath
         )
         self.locations = locations
     }
 
     var displayPath: String {
-        EditorPath.display(workingDirectory)
+        EditorPath.display(workingDirectory, home: homePath)
+    }
+
+    var activeDisplayPath: String {
+        if let activeFile {
+            return EditorPath.display(activeFile.path, home: homePath)
+        }
+        return displayPath
     }
 
     var folderName: String {
@@ -264,11 +310,20 @@ struct EditorNavigatorContext: Hashable, Sendable {
         let canonicalDirectory = EditorPath.canonical(directory)
         workingDirectory = canonicalDirectory
         self.activeFile = activeFile
-        breadcrumbs = EditorPath.breadcrumbs(for: canonicalDirectory)
+        breadcrumbs = EditorPath.breadcrumbs(
+            for: canonicalDirectory,
+            activeFile: activeFile?.path,
+            home: homePath
+        )
     }
 
     mutating func setActiveFile(_ entry: EditorNavigatorEntry?) {
         activeFile = entry
+        breadcrumbs = EditorPath.breadcrumbs(
+            for: workingDirectory,
+            activeFile: entry?.path,
+            home: homePath
+        )
     }
 
     func isActive(_ entry: EditorNavigatorEntry) -> Bool {

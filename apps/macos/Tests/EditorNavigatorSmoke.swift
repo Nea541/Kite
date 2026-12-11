@@ -54,6 +54,9 @@ struct EditorNavigatorSmoke {
         precondition(context.workingDirectory == canonicalProject)
         precondition(context.tool == .document)
         precondition(context.isActive(activeFile))
+        precondition(context.breadcrumbs.last?.isFile == true)
+        precondition(context.breadcrumbs.last?.path == EditorPath.canonical(activeURL.path))
+        precondition(context.activeDisplayPath.hasSuffix("README.md"))
 
         let routeA = EditorWindowRoute(
             tool: .document,

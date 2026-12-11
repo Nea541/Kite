@@ -37,8 +37,9 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             navigator: navigator
         )
 
+        let initialSize = Self.preferredWindowSize()
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -49,11 +50,15 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 900, height: 600)
+        window.minSize = Self.minimumWindowSize(for: initialSize)
+        window.contentMinSize = NSSize(width: 1080, height: 680)
         window.contentViewController = NSHostingController(rootView: root)
         super.init(window: window)
         window.delegate = self
-        window.setFrameAutosaveName("KiteDocumentNavigatorWindow")
+        window.setFrameAutosaveName("KiteDocumentNavigatorWindow.v2")
+        if window.frame.width < 1180 || window.frame.height < 720 {
+            window.setContentSize(initialSize)
+        }
         window.center()
 
         configureNavigatorCallbacks()
@@ -310,10 +315,24 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         )
         return EditorNavigatorContext(
             tool: .document,
-            windowTitle: "Document — \(fileName)",
+            windowTitle: fileName,
             workingDirectory: parent,
             activeFile: activeFile,
             locations: locations
+        )
+    }
+
+    private static func preferredWindowSize() -> NSSize {
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(max(1320, visible.width * 0.78), max(960, visible.width - 64))
+        let height = min(max(820, visible.height * 0.80), max(680, visible.height - 64))
+        return NSSize(width: floor(width), height: floor(height))
+    }
+
+    private static func minimumWindowSize(for initialSize: NSSize) -> NSSize {
+        NSSize(
+            width: min(1180, max(980, initialSize.width - 160)),
+            height: min(740, max(640, initialSize.height - 120))
         )
     }
 
@@ -332,6 +351,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             TextEditorWindowView(
                 model: documentModel,
                 embedsInWorkbench: true,
+                minimumWorkspaceWidth: 680,
                 saveAsHandler: { [weak documentModel] in
                     guard let documentModel else { return }
                     let panel = NSSavePanel()
