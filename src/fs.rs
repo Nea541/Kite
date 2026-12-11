@@ -6,7 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;

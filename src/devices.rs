@@ -108,6 +108,7 @@ impl DeviceCache {
         });
     }
 
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     fn signal_change(&self) {
         *self
             .pending_wake

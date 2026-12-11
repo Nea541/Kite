@@ -14,6 +14,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(60);
 const MAX_COPY_WORKERS: usize = 8;
 const FAST_CLONE_MAX_ITEMS: u64 = 4_096;
 const FAST_CLONE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(target_os = "macos")]
 static NEXT_TEMP_CLONE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -214,6 +215,7 @@ struct ParallelCopyProgress {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FastCloneOutcome {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Cloned,
     Unsupported,
     Failed(String),
@@ -812,6 +814,7 @@ fn clone_candidate(scan: ScanSummary) -> bool {
     scan.items <= FAST_CLONE_MAX_ITEMS && scan.bytes <= FAST_CLONE_MAX_BYTES
 }
 
+#[cfg(target_os = "macos")]
 fn temp_clone_path(destination: &Path) -> PathBuf {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     let id = NEXT_TEMP_CLONE_ID.fetch_add(1, Ordering::Relaxed);
