@@ -1439,7 +1439,7 @@ pub fn sort_entries(entries: &mut [FileEntry], spec: SortSpec) {
 /// Sorts only when the prepared comparison keys are not already monotonic. UI layers receive
 /// listings already sorted by the core loader, so this avoids preparing and sorting them again.
 #[cfg_attr(not(feature = "windows-ui"), allow(dead_code))]
-pub(crate) fn sort_entries_if_needed(entries: &mut [FileEntry], spec: SortSpec) -> bool {
+pub fn sort_entries_if_needed(entries: &mut [FileEntry], spec: SortSpec) -> bool {
     if entries.len() < 2 {
         return false;
     }
