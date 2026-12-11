@@ -628,7 +628,9 @@ struct BrowserTab: Identifiable {
 
     var currentPath: String { columns.last?.path ?? address }
     var isInitialWorkspaceLoading: Bool {
-        columns.contains { $0.isLoading }
+        KiteWorkspaceLoadingPolicy.shouldUseWorkspaceLoading(
+            columnLoadingStates: columns.map(\.isLoading)
+        )
     }
     var snapshot: BrowserTabSnapshot {
         BrowserTabSnapshot(
