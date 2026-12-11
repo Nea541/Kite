@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | Interaction V1 | 冻结历史存档 / Review Build 15 | [`v1/`](./v1/) |
 | Interaction V2 | 当前迭代 / Review Build 44 | [`v2/`](./v2/) |
+| Document Layout Lab | 独立 Documents 窗口布局实验 | [`document-layout-lab/`](./document-layout-lab/) |
 
 根入口 `index.html` 会保留查询参数并跳转到 V2。版本来源与边界见 [`VERSIONS.md`](./VERSIONS.md)，macOS 生产接线见 [`macos-interaction-v2-production.md`](../../docs/design/macos-interaction-v2-production.md)。
 

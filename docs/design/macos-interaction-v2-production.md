@@ -46,6 +46,8 @@ V2 主窗口的行为约束：
 | Tool | Navigation | Tool workspace |
 | --- | --- | --- |
 | Document | `EditorNavigatorShell`（`KiteDocumentNavigatorWindowController`） | `TextEditorWindowView` 四模式 Markdown 工作区 |
+
+> Documents 生产窗口暂缓继续调整布局。后续先在同仓库的 [`Document Layout Lab`](../../prototypes/macos-three-column-ui/document-layout-lab/) 完成默认尺寸、导航层级和检查器策略评审，再回写 SwiftUI。
 | Git | `EditorNavigatorShell`（Git Client / Log 共用） | Changes / Log 工作区与底部提交 + Diff Dock |
 | Mindmap | `EditorNavigatorShell`（`KiteMindmapWindowController`） | Canvas + 右侧 Outline / Inspector |
 | Agent | `EditorNavigatorShell` | 目录 Session Rail + Chat |
