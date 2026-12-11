@@ -312,6 +312,50 @@
     .toggle-row { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; color: var(--text-2); font-size: 9px; }
     .toggle { width: 28px; height: 16px; border-radius: 99px; background: var(--selection); position: relative; }
     .toggle::after { content: ""; position: absolute; width: 12px; height: 12px; right: 2px; top: 2px; border-radius: 50%; background: white; }
+    .lab-toggle.active { color: var(--text); border-color: color-mix(in srgb, var(--selection) 32%, var(--line)); background: var(--selection-soft); }
+    body.annotate .window-chrome { --annotation-color: #e89b47; }
+    body.annotate .navigator { --annotation-color: #6e9dff; }
+    body.annotate .workspace { --annotation-color: #58cf98; }
+    body.annotate .inspector { --annotation-color: #b598ff; }
+    body.annotate .status { --annotation-color: #ef7fae; }
+    body.annotate [data-layout-label] { position: relative; outline: 1px dashed color-mix(in srgb, var(--annotation-color, var(--selection)) 74%, transparent); outline-offset: -2px; }
+    body.annotate [data-layout-label]::before {
+      content: attr(data-layout-label);
+      position: absolute;
+      z-index: 20;
+      top: 4px;
+      left: 6px;
+      max-width: calc(100% - 12px);
+      overflow: hidden;
+      padding: 3px 5px;
+      border-radius: 5px;
+      color: var(--annotation-color, var(--selection));
+      background: color-mix(in srgb, var(--window, var(--editor)) 84%, var(--annotation-color, var(--selection)));
+      box-shadow: 0 1px 4px rgba(0,0,0,.10);
+      font: 700 7px/1.15 var(--mono);
+      letter-spacing: .035em;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    body.annotate .window-chrome[data-layout-label]::before { top: 3px; left: 92px; }
+    body.annotate .navigator[data-layout-label]::before { top: auto; left: 6px; bottom: 6px; }
+    body.annotate .workspace[data-layout-label]::before { top: auto; left: auto; right: 7px; bottom: 31px; }
+    body.annotate .tabs[data-layout-label]::before { top: 2px; left: auto; right: 7px; }
+    body.annotate .toolbar[data-layout-label]::before { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+    body.annotate .canvas[data-layout-label]::before { top: auto; left: 6px; bottom: 6px; }
+    body.annotate .editor-pane[data-layout-label]::before,
+    body.annotate .preview-pane[data-layout-label]::before { top: 5px; bottom: auto; }
+    body.annotate .inspector[data-layout-label]::before { top: 40px; left: 6px; }
+    body.annotate .status[data-layout-label]::before { top: 2px; left: auto; right: 7px; }
+    body.annotate .nav-head[data-layout-label]::before,
+    body.annotate .search[data-layout-label]::before { top: 2px; left: 6px; }
+    body.annotate .tree[data-layout-label]::before { top: 3px; left: 6px; }
+    body.annotate .agent-header[data-layout-label]::before,
+    body.annotate .agent-thread[data-layout-label]::before,
+    body.annotate .agent-composer[data-layout-label]::before { top: 2px; left: 6px; }
+    body.annotate .details-pane[data-layout-label]::before { top: 2px; left: 6px; }
+
     .lab-note { width: min(1440px, calc(100vw - 48px)); margin: 18px auto 0; display: flex; align-items: center; gap: 12px; color: var(--text-3); font-size: 9.5px; }
     .lab-note b { color: var(--text-2); }
     @media (max-width: 1100px) {
@@ -347,6 +391,7 @@
       <span class="lab-group-label">Inspector</span>
       <button class="lab-toggle" id="inspectorToggle" type="button" aria-pressed="false">隐藏</button>
     </div>
+    <button class="lab-toggle" id="annotationToggle" type="button" aria-pressed="false">布局标注</button>
     <div class="lab-spacer"></div>
     <div class="segmented" id="widthSwitch" aria-label="窗口宽度">
       <button type="button" data-width="1280">1280</button>
@@ -356,21 +401,21 @@
   </header>
 
   <main class="stage">
-    <section class="window" id="demoWindow" aria-label="Document 窗口布局 Demo">
-      <div class="window-chrome">
+    <section class="window" id="demoWindow" data-layout-label="DOCUMENT WINDOW" aria-label="Document 窗口布局 Demo">
+      <div class="window-chrome" data-layout-label="WINDOW CHROME / FULL PATH">
         <div class="traffic"><i></i><i></i><i></i></div>
         <div class="window-path" id="windowPath" aria-label="完整文件路径"></div>
         <span class="window-badge">Layout Lab</span>
       </div>
       <div class="app-grid">
-        <aside class="navigator">
-          <div class="nav-head">
+        <aside class="navigator" data-layout-label="NAVIGATION SIDEBAR">
+          <div class="nav-head" data-layout-label="PROJECT HEADER">
             <div class="nav-icon">⌘</div>
             <div class="nav-copy"><strong>Design System</strong><span>docs</span></div>
             <div class="nav-tools"><button class="icon-btn" type="button" title="定位当前文件">◎</button><button class="icon-btn" type="button" title="刷新">↻</button></div>
           </div>
-          <div class="search">⌕ <span>搜索当前目录</span></div>
-          <div class="tree" id="fileTree">
+          <div class="search" data-layout-label="DIRECTORY SEARCH">⌕ <span>搜索当前目录</span></div>
+          <div class="tree" id="fileTree" data-layout-label="FILE TREE">
             <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span></button>
             <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">docs</span></button>
             <button class="tree-row directory" type="button" style="--depth:2"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">guides</span></button>
@@ -388,14 +433,14 @@
           <button class="place" type="button"><i>↓</i><span>下载</span></button>
         </aside>
 
-        <section class="workspace">
-          <div class="tabs">
+        <section class="workspace" data-layout-label="DOCUMENT WORKSPACE">
+          <div class="tabs" data-layout-label="DOCUMENT TABS">
             <button class="tab active" type="button"><span>≡</span><span>README.md</span><span class="dot"></span></button>
             <button class="tab" type="button"><span>≡</span><span>window-routing.md</span></button>
             <button class="tab" type="button"><span>≡</span><span>release-notes.md</span></button>
             <button class="icon-btn" type="button" title="新建文档">＋</button>
           </div>
-          <div class="toolbar">
+          <div class="toolbar" data-layout-label="DOCUMENT TOOLBAR">
             <button class="icon-btn" type="button" title="保存">↥</button>
             <button class="icon-btn" type="button" title="撤销">↶</button>
             <button class="icon-btn" type="button" title="重做">↷</button>
@@ -416,8 +461,8 @@
             <span class="tool-rule"></span>
             <button class="icon-btn active" id="canvasInspectorToggle" type="button" title="检查器" aria-pressed="false">▥</button>
           </div>
-          <div class="canvas mode-edit" id="canvas">
-            <section class="editor-pane" aria-label="Markdown 源码">
+          <div class="canvas mode-edit" id="canvas" data-layout-label="DOCUMENT CANVAS">
+            <section class="editor-pane" data-layout-label="SOURCE EDITOR" aria-label="Markdown 源码">
               <pre class="gutter" id="gutter"></pre>
               <pre class="source" id="source"><span class="heading"># Kite UI Refactor</span>
 
@@ -451,7 +496,7 @@ DocumentWindowLayout {
 
 <span class="selection">当前 Demo 只验证布局与信息层级，不连接真实文件系统。</span></pre>
             </section>
-            <section class="preview-pane" aria-label="Markdown 预览">
+            <section class="preview-pane" data-layout-label="RENDERED PREVIEW" aria-label="Markdown 预览">
               <article class="preview-inner">
                 <div class="preview-meta"><span>Markdown</span><span>·</span><span>UTF-8</span><span>·</span><span>已保存</span></div>
                 <h1>Kite UI Refactor</h1>
@@ -482,10 +527,10 @@ DocumentWindowLayout {
               </article>
             </section>
           </div>
-          <div class="status"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
+          <div class="status" data-layout-label="STATUS BAR"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
         </section>
 
-        <aside class="inspector" aria-label="文档检查器与 Agent">
+        <aside class="inspector" data-layout-label="INSPECTOR / AGENT RAIL" aria-label="文档检查器与 Agent">
           <div class="inspector-head">
             <div class="inspector-tabs" id="inspectorTabs" role="tablist" aria-label="右侧面板">
               <button type="button" data-inspector-view="details" class="active" role="tab" aria-selected="true">检查器</button>
@@ -493,7 +538,7 @@ DocumentWindowLayout {
             </div>
             <button class="icon-btn" id="inspectorClose" type="button" title="折叠右侧面板" aria-label="折叠右侧面板">›</button>
           </div>
-          <div class="inspector-body" id="detailsInspector" data-inspector-pane="details">
+          <div class="inspector-body details-pane" id="detailsInspector" data-inspector-pane="details" data-layout-label="DOCUMENT INSPECTOR">
             <section class="section">
               <div class="section-label">文件</div>
               <div class="file-summary"><div class="big-icon">≡</div><div><strong id="inspectorFileName">README.md</strong><span>Markdown</span></div></div>
@@ -523,7 +568,7 @@ DocumentWindowLayout {
             </section>
           </div>
           <div class="agent-pane" id="agentInspector" data-inspector-pane="agent" hidden aria-label="Agent 会话">
-            <div class="agent-header">
+            <div class="agent-header" data-layout-label="AGENT CONTEXT">
               <div class="agent-header-row">
                 <div class="agent-folder-chip"><span>⌘</span><strong>Design System</strong><em>docs</em></div>
                 <button class="agent-model-pill" type="button">Flash</button>
@@ -535,7 +580,7 @@ DocumentWindowLayout {
                 <span class="agent-context-chip">⌘ 跟随主窗口目录</span>
               </div>
             </div>
-            <div class="agent-thread" id="agentThread" aria-live="polite">
+            <div class="agent-thread" id="agentThread" data-layout-label="AGENT CONVERSATION" aria-live="polite">
               <div class="agent-empty-note">Agent 与主窗口共享当前目录、选中文件和模型状态。切换文件后，上下文会同步更新。</div>
               <div class="agent-message user"><div class="agent-bubble">帮我总结这个文档窗口的布局原则。</div></div>
               <div class="agent-message assistant">
@@ -543,7 +588,7 @@ DocumentWindowLayout {
                 <div class="agent-answer"><p><strong>布局优先级</strong></p><ul><li>编辑区保持主要视觉权重。</li><li>导航树负责定位当前文件。</li><li>检查器与 Agent 共用同一右侧面板。</li></ul><div class="agent-message-actions"><button type="button">复制</button><button type="button">重新生成</button></div></div>
               </div>
             </div>
-            <div class="agent-composer">
+            <div class="agent-composer" data-layout-label="AGENT COMPOSER">
               <div class="agent-context-strip">上下文 · <span id="agentFolderLabel">docs</span> / <span id="agentFileLabel">README.md</span></div>
               <div class="agent-input-shell">
                 <textarea class="agent-input" id="agentInput" rows="2" placeholder="向 Agent 询问当前文档…"></textarea>
@@ -580,12 +625,14 @@ DocumentWindowLayout {
     const detailsInspector = document.getElementById("detailsInspector");
     const agentInspector = document.getElementById("agentInspector");
 
+    const annotationToggle = document.getElementById("annotationToggle");
     const state = {
       preset: "focus",
       mode: "edit",
       inspector: false,
       sidebar: 300,
-      width: 1440
+      width: 1440,
+      annotate: new URLSearchParams(location.search).get("annotate") === "1"
     };
 
     function syncButtons(container, attribute, value) {
@@ -613,6 +660,10 @@ DocumentWindowLayout {
       syncButtons(modeSwitch, "mode", state.mode);
       syncButtons(widthSwitch, "width", state.width);
       canvas.className = `canvas mode-${state.mode}`;
+      document.body.classList.toggle("annotate", state.annotate);
+      annotationToggle.classList.toggle("active", state.annotate);
+      annotationToggle.setAttribute("aria-pressed", String(state.annotate));
+      annotationToggle.textContent = state.annotate ? "隐藏标注" : "布局标注";
     }
 
     function applyPreset(name) {
@@ -664,6 +715,15 @@ DocumentWindowLayout {
     sidebarSlider.addEventListener("input", () => {
       state.sidebar = Number(sidebarSlider.value);
       state.preset = "custom";
+      render();
+    });
+
+    annotationToggle.addEventListener("click", () => {
+      state.annotate = !state.annotate;
+      const url = new URL(location.href);
+      if (state.annotate) url.searchParams.set("annotate", "1");
+      else url.searchParams.delete("annotate");
+      history.replaceState(null, "", url);
       render();
     });
 
