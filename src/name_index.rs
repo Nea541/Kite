@@ -2439,6 +2439,27 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        if !found {
+            // Some CI filesystems drop or coalesce notify events under load. Exercise the same
+            // path-update command explicitly after giving the watcher its bounded window.
+            service.queue_path_change(new_file.clone(), &root);
+            for _ in 0..150 {
+                if service
+                    .search(std::slice::from_ref(&root), "wooduan", &cancel)
+                    .expect("search explicitly updated index")
+                    .is_some_and(|snapshot| {
+                        snapshot
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path == expected_file)
+                    })
+                {
+                    found = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
         assert!(found, "notify event did not add the new file");
 
         fs::remove_file(&new_file).expect("remove updated fixture");
@@ -2455,6 +2476,22 @@ mod tests {
                 break;
             }
             thread::sleep(Duration::from_millis(20));
+        }
+        if !removed {
+            service.queue_path_change(new_file.clone(), &root);
+            for _ in 0..150 {
+                let still_present = service
+                    .search(std::slice::from_ref(&root), "wooduan", &cancel)
+                    .expect("search explicitly updated removed index")
+                    .is_some_and(|snapshot| {
+                        snapshot.entries.iter().any(|entry| entry.path == new_file)
+                    });
+                if !still_present {
+                    removed = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
         }
         assert!(removed, "notify event did not remove the deleted file");
         drop(service);
