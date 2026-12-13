@@ -221,7 +221,10 @@
     .tree-row.deleted .name { color: var(--text-3); text-decoration: line-through; }
     .tree-row .chevron { flex: none; width: 9px; color: var(--text-3); font-size: 6.5px; text-align: center; }
     .tree-row .file-icon { flex: none; width: 13px; color: var(--text-3); text-align: center; font-size: 10px; }
-    .tree-row.active .file-icon { color: var(--selection); }
+    .tree-row.active { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 17%, transparent); }
+    .tree-row.active .file-icon,
+    .tree-row.active .name { color: var(--selection); }
+    .tree-row.active .name { font-weight: 650; }
     .tree-row .name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tree-row .meta { flex: none; color: var(--text-3); font-size: 7.5px; font-weight: 400; }
     .folder-change-dot { width: 5px; height: 5px; flex: none; margin-left: 2px; border-radius: 50%; background: var(--selection); box-shadow: 0 0 0 2px color-mix(in srgb, var(--selection) 9%, transparent); }
