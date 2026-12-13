@@ -34,7 +34,7 @@ struct ContentView: View {
     @ObservedObject var model: KiteModel
     let embedsInWorkbench: Bool
     @ObservedObject private var gitService = KiteGitService.shared
-    @StateObject private var agent = KiteAgentPanelModel()
+    @StateObject private var agent = KiteAgentPanelModel.shared
     @StateObject private var v2: KiteMainWorkbenchV2Coordinator
 
     private var showsSidebar: Bool {

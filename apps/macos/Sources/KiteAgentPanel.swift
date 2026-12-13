@@ -94,6 +94,8 @@ struct KiteAgentContextPath: Identifiable, Hashable {
 
 @MainActor
 final class KiteAgentPanelModel: ObservableObject {
+    static let shared = KiteAgentPanelModel()
+
     let workspace: KiteAgentWorkspaceStore
 
     @Published var contextMode: KiteAgentContextMode = .fixed

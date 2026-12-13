@@ -46,12 +46,12 @@ V2 主窗口的行为约束：
 | Tool | Navigation | Tool workspace |
 | --- | --- | --- |
 | Document | `EditorNavigatorShell`（`KiteDocumentNavigatorWindowController`） | `TextEditorWindowView` 四模式 Markdown 工作区 |
-
-> Documents 生产窗口暂缓继续调整布局。后续先在同仓库的 [`Document Layout Lab`](../../prototypes/macos-three-column-ui/document-layout-lab/) 完成默认尺寸、导航层级和检查器策略评审，再回写 SwiftUI。
 | Git | `EditorNavigatorShell`（Git Client / Log 共用） | Changes / Log 工作区与底部提交 + Diff Dock |
 | Mindmap | `EditorNavigatorShell`（`KiteMindmapWindowController`） | Canvas + 右侧 Outline / Inspector |
 | Agent | `EditorNavigatorShell` | 目录 Session Rail + Chat |
 | Directory Properties | `EditorNavigatorShell` | Nested Treemap + Selection Inspector |
+
+Document 布局已在 [`Document Layout Lab`](../../prototypes/macos-three-column-ui/document-layout-lab/) 验证并回写生产实现：窗口标题栏承载完整文件路径，导航区使用 File Tree Toolbar，检查器支持与主窗口共享 `KiteAgentPanelModel` 的 Agent 标签，并在文件切换时保留面板状态和同步上下文。
 
 统一窗口路由由 `EditorWindowRouteCoordinator` 和 `KiteInteractionV2Integration` 提供。重复打开同一 canonical path 会聚焦已有窗口；Document/Mindmap 以文件路径区分实例，Git/Agent/Directory Properties 以工作目录区分实例。Document 在共享 Navigator 中选择文件时在现有窗口内切换；Agent 在不同目录之间使用独立窗口与独立会话状态。
 

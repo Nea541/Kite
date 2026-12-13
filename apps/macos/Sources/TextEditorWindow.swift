@@ -786,14 +786,27 @@ struct KiteTextEditorSurface: NSViewRepresentable {
 }
 
 @MainActor
+enum DocumentInspectorMode: Hashable {
+    case details
+    case agent
+}
+
+@MainActor
+final class DocumentWindowUIState: ObservableObject {
+    @Published var inspectorExpanded = false
+    @Published var inspectorMode: DocumentInspectorMode = .details
+}
+
+@MainActor
 struct TextEditorWindowView: View {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
     let saveAsHandler: (() -> Void)?
     let minimumWorkspaceWidth: CGFloat
+    let documentAgent: KiteAgentPanelModel?
+    @ObservedObject var uiState: DocumentWindowUIState
 
     @State private var mode: KiteDocumentViewMode
-    @State private var inspectorExpanded = false
     @State private var confirmReload = false
     @State private var splitSyncEnabled = true
     @State private var splitScrollFraction = 0.0
@@ -804,11 +817,15 @@ struct TextEditorWindowView: View {
         model: TextEditorDocumentModel,
         embedsInWorkbench: Bool = false,
         minimumWorkspaceWidth: CGFloat = 0,
+        documentAgent: KiteAgentPanelModel? = nil,
+        uiState: DocumentWindowUIState? = nil,
         saveAsHandler: (() -> Void)? = nil
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
         self.minimumWorkspaceWidth = minimumWorkspaceWidth
+        self.documentAgent = documentAgent
+        _uiState = ObservedObject(wrappedValue: uiState ?? DocumentWindowUIState())
         self.saveAsHandler = saveAsHandler
         _mode = State(initialValue: model.isMarkdown ? .live : .source)
         _liveWebController = StateObject(wrappedValue: KiteMarkdownWebController())
@@ -841,7 +858,7 @@ struct TextEditorWindowView: View {
                 HStack(spacing: 0) {
                     canvas
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if inspectorExpanded {
+                    if uiState.inspectorExpanded {
                         Divider()
                         inspector
                             .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -1026,32 +1043,18 @@ struct TextEditorWindowView: View {
 
             Divider().frame(height: 18)
 
-            saveStatus
-
             compactButton("检查器", systemImage: "sidebar.right", isEnabled: true) {
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    inspectorExpanded.toggle()
+                    uiState.inspectorExpanded.toggle()
                 }
             }
             .accessibilityIdentifier("workbench.document.inspector-toggle")
-            .accessibilityValue(inspectorExpanded ? "expanded" : "collapsed")
+            .accessibilityValue(uiState.inspectorExpanded ? "expanded" : "collapsed")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .frame(height: 40)
         .kiteGlassGroup(cornerRadius: 12)
-    }
-
-    private var saveStatus: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(model.saveFailure == nil ? Color.secondary : Color.red)
-                .frame(width: 5, height: 5)
-            Text(model.isDirty ? "未保存" : "已保存")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .help(model.message.isEmpty ? (model.isDirty ? "有未保存的更改" : "已保存") : model.message)
     }
 
     private func compactButton(
@@ -1088,12 +1091,33 @@ struct TextEditorWindowView: View {
     private var inspector: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("检查器")
-                    .font(.caption.weight(.semibold))
-                Spacer()
+                if documentAgent != nil {
+                    Picker("右侧面板", selection: $uiState.inspectorMode) {
+                        Text("检查器").tag(DocumentInspectorMode.details)
+                        Text("Agent").tag(DocumentInspectorMode.agent)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 150)
+                } else {
+                    Text("检查器")
+                        .font(.caption.weight(.semibold))
+                }
+
+                Spacer(minLength: 4)
+
+                if uiState.inspectorMode == .agent {
+                    compactButton("新建 Agent 会话", systemImage: "plus", isEnabled: true) {
+                        _ = documentAgent?.createSession()
+                    }
+                    compactButton("Agent 设置", systemImage: "gearshape", isEnabled: true) {
+                        KiteSettingsWindowController.open(pane: .agent)
+                    }
+                }
+
                 compactButton("折叠检查器", systemImage: "chevron.right", isEnabled: true) {
                     withAnimation(.easeInOut(duration: 0.18)) {
-                        inspectorExpanded = false
+                        uiState.inspectorExpanded = false
                     }
                 }
             }
@@ -1102,22 +1126,47 @@ struct TextEditorWindowView: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    fileSection
-                    if model.isMarkdown {
-                        outlineSection
-                    }
-                    statisticsSection
-                    preferencesSection
-                }
-                .padding(12)
+            if uiState.inspectorMode == .agent, let documentAgent {
+                documentAgentInspector(documentAgent)
+            } else {
+                detailsInspectorContent
             }
         }
-        .frame(width: 276)
+        .frame(width: documentAgent == nil ? 276 : 292)
         .background(Color(nsColor: .controlBackgroundColor))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("文档检查器")
+        .accessibilityLabel(uiState.inspectorMode == .agent ? "文档 Agent 面板" : "文档检查器")
+    }
+
+    private var detailsInspectorContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                fileSection
+                if model.isMarkdown {
+                    outlineSection
+                }
+                statisticsSection
+                preferencesSection
+            }
+            .padding(12)
+        }
+    }
+
+    private func documentAgentInspector(_ agent: KiteAgentPanelModel) -> some View {
+        KiteAgentChatSurface(agent: agent, presentation: .inspector)
+            .onAppear {
+                synchronizeDocumentAgent(agent)
+            }
+            .onChange(of: model.document.path) { _ in
+                synchronizeDocumentAgent(agent)
+            }
+    }
+
+    private func synchronizeDocumentAgent(_ agent: KiteAgentPanelModel) {
+        let path = model.document.path
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        agent.selectFolderPath(folder)
+        agent.addAttachment(path: path)
     }
 
     private var fileSection: some View {

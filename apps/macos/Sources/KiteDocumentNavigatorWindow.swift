@@ -14,6 +14,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
     private var documentModel: TextEditorDocumentModel
     private let navigator: EditorNavigatorModel
     private let kiteModel: KiteModel
+    private let agentModel: KiteAgentPanelModel
+    private let uiState = DocumentWindowUIState()
 
     private init(path: String, kiteModel: KiteModel) throws {
         let canonicalPath = KiteDocumentWindowPath.canonical(path)
@@ -24,6 +26,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             capability: kiteModel.capability
         )
         self.documentModel = documentModel
+        let agentModel = KiteAgentPanelModel.shared
+        self.agentModel = agentModel
 
         let context = Self.navigatorContext(for: canonicalPath, locations: [])
         let navigator = EditorNavigatorModel(
@@ -34,7 +38,9 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
 
         let root = Self.makeRootView(
             documentModel: documentModel,
-            navigator: navigator
+            navigator: navigator,
+            agentModel: agentModel,
+            uiState: uiState
         )
 
         let initialSize = Self.preferredWindowSize()
@@ -263,7 +269,12 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         window?.title = context.windowTitle
         window?.representedURL = URL(fileURLWithPath: path)
         window?.contentViewController = NSHostingController(
-            rootView: Self.makeRootView(documentModel: model, navigator: navigator)
+            rootView: Self.makeRootView(
+                documentModel: model,
+                navigator: navigator,
+                agentModel: agentModel,
+                uiState: uiState
+            )
         )
     }
 
@@ -345,13 +356,20 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
 
     private static func makeRootView(
         documentModel: TextEditorDocumentModel,
-        navigator: EditorNavigatorModel
+        navigator: EditorNavigatorModel,
+        agentModel: KiteAgentPanelModel,
+        uiState: DocumentWindowUIState
     ) -> some View {
-        EditorNavigatorShell(model: navigator) {
+        EditorNavigatorShell(
+            model: navigator,
+            usesDocumentPathHeader: true
+        ) {
             TextEditorWindowView(
                 model: documentModel,
                 embedsInWorkbench: true,
                 minimumWorkspaceWidth: 680,
+                documentAgent: agentModel,
+                uiState: uiState,
                 saveAsHandler: { [weak documentModel] in
                     guard let documentModel else { return }
                     let panel = NSSavePanel()
