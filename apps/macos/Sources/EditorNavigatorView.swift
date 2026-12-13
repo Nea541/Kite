@@ -823,7 +823,7 @@ private struct EditorDocumentPathHeader: View {
             .layoutPriority(1)
         }
         .padding(.horizontal, 10)
-        .frame(height: 44)
+        .frame(height: 34)
         .background(EditorNavigatorWindowDragRegion())
         .background(Color.primary.opacity(0.018))
         .accessibilityElement(children: .combine)
