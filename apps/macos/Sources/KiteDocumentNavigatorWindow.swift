@@ -458,5 +458,6 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
                 )
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
     }
 }
