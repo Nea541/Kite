@@ -23,6 +23,7 @@ struct EditorNavigatorView: View {
     var showsLocationBar = true
     var showsNavigatorStatusBar = true
     var showsFileTreeToolbar = false
+    var onToggleSidebar: (() -> Void)? = nil
 
     @FocusState private var focusedField: FocusedField?
     @State private var isEditingLocation = false
@@ -36,6 +37,7 @@ struct EditorNavigatorView: View {
     var body: some View {
         VStack(spacing: 0) {
             if showsFileTreeToolbar {
+                documentChromeBar
                 fileTreeToolbar
                 if model.vcsSummary.total > 0 {
                     vcsSummaryBar
@@ -177,14 +179,38 @@ struct EditorNavigatorView: View {
             .padding(.bottom, 7)
     }
 
+    private var documentChromeBar: some View {
+        HStack(spacing: 8) {
+            Color.clear
+                .frame(width: 58, height: 1)
+                .allowsHitTesting(false)
+
+            Spacer(minLength: 8)
+
+            EditorNavigatorIconButton(
+                title: "折叠导航栏",
+                systemImage: "sidebar.left",
+                isDisabled: onToggleSidebar == nil,
+                size: 24
+            ) {
+                onToggleSidebar?()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+        .background(EditorNavigatorWindowDragRegion())
+        .background(Color.primary.opacity(0.012))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.075))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("导航栏全局工具栏")
+    }
+
     private var fileTreeToolbar: some View {
         HStack(spacing: 4) {
-            if reservesTrafficLightSpace {
-                Color.clear
-                    .frame(width: 58, height: 1)
-                    .allowsHitTesting(false)
-            }
-
             searchControl
                 .layoutPriority(1)
 
@@ -663,6 +689,7 @@ struct EditorNavigatorView: View {
 /// Drop-in two-column window body. Tool-specific content stays entirely in `workspace`.
 struct EditorNavigatorShell<Workspace: View>: View {
     @ObservedObject private var model: EditorNavigatorModel
+    @State private var isSidebarVisible = true
     private let reservesTrafficLightSpace: Bool
     private let usesDocumentPathHeader: Bool
     private let workspace: Workspace
@@ -681,23 +708,36 @@ struct EditorNavigatorShell<Workspace: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            EditorNavigatorView(
-                model: model,
-                reservesTrafficLightSpace: usesDocumentPathHeader ? true : reservesTrafficLightSpace,
-                showsWindowTitleBar: !usesDocumentPathHeader,
-                showsLocationBar: !usesDocumentPathHeader,
-                showsNavigatorStatusBar: !usesDocumentPathHeader,
-                showsFileTreeToolbar: usesDocumentPathHeader
-            )
+            if !usesDocumentPathHeader || isSidebarVisible {
+                EditorNavigatorView(
+                    model: model,
+                    reservesTrafficLightSpace: usesDocumentPathHeader ? true : reservesTrafficLightSpace,
+                    showsWindowTitleBar: !usesDocumentPathHeader,
+                    showsLocationBar: !usesDocumentPathHeader,
+                    showsNavigatorStatusBar: !usesDocumentPathHeader,
+                    showsFileTreeToolbar: usesDocumentPathHeader,
+                    onToggleSidebar: usesDocumentPathHeader
+                        ? { withAnimation(.easeInOut(duration: 0.16)) { isSidebarVisible = false } }
+                        : nil
+                )
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(width: 0.5)
-                .ignoresSafeArea()
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 0.5)
+                    .ignoresSafeArea()
+            }
 
             if usesDocumentPathHeader {
                 VStack(spacing: 0) {
-                    EditorDocumentPathHeader(breadcrumbs: model.context.breadcrumbs)
+                    EditorDocumentPathHeader(
+                        breadcrumbs: model.context.breadcrumbs,
+                        showsSidebarToggle: !isSidebarVisible,
+                        toggleSidebar: {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                isSidebarVisible = true
+                            }
+                        }
+                    )
                     Rectangle()
                         .fill(Color.primary.opacity(0.10))
                         .frame(height: 0.5)
@@ -717,13 +757,32 @@ struct EditorNavigatorShell<Workspace: View>: View {
 
 private struct EditorDocumentPathHeader: View {
     let breadcrumbs: [EditorBreadcrumbSegment]
+    var showsSidebarToggle = false
+    var toggleSidebar: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 11, weight: .semibold))
+            if showsSidebarToggle, let toggleSidebar {
+                Color.clear
+                    .frame(width: 64, height: 1)
+                    .allowsHitTesting(false)
+
+                Button(action: toggleSidebar) {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .frame(width: 16)
+                .help("展开导航栏")
+                .accessibilityLabel("展开导航栏")
+            } else {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+            }
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
