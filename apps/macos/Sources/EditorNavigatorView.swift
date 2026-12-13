@@ -185,8 +185,6 @@ struct EditorNavigatorView: View {
                 .frame(width: 58, height: 1)
                 .allowsHitTesting(false)
 
-            Spacer(minLength: 8)
-
             EditorNavigatorIconButton(
                 title: "折叠导航栏",
                 systemImage: "sidebar.left",
@@ -195,6 +193,8 @@ struct EditorNavigatorView: View {
             ) {
                 onToggleSidebar?()
             }
+
+            Spacer(minLength: 8)
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
