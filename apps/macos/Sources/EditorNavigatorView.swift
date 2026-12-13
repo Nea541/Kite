@@ -7,6 +7,10 @@ struct EditorNavigatorView: View {
     @ObservedObject var model: EditorNavigatorModel
 
     var reservesTrafficLightSpace = true
+    var showsWindowTitleBar = true
+    var showsLocationBar = true
+    var showsNavigatorStatusBar = true
+    var showsFileTreeToolbar = false
 
     @FocusState private var focusedField: FocusedField?
     @State private var isEditingLocation = false
@@ -19,22 +23,32 @@ struct EditorNavigatorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                titleBar
-                searchBar
-                locationBar
-            }
-            .background(Color.primary.opacity(0.018))
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.075))
-                    .frame(height: 0.5)
+            if showsFileTreeToolbar {
+                fileTreeToolbar
+            } else {
+                VStack(spacing: 0) {
+                    if showsWindowTitleBar {
+                        titleBar
+                    }
+                    searchBar
+                    if showsLocationBar {
+                        locationBar
+                    }
+                }
+                .background(Color.primary.opacity(0.018))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.075))
+                        .frame(height: 0.5)
+                }
             }
 
             navigatorContent
-            Divider()
-            statusBar
-                .background(Color.primary.opacity(0.018))
+            if showsNavigatorStatusBar {
+                Divider()
+                statusBar
+                    .background(Color.primary.opacity(0.018))
+            }
         }
         .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
         .frame(maxHeight: .infinity)
@@ -104,7 +118,7 @@ struct EditorNavigatorView: View {
         .accessibilityLabel("\(model.context.tool.title) 窗口导航")
     }
 
-    private var searchBar: some View {
+    private var searchControl: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
@@ -130,7 +144,7 @@ struct EditorNavigatorView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .frame(height: 29)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -140,8 +154,46 @@ struct EditorNavigatorView: View {
                         .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
                 }
         }
+    }
+
+    private var searchBar: some View {
+        searchControl
+            .padding(.horizontal, 10)
+            .padding(.bottom, 7)
+    }
+
+    private var fileTreeToolbar: some View {
+        HStack(spacing: 4) {
+            searchControl
+                .layoutPriority(1)
+
+            EditorNavigatorIconButton(
+                title: "定位当前文件",
+                systemImage: "scope",
+                isDisabled: model.activeEntry == nil,
+                size: 24
+            ) {
+                model.locateActiveFile()
+            }
+
+            EditorNavigatorIconButton(
+                title: "刷新文件树",
+                systemImage: "arrow.clockwise",
+                size: 24
+            ) {
+                _ = model.refresh()
+            }
+        }
         .padding(.horizontal, 10)
-        .padding(.bottom, 7)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.018))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.075))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("文件树工具栏")
     }
 
     private var locationBar: some View {
@@ -512,35 +564,110 @@ struct EditorNavigatorView: View {
 struct EditorNavigatorShell<Workspace: View>: View {
     @ObservedObject private var model: EditorNavigatorModel
     private let reservesTrafficLightSpace: Bool
+    private let usesDocumentPathHeader: Bool
     private let workspace: Workspace
 
     init(
         model: EditorNavigatorModel,
         reservesTrafficLightSpace: Bool = true,
+        usesDocumentPathHeader: Bool = false,
         @ViewBuilder workspace: () -> Workspace
     ) {
         _model = ObservedObject(wrappedValue: model)
         self.reservesTrafficLightSpace = reservesTrafficLightSpace
+        self.usesDocumentPathHeader = usesDocumentPathHeader
         self.workspace = workspace()
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            EditorNavigatorView(
-                model: model,
-                reservesTrafficLightSpace: reservesTrafficLightSpace
-            )
+        VStack(spacing: 0) {
+            if usesDocumentPathHeader {
+                EditorDocumentPathHeader(breadcrumbs: model.context.breadcrumbs)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(height: 0.5)
+            }
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(width: 0.5)
-                .ignoresSafeArea()
+            HStack(spacing: 0) {
+                EditorNavigatorView(
+                    model: model,
+                    reservesTrafficLightSpace: usesDocumentPathHeader ? false : reservesTrafficLightSpace,
+                    showsWindowTitleBar: !usesDocumentPathHeader,
+                    showsLocationBar: !usesDocumentPathHeader,
+                    showsNavigatorStatusBar: !usesDocumentPathHeader,
+                    showsFileTreeToolbar: usesDocumentPathHeader
+                )
 
-            workspace
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 0.5)
+                    .ignoresSafeArea()
+
+                workspace
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .background {
             KiteGlassBackdrop()
+        }
+    }
+}
+
+private struct EditorDocumentPathHeader: View {
+    let breadcrumbs: [EditorBreadcrumbSegment]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Color.clear
+                .frame(width: 72, height: 1)
+                .allowsHitTesting(false)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(breadcrumbs.enumerated()), id: \.element.id) { index, segment in
+                            if index > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 7.5, weight: .semibold))
+                                    .foregroundStyle(.quaternary)
+                            }
+
+                            Text(segment.title)
+                                .font(.system(
+                                    size: 10.5,
+                                    weight: segment.isFile ? .semibold : .medium
+                                ))
+                                .foregroundStyle(segment.isFile ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .id(segment.id)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollIndicators(.hidden)
+                .onAppear {
+                    scrollToEnd(using: proxy)
+                }
+                .onChange(of: breadcrumbs.map(\.id)) { _ in
+                    scrollToEnd(using: proxy)
+                }
+            }
+            .layoutPriority(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+        .background(EditorNavigatorWindowDragRegion())
+        .background(Color.primary.opacity(0.018))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            breadcrumbs.map(\.title).joined(separator: " / ")
+        )
+    }
+
+    private func scrollToEnd(using proxy: ScrollViewProxy) {
+        guard let lastID = breadcrumbs.last?.id else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(lastID, anchor: .trailing)
         }
     }
 }
