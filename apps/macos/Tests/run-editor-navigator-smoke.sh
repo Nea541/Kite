@@ -12,6 +12,7 @@ cargo run --locked --features uniffi-bindgen --bin uniffi-bindgen -- \
     generate \
     --library "$ROOT/target/debug/libkite_core.dylib" \
     --language swift \
+    --metadata-no-deps \
     --out-dir "$WORK_DIR/Generated"
 
 echo "Type-checking shared Editor Navigator SwiftUI/AppKit component..."

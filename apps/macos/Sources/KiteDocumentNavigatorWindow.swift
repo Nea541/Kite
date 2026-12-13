@@ -29,7 +29,11 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         let agentModel = KiteAgentPanelModel.shared
         self.agentModel = agentModel
 
-        let context = Self.navigatorContext(for: canonicalPath, locations: [])
+        let context = Self.navigatorContext(
+            for: canonicalPath,
+            locations: [],
+            projectRoot: kiteModel.capability.gitRepositoryRoot(path: canonicalPath)
+        )
         let navigator = EditorNavigatorModel(
             context: context,
             dataSource: KiteEditorNavigatorDataSource(model: kiteModel)
@@ -285,7 +289,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
     private func currentNavigatorContext() -> EditorNavigatorContext {
         Self.navigatorContext(
             for: path,
-            locations: navigator.context.locations
+            locations: navigator.context.locations,
+            projectRoot: kiteModel.capability.gitRepositoryRoot(path: path)
         )
     }
 
@@ -313,11 +318,15 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
 
     private static func navigatorContext(
         for path: String,
-        locations: [EditorLocation]
+        locations: [EditorLocation],
+        projectRoot: String?
     ) -> EditorNavigatorContext {
         let canonicalPath = KiteDocumentWindowPath.canonical(path)
         let fileURL = URL(fileURLWithPath: canonicalPath)
         let parent = fileURL.deletingLastPathComponent().path
+        let workingDirectory = projectRoot.flatMap {
+            $0.isEmpty ? nil : EditorPath.canonical($0)
+        } ?? parent
         let fileName = fileURL.lastPathComponent
         let activeFile = EditorNavigatorEntry(
             path: canonicalPath,
@@ -327,7 +336,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         return EditorNavigatorContext(
             tool: .document,
             windowTitle: fileName,
-            workingDirectory: parent,
+            workingDirectory: workingDirectory,
             activeFile: activeFile,
             locations: locations
         )
@@ -369,6 +378,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
                 embedsInWorkbench: true,
                 minimumWorkspaceWidth: 680,
                 documentAgent: agentModel,
+                agentFolderPath: navigator.context.workingDirectory,
                 uiState: uiState,
                 saveAsHandler: { [weak documentModel] in
                     guard let documentModel else { return }

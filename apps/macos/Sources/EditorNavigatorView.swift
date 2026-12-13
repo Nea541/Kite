@@ -3,6 +3,18 @@ import QuickLookUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func editorNavigatorVcsColor(_ status: EditorVcsStatus) -> Color {
+    switch status {
+    case .added: return .green
+    case .modified, .propertyModified: return .blue
+    case .deleted, .missing: return .red
+    case .renamed: return .orange
+    case .untracked: return .teal
+    case .conflicted: return .purple
+    case .external: return .secondary
+    }
+}
+
 struct EditorNavigatorView: View {
     @ObservedObject var model: EditorNavigatorModel
 
@@ -25,6 +37,9 @@ struct EditorNavigatorView: View {
         VStack(spacing: 0) {
             if showsFileTreeToolbar {
                 fileTreeToolbar
+                if model.vcsSummary.total > 0 {
+                    vcsSummaryBar
+                }
             } else {
                 VStack(spacing: 0) {
                     if showsWindowTitleBar {
@@ -196,6 +211,51 @@ struct EditorNavigatorView: View {
         .accessibilityLabel("文件树工具栏")
     }
 
+    private var vcsSummaryBar: some View {
+        HStack(spacing: 4) {
+            Text("VCS")
+                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+            vcsSummaryPill(.added, count: model.vcsSummary.added)
+            vcsSummaryPill(.modified, count: model.vcsSummary.modified)
+            vcsSummaryPill(.deleted, count: model.vcsSummary.deleted)
+            vcsSummaryPill(.renamed, count: model.vcsSummary.renamed)
+            vcsSummaryPill(.untracked, count: model.vcsSummary.untracked)
+            vcsSummaryPill(.conflicted, count: model.vcsSummary.conflicted)
+
+            Spacer(minLength: 3)
+
+            Text("\(model.vcsSummary.total) 项变更")
+                .font(.system(size: 7.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(Color.primary.opacity(0.018))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.075))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("版本变更")
+    }
+
+    @ViewBuilder
+    private func vcsSummaryPill(_ status: EditorVcsStatus, count: Int) -> some View {
+        if count > 0 {
+            Text("\(status.rawValue) \(count)")
+                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(editorNavigatorVcsColor(status))
+                .padding(.horizontal, 4)
+                .frame(height: 17)
+                .background(editorNavigatorVcsColor(status).opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                .help("\(status.label)：\(count)")
+        }
+    }
+
     private var locationBar: some View {
         VStack(spacing: 5) {
             if isEditingLocation {
@@ -331,7 +391,36 @@ struct EditorNavigatorView: View {
                     currentDirectoryHeader
                         .contextMenu { currentDirectoryContextMenu }
 
-                    if model.filteredEntries.isEmpty {
+                    if model.usesDirectoryTree {
+                        if model.filteredTreeRows.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: model.isLoading ? "hourglass" : "tray")
+                                    .font(.system(size: 11))
+                                Text(model.isLoading ? "正在读取项目目录…" : "没有匹配项目")
+                                    .font(.system(size: 11))
+                            }
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 9)
+                            .frame(height: 25)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ForEach(model.filteredTreeRows) { row in
+                                EditorNavigatorTreeRowView(
+                                    row: row,
+                                    isSelected: model.selectedEntryID == row.entry.id,
+                                    isActive: model.context.isActive(row.entry),
+                                    contextMenu: entryContextMenu(for: row.entry)
+                                ) {
+                                    if row.entry.isDirectory {
+                                        model.toggleTreeDirectory(row.entry)
+                                    } else {
+                                        model.activate(row.entry)
+                                    }
+                                }
+                                .id(row.id)
+                            }
+                        }
+                    } else if model.filteredEntries.isEmpty {
                         HStack(spacing: 6) {
                             Image(systemName: model.isLoading ? "hourglass" : "tray")
                                 .font(.system(size: 11))
@@ -398,6 +487,10 @@ struct EditorNavigatorView: View {
                 scrollToActiveFile(using: proxy)
             }
             .onChange(of: model.filteredEntries) { _ in
+                guard pendingActiveFileScroll else { return }
+                scrollToActiveFile(using: proxy)
+            }
+            .onChange(of: model.treeRows) { _ in
                 guard pendingActiveFileScroll else { return }
                 scrollToActiveFile(using: proxy)
             }
@@ -485,10 +578,11 @@ struct EditorNavigatorView: View {
     }
 
     private func scrollToActiveFile(using proxy: ScrollViewProxy) {
-        guard let activeEntry = model.activeEntry,
-              model.filteredEntries.contains(where: { $0.id == activeEntry.id }) else {
-            return
-        }
+        guard let activeEntry = model.activeEntry else { return }
+        let isVisible = model.usesDirectoryTree
+            ? model.filteredTreeRows.contains { $0.entry.id == activeEntry.id }
+            : model.filteredEntries.contains { $0.id == activeEntry.id }
+        guard isVisible else { return }
         pendingActiveFileScroll = false
         DispatchQueue.main.async {
             proxy.scrollTo(activeEntry.id, anchor: .center)
@@ -853,6 +947,98 @@ private struct EditorNavigatorEntryRow: View {
         .help(entry.path)
         .accessibilityLabel(entry.name)
         .accessibilityValue(entry.isDirectory ? "文件夹" : entry.kindLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .contextMenu { contextMenu }
+    }
+}
+
+private struct EditorNavigatorTreeRowView: View {
+    let row: EditorNavigatorTreeRow
+    let isSelected: Bool
+    let isActive: Bool
+    let contextMenu: EditorNavigatorCanonicalContextMenu
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                ForEach(0..<row.depth, id: \.self) { _ in
+                    ZStack {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.055))
+                            .frame(width: 0.5)
+                    }
+                    .frame(width: 11, height: 23)
+                }
+
+                HStack(spacing: 4) {
+                    Image(systemName: row.entry.isDirectory
+                        ? (row.isExpanded ? "chevron.down" : "chevron.right")
+                        : "chevron.right")
+                        .font(.system(size: 6.5, weight: .bold))
+                        .foregroundStyle(.quaternary)
+                        .frame(width: 9)
+                        .opacity(row.entry.isDirectory ? 1 : 0)
+
+                    Image(systemName: row.entry.systemImage)
+                        .font(.system(size: row.entry.isDirectory ? 10 : 9.5, weight: .medium))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                        .frame(width: 13)
+
+                    Text(row.entry.name)
+                        .font(.system(size: 9, weight: row.entry.isDirectory ? .semibold : .regular))
+                        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.88))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .strikethrough(row.entry.vcsStatus == .deleted || row.entry.vcsStatus == .missing)
+
+                    Spacer(minLength: 3)
+
+                    if row.isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.55)
+                            .frame(width: 14, height: 14)
+                    } else if let status = row.entry.vcsStatus {
+                        if row.entry.isDirectory {
+                            Circle()
+                                .fill(editorNavigatorVcsColor(status))
+                                .frame(width: 5, height: 5)
+                                .help(status.label)
+                        } else {
+                            Text(status.rawValue)
+                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(editorNavigatorVcsColor(status))
+                                .frame(width: 16, height: 16)
+                                .background(
+                                    editorNavigatorVcsColor(status).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
+                                .help(status.label)
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(height: 23)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            isSelected
+                                ? Color.primary.opacity(0.082)
+                                : (isHovering ? Color.primary.opacity(0.045) : Color.clear)
+                        )
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(row.entry.path)
+        .accessibilityLabel(row.entry.name)
+        .accessibilityValue(row.entry.vcsStatus?.label ?? (row.entry.isDirectory ? "文件夹" : row.entry.kindLabel))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .contextMenu { contextMenu }
     }

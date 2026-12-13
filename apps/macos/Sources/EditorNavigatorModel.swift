@@ -198,6 +198,96 @@ struct EditorLocation: Identifiable, Hashable, Sendable {
     }
 }
 
+enum EditorVcsStatus: String, Hashable, Sendable, CaseIterable {
+    case added = "A"
+    case modified = "M"
+    case deleted = "D"
+    case renamed = "R"
+    case untracked = "?"
+    case conflicted = "C"
+    case propertyModified = "P"
+    case missing = "!"
+    case external = "X"
+
+    init?(code: String?) {
+        let value = code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        switch value {
+        case "A": self = .added
+        case "M": self = .modified
+        case "D": self = .deleted
+        case "R": self = .renamed
+        case "?", "U": self = .untracked
+        case "C": self = .conflicted
+        case "P": self = .propertyModified
+        case "!", "MI": self = .missing
+        case "X": self = .external
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .added: return "新增"
+        case .modified: return "修改"
+        case .deleted: return "删除"
+        case .renamed: return "重命名"
+        case .untracked: return "未跟踪"
+        case .conflicted: return "冲突"
+        case .propertyModified: return "属性修改"
+        case .missing: return "缺失"
+        case .external: return "外部"
+        }
+    }
+
+    var rank: Int {
+        switch self {
+        case .modified: return 1
+        case .propertyModified: return 2
+        case .added, .untracked: return 3
+        case .renamed: return 4
+        case .deleted, .missing: return 5
+        case .conflicted: return 6
+        case .external: return 0
+        }
+    }
+}
+
+struct EditorVcsSummary: Equatable, Sendable {
+    var added = 0
+    var modified = 0
+    var deleted = 0
+    var renamed = 0
+    var untracked = 0
+    var conflicted = 0
+
+    init(entries: [EditorNavigatorEntry] = []) {
+        for entry in entries where !entry.isDirectory {
+            switch entry.vcsStatus {
+            case .added: added += 1
+            case .modified, .propertyModified: modified += 1
+            case .deleted, .missing: deleted += 1
+            case .renamed: renamed += 1
+            case .untracked: untracked += 1
+            case .conflicted: conflicted += 1
+            case .external, .none: break
+            }
+        }
+    }
+
+    var total: Int {
+        added + modified + deleted + renamed + untracked + conflicted
+    }
+}
+
+struct EditorNavigatorTreeRow: Identifiable, Hashable, Sendable {
+    let entry: EditorNavigatorEntry
+    let depth: Int
+    let isExpanded: Bool
+    let isLoading: Bool
+
+    var id: String { entry.id }
+}
+
 struct EditorNavigatorEntry: Identifiable, Hashable, Sendable {
     let path: String
     let name: String
@@ -205,6 +295,7 @@ struct EditorNavigatorEntry: Identifiable, Hashable, Sendable {
     let kindLabel: String
     let size: UInt64
     let modifiedAt: Date?
+    var vcsStatus: EditorVcsStatus?
 
     init(
         path: String,
@@ -212,7 +303,8 @@ struct EditorNavigatorEntry: Identifiable, Hashable, Sendable {
         isDirectory: Bool,
         kindLabel: String = "",
         size: UInt64 = 0,
-        modifiedAt: Date? = nil
+        modifiedAt: Date? = nil,
+        vcsStatus: EditorVcsStatus? = nil
     ) {
         let canonicalPath = EditorPath.canonical(path)
         self.path = canonicalPath
@@ -225,6 +317,7 @@ struct EditorNavigatorEntry: Identifiable, Hashable, Sendable {
         self.kindLabel = kindLabel
         self.size = size
         self.modifiedAt = modifiedAt
+        self.vcsStatus = vcsStatus
     }
 
     var id: String { path }
@@ -488,6 +581,11 @@ enum EditorNavigatorLocateTarget: Hashable, Sendable {
 protocol EditorNavigatorDataSource: AnyObject {
     func loadLocations() async -> [EditorLocation]
     func loadEntries(in directory: String) async throws -> [EditorNavigatorEntry]
+    func loadVcsSummary(in directory: String) async -> EditorVcsSummary?
+}
+
+extension EditorNavigatorDataSource {
+    func loadVcsSummary(in directory: String) async -> EditorVcsSummary? { nil }
 }
 
 /// Usable default for previews and standalone smoke tests. Production adapters should read
@@ -598,6 +696,8 @@ final class FileSystemEditorNavigatorDataSource: EditorNavigatorDataSource {
 final class EditorNavigatorModel: ObservableObject {
     @Published private(set) var context: EditorNavigatorContext
     @Published private(set) var entries: [EditorNavigatorEntry] = []
+    @Published private(set) var treeRows: [EditorNavigatorTreeRow] = []
+    @Published private(set) var vcsSummary = EditorVcsSummary()
     @Published private(set) var isLoading = false
     @Published private(set) var lastError: String?
     @Published private(set) var focusRequest = EditorNavigatorFocusRequest(
@@ -619,6 +719,11 @@ final class EditorNavigatorModel: ObservableObject {
     private var reloadGeneration = UUID()
     private var reloadTask: Task<Void, Never>?
     private var hasLoadedInitialData = false
+    private var treeChildren: [String: [EditorNavigatorEntry]] = [:]
+    private var reportedVcsSummary: EditorVcsSummary?
+    private var expandedTreeDirectories: Set<String> = []
+    private var loadingTreeDirectories: Set<String> = []
+    private var treeLoadTasks: [String: Task<Void, Never>] = [:]
 
     init(
         context: EditorNavigatorContext,
@@ -632,14 +737,56 @@ final class EditorNavigatorModel: ObservableObject {
 
     deinit {
         reloadTask?.cancel()
+        for task in treeLoadTasks.values {
+            task.cancel()
+        }
+    }
+
+    var usesDirectoryTree: Bool {
+        context.tool == .document
     }
 
     var activeEntry: EditorNavigatorEntry? {
         guard let activeFile = context.activeFile else { return nil }
         let activePath = EditorPath.canonical(activeFile.path)
+        if usesDirectoryTree {
+            for children in treeChildren.values {
+                if let entry = children.first(where: {
+                    EditorPath.canonical($0.path) == activePath
+                }) {
+                    return entry
+                }
+            }
+        }
         return entries.first {
             EditorPath.canonical($0.path) == activePath
         } ?? activeFile
+    }
+
+    var filteredTreeRows: [EditorNavigatorTreeRow] {
+        guard usesDirectoryTree else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        guard !query.isEmpty else { return treeRows }
+
+        let matches = treeRows.filter { row in
+            let searchable = "\(row.entry.name) \(row.entry.path) \(row.entry.kindLabel)"
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            return searchable.contains(query)
+        }
+        let matchingPaths = Set(matches.map(\.entry.path))
+        let ancestorPaths = matchingPaths.reduce(into: Set<String>()) { paths, path in
+            var current = URL(fileURLWithPath: path).deletingLastPathComponent().path
+            while current.hasPrefix(context.workingDirectory), current != context.workingDirectory {
+                paths.insert(current)
+                let parent = URL(fileURLWithPath: current).deletingLastPathComponent().path
+                if parent == current { break }
+                current = parent
+            }
+        }
+        return treeRows.filter {
+            matchingPaths.contains($0.entry.path) || ancestorPaths.contains($0.entry.path)
+        }
     }
 
     var filteredEntries: [EditorNavigatorEntry] {
@@ -670,6 +817,7 @@ final class EditorNavigatorModel: ObservableObject {
     var statusText: String {
         if let lastError { return lastError }
         if isLoading { return "正在读取当前目录…" }
+        if usesDirectoryTree { return "\(filteredTreeRows.count) 项" }
         return "\(filteredEntries.count) 项"
     }
 
@@ -701,6 +849,20 @@ final class EditorNavigatorModel: ObservableObject {
                 self.onContextChanged?(self.context)
             }
 
+            if self.usesDirectoryTree {
+                do {
+                    try await self.reloadDirectoryTree(
+                        root: requestedDirectory,
+                        generation: generation
+                    )
+                } catch {
+                    guard !Task.isCancelled, self.reloadGeneration == generation else { return }
+                    self.isLoading = false
+                    self.lastError = "无法读取项目目录：\(error.localizedDescription)"
+                }
+                return
+            }
+
             do {
                 let loaded = try await self.dataSource.loadEntries(in: requestedDirectory)
                 guard !Task.isCancelled,
@@ -720,6 +882,158 @@ final class EditorNavigatorModel: ObservableObject {
         }
         reloadTask = task
         return task
+    }
+
+    func toggleTreeDirectory(_ entry: EditorNavigatorEntry) {
+        guard usesDirectoryTree, entry.isDirectory else { return }
+        selectedEntryID = entry.id
+        if expandedTreeDirectories.contains(entry.path) {
+            expandedTreeDirectories.remove(entry.path)
+            rebuildTreeRows()
+            return
+        }
+
+        expandedTreeDirectories.insert(entry.path)
+        rebuildTreeRows()
+        guard treeChildren[entry.path] == nil else { return }
+        loadTreeDirectory(entry.path, generation: reloadGeneration)
+    }
+
+    private func reloadDirectoryTree(root: String, generation: UUID) async throws {
+        for task in treeLoadTasks.values {
+            task.cancel()
+        }
+        treeLoadTasks.removeAll()
+        treeChildren.removeAll(keepingCapacity: true)
+        reportedVcsSummary = nil
+        loadingTreeDirectories.removeAll(keepingCapacity: true)
+        let retainedExpanded = expandedTreeDirectories.filter {
+            $0 == root || $0.hasPrefix(root + "/")
+        }
+        expandedTreeDirectories = Set([root]).union(retainedExpanded)
+
+        let rootEntries = sortedEntries(try await dataSource.loadEntries(in: root))
+        guard !Task.isCancelled, reloadGeneration == generation else { return }
+        treeChildren[root] = rootEntries
+        entries = rootEntries
+        reportedVcsSummary = await dataSource.loadVcsSummary(in: root)
+        guard !Task.isCancelled, reloadGeneration == generation else { return }
+
+        let activeParent = context.activeFile.map {
+            URL(fileURLWithPath: $0.path).deletingLastPathComponent().path
+        }
+        let activeExpansionPaths = activeParent.map {
+            treeExpansionPaths(from: root, through: $0)
+        } ?? []
+        let expansionPaths = Array(
+            Set(activeExpansionPaths).union(retainedExpanded)
+        ).sorted {
+            $0.split(separator: "/").count < $1.split(separator: "/").count
+        }
+
+        for directory in expansionPaths {
+            guard !Task.isCancelled, reloadGeneration == generation else { return }
+            expandedTreeDirectories.insert(directory)
+            guard treeChildren[directory] == nil else { continue }
+            if let loaded = try? await dataSource.loadEntries(in: directory) {
+                treeChildren[directory] = sortedEntries(loaded)
+            }
+        }
+
+        guard !Task.isCancelled, reloadGeneration == generation else { return }
+        syncSelectionWithEntries()
+        rebuildTreeRows()
+        isLoading = false
+        lastError = nil
+    }
+
+    private func loadTreeDirectory(_ path: String, generation: UUID) {
+        guard treeLoadTasks[path] == nil,
+              loadingTreeDirectories.insert(path).inserted else {
+            return
+        }
+        rebuildTreeRows()
+        let dataSource = self.dataSource
+        let task = Task { [weak self] in
+            defer { self?.treeLoadTasks.removeValue(forKey: path) }
+            let loaded = try? await dataSource.loadEntries(in: path)
+            guard let self, !Task.isCancelled, self.reloadGeneration == generation else {
+                return
+            }
+            self.loadingTreeDirectories.remove(path)
+            if let loaded {
+                self.treeChildren[path] = self.sortedEntries(loaded)
+                self.syncSelectionWithEntries()
+            } else {
+                self.lastError = "无法读取目录：\(path)"
+            }
+            self.rebuildTreeRows()
+        }
+        treeLoadTasks[path] = task
+    }
+
+    private func treeExpansionPaths(from root: String, through directory: String) -> [String] {
+        let canonicalRoot = EditorPath.canonical(root)
+        let canonicalDirectory = EditorPath.canonical(directory)
+        guard canonicalDirectory == canonicalRoot
+                || canonicalDirectory.hasPrefix(canonicalRoot + "/") else {
+            return []
+        }
+
+        var paths: [String] = []
+        var current = canonicalDirectory
+        while current != canonicalRoot {
+            paths.append(current)
+            let parent = URL(fileURLWithPath: current).deletingLastPathComponent().path
+            if parent == current { break }
+            current = parent
+        }
+        return paths.reversed()
+    }
+
+    private func sortedEntries(_ values: [EditorNavigatorEntry]) -> [EditorNavigatorEntry] {
+        values.sorted { left, right in
+            if left.isDirectory != right.isDirectory {
+                return left.isDirectory
+            }
+            return left.name.localizedStandardCompare(right.name) == .orderedAscending
+        }
+    }
+
+    private func rebuildTreeRows() {
+        guard usesDirectoryTree else {
+            treeRows = []
+            vcsSummary = EditorVcsSummary()
+            return
+        }
+
+        var rows: [EditorNavigatorTreeRow] = []
+        var seen: [String: EditorNavigatorEntry] = [:]
+        var visitedDirectories: Set<String> = []
+
+        func appendChildren(of directory: String, depth: Int) {
+            guard visitedDirectories.insert(directory).inserted else { return }
+            for entry in sortedEntries(treeChildren[directory] ?? []) {
+                seen[entry.path] = entry
+                let expanded = entry.isDirectory
+                    && expandedTreeDirectories.contains(entry.path)
+                rows.append(
+                    EditorNavigatorTreeRow(
+                        entry: entry,
+                        depth: depth,
+                        isExpanded: expanded,
+                        isLoading: loadingTreeDirectories.contains(entry.path)
+                    )
+                )
+                if expanded {
+                    appendChildren(of: entry.path, depth: depth + 1)
+                }
+            }
+        }
+
+        appendChildren(of: context.workingDirectory, depth: 0)
+        treeRows = rows
+        vcsSummary = reportedVcsSummary ?? EditorVcsSummary(entries: Array(seen.values))
     }
 
     @discardableResult
@@ -862,16 +1176,28 @@ final class EditorNavigatorModel: ObservableObject {
     }
 
     private func syncSelectionWithEntries() {
-        if let activeFile = context.activeFile,
-           entries.contains(where: {
-               EditorPath.canonical($0.path) == EditorPath.canonical(activeFile.path)
-           }) {
-            selectedEntryID = activeFile.id
-            return
+        if let activeFile = context.activeFile {
+            let activePath = EditorPath.canonical(activeFile.path)
+            let containsActive = usesDirectoryTree
+                ? treeChildren.values.contains(where: { children in
+                    children.contains { EditorPath.canonical($0.path) == activePath }
+                })
+                : entries.contains { EditorPath.canonical($0.path) == activePath }
+            if containsActive {
+                selectedEntryID = activeFile.id
+                return
+            }
         }
-        if let selectedEntryID,
-           entries.contains(where: { $0.id == selectedEntryID }) {
-            return
+
+        if let selectedEntryID {
+            let containsSelection = usesDirectoryTree
+                ? treeChildren.values.contains(where: { children in
+                    children.contains { $0.id == selectedEntryID }
+                })
+                : entries.contains { $0.id == selectedEntryID }
+            if containsSelection {
+                return
+            }
         }
         selectedEntryID = nil
     }
