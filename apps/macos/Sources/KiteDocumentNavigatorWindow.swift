@@ -12,6 +12,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
 
     private var path: String
     private var documentModel: TextEditorDocumentModel
+    private var tabs: [KiteStandaloneDocumentTab]
+    private var activeTabID: UUID
     private let navigator: EditorNavigatorModel
     private let kiteModel: KiteModel
     private let agentModel: KiteAgentPanelModel
@@ -26,6 +28,9 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             capability: kiteModel.capability
         )
         self.documentModel = documentModel
+        let initialTab = KiteStandaloneDocumentTab(path: canonicalPath, model: documentModel)
+        self.tabs = [initialTab]
+        self.activeTabID = initialTab.id
         let agentModel = KiteAgentPanelModel.shared
         self.agentModel = agentModel
 
@@ -39,13 +44,6 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             dataSource: KiteEditorNavigatorDataSource(model: kiteModel)
         )
         self.navigator = navigator
-
-        let root = Self.makeRootView(
-            documentModel: documentModel,
-            navigator: navigator,
-            agentModel: agentModel,
-            uiState: uiState
-        )
 
         let initialSize = Self.preferredWindowSize()
         let window = NSWindow(
@@ -62,8 +60,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         window.isReleasedWhenClosed = false
         window.minSize = Self.minimumWindowSize(for: initialSize)
         window.contentMinSize = NSSize(width: 1080, height: 680)
-        window.contentViewController = NSHostingController(rootView: root)
         super.init(window: window)
+        window.contentViewController = NSHostingController(rootView: makeRootView())
         window.delegate = self
         window.setFrameAutosaveName("KiteDocumentNavigatorWindow.v2")
         if window.frame.width < 1180 || window.frame.height < 720 {
@@ -84,7 +82,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             model.errorMessage = "路径无效。"
             return false
         }
-        if let existing = controllers.value(for: canonicalPath) {
+        if let existing = controller(containing: canonicalPath) {
+            existing.activateTab(containing: canonicalPath)
             existing.focus()
             return true
         }
@@ -110,11 +109,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
 
     static func saveAsKeyWindow() -> Bool {
         guard let controller = keyWindowController() else { return false }
-        let panel = NSSavePanel()
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = controller.documentModel.fileName
-        guard panel.runModal() == .OK, let url = panel.url else { return true }
-        return controller.documentModel.saveAs(to: url)
+        return controller.saveActiveDocumentAs()
     }
 
     static func showFindInKeyWindow(replace: Bool) -> Bool {
@@ -127,17 +122,31 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         return true
     }
 
+    private static func controller(
+        containing path: String
+    ) -> KiteDocumentNavigatorWindowController? {
+        if let direct = controllers.value(for: path) {
+            return direct
+        }
+        return controllers.allValues.first { $0.hasTab(at: path) }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let action = closeAction() else { return false }
-        guard documentModel.close(discardDirty: action == .discardAndClose) else {
-            presentCloseError(documentModel.message)
-            return false
+        guard !tabs.isEmpty else { return true }
+        guard let action = closeWindowAction() else { return false }
+        for tab in tabs {
+            guard tab.model.close(discardDirty: action == .discardAndClose) else {
+                presentCloseError(tab.model.message)
+                return false
+            }
         }
         return true
     }
 
     func windowWillClose(_ notification: Notification) {
-        Self.controllers.remove(for: path) { $0 === self }
+        for tab in tabs {
+            Self.controllers.remove(for: tab.path) { $0 === self }
+        }
     }
 
     private func configureNavigatorCallbacks() {
@@ -147,7 +156,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             case .mindmap:
                 KiteMindmapWindowController.open(path: entry.path)
             case .document:
-                self.switchDocument(to: entry.path)
+                self.openDocumentTab(at: entry.path)
             case .browseDirectory, .systemDefault:
                 KitePlatform.open(entry.path)
             }
@@ -159,7 +168,7 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             guard let self, let navigator else { return }
             if request.route.tool == .document,
                let targetPath = Self.routePath(request.route) {
-                self.switchDocument(to: targetPath)
+                self.openDocumentTab(at: targetPath)
             } else {
                 _ = KiteInteractionV2Integration.shared.route(request)
                 navigator.update(context: self.currentNavigatorContext())
@@ -167,32 +176,36 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         }
     }
 
-    private func switchDocument(to targetPath: String) {
+    private func hasTab(at path: String) -> Bool {
+        let canonicalPath = KiteDocumentWindowPath.canonical(path)
+        return tabs.contains { $0.path == canonicalPath }
+    }
+
+    @discardableResult
+    private func activateTab(containing path: String) -> Bool {
+        let canonicalPath = KiteDocumentWindowPath.canonical(path)
+        guard let tab = tabs.first(where: { $0.path == canonicalPath }) else {
+            return false
+        }
+        activateTab(tab.id)
+        return true
+    }
+
+    private func openDocumentTab(at targetPath: String) {
         let canonicalTarget = KiteDocumentWindowPath.canonical(targetPath)
         guard !canonicalTarget.isEmpty else {
             restoreNavigatorAfterRejectedSwitch()
             return
         }
-        guard canonicalTarget != path else {
-            restoreNavigatorAfterRejectedSwitch()
+        if activateTab(containing: canonicalTarget) {
             return
         }
 
-        if let existing = Self.controllers.value(for: canonicalTarget), existing !== self {
+        if let existing = Self.controller(containing: canonicalTarget), existing !== self {
+            existing.activateTab(containing: canonicalTarget)
             existing.focus()
             restoreNavigatorAfterRejectedSwitch()
             return
-        }
-
-        let action: ReplacementAction
-        if documentModel.isDirty {
-            guard let choice = askForDirtyReplacement() else {
-                restoreNavigatorAfterRejectedSwitch()
-                return
-            }
-            action = choice
-        } else {
-            action = .saveAndClose
         }
 
         let nextModel: TextEditorDocumentModel
@@ -207,56 +220,77 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             return
         }
 
-        guard documentModel.close(discardDirty: action == .discardAndClose) else {
-            _ = nextModel.close(discardDirty: true)
-            presentCloseError(documentModel.message)
-            restoreNavigatorAfterRejectedSwitch()
+        let tab = KiteStandaloneDocumentTab(path: canonicalTarget, model: nextModel)
+        tabs.append(tab)
+        Self.controllers.register(self, for: canonicalTarget)
+        activateTab(tab.id)
+    }
+
+    private func activateTab(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        activeTabID = tab.id
+        path = tab.path
+        documentModel = tab.model
+        installActiveDocument()
+    }
+
+    private func closeTab(_ id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = tabs[index]
+        guard let action = askForDirtyClose(tab) else { return }
+        guard tab.model.close(discardDirty: action == .discardAndClose) else {
+            presentCloseError(tab.model.message)
             return
         }
+        Self.controllers.remove(for: tab.path) { $0 === self }
+        tabs.remove(at: index)
 
-        let previousPath = path
-        Self.controllers.remove(for: previousPath) { $0 === self }
-        path = canonicalTarget
-        documentModel = nextModel
-        Self.controllers.register(self, for: canonicalTarget)
-        installDocument(nextModel, at: canonicalTarget)
+        guard !tabs.isEmpty else {
+            window?.close()
+            return
+        }
+        if activeTabID == id {
+            let next = tabs[min(index, tabs.count - 1)]
+            activeTabID = next.id
+            path = next.path
+            documentModel = next.model
+        }
+        installActiveDocument()
     }
 
-    private func askForDirtyReplacement() -> ReplacementAction? {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "有未保存的更改"
-        alert.informativeText = "切换文档前需要处理当前修改。"
-        alert.addButton(withTitle: "保存并切换")
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "放弃更改")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            guard documentModel.save() else {
-                presentCloseError(documentModel.message)
-                return nil
+    private func chooseDocumentTab() {
+        let panel = NSOpenPanel()
+        panel.title = "打开文档标签页"
+        panel.prompt = "打开"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            switch KiteInspectorRouting.openRoute(path: url.path, isDirectory: false) {
+            case .document:
+                openDocumentTab(at: url.path)
+            case .mindmap:
+                KiteMindmapWindowController.open(path: url.path)
+            case .browseDirectory, .systemDefault:
+                KitePlatform.open(url.path)
             }
-            return .saveAndClose
-        case .alertThirdButtonReturn:
-            return .discardAndClose
-        default:
-            return nil
         }
     }
 
-    private func closeAction() -> ReplacementAction? {
-        guard documentModel.isDirty else { return .saveAndClose }
+    private func askForDirtyClose(_ tab: KiteStandaloneDocumentTab) -> ReplacementAction? {
+        guard tab.isDirty else { return .saveAndClose }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "有未保存的更改"
-        alert.informativeText = "关闭窗口会丢失当前修改。"
+        alert.informativeText = "“\(tab.title)”包含未保存的修改。"
         alert.addButton(withTitle: "保存并关闭")
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "放弃更改")
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            guard documentModel.save() else {
-                presentCloseError(documentModel.message)
+            guard tab.model.save() else {
+                presentCloseError(tab.model.message)
                 return nil
             }
             return .saveAndClose
@@ -267,19 +301,38 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         }
     }
 
-    private func installDocument(_ model: TextEditorDocumentModel, at path: String) {
+    private func closeWindowAction() -> ReplacementAction? {
+        let dirtyTabs = tabs.filter(\.isDirty)
+        guard !dirtyTabs.isEmpty else { return .saveAndClose }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "有未保存的文档"
+        alert.informativeText = "\(dirtyTabs.count) 个标签页包含未保存的修改。"
+        alert.addButton(withTitle: "全部保存并关闭")
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "全部放弃")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            for tab in dirtyTabs {
+                guard tab.model.save() else {
+                    presentCloseError(tab.model.message)
+                    return nil
+                }
+            }
+            return .saveAndClose
+        case .alertThirdButtonReturn:
+            return .discardAndClose
+        default:
+            return nil
+        }
+    }
+
+    private func installActiveDocument() {
         let context = currentNavigatorContext()
         navigator.update(context: context)
         window?.title = context.windowTitle
         window?.representedURL = URL(fileURLWithPath: path)
-        window?.contentViewController = NSHostingController(
-            rootView: Self.makeRootView(
-                documentModel: model,
-                navigator: navigator,
-                agentModel: agentModel,
-                uiState: uiState
-            )
-        )
+        window?.contentViewController = NSHostingController(rootView: makeRootView())
     }
 
     private func restoreNavigatorAfterRejectedSwitch() {
@@ -363,32 +416,47 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         return route.contextPath
     }
 
-    private static func makeRootView(
-        documentModel: TextEditorDocumentModel,
-        navigator: EditorNavigatorModel,
-        agentModel: KiteAgentPanelModel,
-        uiState: DocumentWindowUIState
-    ) -> some View {
+    @discardableResult
+    private func saveActiveDocumentAs() -> Bool {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = documentModel.fileName
+        guard panel.runModal() == .OK, let url = panel.url else { return true }
+
+        let previousPath = path
+        guard documentModel.saveAs(to: url) else { return false }
+        let nextPath = KiteDocumentWindowPath.canonical(documentModel.document.path)
+        path = nextPath
+        Self.controllers.remove(for: previousPath) { $0 === self }
+        Self.controllers.register(self, for: nextPath)
+        window?.representedURL = URL(fileURLWithPath: nextPath)
+        window?.title = URL(fileURLWithPath: nextPath).lastPathComponent
+        return true
+    }
+
+    private func makeRootView() -> some View {
         EditorNavigatorShell(
             model: navigator,
             usesDocumentPathHeader: true
         ) {
-            TextEditorWindowView(
-                model: documentModel,
-                embedsInWorkbench: true,
-                minimumWorkspaceWidth: 680,
-                documentAgent: agentModel,
-                agentFolderPath: navigator.context.workingDirectory,
-                uiState: uiState,
-                saveAsHandler: { [weak documentModel] in
-                    guard let documentModel else { return }
-                    let panel = NSSavePanel()
-                    panel.canCreateDirectories = true
-                    panel.nameFieldStringValue = documentModel.fileName
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    _ = documentModel.saveAs(to: url)
-                }
-            )
+            VStack(spacing: 0) {
+                KiteDocumentTabBar(
+                    tabs: tabs,
+                    activeTabID: activeTabID,
+                    activate: { [weak self] id in self?.activateTab(id) },
+                    close: { [weak self] id in self?.closeTab(id) },
+                    add: { [weak self] in self?.chooseDocumentTab() }
+                )
+                TextEditorWindowView(
+                    model: documentModel,
+                    embedsInWorkbench: true,
+                    minimumWorkspaceWidth: 680,
+                    documentAgent: agentModel,
+                    agentFolderPath: navigator.context.workingDirectory,
+                    uiState: uiState,
+                    saveAsHandler: { [weak self] in _ = self?.saveActiveDocumentAs() }
+                )
+            }
         }
     }
 }
