@@ -858,15 +858,29 @@ struct TextEditorWindowView: View {
                 if let saveFailure = model.saveFailure {
                     saveFailureBanner(saveFailure)
                 }
-                HStack(spacing: 0) {
+                HStack(spacing: 8) {
                     canvas
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(nsColor: .textBackgroundColor).opacity(0.72))
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                        }
                     if uiState.inspectorExpanded {
-                        Divider()
                         inspector
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                            }
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
+                .padding(.vertical, 6)
                 statusBar
             }
             .padding(10)
@@ -1519,26 +1533,34 @@ struct TextEditorWindowView: View {
 
     private var statusBar: some View {
         HStack(spacing: 12) {
-            Text(model.isDirty ? "● 未保存" : "已保存")
-                .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
-            if model.isReadOnly {
-                Text("只读")
-                    .foregroundStyle(Color.orange)
+            HStack(spacing: 9) {
+                Text(model.isDirty ? "● 未保存" : "已保存")
+                    .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
+                if model.isReadOnly {
+                    Text("只读")
+                        .foregroundStyle(Color.orange)
+                }
             }
-            Text("第 \(model.line) 行，第 \(model.column) 列")
-            Text("\(model.lineCount) 行")
-            Spacer()
-            if !model.message.isEmpty {
-                Text(model.message)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 10) {
+                Text("第 \(model.line) 行，第 \(model.column) 列")
+                Text("\(model.lineCount) 行")
             }
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            Text(model.message.isEmpty ? model.metadataLabel : model.message)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .frame(height: 28)
         .kiteGlassGroup(cornerRadius: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("文档状态栏")
     }
 }
 
