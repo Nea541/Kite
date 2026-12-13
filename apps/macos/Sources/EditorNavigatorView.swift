@@ -179,6 +179,12 @@ struct EditorNavigatorView: View {
 
     private var fileTreeToolbar: some View {
         HStack(spacing: 4) {
+            if reservesTrafficLightSpace {
+                Color.clear
+                    .frame(width: 58, height: 1)
+                    .allowsHitTesting(false)
+            }
+
             searchControl
                 .layoutPriority(1)
 
@@ -674,29 +680,31 @@ struct EditorNavigatorShell<Workspace: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            EditorNavigatorView(
+                model: model,
+                reservesTrafficLightSpace: usesDocumentPathHeader ? true : reservesTrafficLightSpace,
+                showsWindowTitleBar: !usesDocumentPathHeader,
+                showsLocationBar: !usesDocumentPathHeader,
+                showsNavigatorStatusBar: !usesDocumentPathHeader,
+                showsFileTreeToolbar: usesDocumentPathHeader
+            )
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5)
+                .ignoresSafeArea()
+
             if usesDocumentPathHeader {
-                EditorDocumentPathHeader(breadcrumbs: model.context.breadcrumbs)
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(height: 0.5)
-            }
-
-            HStack(spacing: 0) {
-                EditorNavigatorView(
-                    model: model,
-                    reservesTrafficLightSpace: usesDocumentPathHeader ? false : reservesTrafficLightSpace,
-                    showsWindowTitleBar: !usesDocumentPathHeader,
-                    showsLocationBar: !usesDocumentPathHeader,
-                    showsNavigatorStatusBar: !usesDocumentPathHeader,
-                    showsFileTreeToolbar: usesDocumentPathHeader
-                )
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(width: 0.5)
-                    .ignoresSafeArea()
-
+                VStack(spacing: 0) {
+                    EditorDocumentPathHeader(breadcrumbs: model.context.breadcrumbs)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.10))
+                        .frame(height: 0.5)
+                    workspace
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
                 workspace
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -712,9 +720,10 @@ private struct EditorDocumentPathHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Color.clear
-                .frame(width: 72, height: 1)
-                .allowsHitTesting(false)
+            Image(systemName: "doc.text")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 16)
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {

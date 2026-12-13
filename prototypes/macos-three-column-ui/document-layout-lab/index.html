@@ -144,7 +144,7 @@
     .window-path .chevron { flex: none; opacity: .42; }
     .window-badge { margin-left: auto; height: 22px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 6px; color: var(--text-3); background: var(--selection-soft); font-size: 8.5px; }
     .app-grid {
-      height: calc(100% - 46px);
+      height: 100%;
       display: grid;
       grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
     }
@@ -156,6 +156,8 @@
       border-right: 1px solid var(--line);
       background: var(--panel);
     }
+    .sidebar-chrome { flex: none; height: 46px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--chrome) 84%, transparent); }
+    .sidebar-chrome .traffic { margin-right: auto; }
     .file-tree-toolbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
     .nav-tools { flex: none; display: flex; gap: 1px; }
     .icon-btn {
@@ -256,7 +258,7 @@
     .mode-switch { display: flex; gap: 1px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, transparent); }
     .mode-switch button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; color: var(--text-3); background: transparent; font-size: 8.5px; cursor: pointer; }
     .mode-switch button.active { color: var(--text); background: var(--editor); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-    .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+    .canvas { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); margin: 7px 10px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--editor); }
     .canvas.mode-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     .canvas.mode-preview .editor-pane { display: none; }
     .canvas.mode-edit .preview-pane { display: none; }
@@ -278,8 +280,9 @@
     .preview-inner pre { margin: 16px 0; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); overflow: auto; }
     .preview-inner table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
     .preview-inner th, .preview-inner td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; }
-    .status { flex: none; height: 28px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border-top: 1px solid var(--line); color: var(--text-3); background: var(--chrome); font-size: 8.5px; }
-    .status .right { margin-left: auto; font-family: var(--mono); }
+    .status { flex: none; height: 28px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; margin: 7px 10px 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--text-3); background: var(--chrome); font-size: 8.5px; }
+    .status .center { justify-self: center; white-space: nowrap; }
+    .status .right { justify-self: end; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
     .inspector { min-width: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); }
     .window:not(.has-inspector) .inspector { display: none; }
     .inspector-head { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 9px; border-bottom: 1px solid var(--line); }
@@ -431,13 +434,12 @@
 
   <main class="stage">
     <section class="window" id="demoWindow" data-layout-label="DOCUMENT WINDOW" aria-label="Document 窗口布局 Demo">
-      <div class="window-chrome" data-layout-label="WINDOW CHROME / FULL PATH">
-        <div class="traffic"><i></i><i></i><i></i></div>
-        <div class="window-path" id="windowPath" aria-label="完整文件路径"></div>
-        <span class="window-badge">Layout Lab</span>
-      </div>
       <div class="app-grid">
         <aside class="navigator" data-layout-label="NAVIGATION SIDEBAR">
+          <div class="sidebar-chrome" data-layout-label="WINDOW CONTROLS">
+            <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+            <button class="icon-btn" type="button" title="折叠侧边栏" aria-label="折叠侧边栏">◧</button>
+          </div>
           <div class="file-tree-toolbar" data-layout-label="FILE TREE TOOLBAR" aria-label="文件树工具栏">
             <div class="search">⌕ <span>搜索当前目录</span></div>
             <div class="nav-tools">
@@ -481,6 +483,10 @@
         </aside>
 
         <section class="workspace" data-layout-label="DOCUMENT WORKSPACE">
+          <div class="window-chrome" data-layout-label="WINDOW CHROME / FULL PATH">
+            <div class="window-path" id="windowPath" aria-label="完整文件路径"></div>
+            <span class="window-badge">Layout Lab</span>
+          </div>
           <div class="tabs" data-layout-label="DOCUMENT TABS">
             <button class="tab active" type="button"><span>≡</span><span>README.md</span><span class="dot"></span></button>
             <button class="tab" type="button"><span>≡</span><span>window-routing.md</span></button>
@@ -574,7 +580,7 @@ DocumentWindowLayout {
               </article>
             </section>
           </div>
-          <div class="status" data-layout-label="STATUS BAR"><span>● 已保存</span><span>第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
+          <div class="status" data-layout-label="STATUS BAR"><span class="left">● 已保存</span><span class="center">第 1 行，第 1 列</span><span class="right">Markdown · UTF-8 · LF</span></div>
         </section>
 
         <aside class="inspector" data-layout-label="INSPECTOR / AGENT RAIL" aria-label="文档检查器与 Agent">
