@@ -1009,29 +1009,9 @@ private struct EditorNavigatorTreeRowView: View {
 
                     Spacer(minLength: 3)
 
-                    if row.isLoading {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.55)
-                            .frame(width: 14, height: 14)
-                    } else if let status = row.entry.vcsStatus {
-                        if row.entry.isDirectory {
-                            Circle()
-                                .fill(editorNavigatorVcsColor(status))
-                                .frame(width: 5, height: 5)
-                                .help(status.label)
-                        } else {
-                            Text(status.rawValue)
-                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(editorNavigatorVcsColor(status))
-                                .frame(width: 16, height: 16)
-                                .background(
-                                    editorNavigatorVcsColor(status).opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 4)
-                                )
-                                .help(status.label)
-                        }
-                    }
+                    trailingStatus
+                        .frame(width: 18, height: 23, alignment: .center)
+                        .padding(.trailing, 1)
                 }
                 .padding(.horizontal, 4)
                 .frame(height: 23)
@@ -1060,6 +1040,36 @@ private struct EditorNavigatorTreeRowView: View {
         .accessibilityValue(row.entry.vcsStatus?.label ?? (row.entry.isDirectory ? "文件夹" : row.entry.kindLabel))
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .contextMenu { contextMenu }
+    }
+
+    @ViewBuilder
+    private var trailingStatus: some View {
+        if row.isLoading {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.55)
+                .frame(width: 14, height: 14)
+        } else if let status = row.entry.vcsStatus {
+            if row.entry.isDirectory {
+                Circle()
+                    .fill(editorNavigatorVcsColor(status))
+                    .frame(width: 5, height: 5)
+                    .help(status.label)
+            } else {
+                Text(status.rawValue)
+                    .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(editorNavigatorVcsColor(status))
+                    .frame(width: 16, height: 16)
+                    .background(
+                        editorNavigatorVcsColor(status).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .help(status.label)
+            }
+        } else {
+            Color.clear
+                .frame(width: 16, height: 16)
+        }
     }
 }
 

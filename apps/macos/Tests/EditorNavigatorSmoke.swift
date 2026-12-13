@@ -135,10 +135,41 @@ struct EditorNavigatorSmoke {
         precondition(model.treeRows.first?.entry.vcsStatus == .modified, "directory aggregate status was not preserved")
         precondition(model.vcsSummary.modified == 1, "modified status was not summarized")
         precondition(model.vcsSummary.deleted == 1, "repository-wide VCS summary was not retained")
+        precondition(model.vcsSummary.statusByPath[activeFile.id] == .modified, "summary did not retain per-file status")
         precondition(EditorVcsStatus(code: "?") == .untracked, "untracked status code was not normalized")
         precondition(EditorVcsStatus.untracked.rawValue == "?", "untracked badge did not use Git notation")
         precondition(model.context.locations.count == 2)
         precondition(model.context.locations.first(where: { $0.kind == .volume })?.storage?.usedFraction == 0.6)
+
+        let statuslessSource = FakeNavigatorDataSource(
+            locations: [],
+            entries: [
+                EditorNavigatorEntry(path: activeURL.path, isDirectory: false, kindLabel: "Text"),
+                EditorNavigatorEntry(
+                    path: project.appendingPathComponent("zeta.txt").path,
+                    isDirectory: false,
+                    kindLabel: "Text"
+                ),
+            ],
+            summary: EditorVcsSummary(entries: [
+                activeFile,
+                EditorNavigatorEntry(
+                    path: project.appendingPathComponent("zeta.txt").path,
+                    isDirectory: false,
+                    vcsStatus: .added
+                ),
+            ])
+        )
+        let statuslessModel = EditorNavigatorModel(context: context, dataSource: statuslessSource)
+        await statuslessModel.reload().value
+        precondition(
+            statuslessModel.treeRows.first(where: { $0.entry.name == "README.md" })?.entry.vcsStatus == .modified,
+            "repository VCS summary did not restore a transiently missing file badge"
+        )
+        precondition(
+            statuslessModel.treeRows.first(where: { $0.entry.name == "zeta.txt" })?.entry.vcsStatus == .added,
+            "repository VCS summary did not restore all file statuses"
+        )
 
         model.searchText = "read"
         precondition(model.filteredEntries.map(\.name) == ["README.md"])
