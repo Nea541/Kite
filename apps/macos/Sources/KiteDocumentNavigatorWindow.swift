@@ -437,9 +437,8 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
     private func makeRootView() -> some View {
         EditorNavigatorShell(
             model: navigator,
-            usesDocumentPathHeader: true
-        ) {
-            VStack(spacing: 0) {
+            usesDocumentPathHeader: true,
+            documentTopBar: AnyView(
                 KiteDocumentTabBar(
                     tabs: tabs,
                     activeTabID: activeTabID,
@@ -447,16 +446,17 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
                     close: { [weak self] id in self?.closeTab(id) },
                     add: { [weak self] in self?.chooseDocumentTab() }
                 )
-                TextEditorWindowView(
-                    model: documentModel,
-                    embedsInWorkbench: true,
-                    minimumWorkspaceWidth: 680,
-                    documentAgent: agentModel,
-                    agentFolderPath: navigator.context.workingDirectory,
-                    uiState: uiState,
-                    saveAsHandler: { [weak self] in _ = self?.saveActiveDocumentAs() }
-                )
-            }
+            )
+        ) {
+            TextEditorWindowView(
+                model: documentModel,
+                embedsInWorkbench: true,
+                minimumWorkspaceWidth: 680,
+                documentAgent: agentModel,
+                agentFolderPath: navigator.context.workingDirectory,
+                uiState: uiState,
+                saveAsHandler: { [weak self] in _ = self?.saveActiveDocumentAs() }
+            )
         }
         .ignoresSafeArea(.container, edges: .top)
     }

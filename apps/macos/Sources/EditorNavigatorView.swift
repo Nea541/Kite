@@ -197,7 +197,7 @@ struct EditorNavigatorView: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 44)
+        .frame(height: 34)
         .background(EditorNavigatorWindowDragRegion())
         .background(Color.primary.opacity(0.012))
         .overlay(alignment: .bottom) {
@@ -692,17 +692,20 @@ struct EditorNavigatorShell<Workspace: View>: View {
     @State private var isSidebarVisible = true
     private let reservesTrafficLightSpace: Bool
     private let usesDocumentPathHeader: Bool
+    private let documentTopBar: AnyView?
     private let workspace: Workspace
 
     init(
         model: EditorNavigatorModel,
         reservesTrafficLightSpace: Bool = true,
         usesDocumentPathHeader: Bool = false,
+        documentTopBar: AnyView? = nil,
         @ViewBuilder workspace: () -> Workspace
     ) {
         _model = ObservedObject(wrappedValue: model)
         self.reservesTrafficLightSpace = reservesTrafficLightSpace
         self.usesDocumentPathHeader = usesDocumentPathHeader
+        self.documentTopBar = documentTopBar
         self.workspace = workspace()
     }
 
@@ -729,6 +732,9 @@ struct EditorNavigatorShell<Workspace: View>: View {
 
             if usesDocumentPathHeader {
                 VStack(spacing: 0) {
+                    if let documentTopBar {
+                        documentTopBar
+                    }
                     EditorDocumentPathHeader(
                         breadcrumbs: model.context.breadcrumbs,
                         showsSidebarToggle: !isSidebarVisible,
