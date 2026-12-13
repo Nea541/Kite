@@ -8,6 +8,11 @@ import SwiftUI
 @MainActor
 final class KiteEditorNavigatorDataSource: EditorNavigatorDataSource {
     private weak var model: KiteModel?
+    private var gitStatusCache: (
+        repositoryRoot: String,
+        changes: GitRepositoryChangesDto,
+        timestamp: Date
+    )?
 
     init(model: KiteModel) {
         self.model = model
@@ -59,10 +64,11 @@ final class KiteEditorNavigatorDataSource: EditorNavigatorDataSource {
     func loadEntries(in directory: String) async throws -> [EditorNavigatorEntry] {
         guard let model else { throw CancellationError() }
         let capability = model.capability
+        let canonicalDirectory = EditorPath.canonical(directory)
         let listing = try await Task.detached(priority: .userInitiated) {
-            try capability.filesList(path: directory, sortBy: "name", ascending: true)
+            try capability.filesList(path: canonicalDirectory, sortBy: "name", ascending: true)
         }.value
-        return listing.entries.map { entry in
+        var entries = listing.entries.map { entry in
             EditorNavigatorEntry(
                 path: entry.path,
                 name: entry.name,
@@ -71,9 +77,119 @@ final class KiteEditorNavigatorDataSource: EditorNavigatorDataSource {
                 size: entry.size,
                 modifiedAt: entry.modifiedUnixMs.map {
                     Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
-                }
+                },
+                vcsStatus: EditorVcsStatus(code: entry.gitStatus ?? entry.svnStatus)
             )
         }
+
+        if let changes = await gitChanges(containing: canonicalDirectory, capability: capability) {
+            var indexByPath = Dictionary(
+                uniqueKeysWithValues: entries.enumerated().map {
+                    (EditorPath.canonical($0.element.path), $0.offset)
+                }
+            )
+            for change in changes.files where change.group != .ignored {
+                let path = absolutePath(for: change, in: changes)
+                guard URL(fileURLWithPath: path).deletingLastPathComponent().path
+                    == canonicalDirectory else {
+                    continue
+                }
+                guard let status = vcsStatus(for: change) else { continue }
+                if let index = indexByPath[path] {
+                    entries[index].vcsStatus = status
+                } else {
+                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    entries.append(
+                        EditorNavigatorEntry(
+                            path: path,
+                            name: name,
+                            isDirectory: false,
+                            kindLabel: status.label,
+                            vcsStatus: status
+                        )
+                    )
+                    indexByPath[path] = entries.count - 1
+                }
+            }
+        }
+        return entries
+    }
+
+    func loadVcsSummary(in directory: String) async -> EditorVcsSummary? {
+        guard let model else { return nil }
+        let canonicalDirectory = EditorPath.canonical(directory)
+        guard let changes = await gitChanges(
+            containing: canonicalDirectory,
+            capability: model.capability
+        ) else {
+            return nil
+        }
+
+        var statusByPath: [String: EditorVcsStatus] = [:]
+        for change in changes.files where change.group != .ignored {
+            guard let status = vcsStatus(for: change) else { continue }
+            let path = absolutePath(for: change, in: changes)
+            if let existing = statusByPath[path], existing.rank >= status.rank {
+                continue
+            }
+            statusByPath[path] = status
+        }
+        return EditorVcsSummary(
+            entries: statusByPath.map { path, status in
+                EditorNavigatorEntry(
+                    path: path,
+                    isDirectory: false,
+                    vcsStatus: status
+                )
+            }
+        )
+    }
+
+    private func vcsStatus(for change: GitChangeFileDto) -> EditorVcsStatus? {
+        switch change.group {
+        case .conflicted:
+            return .conflicted
+        case .untracked:
+            return .untracked
+        default:
+            return EditorVcsStatus(code: change.statusCode)
+        }
+    }
+
+    private func absolutePath(
+        for change: GitChangeFileDto,
+        in changes: GitRepositoryChangesDto
+    ) -> String {
+        let rawPath = change.path.hasPrefix("/")
+            ? change.path
+            : URL(fileURLWithPath: changes.repositoryRoot)
+                .appendingPathComponent(change.path)
+                .path
+        return EditorPath.canonical(rawPath)
+    }
+
+    private func gitChanges(
+        containing directory: String,
+        capability: KiteCapabilityClient
+    ) async -> GitRepositoryChangesDto? {
+        if let cached = gitStatusCache,
+           Date().timeIntervalSince(cached.timestamp) < 2,
+           directory == cached.repositoryRoot
+            || directory.hasPrefix(cached.repositoryRoot + "/") {
+            return cached.changes
+        }
+
+        let loaded = await Task.detached(priority: .utility) {
+            try? capability.gitStatus(repository: directory)
+        }.value
+        if let loaded {
+            gitStatusCache = (
+                repositoryRoot: EditorPath.canonical(loaded.repositoryRoot),
+                changes: loaded,
+                timestamp: Date()
+            )
+        }
+        return loaded
     }
 }
 

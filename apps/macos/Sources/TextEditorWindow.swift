@@ -804,6 +804,7 @@ struct TextEditorWindowView: View {
     let saveAsHandler: (() -> Void)?
     let minimumWorkspaceWidth: CGFloat
     let documentAgent: KiteAgentPanelModel?
+    let agentFolderPath: String?
     @ObservedObject var uiState: DocumentWindowUIState
 
     @State private var mode: KiteDocumentViewMode
@@ -818,6 +819,7 @@ struct TextEditorWindowView: View {
         embedsInWorkbench: Bool = false,
         minimumWorkspaceWidth: CGFloat = 0,
         documentAgent: KiteAgentPanelModel? = nil,
+        agentFolderPath: String? = nil,
         uiState: DocumentWindowUIState? = nil,
         saveAsHandler: (() -> Void)? = nil
     ) {
@@ -825,6 +827,7 @@ struct TextEditorWindowView: View {
         self.embedsInWorkbench = embedsInWorkbench
         self.minimumWorkspaceWidth = minimumWorkspaceWidth
         self.documentAgent = documentAgent
+        self.agentFolderPath = agentFolderPath
         _uiState = ObservedObject(wrappedValue: uiState ?? DocumentWindowUIState())
         self.saveAsHandler = saveAsHandler
         _mode = State(initialValue: model.isMarkdown ? .live : .source)
@@ -1164,8 +1167,8 @@ struct TextEditorWindowView: View {
 
     private func synchronizeDocumentAgent(_ agent: KiteAgentPanelModel) {
         let path = model.document.path
-        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().path
-        agent.selectFolderPath(folder)
+        let fallbackFolder = URL(fileURLWithPath: path).deletingLastPathComponent().path
+        agent.selectFolderPath(agentFolderPath ?? fallbackFolder)
         agent.addAttachment(path: path)
     }
 

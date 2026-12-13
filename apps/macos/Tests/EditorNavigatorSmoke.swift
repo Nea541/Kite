@@ -42,7 +42,8 @@ struct EditorNavigatorSmoke {
             path: activeURL.path,
             name: "README.md",
             isDirectory: false,
-            kindLabel: "Markdown"
+            kindLabel: "Markdown",
+            vcsStatus: .modified
         )
         let context = EditorNavigatorContext(
             tool: .document,
@@ -98,20 +99,44 @@ struct EditorNavigatorSmoke {
                 EditorNavigatorEntry(
                     path: project.appendingPathComponent("zeta.txt").path,
                     isDirectory: false,
-                    kindLabel: "Text"
+                    kindLabel: "Text",
+                    vcsStatus: .added
                 ),
                 EditorNavigatorEntry(
                     path: project.appendingPathComponent("Alpha").path,
                     isDirectory: true,
-                    kindLabel: "Folder"
+                    kindLabel: "Folder",
+                    vcsStatus: .modified
                 ),
                 activeFile,
-            ]
+            ],
+            summary: EditorVcsSummary(entries: [
+                activeFile,
+                EditorNavigatorEntry(
+                    path: project.appendingPathComponent("zeta.txt").path,
+                    isDirectory: false,
+                    vcsStatus: .added
+                ),
+                EditorNavigatorEntry(
+                    path: project.appendingPathComponent("removed.txt").path,
+                    isDirectory: false,
+                    vcsStatus: .deleted
+                ),
+            ])
         )
         let model = EditorNavigatorModel(context: context, dataSource: fakeSource)
         await model.reload().value
         precondition(model.entries.count == 3)
         precondition(model.filteredEntries.first?.isDirectory == true, "folders were not sorted before files")
+        precondition(model.usesDirectoryTree, "document navigator did not enable the lazy directory tree")
+        precondition(model.treeRows.count == 3, "document tree did not expose root children")
+        precondition(model.treeRows.first?.entry.isDirectory == true, "tree rows did not sort folders first")
+        precondition(model.vcsSummary.added == 1, "added status was not summarized")
+        precondition(model.treeRows.first?.entry.vcsStatus == .modified, "directory aggregate status was not preserved")
+        precondition(model.vcsSummary.modified == 1, "modified status was not summarized")
+        precondition(model.vcsSummary.deleted == 1, "repository-wide VCS summary was not retained")
+        precondition(EditorVcsStatus(code: "?") == .untracked, "untracked status code was not normalized")
+        precondition(EditorVcsStatus.untracked.rawValue == "?", "untracked badge did not use Git notation")
         precondition(model.context.locations.count == 2)
         precondition(model.context.locations.first(where: { $0.kind == .volume })?.storage?.usedFraction == 0.6)
 
@@ -176,11 +201,17 @@ struct EditorNavigatorSmoke {
 private final class FakeNavigatorDataSource: EditorNavigatorDataSource {
     let locations: [EditorLocation]
     let entries: [EditorNavigatorEntry]
+    let summary: EditorVcsSummary?
     private(set) var loadedDirectories: [String] = []
 
-    init(locations: [EditorLocation], entries: [EditorNavigatorEntry]) {
+    init(
+        locations: [EditorLocation],
+        entries: [EditorNavigatorEntry],
+        summary: EditorVcsSummary? = nil
+    ) {
         self.locations = locations
         self.entries = entries
+        self.summary = summary
     }
 
     func loadLocations() async -> [EditorLocation] {
@@ -190,6 +221,10 @@ private final class FakeNavigatorDataSource: EditorNavigatorDataSource {
     func loadEntries(in directory: String) async throws -> [EditorNavigatorEntry] {
         loadedDirectories.append(EditorPath.canonical(directory))
         return entries
+    }
+
+    func loadVcsSummary(in directory: String) async -> EditorVcsSummary? {
+        summary
     }
 }
 
