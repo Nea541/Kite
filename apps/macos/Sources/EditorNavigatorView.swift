@@ -989,8 +989,11 @@ private struct EditorNavigatorTreeRowView: View {
                         .frame(width: 13)
 
                     Text(row.entry.name)
-                        .font(.system(size: 9, weight: row.entry.isDirectory ? .semibold : .regular))
-                        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.88))
+                        .font(.system(
+                            size: 9,
+                            weight: (row.entry.isDirectory || isActive) ? .semibold : .regular
+                        ))
+                        .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .strikethrough(row.entry.vcsStatus == .deleted || row.entry.vcsStatus == .missing)
@@ -1025,11 +1028,18 @@ private struct EditorNavigatorTreeRowView: View {
                 .frame(height: 23)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(
                             isSelected
-                                ? Color.primary.opacity(0.082)
+                                ? Color.primary.opacity(0.10)
                                 : (isHovering ? Color.primary.opacity(0.045) : Color.clear)
+                        )
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                            lineWidth: 0.5
                         )
                 }
             }
