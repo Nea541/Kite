@@ -259,17 +259,20 @@ struct EditorVcsSummary: Equatable, Sendable {
     var renamed = 0
     var untracked = 0
     var conflicted = 0
+    private(set) var statusByPath: [String: EditorVcsStatus] = [:]
 
     init(entries: [EditorNavigatorEntry] = []) {
         for entry in entries where !entry.isDirectory {
-            switch entry.vcsStatus {
+            guard let status = entry.vcsStatus else { continue }
+            statusByPath[entry.id] = status
+            switch status {
             case .added: added += 1
             case .modified, .propertyModified: modified += 1
             case .deleted, .missing: deleted += 1
             case .renamed: renamed += 1
             case .untracked: untracked += 1
             case .conflicted: conflicted += 1
-            case .external, .none: break
+            case .external: break
             }
         }
     }
@@ -1000,6 +1003,17 @@ final class EditorNavigatorModel: ObservableObject {
         }
     }
 
+    private func applyReportedVcsStatuses() {
+        guard let reportedVcsSummary else { return }
+        for directory in Array(treeChildren.keys) {
+            guard var entries = treeChildren[directory] else { continue }
+            for index in entries.indices where !entries[index].isDirectory {
+                entries[index].vcsStatus = reportedVcsSummary.statusByPath[entries[index].id]
+            }
+            treeChildren[directory] = entries
+        }
+    }
+
     private func rebuildTreeRows() {
         guard usesDirectoryTree else {
             treeRows = []
@@ -1007,6 +1021,7 @@ final class EditorNavigatorModel: ObservableObject {
             return
         }
 
+        applyReportedVcsStatuses()
         var rows: [EditorNavigatorTreeRow] = []
         var seen: [String: EditorNavigatorEntry] = [:]
         var visitedDirectories: Set<String> = []
