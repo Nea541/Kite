@@ -76,7 +76,12 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         fatalError("KiteDocumentNavigatorWindowController is created in code")
     }
 
-    static func open(path: String, model: KiteModel) -> Bool {
+    static func open(
+        path: String,
+        model: KiteModel,
+        focusLine: Int? = nil,
+        focusColumn: Int? = nil
+    ) -> Bool {
         let canonicalPath = KiteDocumentWindowPath.canonical(path)
         guard !canonicalPath.isEmpty else {
             model.errorMessage = "路径无效。"
@@ -85,6 +90,11 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         if let existing = controller(containing: canonicalPath) {
             existing.activateTab(containing: canonicalPath)
             existing.focus()
+            if let focusLine {
+                DispatchQueue.main.async {
+                    existing.deferSourceLocation(line: focusLine, column: focusColumn ?? 1)
+                }
+            }
             return true
         }
         do {
@@ -95,11 +105,22 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
             controllers.register(controller, for: canonicalPath)
             controller.showWindow(nil)
             controller.focus()
+            if let focusLine {
+                DispatchQueue.main.async {
+                    controller.deferSourceLocation(line: focusLine, column: focusColumn ?? 1)
+                }
+            }
             return true
         } catch {
             model.errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    static func goToDefinitionInKeyWindow() -> Bool {
+        guard let controller = keyWindowController() else { return false }
+        controller.documentModel.requestDefinitionAtCursor()
+        return true
     }
 
     static func saveKeyWindow() -> Bool {
@@ -353,6 +374,10 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func deferSourceLocation(line: Int, column: Int) {
+        documentModel.deferSourceFocus(line: line, column: column)
+    }
+
     private func presentCloseError(_ message: String) {
         let error = NSAlert()
         error.alertStyle = .critical
@@ -455,7 +480,16 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
                 documentAgent: agentModel,
                 agentFolderPath: navigator.context.workingDirectory,
                 uiState: uiState,
-                saveAsHandler: { [weak self] in _ = self?.saveActiveDocumentAs() }
+                saveAsHandler: { [weak self] in _ = self?.saveActiveDocumentAs() },
+                openCodeLocation: { [weak self] location in
+                    guard let self else { return }
+                    _ = KiteDocumentNavigatorWindowController.open(
+                        path: location.path,
+                        model: self.kiteModel,
+                        focusLine: location.line,
+                        focusColumn: location.column
+                    )
+                }
             )
         }
         .ignoresSafeArea(.container, edges: .top)

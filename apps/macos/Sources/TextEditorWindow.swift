@@ -11,8 +11,12 @@ final class TextEditorDocumentModel: ObservableObject {
     private var sessionOpen = true
     private var statusTask: Task<Void, Never>?
     private var autosaveTask: Task<Void, Never>?
+    private var definitionTask: Task<Void, Never>?
+    private var navigationGeneration = 0
+    private var pendingSourceFocus: (line: Int, column: Int, length: Int)?
     private(set) var document: TextDocumentDto
-    weak var textView: NSTextView?
+    weak var textView: KiteCodeTextView?
+    var onOpenCodeLocation: ((KiteCodeLocation) -> Void)?
 
     @Published private(set) var isDirty = false
     @Published private(set) var message = ""
@@ -114,11 +118,21 @@ final class TextEditorDocumentModel: ObservableObject {
         return "\(languageLabel) · UTF-8\(bom) · \(ending)"
     }
 
-    func attach(_ textView: NSTextView) {
+    func attach(_ textView: KiteCodeTextView) {
         self.textView = textView
         textView.isEditable = !isReadOnly
         textView.isSelectable = true
         updateStatistics()
+        if let focus = pendingSourceFocus {
+            pendingSourceFocus = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.focusSourcePosition(
+                    line: focus.line,
+                    column: focus.column,
+                    length: focus.length
+                )
+            }
+        }
     }
 
     func markChanged() {
@@ -137,6 +151,32 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func focusSourceLine(_ targetLine: Int) {
+        focusSourcePosition(line: targetLine, column: 1)
+    }
+
+    func focusSourcePosition(line: Int, column: Int, length: Int = 0) {
+        guard textView != nil else {
+            pendingSourceFocus = (line, column, length)
+            return
+        }
+        pendingSourceFocus = nil
+        applySourceFocus(line: line, column: column, length: length)
+    }
+
+    func deferSourceFocus(line: Int, column: Int, length: Int = 0) {
+        pendingSourceFocus = (line, column, length)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.applyPendingSourceFocus()
+        }
+    }
+
+    func applyPendingSourceFocus() {
+        guard let focus = pendingSourceFocus, textView != nil else { return }
+        pendingSourceFocus = nil
+        applySourceFocus(line: focus.line, column: focus.column, length: focus.length)
+    }
+
+    private func applySourceFocus(line targetLine: Int, column targetColumn: Int, length: Int) {
         guard let textView else { return }
         let value = textView.string as NSString
         var line = 1
@@ -146,10 +186,113 @@ final class TextEditorDocumentModel: ObservableObject {
             location = NSMaxRange(range)
             line += 1
         }
-        let range = value.lineRange(for: NSRange(location: min(location, value.length), length: 0))
-        textView.setSelectedRange(NSRange(location: range.location, length: 0))
+        let lineRange = value.lineRange(for: NSRange(location: min(location, value.length), length: 0))
+        var contentEnd = NSMaxRange(lineRange)
+        while contentEnd > lineRange.location {
+            let character = value.character(at: contentEnd - 1)
+            guard character == 10 || character == 13 else { break }
+            contentEnd -= 1
+        }
+        let target = min(
+            max(lineRange.location + max(targetColumn - 1, 0), lineRange.location),
+            contentEnd
+        )
+        let selectionLength = min(max(length, 0), max(value.length - target, 0))
+        let range = NSRange(location: target, length: selectionLength)
+        textView.setSelectedRange(range)
         textView.scrollRangeToVisible(range)
         textView.window?.makeFirstResponder(textView)
+        if let scrollView = textView.enclosingScrollView {
+            Task { @MainActor [weak scrollView] in
+                @MainActor func keepLeadingEdgeVisible() {
+                    guard let scrollView else { return }
+                    let origin = NSPoint(
+                        x: 0,
+                        y: scrollView.contentView.bounds.origin.y
+                    )
+                    scrollView.contentView.scroll(to: origin)
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                }
+                keepLeadingEdgeVisible()
+                // NSTextView can request another horizontal reveal after gaining
+                // first responder. Reassert the leading edge after that layout pass.
+                try? await Task.sleep(for: .milliseconds(120))
+                keepLeadingEdgeVisible()
+            }
+        }
+    }
+
+    func requestDefinitionAtCursor() {
+        guard let textView else {
+            message = "请切换到源码或分栏模式后跳转定义。"
+            return
+        }
+        requestDefinition(atUTF16Offset: textView.selectedRange().location)
+    }
+
+    func requestDefinition(atUTF16Offset offset: Int) {
+        guard textView != nil else {
+            message = "请切换到源码或分栏模式后跳转定义。"
+            return
+        }
+        let source = currentText
+        let language = document.language
+        guard let symbol = KiteCodeSymbolLocator.navigableSymbol(
+            in: source,
+            atUTF16Offset: offset,
+            language: language
+        ) else {
+            message = "请将光标放在代码中的函数、类型或变量名上再跳转。"
+            return
+        }
+        let path = document.path
+        let root = capability.gitRepositoryRoot(path: path)
+            ?? (path as NSString).deletingLastPathComponent
+        navigationGeneration &+= 1
+        let generation = navigationGeneration
+        definitionTask?.cancel()
+        message = "正在查找“\(symbol.name)”的定义…"
+        definitionTask = Task { [weak self] in
+            let definitions = await Task.detached(priority: .userInitiated) {
+                KiteCodeNavigationResolver.definitions(
+                    of: symbol.name,
+                    in: source,
+                    path: path,
+                    language: language,
+                    repositoryRoot: root,
+                    cursorLine: symbol.line
+                )
+            }.value
+            guard let self,
+                  !Task.isCancelled,
+                  self.navigationGeneration == generation else {
+                return
+            }
+            guard let definition = definitions.first else {
+                self.message = "未找到“\(symbol.name)”的定义。"
+                return
+            }
+            let current = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            let target = URL(fileURLWithPath: definition.path).standardizedFileURL.resolvingSymlinksInPath().path
+            if current == target {
+                self.focusSourcePosition(
+                    line: definition.line,
+                    column: definition.column,
+                    length: definition.length
+                )
+                self.message = definitions.count > 1
+                    ? "已跳转到最匹配的定义，共找到 \(definitions.count) 处。"
+                    : "已跳转到定义。"
+                return
+            }
+            if let onOpenCodeLocation = self.onOpenCodeLocation {
+                onOpenCodeLocation(definition)
+                self.message = "已打开“\(URL(fileURLWithPath: definition.path).lastPathComponent)”的定义。"
+            } else {
+                NSWorkspace.shared.open(URL(fileURLWithPath: definition.path))
+                self.message = "已使用系统应用打开定义文件。"
+            }
+        }
     }
 
     func updateCursor() {
@@ -616,23 +759,28 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 }
 
+private let kiteTextEditorGutterWidth: CGFloat = 48
+
 @MainActor
 struct KiteTextEditorSurface: NSViewRepresentable {
     @ObservedObject var model: TextEditorDocumentModel
     let embedsInWorkbench: Bool
     let scrollFraction: Double?
     let onScrollFraction: ((Double) -> Void)?
+    let openCodeLocation: ((KiteCodeLocation) -> Void)?
 
     init(
         model: TextEditorDocumentModel,
         embedsInWorkbench: Bool = false,
         scrollFraction: Double? = nil,
-        onScrollFraction: ((Double) -> Void)? = nil
+        onScrollFraction: ((Double) -> Void)? = nil,
+        openCodeLocation: ((KiteCodeLocation) -> Void)? = nil
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
         self.scrollFraction = scrollFraction
         self.onScrollFraction = onScrollFraction
+        self.openCodeLocation = openCodeLocation
     }
 
     func makeCoordinator() -> Coordinator {
@@ -648,7 +796,7 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
 
-        let textView = NSTextView(frame: .zero)
+        let textView = KiteCodeTextView(frame: .zero)
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -665,7 +813,10 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
         textView.font = .monospacedSystemFont(ofSize: 13.5, weight: .regular)
-        textView.textContainerInset = NSSize(width: 14, height: 14)
+        textView.textContainerInset = NSSize(
+            width: kiteTextEditorGutterWidth + 14,
+            height: 14
+        )
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -678,9 +829,17 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.lineFragmentPadding = 8
         textView.string = model.currentText
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.delegate = context.coordinator
         textView.setAccessibilityIdentifier("workbench.document.source")
         textView.setAccessibilityLabel("文档源码编辑器")
+        textView.onCommandClick = { [weak model] location in
+            model?.requestDefinition(atUTF16Offset: location)
+        }
+        textView.onGoToDefinition = { [weak model] location in
+            model?.requestDefinition(atUTF16Offset: location)
+        }
+        model.onOpenCodeLocation = openCodeLocation
 
         scrollView.documentView = textView
         scrollView.verticalRulerView = LineNumberRulerView(textView: textView)
@@ -691,20 +850,20 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         context.coordinator.attach(scrollView)
         DispatchQueue.main.async {
             textView.window?.makeFirstResponder(textView)
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
-            textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
         }
         return scrollView
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.onScrollFraction = onScrollFraction
-        guard let textView = nsView.documentView as? NSTextView else { return }
+        model.onOpenCodeLocation = openCodeLocation
+        guard let textView = nsView.documentView as? KiteCodeTextView else { return }
         if textView.string != model.currentText && textView.window?.firstResponder !== textView {
             textView.string = model.currentText
             textView.undoManager?.removeAllActions()
             textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
+        context.coordinator.syncSyntaxIfNeeded(textView.string)
         if let scrollFraction {
             context.coordinator.applyScrollFraction(scrollFraction)
         }
@@ -719,8 +878,12 @@ struct KiteTextEditorSurface: NSViewRepresentable {
         private let model: TextEditorDocumentModel
         var onScrollFraction: ((Double) -> Void)?
         private weak var scrollView: NSScrollView?
+        private weak var textView: KiteCodeTextView?
         private var observer: NSObjectProtocol?
         private var isApplyingScroll = false
+        private var syntaxTask: Task<Void, Never>?
+        private var occurrenceTask: Task<Void, Never>?
+        private var scheduledSyntaxSource: String?
 
         init(
             model: TextEditorDocumentModel,
@@ -732,6 +895,7 @@ struct KiteTextEditorSurface: NSViewRepresentable {
 
         func attach(_ scrollView: NSScrollView) {
             self.scrollView = scrollView
+            textView = scrollView.documentView as? KiteCodeTextView
             scrollView.contentView.postsBoundsChangedNotifications = true
             observer = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification,
@@ -742,9 +906,12 @@ struct KiteTextEditorSurface: NSViewRepresentable {
                     self?.reportScrollFraction()
                 }
             }
+            scheduleSyntaxHighlight()
         }
 
         func detach() {
+            syntaxTask?.cancel()
+            occurrenceTask?.cancel()
             if let observer {
                 NotificationCenter.default.removeObserver(observer)
             }
@@ -753,10 +920,54 @@ struct KiteTextEditorSurface: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             model.markChanged()
+            scheduleSyntaxHighlight()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             model.updateCursor()
+            scheduleOccurrenceHighlight()
+        }
+
+        func syncSyntaxIfNeeded(_ source: String) {
+            guard scheduledSyntaxSource != source else { return }
+            scheduleSyntaxHighlight()
+        }
+
+        func scheduleSyntaxHighlight() {
+            syntaxTask?.cancel()
+            guard let textView else { return }
+            let source = textView.string
+            scheduledSyntaxSource = source
+            let language = model.document.language
+            syntaxTask = Task { [weak self, weak textView] in
+                try? await Task.sleep(for: .milliseconds(45))
+                guard !Task.isCancelled else { return }
+                let tokens = await Task.detached(priority: .utility) {
+                    KiteCodeSyntaxHighlighter.tokens(in: source, language: language)
+                }.value
+                guard !Task.isCancelled,
+                      let self,
+                      let textView,
+                      textView.string == source else {
+                    return
+                }
+                KiteCodeSyntaxRenderer.apply(tokens: tokens, to: textView)
+                self.scheduleOccurrenceHighlight()
+            }
+        }
+
+        private func scheduleOccurrenceHighlight() {
+            occurrenceTask?.cancel()
+            guard let textView else { return }
+            let selection = textView.selectedRange()
+            let source = textView.string
+            occurrenceTask = Task { [weak self, weak textView] in
+                try? await Task.sleep(for: .milliseconds(35))
+                guard !Task.isCancelled, let textView else { return }
+                let symbol = KiteCodeSymbolLocator.symbol(in: source, atUTF16Offset: selection.location)
+                KiteCodeSyntaxRenderer.highlightOccurrences(of: symbol?.name ?? "", in: textView)
+                _ = self
+            }
         }
 
         private func reportScrollFraction() {
@@ -805,6 +1016,7 @@ struct TextEditorWindowView: View {
     let minimumWorkspaceWidth: CGFloat
     let documentAgent: KiteAgentPanelModel?
     let agentFolderPath: String?
+    let openCodeLocation: ((KiteCodeLocation) -> Void)?
     @ObservedObject var uiState: DocumentWindowUIState
 
     @State private var mode: KiteDocumentViewMode
@@ -821,13 +1033,15 @@ struct TextEditorWindowView: View {
         documentAgent: KiteAgentPanelModel? = nil,
         agentFolderPath: String? = nil,
         uiState: DocumentWindowUIState? = nil,
-        saveAsHandler: (() -> Void)? = nil
+        saveAsHandler: (() -> Void)? = nil,
+        openCodeLocation: ((KiteCodeLocation) -> Void)? = nil
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
         self.minimumWorkspaceWidth = minimumWorkspaceWidth
         self.documentAgent = documentAgent
         self.agentFolderPath = agentFolderPath
+        self.openCodeLocation = openCodeLocation
         _uiState = ObservedObject(wrappedValue: uiState ?? DocumentWindowUIState())
         self.saveAsHandler = saveAsHandler
         _mode = State(initialValue: model.isMarkdown ? .live : .source)
@@ -938,7 +1152,8 @@ struct TextEditorWindowView: View {
                 scrollFraction: effectiveMode == .split && splitSyncEnabled
                     ? splitScrollFraction : nil,
                 onScrollFraction: effectiveMode == .split && splitSyncEnabled
-                    ? { splitScrollFraction = $0 } : nil
+                    ? { splitScrollFraction = $0 } : nil,
+                openCodeLocation: openCodeLocation
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1032,6 +1247,13 @@ struct TextEditorWindowView: View {
                 isEnabled: !model.isReadOnly && (effectiveMode == .source || effectiveMode == .split)
             ) {
                 model.showReplacePanel()
+            }
+            compactButton(
+                "跳转到定义（⌘ 点击标识符）",
+                systemImage: "arrow.turn.down.right",
+                isEnabled: effectiveMode == .source || effectiveMode == .split
+            ) {
+                model.requestDefinitionAtCursor()
             }
 
             if model.isMarkdown {
@@ -2102,7 +2324,7 @@ private final class LineNumberRulerView: NSRulerView {
         self.textView = textView
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         clientView = textView
-        ruleThickness = 48
+        ruleThickness = kiteTextEditorGutterWidth
     }
 
     required init(coder: NSCoder) {
@@ -2202,7 +2424,18 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 960, height: 640)
         window.contentViewController = NSHostingController(
-            rootView: TextEditorWindowView(model: documentModel)
+            rootView: TextEditorWindowView(
+                model: documentModel,
+                openCodeLocation: { location in
+                    try? TextEditorWindowController.open(
+                        path: location.path,
+                        capability: capability,
+                        focusLine: location.line,
+                        focusColumn: location.column,
+                        focusLength: location.length
+                    )
+                }
+            )
         )
         super.init(window: window)
         window.delegate = self
@@ -2213,11 +2446,24 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func open(path: String, capability: KiteCapabilityClient) throws {
+    static func open(
+        path: String,
+        capability: KiteCapabilityClient,
+        focusLine: Int? = nil,
+        focusColumn: Int? = nil,
+        focusLength: Int = 0
+    ) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
         if let controller = controllers[normalized] {
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
+            if let focusLine {
+                controller.deferSourceLocation(
+                    line: focusLine,
+                    column: focusColumn ?? 1,
+                    length: focusLength
+                )
+            }
             NSApp.activate(ignoringOtherApps: true)
             return
         }
@@ -2227,6 +2473,13 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
         controller.showWindow(nil)
         controller.window?.center()
         controller.window?.makeKeyAndOrderFront(nil)
+        if let focusLine {
+            controller.deferSourceLocation(
+                line: focusLine,
+                column: focusColumn ?? 1,
+                length: focusLength
+            )
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -2278,6 +2531,10 @@ final class TextEditorWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         TextEditorWindowController.controllers.removeValue(forKey: path)
+    }
+
+    private func deferSourceLocation(line: Int, column: Int, length: Int) {
+        documentModel.deferSourceFocus(line: line, column: column, length: length)
     }
 
     private func save() {

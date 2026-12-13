@@ -37,6 +37,9 @@ bash apps/macos/Tests/run-extension-workspace-smoke.sh
 echo "Testing document presentation and four-mode policy..."
 bash apps/macos/Tests/run-kite-document-presentation-smoke.sh
 
+echo "Testing document syntax highlighting and definition navigation..."
+bash apps/macos/Tests/run-kite-code-intelligence-smoke.sh
+
 echo "Testing inspector metadata and routing..."
 bash apps/macos/Tests/run-kite-inspector-metadata-smoke.sh
 

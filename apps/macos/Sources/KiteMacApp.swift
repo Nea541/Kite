@@ -336,6 +336,16 @@ struct KiteMacApp: App {
                     KitePreviewWindowController.showFindInKeyWindow(replace: true)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("跳转到定义") {
+                    if KiteDocumentNavigatorWindowController.goToDefinitionInKeyWindow() {
+                        return
+                    }
+                    _ = KiteWorkbenchCommandRouter.shared.goToDefinition()
+                }
+                .keyboardShortcut("j", modifiers: [.command, .control])
             }
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
