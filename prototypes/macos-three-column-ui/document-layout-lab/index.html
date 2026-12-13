@@ -185,30 +185,60 @@
       font-size: 9.5px;
     }
     .search span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tree { flex: 1; overflow: auto; padding: 4px 7px 12px; scrollbar-width: thin; }
+    .tree { flex: 1; overflow: auto; padding: 2px 6px 10px; scrollbar-width: thin; }
     .tree-row {
+      position: relative;
       width: 100%;
-      height: 28px;
+      height: 23px;
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 0 7px 0 calc(7px + var(--depth, 0) * 14px);
+      gap: 4px;
+      padding: 0 4px 0 calc(3px + var(--depth, 0) * 11px);
       border: 0;
-      border-radius: 6px;
+      border-radius: 5px;
       color: var(--text-2);
       background: transparent;
       text-align: left;
-      font-size: 9.5px;
+      font-size: 9px;
+      line-height: 1;
       cursor: pointer;
     }
+    .tree-row::before {
+      content: "";
+      position: absolute;
+      left: calc(8px + (var(--depth, 0) - 1) * 11px);
+      top: -2px;
+      bottom: -2px;
+      width: 1px;
+      background: var(--line);
+      opacity: .55;
+      pointer-events: none;
+    }
+    .tree-row[style*="--depth:0"]::before { display: none; }
     .tree-row:hover { color: var(--text); background: var(--selection-soft); }
     .tree-row.active { color: var(--text); background: var(--selection-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--selection) 13%, transparent); }
-    .tree-row.directory { font-weight: 600; color: var(--text); }
-    .tree-row .chevron { width: 10px; color: var(--text-3); font-size: 7px; }
-    .tree-row .file-icon { width: 15px; color: var(--text-3); text-align: center; }
+    .tree-row.directory { font-weight: 620; color: var(--text); }
+    .tree-row.deleted .name { color: var(--text-3); text-decoration: line-through; }
+    .tree-row .chevron { flex: none; width: 9px; color: var(--text-3); font-size: 6.5px; text-align: center; }
+    .tree-row .file-icon { flex: none; width: 13px; color: var(--text-3); text-align: center; font-size: 10px; }
     .tree-row.active .file-icon { color: var(--selection); }
     .tree-row .name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tree-row .meta { color: var(--text-3); font-size: 8px; font-weight: 400; }
+    .tree-row .meta { flex: none; color: var(--text-3); font-size: 7.5px; font-weight: 400; }
+    .folder-change-dot { width: 5px; height: 5px; flex: none; margin-left: 2px; border-radius: 50%; background: var(--selection); box-shadow: 0 0 0 2px color-mix(in srgb, var(--selection) 9%, transparent); }
+    .vcs-strip { flex: none; height: 27px; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--chrome) 82%, transparent); color: var(--text-3); font-size: 7.5px; overflow: hidden; }
+    .branch-chip { height: 18px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 5px; color: var(--text-2); background: color-mix(in srgb, var(--text) 5%, transparent); font: 600 8px/1 var(--mono); white-space: nowrap; }
+    .vcs-legend { display: inline-flex; align-items: center; gap: 3px; }
+    .vcs-count { height: 18px; min-width: 25px; display: inline-flex; align-items: center; justify-content: center; gap: 2px; padding: 0 4px; border-radius: 5px; font: 700 7.5px/1 var(--mono); }
+    .vcs-count.added { color: #15825a; background: rgba(46, 190, 121, .13); }
+    .vcs-count.modified { color: #2d7cc4; background: rgba(72, 151, 222, .13); }
+    .vcs-count.deleted { color: #c04c55; background: rgba(217, 83, 94, .13); }
+    .vcs-count.renamed { color: #9a6c18; background: rgba(212, 154, 42, .14); }
+    .vcs-strip .vcs-total { margin-left: auto; white-space: nowrap; }
+    .vcs-badge { flex: none; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 4px; font: 750 7.5px/1 var(--mono); }
+    .vcs-badge.added { color: #15825a; background: rgba(46, 190, 121, .14); }
+    .vcs-badge.modified { color: #2d7cc4; background: rgba(72, 151, 222, .14); }
+    .vcs-badge.deleted { color: #c04c55; background: rgba(217, 83, 94, .14); }
+    .vcs-badge.renamed { color: #9a6c18; background: rgba(212, 154, 42, .15); }
     .nav-section { padding: 12px 12px 4px; color: var(--text-3); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
     .place { width: 100%; height: 27px; display: flex; align-items: center; gap: 7px; padding: 0 12px; border: 0; background: transparent; color: var(--text-2); font-size: 9.5px; text-align: left; }
     .place i { width: 15px; color: var(--selection); text-align: center; }
@@ -414,16 +444,31 @@
               <button class="icon-btn" type="button" title="更多文件树操作" aria-label="更多文件树操作">…</button>
             </div>
           </div>
+          <div class="vcs-strip" data-layout-label="VERSION CONTROL SUMMARY">
+            <span class="branch-chip">⑂ main</span>
+            <span class="vcs-legend" aria-label="版本变更统计">
+              <span class="vcs-count added" title="2 个新增文件">A 2</span>
+              <span class="vcs-count modified" title="3 个修改文件">M 3</span>
+              <span class="vcs-count deleted" title="2 个删除文件">D 2</span>
+              <span class="vcs-count renamed" title="1 个重命名文件">R 1</span>
+            </span>
+            <span class="vcs-total">8 changes</span>
+          </div>
           <div class="tree" id="fileTree" data-layout-label="FILE TREE">
-            <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span></button>
-            <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">docs</span></button>
-            <button class="tree-row directory" type="button" style="--depth:2"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">guides</span></button>
-            <button class="tree-row active" type="button" style="--depth:3" data-doc="README.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">README.md</span><span class="meta">12 KB</span></button>
-            <button class="tree-row" type="button" style="--depth:3" data-doc="window-routing.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">window-routing.md</span><span class="meta">6 KB</span></button>
-            <button class="tree-row" type="button" style="--depth:2" data-doc="release-notes.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">release-notes.md</span><span class="meta">4 KB</span></button>
+            <button class="tree-row directory" type="button" style="--depth:0"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">Design System</span><span class="folder-change-dot"></span></button>
+            <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">docs</span><span class="folder-change-dot"></span></button>
+            <button class="tree-row directory" type="button" style="--depth:2"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">guides</span><span class="folder-change-dot"></span></button>
+            <button class="tree-row active" type="button" style="--depth:3" data-doc="README.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">README.md</span><span class="vcs-badge modified" title="M · 修改" aria-label="修改">M</span></button>
+            <button class="tree-row" type="button" style="--depth:3" data-doc="window-routing.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">window-routing.md</span><span class="vcs-badge added" title="A · 新增" aria-label="新增">A</span></button>
+            <button class="tree-row" type="button" style="--depth:3" data-doc="rendering-pipeline.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">rendering-pipeline.md</span><span class="vcs-badge modified" title="M · 修改" aria-label="修改">M</span></button>
+            <button class="tree-row directory" type="button" style="--depth:2"><span class="chevron">⌄</span><span class="file-icon">▰</span><span class="name">drafts</span><span class="folder-change-dot"></span></button>
+            <button class="tree-row deleted" type="button" style="--depth:3" data-doc="release-notes.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">release-notes.md</span><span class="vcs-badge deleted" title="D · 删除" aria-label="删除">D</span></button>
+            <button class="tree-row deleted" type="button" style="--depth:3" data-doc="old-outline.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">old-outline.md</span><span class="vcs-badge deleted" title="D · 删除" aria-label="删除">D</span></button>
             <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">›</span><span class="file-icon">▰</span><span class="name">prototypes</span></button>
-            <button class="tree-row" type="button" style="--depth:1" data-doc="UI_REFACTOR.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">UI_REFACTOR.md</span><span class="meta">8 KB</span></button>
+            <button class="tree-row" type="button" style="--depth:1" data-doc="UI_REFACTOR.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">UI_REFACTOR.md</span><span class="vcs-badge renamed" title="R · 重命名" aria-label="重命名">R</span></button>
+            <button class="tree-row" type="button" style="--depth:1" data-doc="design-system.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">design-system.md</span><span class="vcs-badge added" title="A · 新增" aria-label="新增">A</span></button>
             <button class="tree-row directory" type="button" style="--depth:1"><span class="chevron">›</span><span class="file-icon">▰</span><span class="name">sources</span></button>
+            <button class="tree-row" type="button" style="--depth:1" data-doc="APPROVED.md"><span class="chevron"></span><span class="file-icon">≡</span><span class="name">APPROVED.md</span><span class="vcs-badge modified" title="M · 修改" aria-label="修改">M</span></button>
           </div>
           <div class="nav-section">位置</div>
           <button class="place" type="button"><i>⌂</i><span>个人</span></button>
@@ -768,8 +813,12 @@ DocumentWindowLayout {
     const documentPaths = {
       "README.md": ["~", "Design System", "docs", "guides", "README.md"],
       "window-routing.md": ["~", "Design System", "docs", "guides", "window-routing.md"],
-      "release-notes.md": ["~", "Design System", "docs", "release-notes.md"],
-      "UI_REFACTOR.md": ["~", "Design System", "UI_REFACTOR.md"]
+      "rendering-pipeline.md": ["~", "Design System", "docs", "guides", "rendering-pipeline.md"],
+      "release-notes.md": ["~", "Design System", "docs", "drafts", "release-notes.md"],
+      "old-outline.md": ["~", "Design System", "docs", "drafts", "old-outline.md"],
+      "UI_REFACTOR.md": ["~", "Design System", "UI_REFACTOR.md"],
+      "design-system.md": ["~", "Design System", "design-system.md"],
+      "APPROVED.md": ["~", "Design System", "APPROVED.md"]
     };
 
     function renderWindowPath(parts) {
