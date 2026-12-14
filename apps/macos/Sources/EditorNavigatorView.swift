@@ -832,8 +832,8 @@ private struct EditorDocumentPathHeader: View {
             }
             .layoutPriority(1)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
+        .padding(.horizontal, 8)
+        .frame(height: 30)
         .background(EditorNavigatorWindowDragRegion())
         .background(Color.primary.opacity(0.018))
         .accessibilityElement(children: .combine)

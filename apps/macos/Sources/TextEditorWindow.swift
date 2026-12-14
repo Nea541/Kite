@@ -1072,7 +1072,7 @@ struct TextEditorWindowView: View {
                 if let saveFailure = model.saveFailure {
                     saveFailureBanner(saveFailure)
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     canvas
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background {
@@ -1094,10 +1094,12 @@ struct TextEditorWindowView: View {
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 3)
                 statusBar
             }
-            .padding(10)
+            .padding(.horizontal, 6)
+            .padding(.top, 6)
+            .padding(.bottom, 6)
         }
         .frame(
             minWidth: max(embedsInWorkbench ? 0 : 720, minimumWorkspaceWidth),
@@ -1291,8 +1293,8 @@ struct TextEditorWindowView: View {
             .accessibilityValue(uiState.inspectorExpanded ? "expanded" : "collapsed")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .frame(height: 40)
+        .padding(.horizontal, 8)
+        .frame(height: 36)
         .kiteGlassGroup(cornerRadius: 12)
     }
 
@@ -1778,8 +1780,8 @@ struct TextEditorWindowView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
         .kiteGlassGroup(cornerRadius: 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("文档状态栏")
