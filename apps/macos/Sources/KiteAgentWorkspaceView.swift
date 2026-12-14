@@ -662,6 +662,12 @@ struct KiteAgentWindowWorkspace: View {
             }
         ) {
             HSplitView {
+                KiteAgentWorkspaceRail(agent: agent)
+                    .frame(
+                        minWidth: KiteAgentWorkspaceMetrics.workspaceRailMinWidth,
+                        idealWidth: KiteAgentWorkspaceMetrics.workspaceRailIdealWidth,
+                        maxWidth: KiteAgentWorkspaceMetrics.workspaceRailMaxWidth
+                    )
                 KiteAgentSessionRail(agent: agent)
                     .frame(
                         minWidth: KiteAgentWorkspaceMetrics.sessionRailMinWidth,
@@ -825,9 +831,8 @@ struct KiteAgentWindowWorkspace: View {
     }
 }
 
-struct KiteAgentSessionRail: View {
+struct KiteAgentWorkspaceRail: View {
     @ObservedObject var agent: KiteAgentPanelModel
-    @State private var collapsedWorkspaceIDs: Set<String> = []
 
     private var groups: [KiteAgentWorkspaceGroup] {
         agent.workspace.workspaceGroups
@@ -840,6 +845,152 @@ struct KiteAgentSessionRail: View {
                     .font(.system(size: 11, weight: .semibold))
 
                 Text("\(groups.count)")
+                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 38)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.34))
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.075))
+                    .frame(height: 0.5)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    ForEach(groups) { group in
+                        workspaceRow(group)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+            }
+
+            Divider()
+
+            HStack(spacing: 5) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 8.5, weight: .medium))
+                Text("\(groups.count) 个工作区")
+                    .font(.system(size: 8.5, weight: .medium))
+                Spacer(minLength: 3)
+            }
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(Color.primary.opacity(0.018))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.07))
+                    .frame(height: 0.5)
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .background {
+            KiteNavigationSurface(layer: .raised)
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5)
+        }
+        .accessibilityLabel("Agent 工作区")
+    }
+
+    private func workspaceRow(_ group: KiteAgentWorkspaceGroup) -> some View {
+        let isActive = group.folderPath == agent.workspace.selectedFolderPath
+        let isAvailable = FileManager.default.fileExists(atPath: group.folderPath)
+        return Button {
+            agent.selectWorkspace(group.folderPath)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: !isAvailable
+                    ? "folder.badge.questionmark"
+                    : (isActive ? "folder.fill" : "folder"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(
+                        !isAvailable
+                            ? Color.orange
+                            : (isActive ? Color.accentColor : Color.secondary)
+                    )
+                    .frame(width: 17)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.folderName)
+                        .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.88))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Text(group.displayPath)
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 3)
+
+                if !isAvailable {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .help("目录不可用")
+                }
+
+                Text("\(group.sessions.count)")
+                    .font(.system(size: 8, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 4)
+                    .frame(height: 16)
+                    .background(Color.primary.opacity(0.055), in: Capsule())
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 46)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(
+                isActive ? Color.accentColor.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isAvailable || (agent.phase.isRunning && !isActive))
+        .opacity(isAvailable ? 1 : 0.58)
+        .help(isAvailable ? group.displayPath : "目录不可用：\(group.displayPath)")
+        .accessibilityLabel("工作区 \(group.folderName)")
+        .accessibilityValue(
+            "\(group.sessions.count) 个会话，\(group.displayPath)\(isAvailable ? "" : "，目录不可用")"
+        )
+        .accessibilityIdentifier("agent-workspace-\(group.folderPath)")
+    }
+}
+
+struct KiteAgentSessionRail: View {
+    @ObservedObject var agent: KiteAgentPanelModel
+
+    private var sessions: [KiteAgentWorkspaceSession] {
+        agent.filteredSessions
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("会话")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(agent.workspace.folderName)
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+
+                Text("\(sessions.count)")
                     .font(.system(size: 8.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 5)
@@ -865,21 +1016,43 @@ struct KiteAgentSessionRail: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.34))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.26))
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(Color.primary.opacity(0.075))
                     .frame(height: 0.5)
             }
 
-            ScrollView {
-                LazyVStack(spacing: 3) {
-                    ForEach(groups) { group in
-                        workspaceSection(group)
+            if sessions.isEmpty {
+                Button {
+                    _ = agent.createSession()
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 18, weight: .light))
+                            .foregroundStyle(.tertiary)
+                        Text("当前工作区暂无会话")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("点击新建第一个会话")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(.tertiary)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 6)
+                .buttonStyle(.plain)
+                .disabled(agent.phase.isRunning)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(sessions) { session in
+                            sessionRow(session)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
+                }
             }
 
             Divider()
@@ -887,7 +1060,7 @@ struct KiteAgentSessionRail: View {
             HStack(spacing: 5) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 8.5, weight: .medium))
-                Text("\(groups.count) 个工作区 · \(agent.workspace.sessions.count) 个会话")
+                Text("当前工作区 \(sessions.count) 个会话")
                     .font(.system(size: 8.5, weight: .medium))
                 Spacer(minLength: 3)
             }
@@ -903,7 +1076,7 @@ struct KiteAgentSessionRail: View {
         }
         .frame(maxHeight: .infinity)
         .background {
-            KiteNavigationSurface(layer: .raised)
+            KiteNavigationSurface(layer: .base)
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -911,99 +1084,6 @@ struct KiteAgentSessionRail: View {
                 .frame(width: 0.5)
         }
         .accessibilityLabel("Agent 会话")
-    }
-
-    private func workspaceSection(_ group: KiteAgentWorkspaceGroup) -> some View {
-        let isActive = group.folderPath == agent.workspace.selectedFolderPath
-        let isCollapsed = collapsedWorkspaceIDs.contains(group.folderPath)
-        return VStack(spacing: 2) {
-            HStack(spacing: 2) {
-                Button {
-                    toggle(group)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-
-                        Image(systemName: isActive ? "folder.fill" : "folder")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                            .frame(width: 15)
-
-                        Text(group.folderName)
-                            .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        Spacer(minLength: 3)
-
-                        Text("\(group.sessions.count)")
-                            .font(.system(size: 8, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 4)
-                            .frame(height: 15)
-                            .background(Color.primary.opacity(0.055), in: Capsule())
-                    }
-                    .padding(.leading, 6)
-                    .frame(maxWidth: .infinity, minHeight: 27)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(group.displayPath)
-
-                Button {
-                    createSession(in: group)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("在 \(group.folderName) 中新建会话")
-                .disabled(agent.phase.isRunning)
-            }
-            .padding(.trailing, 2)
-            .background(
-                isActive ? Color.accentColor.opacity(0.09) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("工作区 \(group.folderName)")
-            .accessibilityValue("\(group.sessions.count) 个会话，\(group.displayPath)")
-            .accessibilityIdentifier("agent-workspace-\(group.folderPath)")
-
-            if !isCollapsed {
-                if group.sessions.isEmpty {
-                    Button {
-                        createSession(in: group)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 9.5, weight: .medium))
-                            Text(isActive ? "暂无会话，点击开始" : "暂无会话")
-                                .font(.system(size: 9.5))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 31)
-                        .padding(.trailing, 8)
-                        .frame(height: 27)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(agent.phase.isRunning)
-                } else {
-                    ForEach(group.sessions) { session in
-                        sessionRow(session)
-                    }
-                }
-            }
-        }
-        .padding(.bottom, 2)
     }
 
     private func sessionRow(_ session: KiteAgentWorkspaceSession) -> some View {
@@ -1035,8 +1115,7 @@ struct KiteAgentSessionRail: View {
 
                 Spacer(minLength: 2)
             }
-            .padding(.leading, 25)
-            .padding(.trailing, 7)
+            .padding(.horizontal, 7)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -1055,25 +1134,6 @@ struct KiteAgentSessionRail: View {
         .accessibilityLabel(session.displayTitle)
         .accessibilityValue("\(session.folderPath)，\(session.messages.count) 条消息")
         .accessibilityIdentifier("agent-session-\(session.id)")
-    }
-
-    private func toggle(_ group: KiteAgentWorkspaceGroup) {
-        if collapsedWorkspaceIDs.contains(group.folderPath) {
-            collapsedWorkspaceIDs.remove(group.folderPath)
-        } else {
-            collapsedWorkspaceIDs.insert(group.folderPath)
-        }
-        if group.folderPath != agent.workspace.selectedFolderPath {
-            agent.selectWorkspace(group.folderPath)
-        }
-    }
-
-    private func createSession(in group: KiteAgentWorkspaceGroup) {
-        if group.folderPath != agent.workspace.selectedFolderPath {
-            agent.selectWorkspace(group.folderPath)
-        }
-        guard agent.workspace.selectedFolderPath == group.folderPath else { return }
-        _ = agent.createSession()
     }
 
     private func relativeTime(_ date: Date) -> String {
