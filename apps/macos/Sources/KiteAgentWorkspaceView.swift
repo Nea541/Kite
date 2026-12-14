@@ -33,6 +33,7 @@ struct KiteAgentChatSurface: View {
 
     @FocusState private var composerFocused: Bool
     @State private var hoveredMessageID: String?
+    @State private var isQueueExpanded = false
 
     private var session: KiteAgentWorkspaceSession? {
         agent.activeSession
@@ -342,6 +343,10 @@ struct KiteAgentChatSurface: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
+            if !agent.queuedPrompts.isEmpty {
+                queuedPromptStack
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !agent.workspace.attachments.isEmpty {
                 composerContextStrip
             }
@@ -349,7 +354,9 @@ struct KiteAgentChatSurface: View {
             VStack(spacing: 0) {
                 ZStack(alignment: .topLeading) {
                     if agent.prompt.isEmpty {
-                        Text("向 Agent 询问当前目录，⌘↩ 发送")
+                        Text(agent.phase.isRunning
+                            ? "继续输入，⌘↩ 加入发送队列"
+                            : "向 Agent 询问当前目录，⌘↩ 发送")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 7)
@@ -428,6 +435,279 @@ struct KiteAgentChatSurface: View {
         .padding(.top, 8)
         .padding(.bottom, presentation == .inspector ? 7 : 9)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var queuedPromptStack: some View {
+        Group {
+            if isQueueExpanded {
+                expandedQueueView
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .bottom)))
+            } else {
+                collapsedQueueView
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.36, dampingFraction: 0.82), value: isQueueExpanded)
+        .animation(.spring(response: 0.36, dampingFraction: 0.80), value: agent.queuedPrompts)
+        .onChange(of: agent.queuedPrompts.count) { count in
+            if count <= 1, isQueueExpanded {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    isQueueExpanded = false
+                }
+            }
+        }
+    }
+
+    private var collapsedQueueView: some View {
+        let visibleDepth = min(max(agent.queuedPrompts.count - 1, 0), 2)
+        return ZStack(alignment: .bottom) {
+            ForEach(Array((1...2).reversed()), id: \.self) { depth in
+                if depth <= visibleDepth {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.primary.opacity(0.035))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.055), lineWidth: 0.5)
+                        }
+                        .frame(height: 48)
+                        .padding(.horizontal, CGFloat(depth) * 7)
+                        .offset(y: -CGFloat(depth) * 6)
+                        .opacity(1 - Double(depth) * 0.16)
+                }
+            }
+
+            if let first = agent.queuedPrompts.first {
+                collapsedQueueCard(first)
+                    .zIndex(10)
+            }
+        }
+        .frame(height: 52 + CGFloat(visibleDepth) * 6, alignment: .bottom)
+        .accessibilityIdentifier("agent-queue-stack")
+    }
+
+    private func collapsedQueueCard(_ prompt: KiteAgentQueuedPrompt) -> some View {
+        let queuePaused = !agent.phase.isRunning
+        let isNext = agent.queuedPrompts.first?.id == prompt.id
+        return HStack(spacing: 5) {
+            Button {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    isQueueExpanded = true
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 16)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(prompt.text)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(queueMetadata(prompt))
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text("\(agent.queuedPrompts.count)")
+                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .frame(height: 17)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("展开发送队列")
+
+            queueActionButton("pencil", title: "编辑排队消息") {
+                agent.editQueuedPrompt(prompt.id)
+            }
+
+            queueActionButton(
+                queuePaused ? "play.fill" : (isNext ? "checkmark.circle.fill" : "arrow.up.circle.fill"),
+                title: queuePaused ? "继续发送队列" : (isNext ? "下一条执行" : "提升到队首"),
+                isDisabled: !queuePaused && isNext
+            ) {
+                if queuePaused {
+                    agent.resumeQueuedPrompts()
+                } else {
+                    agent.prioritizeQueuedPrompt(prompt.id)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 48)
+        .background(
+            Color(nsColor: .controlBackgroundColor).opacity(0.78),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.7)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+        .contextMenu {
+            Button("展开发送队列") {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    isQueueExpanded = true
+                }
+            }
+            Button("清空发送队列", role: .destructive) {
+                agent.clearQueuedPrompts()
+            }
+        }
+        .accessibilityLabel("\(agent.queuedPrompts.count) 条排队消息")
+        .accessibilityValue(prompt.text)
+    }
+
+    private var expandedQueueView: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet.rectangle.portrait.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("发送队列")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("\(agent.queuedPrompts.count)")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                Spacer(minLength: 4)
+                if !agent.phase.isRunning {
+                    Button("继续") {
+                        agent.resumeQueuedPrompts()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                }
+                Button("清空") {
+                    agent.clearQueuedPrompts()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                queueActionButton("chevron.down", title: "折叠发送队列") {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                        isQueueExpanded = false
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+
+            ScrollView {
+                LazyVStack(spacing: 5) {
+                    ForEach(agent.queuedPrompts) { prompt in
+                        expandedQueueCard(prompt)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+            }
+            .frame(maxHeight: 180)
+        }
+        .background(
+            Color(nsColor: .controlBackgroundColor).opacity(0.62),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+        }
+        .accessibilityIdentifier("agent-queue-expanded")
+    }
+
+    private func expandedQueueCard(_ prompt: KiteAgentQueuedPrompt) -> some View {
+        let queuePaused = !agent.phase.isRunning
+        let isNext = agent.queuedPrompts.first?.id == prompt.id
+        return HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "text.bubble.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 15)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(prompt.text)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(queueMetadata(prompt))
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            queueActionButton("pencil", title: "编辑排队消息") {
+                agent.editQueuedPrompt(prompt.id)
+            }
+            queueActionButton(
+                queuePaused ? "play.fill" : (isNext ? "checkmark.circle.fill" : "arrow.up.circle.fill"),
+                title: queuePaused ? "继续发送队列" : (isNext ? "下一条执行" : "提升到队首"),
+                isDisabled: !queuePaused && isNext
+            ) {
+                if queuePaused {
+                    agent.resumeQueuedPrompts()
+                } else {
+                    agent.prioritizeQueuedPrompt(prompt.id)
+                }
+            }
+            queueActionButton("xmark", title: "移除排队消息") {
+                agent.removeQueuedPrompt(prompt.id)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("排队消息")
+        .accessibilityValue(prompt.text)
+        .accessibilityIdentifier("agent-queue-item-\(prompt.id)")
+    }
+
+    private func queueMetadata(_ prompt: KiteAgentQueuedPrompt) -> String {
+        var parts: [String] = []
+        if prompt.thinkingEnabled { parts.append("思考") }
+        if prompt.searchEnabled { parts.append("搜索") }
+        if !prompt.attachments.isEmpty { parts.append("\(prompt.attachments.count) 个上下文") }
+        parts.append(agent.phase.isRunning ? "等待当前任务完成" : "队列已暂停")
+        return parts.joined(separator: " · ")
+    }
+
+    private func queueActionButton(
+        _ systemImage: String,
+        title: String,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isDisabled ? Color.secondary.opacity(0.35) : Color.secondary)
+        .disabled(isDisabled)
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private var composerContextStrip: some View {
@@ -519,20 +799,39 @@ struct KiteAgentChatSurface: View {
     @ViewBuilder
     private var sendControl: some View {
         if agent.phase.isRunning {
-            Button {
-                agent.cancelTask()
-            } label: {
-                Image(systemName: agent.canCancel ? "stop.fill" : "hourglass")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 25, height: 25)
-                    .background(Color.red.opacity(0.12), in: Circle())
+            HStack(spacing: 4) {
+                if agent.canSend {
+                    Button {
+                        agent.sendPrompt()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .frame(width: 25, height: 25)
+                            .background(Color.accentColor, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.white)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("加入发送队列（⌘↩）")
+                    .accessibilityLabel("加入发送队列")
+                    .accessibilityIdentifier("agent-queue-send")
+                }
+
+                Button {
+                    agent.cancelTask()
+                } label: {
+                    Image(systemName: agent.canCancel ? "stop.fill" : "hourglass")
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 25, height: 25)
+                        .background(Color.red.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.red)
+                .disabled(!agent.canCancel)
+                .help("停止生成")
+                .accessibilityLabel("停止生成")
+                .accessibilityIdentifier("agent-stop")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.red)
-            .disabled(!agent.canCancel)
-            .help("停止生成")
-            .accessibilityLabel("停止生成")
-            .accessibilityIdentifier("agent-stop")
         } else {
             Button {
                 agent.sendPrompt()
