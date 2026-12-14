@@ -118,6 +118,14 @@ struct KiteAgentChatSurface: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if agent.profile != nil {
+                Text(agent.selectedModelLabel)
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(agent.ccswitchCodex?.providerName ?? agent.selectedModelLabel)
+            }
             Spacer(minLength: 4)
             if let session {
                 Text("\(session.messages.count) 条")
@@ -152,6 +160,9 @@ struct KiteAgentChatSurface: View {
                             ForEach(agent.messages) { message in
                                 messageRow(message)
                                     .id(message.id)
+                            }
+                            if !agent.runtimeActivities.isEmpty {
+                                runtimeActivitySection
                             }
                             if !agent.permissionRequests.isEmpty {
                                 permissionSection
@@ -202,6 +213,37 @@ struct KiteAgentChatSurface: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 34)
         .padding(.horizontal, 20)
+    }
+
+    private var runtimeActivitySection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("工具调用")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .textCase(.uppercase)
+                .tracking(0.5)
+            ForEach(agent.runtimeActivities) { activity in
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 13)
+                    Text(activity.text)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    Color.primary.opacity(0.035),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Agent 工具调用")
     }
 
     private func messageRow(_ message: KiteAgentChatMessage) -> some View {
@@ -496,7 +538,7 @@ struct KiteAgentChatSurface: View {
             } else {
                 ForEach(agent.modelChoices) { choice in
                     Button {
-                        agent.selectProfile(choice.profileID)
+                        agent.selectModel(choice)
                     } label: {
                         if choice.profileID == agent.profile?.id {
                             Label(choice.title, systemImage: "checkmark")
@@ -507,9 +549,12 @@ struct KiteAgentChatSurface: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 8.5, weight: .semibold))
                 Text(agent.selectedModelLabel)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 7, weight: .bold))
             }
@@ -521,8 +566,8 @@ struct KiteAgentChatSurface: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 112, alignment: .trailing)
-        .help("选择 Agent / 模型")
+        .frame(width: 136, alignment: .trailing)
+        .help(agent.ccswitchCodex?.providerName ?? "选择 Agent / 模型")
         .accessibilityLabel("选择模型")
         .accessibilityIdentifier("agent-model-menu")
     }
@@ -737,7 +782,7 @@ struct KiteAgentWindowWorkspace: View {
             } else {
                 ForEach(agent.modelChoices) { choice in
                     Button {
-                        agent.selectProfile(choice.profileID)
+                        agent.selectModel(choice)
                     } label: {
                         if choice.profileID == agent.profile?.id {
                             Label(choice.title, systemImage: "checkmark")

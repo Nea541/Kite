@@ -16,6 +16,7 @@ final class KiteAgentSettingsStore: ObservableObject {
     @Published private(set) var testingIDs: Set<String> = []
     @Published private(set) var error: String?
     @Published private(set) var transportCapabilities: [AgentTransportCapabilities] = []
+    @Published private(set) var ccswitchCodex: KiteCCSwitchCodexConfiguration?
 
     private var core: KiteCore?
 
@@ -27,6 +28,7 @@ final class KiteAgentSettingsStore: ObservableObject {
     func reload() {
         guard let core else { return }
         transportCapabilities = core.agentTransportCapabilities()
+        ccswitchCodex = KiteCCSwitchAgentProfileSync.synchronize(core: core)
         apply(core.agentConfig())
     }
 
@@ -101,9 +103,36 @@ final class KiteAgentSettingsStore: ObservableObject {
                 profileSaveSupported: false
             )
         }
-        return await Task.detached(priority: .userInitiated) {
+        let result = await Task.detached(priority: .userInitiated) {
             core.testAgentConnection(profile: profile, credential: credential)
         }.value
+        return normalizeCCSwitchConnectionResult(result, profile: profile)
+    }
+
+    private func normalizeCCSwitchConnectionResult(
+        _ result: AgentConnectionResult,
+        profile: AgentProfile
+    ) -> AgentConnectionResult {
+        guard result.success,
+              result.status == .authenticationRequired,
+              profile.environment.contains(where: {
+                  $0.name.caseInsensitiveCompare("CODEX_HOME") == .orderedSame
+              }) else {
+            return result
+        }
+        return AgentConnectionResult(
+            success: true,
+            status: .connected,
+            message: "ACP 初始化成功；已使用 CC Switch 提供的 Codex 认证配置。",
+            agentName: result.agentName,
+            agentVersion: result.agentVersion,
+            protocolVersion: result.protocolVersion,
+            capabilities: result.capabilities,
+            authMethods: result.authMethods,
+            elapsedMs: result.elapsedMs,
+            sessionSupported: result.sessionSupported,
+            profileSaveSupported: result.profileSaveSupported
+        )
     }
 
     var defaultProfile: AgentProfile? {
@@ -386,6 +415,13 @@ struct KiteAgentSettingsView: View {
                 noticeRow(status, systemImage: "checkmark.circle.fill", color: .green)
                     .onTapGesture { store.clearStatus() }
             }
+            if let ccswitch = store.ccswitchCodex {
+                noticeRow(
+                    "CC Switch 已同步：\(ccswitch.providerName) · \(ccswitch.mappingLabel)",
+                    systemImage: "arrow.triangle.2.circlepath.circle.fill",
+                    color: .blue
+                )
+            }
             if store.profiles.isEmpty {
                 emptyState
             } else {
@@ -495,6 +531,10 @@ struct KiteAgentSettingsView: View {
                                 Text(profile.name).font(.system(size: 13, weight: .semibold))
                                 agentBadge("默认", color: .accentColor)
                                 agentBadge(store.transportLabel(for: profile.transport, includeDiagnosticSuffix: false), color: .purple)
+                                if let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !model.isEmpty {
+                                    agentBadge(model, color: .green)
+                                }
                             }
                             Text(profile.connectionTarget)
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -564,6 +604,10 @@ struct KiteAgentSettingsView: View {
                         Text(profile.name).font(.system(size: 13, weight: .medium))
                         if isDefault { agentBadge("默认", color: .accentColor) }
                         agentBadge(store.transportLabel(for: profile.transport, includeDiagnosticSuffix: false), color: .purple)
+                        if let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !model.isEmpty {
+                            agentBadge(model, color: .green)
+                        }
                         if !canRun { agentBadge("仅测试", color: .orange) }
                     }
                     Text(profile.connectionTarget)
