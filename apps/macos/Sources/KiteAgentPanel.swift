@@ -92,6 +92,11 @@ struct KiteAgentContextPath: Identifiable, Hashable {
     }
 }
 
+struct KiteAgentRuntimeActivity: Identifiable, Equatable, Sendable {
+    let id: String
+    let text: String
+}
+
 @MainActor
 final class KiteAgentPanelModel: ObservableObject {
     static let shared = KiteAgentPanelModel()
@@ -110,6 +115,8 @@ final class KiteAgentPanelModel: ObservableObject {
     @Published private(set) var permissionRequests: [AgentPermissionRequest] = []
     @Published private(set) var canCancel = false
     @Published private(set) var runtimeState: AgentRuntimeState?
+    @Published private(set) var runtimeActivities: [KiteAgentRuntimeActivity] = []
+    @Published private(set) var ccswitchCodex: KiteCCSwitchCodexConfiguration?
     @Published var autoFollow = true
 
     private var core: KiteCore
@@ -235,36 +242,60 @@ final class KiteAgentPanelModel: ObservableObject {
     }
 
     var selectedModelLabel: String {
-        profile?.model ?? profile?.name ?? "选择模型"
+        guard let profile else { return "选择模型" }
+        let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty else { return profile.name }
+        if profile.transport == .acpStdio,
+           profile.name.localizedCaseInsensitiveContains("codex") {
+            return "Codex · \(model)"
+        }
+        return "\(profile.name) · \(model)"
     }
 
     var modelChoices: [KiteAgentModelChoice] {
-        profiles.map { profile in
+        profiles.flatMap { profile -> [KiteAgentModelChoice] in
+            if profile.id == "codex-acp",
+               let ccswitchCodex,
+               !ccswitchCodex.models.isEmpty {
+                return ccswitchCodex.models.map { model in
+                    KiteAgentModelChoice(
+                        id: "\(profile.id):\(model.id)",
+                        profileID: profile.id,
+                        modelID: model.id,
+                        title: "Codex · \(model.displayName)",
+                        detail: ccswitchCodex.providerName
+                    )
+                }
+            }
+
             let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return KiteAgentModelChoice(
-                profileID: profile.id,
-                title: model.isEmpty ? profile.name : model,
-                detail: model.isEmpty ? profile.name : profile.name
-            )
+            let title = model.isEmpty ? profile.name : "\(profile.name) · \(model)"
+            return [
+                KiteAgentModelChoice(
+                    profileID: profile.id,
+                    modelID: model.isEmpty ? nil : model,
+                    title: title,
+                    detail: profile.name
+                )
+            ]
         }
     }
 
     func refreshAgentProfiles(core: KiteCore) {
         self.core = core
+        ccswitchCodex = KiteCCSwitchAgentProfileSync.synchronize(core: core)
         let snapshot = core.agentConfig()
         let runnable = snapshot.profiles.filter {
             core.agentProfileCanStartSession(profile: $0)
         }
         profiles = runnable
-        if selectedProfileID == nil
-            || !runnable.contains(where: { $0.id == selectedProfileID }) {
-            selectedProfileID = snapshot.defaultProfileId
-                ?? snapshot.profiles.first(where: { core.agentProfileCanStartSession(profile: $0) })?.id
-        }
-        profile = runnable.first { $0.id == selectedProfileID }
-        profileSupportsSession = profile != nil
-        if let profile {
-            workspace.selectedModelID = profile.id
+        if !synchronizeProfileSelection(
+            preferCCSwitchWhenNoSession: true,
+            fallbackProfileID: snapshot.defaultProfileId
+        ) {
+            selectedProfileID = nil
+            profile = nil
+            profileSupportsSession = false
         }
         if phase.isRunning {
             return
@@ -278,21 +309,114 @@ final class KiteAgentPanelModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    private func synchronizeProfileSelection(
+        preferCCSwitchWhenNoSession: Bool,
+        fallbackProfileID: String? = nil
+    ) -> Bool {
+        if let session = workspace.activeSession,
+           let sessionProfile = profiles.first(where: { $0.id == session.profileID }) {
+            selectedProfileID = sessionProfile.id
+            profile = sessionProfile
+            profileSupportsSession = true
+            let sessionModel = session.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let profileModel = sessionProfile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            workspace.selectedModelID = sessionModel.isEmpty
+                ? (profileModel.isEmpty ? sessionProfile.id : profileModel)
+                : sessionModel
+            return true
+        }
+
+        let ccswitchCodexID = profiles.first(where: {
+            $0.id == "codex-acp"
+                || ($0.name.localizedCaseInsensitiveContains("codex")
+                    && $0.transport == .acpStdio)
+        })?.id
+        let candidateIDs = [
+            preferCCSwitchWhenNoSession ? ccswitchCodexID : nil,
+            selectedProfileID,
+            fallbackProfileID
+        ].compactMap { $0 }
+        guard let selectedID = candidateIDs.first(where: { candidate in
+            profiles.contains(where: { $0.id == candidate })
+        }), let selectedProfile = profiles.first(where: { $0.id == selectedID }) else {
+            return false
+        }
+
+        selectedProfileID = selectedProfile.id
+        profile = selectedProfile
+        profileSupportsSession = true
+        let modelID = selectedProfile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        workspace.selectedModelID = modelID.isEmpty ? selectedProfile.id : modelID
+        return true
+    }
+
     func selectProfile(_ profileID: String) {
         guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
         selectedProfileID = profile.id
         self.profile = profile
-        workspace.selectedModelID = profile.id
+        let modelID = profile.model ?? profile.id
+        workspace.selectedModelID = modelID
         if let sessionID = workspace.activeSessionID {
             workspace.setSessionProfile(
                 sessionID: sessionID,
                 profileID: profile.id,
-                modelID: profile.id
+                modelID: modelID
             )
         }
         workspace.synchronizeActiveSession()
         persistCurrentSession()
         notice = "已切换到 \(profile.model ?? profile.name)"
+    }
+
+    func selectModel(_ choice: KiteAgentModelChoice) {
+        guard let profile = profiles.first(where: { $0.id == choice.profileID }),
+              let modelID = choice.modelID,
+              modelID != profile.model else {
+            selectProfile(choice.profileID)
+            return
+        }
+        let updated = AgentProfile(
+            id: profile.id,
+            name: profile.name,
+            transport: profile.transport,
+            executable: profile.executable,
+            endpoint: profile.endpoint,
+            arguments: profile.arguments,
+            environment: profile.environment,
+            model: modelID,
+            workingDirectory: profile.workingDirectory,
+            permission: profile.permission,
+            timeoutSeconds: profile.timeoutSeconds,
+            outputLimitBytes: profile.outputLimitBytes,
+            credentialRef: profile.credentialRef,
+            credentialEnvVar: profile.credentialEnvVar,
+            capabilities: profile.capabilities
+        )
+        do {
+            _ = try core.saveAgentProfile(
+                profile: updated,
+                credential: nil,
+                clearCredential: false
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        profiles = profiles.map { $0.id == updated.id ? updated : $0 }
+        selectedProfileID = updated.id
+        self.profile = updated
+        workspace.selectedModelID = modelID
+        if let sessionID = workspace.activeSessionID {
+            workspace.setSessionProfile(
+                sessionID: sessionID,
+                profileID: updated.id,
+                modelID: modelID
+            )
+        }
+        workspace.synchronizeActiveSession()
+        persistCurrentSession()
+        notice = "已切换到 \(choice.title)"
     }
 
     func toggleThinking() {
@@ -321,6 +445,8 @@ final class KiteAgentPanelModel: ObservableObject {
             persistCurrentSession()
         }
         workspace.selectFolder(folder)
+        _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
+        runtimeActivities = []
         if workspace.activeSession == nil && createIfMissing {
             _ = createSession()
         }
@@ -333,6 +459,8 @@ final class KiteAgentPanelModel: ObservableObject {
     func selectSession(_ sessionID: String) {
         persistCurrentSession()
         workspace.selectSession(sessionID)
+        _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
+        runtimeActivities = []
         syncRuntimePhaseForActiveSession()
     }
 
@@ -351,8 +479,9 @@ final class KiteAgentPanelModel: ObservableObject {
             id: core.newAgentConversationId(),
             folderPath: workspace.selectedFolderPath,
             profileID: profile.id,
-            modelID: profile.id
+            modelID: profile.model ?? profile.id
         )
+        runtimeActivities = []
         phase = .ended
         notice = "已创建新会话"
         return session
@@ -377,6 +506,7 @@ final class KiteAgentPanelModel: ObservableObject {
         let folder = resolvedFolder(for: primary)
         persistCurrentSession()
         workspace.selectFolder(folder)
+        _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
         if workspace.activeSession == nil {
             _ = createSession()
         }
@@ -400,6 +530,7 @@ final class KiteAgentPanelModel: ObservableObject {
         let folder = resolvedFolder(for: path)
         persistCurrentSession()
         workspace.selectFolder(folder)
+        _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
         if workspace.activeSession == nil {
             _ = createSession()
         }
@@ -423,6 +554,7 @@ final class KiteAgentPanelModel: ObservableObject {
             persistCurrentSession()
         }
         workspace.selectFolder(folder)
+        _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
         workspace.setAttachments(normalizedAttachments(primary: primary.path, entries: entries))
         if !phase.isRunning {
             phase = profile == nil ? .unconfigured : .ended
@@ -576,6 +708,7 @@ final class KiteAgentPanelModel: ObservableObject {
             autoFollow = true
             errorMessage = nil
             permissionRequests = []
+            runtimeActivities = []
             notice = "Agent 已启动"
             startPolling(runtime, sessionID: session.id, messageID: assistantMessage.id)
         } catch {
@@ -651,6 +784,7 @@ final class KiteAgentPanelModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 guard let self else { return }
+                self.captureRuntimeEvents(runtime)
                 let snapshot = runtime.snapshot()
                 self.apply(
                     snapshot,
@@ -693,6 +827,24 @@ final class KiteAgentPanelModel: ObservableObject {
                     self.activeRuntimeMessageID = nil
                     return
                 }
+            }
+        }
+    }
+
+    private func captureRuntimeEvents(_ runtime: AgentRuntime) {
+        for event in runtime.drainEvents() where event.kind == .diagnostic {
+            guard let text = event.text?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !text.isEmpty,
+                runtimeActivities.last?.text != text else {
+                continue
+            }
+            runtimeActivities.append(KiteAgentRuntimeActivity(
+                id: String(event.sequence),
+                text: text
+            ))
+            if runtimeActivities.count > 20 {
+                runtimeActivities.removeFirst(runtimeActivities.count - 20)
             }
         }
     }
@@ -813,7 +965,7 @@ final class KiteAgentPanelModel: ObservableObject {
                 folderPath: conversation.workingDirectory,
                 title: conversation.title,
                 profileID: conversation.profileId,
-                modelID: conversation.profileId,
+                modelID: conversation.model ?? conversation.profileId,
                 messages: messages,
                 draft: conversation.draft,
                 attachments: conversation.contextPaths.compactMap { attachment(for: $0) },
@@ -942,8 +1094,8 @@ struct KiteRightPaneTabs: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            modeButton("预览", systemImage: "rectangle.righthalf.inset.filled", active: mode == .preview, action: onPreview)
-            modeButton("Agent", systemImage: "sparkles", active: mode == .agent, action: onAgent)
+            modeButton("预览", active: mode == .preview, action: onPreview)
+            modeButton("Agent", active: mode == .agent, action: onAgent)
         }
         .padding(2)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -951,14 +1103,13 @@ struct KiteRightPaneTabs: View {
 
     private func modeButton(
         _ title: String,
-        systemImage: String,
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
+            Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 9)
                 .frame(height: 23)
                 .background {
                     if active {
@@ -1004,8 +1155,7 @@ private struct KiteAgentPaneContent: View {
             Divider()
             KiteAgentChatSurface(agent: agent, presentation: .inspector)
         }
-        .frame(width: KiteTheme.agentWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .onAppear {
             agent.selectFolderPath(model.currentPath)
@@ -1022,9 +1172,13 @@ private struct KiteAgentPaneContent: View {
                 onAgent: {}
             )
             Spacer(minLength: 2)
+            KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
+                _ = agent.createSession()
+            }
+
             Menu {
                 Section("当前目录") {
-                    Text(agent.selectedFolderPath)
+                    Text(agent.workspace.folderName)
                 }
                 if !agent.filteredSessions.isEmpty {
                     Section("会话") {
@@ -1032,33 +1186,39 @@ private struct KiteAgentPaneContent: View {
                             Button {
                                 agent.selectSession(session.id)
                             } label: {
-                                Label(session.displayTitle, systemImage: session.id == agent.activeSession?.id ? "checkmark" : "bubble.left")
+                                Label(
+                                    session.displayTitle,
+                                    systemImage: session.id == agent.activeSession?.id
+                                        ? "checkmark"
+                                        : "bubble.left"
+                                )
                             }
                         }
                     }
                 }
+                Divider()
+                Button("Agent 设置") {
+                    KiteSettingsWindowController.open(pane: .agent)
+                }
+                Button("在独立窗口中打开") {
+                    let folder = agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
+                    _ = KiteAgentWindowController.show(
+                        model: model,
+                        agent: agent,
+                        folderPath: folder,
+                        navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                    )
+                }
             } label: {
-                Image(systemName: "list.bullet.rectangle")
+                Image(systemName: "ellipsis.circle")
                     .frame(width: 22, height: 22)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .help("切换当前目录的会话")
-            KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
-                _ = agent.createSession()
-            }
-            KiteToolbarIconButton(systemName: "gearshape", title: "Agent 设置") {
-                KiteSettingsWindowController.open(pane: .agent)
-            }
-            KiteToolbarIconButton(systemName: "macwindow.on.rectangle", title: "在独立窗口中打开 Agent") {
-                let folder = agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
-                _ = KiteAgentWindowController.show(
-                    model: model,
-                    agent: agent,
-                    folderPath: folder,
-                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
-                )
-            }
+            .fixedSize()
+            .help("更多 Agent 操作")
+            .accessibilityLabel("更多 Agent 操作")
+
             KiteToolbarIconButton(systemName: "xmark", title: "关闭 Agent", action: onClose)
                 .scaleEffect(0.9)
         }

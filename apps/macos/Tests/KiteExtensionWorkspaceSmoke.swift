@@ -203,6 +203,28 @@ enum KiteExtensionWorkspaceSmoke {
             externalPaths == [longFile.path],
             "Finder file URL drags must resolve to stable path identifiers"
         )
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("kite-extension-workspace-smoke"))
+        pasteboard.clearContents()
+        let internalPayload = try JSONEncoder().encode(["paths": [alpha.path, folder.path]])
+        pasteboard.setData(
+            internalPayload,
+            forType: NSPasteboard.PasteboardType(KiteFileDragProvider.contentType.identifier)
+        )
+        expect(
+            KiteFileDragProvider.paths(from: pasteboard) == [alpha.path, folder.path],
+            "drag pasteboard must resolve internal paths synchronously"
+        )
+
+        pasteboard.clearContents()
+        expect(
+            pasteboard.writeObjects([longFile as NSURL]),
+            "file URL pasteboard setup failed"
+        )
+        expect(
+            KiteFileDragProvider.paths(from: pasteboard) == [longFile.path],
+            "drag pasteboard must resolve external file URLs synchronously"
+        )
+
         expect(model.snapshot().kind == .staging, "snapshot must not add placeholder workspace modes")
 
         print("KiteExtensionWorkspaceSmoke passed")

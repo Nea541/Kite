@@ -145,12 +145,20 @@ struct KiteAgentRunOptions: Hashable, Sendable {
 struct KiteAgentModelChoice: Identifiable, Hashable, Sendable {
     let id: String
     let profileID: String
+    let modelID: String?
     let title: String
     let detail: String
 
-    init(id: String? = nil, profileID: String, title: String, detail: String = "") {
+    init(
+        id: String? = nil,
+        profileID: String,
+        modelID: String? = nil,
+        title: String,
+        detail: String = ""
+    ) {
         self.id = id ?? profileID
         self.profileID = profileID
+        self.modelID = modelID
         self.title = title
         self.detail = detail
     }

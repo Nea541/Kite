@@ -283,6 +283,25 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     }
 
     @discardableResult
+    func openCodeLocation(_ location: KiteCodeLocation) -> Bool {
+        guard open(path: location.path) else { return false }
+        guard let textModel = activeTab?.textModel else { return false }
+        textModel.deferSourceFocus(
+            line: location.line,
+            column: location.column,
+            length: location.length
+        )
+        return true
+    }
+
+    @discardableResult
+    func requestDefinitionAtActiveDocument() -> Bool {
+        guard let textModel = activeTab?.textModel else { return false }
+        textModel.requestDefinitionAtCursor()
+        return true
+    }
+
+    @discardableResult
     func open(paths: [String]) -> Bool {
         var completed = 0
         var failed = 0
@@ -832,7 +851,10 @@ private struct KiteWorkbenchDocumentView: View {
                 TextEditorWindowView(
                     model: textModel,
                     embedsInWorkbench: true,
-                    saveAsHandler: saveAs
+                    saveAsHandler: saveAs,
+                    openCodeLocation: { location in
+                        _ = hostContext.documentsWorkspace?.openCodeLocation(location)
+                    }
                 )
             } else if let mindmapModel = tab.mindmapModel {
                 KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
@@ -841,7 +863,9 @@ private struct KiteWorkbenchDocumentView: View {
             }
         }
         .onChange(of: isActive) { active in
-            if !active {
+            if active {
+                tab.textModel?.applyPendingSourceFocus()
+            } else {
                 KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
             }
         }

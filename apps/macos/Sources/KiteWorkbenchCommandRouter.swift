@@ -346,6 +346,15 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     }
 
     @discardableResult
+    func goToDefinition() -> Bool {
+        guard isDocumentsActive,
+              let documentsWorkspace = currentHost?.documentsWorkspace else {
+            return false
+        }
+        return documentsWorkspace.requestDefinitionAtActiveDocument()
+    }
+
+    @discardableResult
     func showFind(replace: Bool) -> Bool {
         guard isDocumentsActive,
               let documentsWorkspace = currentHost?.documentsWorkspace,

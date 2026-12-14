@@ -19,6 +19,9 @@ bash apps/macos/test-directory-watcher.sh
 echo "Testing file drag provider..."
 bash apps/macos/test-file-drag.sh
 
+echo "Testing CC Switch Codex Agent configuration..."
+bash apps/macos/Tests/run-ccswitch-agent-config-smoke.sh
+
 echo "Testing Agent permission presentation..."
 bash apps/macos/Tests/run-agent-permission-presentation-smoke.sh
 
@@ -36,6 +39,9 @@ bash apps/macos/Tests/run-extension-workspace-smoke.sh
 
 echo "Testing document presentation and four-mode policy..."
 bash apps/macos/Tests/run-kite-document-presentation-smoke.sh
+
+echo "Testing document syntax highlighting and definition navigation..."
+bash apps/macos/Tests/run-kite-code-intelligence-smoke.sh
 
 echo "Testing inspector metadata and routing..."
 bash apps/macos/Tests/run-kite-inspector-metadata-smoke.sh

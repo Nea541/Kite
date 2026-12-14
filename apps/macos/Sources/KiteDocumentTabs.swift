@@ -38,12 +38,35 @@ final class KiteStandaloneDocumentTab: ObservableObject, Identifiable {
 struct KiteDocumentTabBar: View {
     let tabs: [KiteStandaloneDocumentTab]
     let activeTabID: UUID?
+    let reservesTrafficLightSpace: Bool
+    let showsSidebarToggle: Bool
+    let toggleSidebar: () -> Void
     let activate: (UUID) -> Void
     let close: (UUID) -> Void
     let add: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
+            if reservesTrafficLightSpace {
+                Color.clear
+                    .frame(width: max(KiteTheme.trafficLightInset - 8, 0), height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            if showsSidebarToggle {
+                Button(action: toggleSidebar) {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("展开导航栏")
+                .accessibilityLabel("展开导航栏")
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(tabs) { tab in

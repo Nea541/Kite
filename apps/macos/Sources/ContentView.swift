@@ -380,29 +380,21 @@ struct ContentView: View {
 
     private var toolbarActionIsland: some View {
         HStack(spacing: 1) {
-            KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
+            toolbarOpenMenu
+
+            Divider()
+                .frame(height: 16)
+                .padding(.horizontal, 1)
 
             KiteToolbarIconButton(
-                systemName: "sparkles",
-                title: "打开 Agent 窗口 (⌘⌥A)"
-            ) {
-                _ = KiteAgentWindowController.show(
-                    model: model,
-                    agent: agent,
-                    folderPath: model.currentPath,
-                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
-                )
-            }
-
-            KiteToolbarIconButton(
-                systemName: rightPaneMode == .agent ? "sparkles" : "sidebar.right",
+                systemName: "sidebar.right",
                 title: showsPreview ? "隐藏检查器 (⌘⌥I)" : "显示检查器 (⌘⌥I)",
                 isActive: showsPreview
             ) {
                 showsPreview.toggle()
             }
 
-            toolbarOpenMenu
+            KiteExtensionWorkspaceToggle(model: v2.extensionWorkspace)
         }
         .padding(.horizontal, 2)
         .frame(height: 34)
@@ -777,8 +769,9 @@ struct ContentView: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 24)
-        .background {
-            KiteNavigationSurface()
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.58))
+        .overlay(alignment: .top) {
+            Divider().opacity(0.72)
         }
     }
 
@@ -1102,8 +1095,7 @@ private struct KiteStatusBadge: View {
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.tertiary)
             .labelStyle(.titleAndIcon)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.045), in: Capsule())
+            .padding(.horizontal, 2)
+            .padding(.vertical, 1)
     }
 }
