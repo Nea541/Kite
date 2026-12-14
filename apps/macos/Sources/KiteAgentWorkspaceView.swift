@@ -89,11 +89,11 @@ struct KiteAgentChatSurface: View {
                 .foregroundStyle(Color.accentColor)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(agent.workspace.displayFolderPath)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                Text(agent.workspace.folderName.isEmpty ? "未选择目录" : agent.workspace.folderName)
+                    .font(.system(size: 10.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("SESSION FOLDER")
+                Text("AGENT WORKSPACE")
                     .font(.system(size: 7.5, weight: .bold))
                     .tracking(0.55)
                     .foregroundStyle(.tertiary)
@@ -116,10 +116,6 @@ struct KiteAgentChatSurface: View {
                 .foregroundStyle(Color.accentColor)
             Text(agent.workspace.folderName.isEmpty ? "选择目录开始" : agent.workspace.folderName)
                 .font(.system(size: 10.5, weight: .semibold))
-                .lineLimit(1)
-            Text(agent.workspace.displayFolderPath)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.tertiary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 4)
@@ -360,7 +356,9 @@ struct KiteAgentChatSurface: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            composerContextStrip
+            if !agent.workspace.attachments.isEmpty {
+                composerContextStrip
+            }
 
             VStack(spacing: 0) {
                 ZStack(alignment: .topLeading) {
@@ -449,11 +447,6 @@ struct KiteAgentChatSurface: View {
     private var composerContextStrip: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 4) {
-                contextChip(
-                    icon: "folder.fill",
-                    title: agent.workspace.displayFolderPath,
-                    removable: false
-                )
                 ForEach(agent.workspace.attachments) { attachment in
                     contextChip(
                         icon: attachment.isDirectory ? "folder.fill" : "doc.fill",

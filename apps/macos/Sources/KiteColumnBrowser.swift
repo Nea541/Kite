@@ -50,7 +50,7 @@ struct KiteColumnBrowser: View {
     @State private var detailedColumnWidth = KiteTheme.detailedColumnWidth
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { geometry in
             let fusedColumnCount = min(2, model.columns.count)
             let standaloneColumns = Array(
                 model.columns.dropLast(fusedColumnCount).enumerated()
@@ -199,8 +199,7 @@ struct KiteColumnBrowser: View {
 
                 if showsPreview {
                     rightPaneView
-                        .frame(width: rightPaneWidth)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: resolvedRightPaneWidth(availableWidth: geometry.size.width))
                         .layoutPriority(1)
                         .clipped()
                 }
@@ -278,8 +277,15 @@ struct KiteColumnBrowser: View {
         PerformanceTrace.markOnce("macos.first_content")
     }
 
-    private var rightPaneWidth: CGFloat {
+    private var preferredRightPaneWidth: CGFloat {
         rightPaneMode == .agent ? KiteTheme.agentWidth : KiteTheme.previewWidth
+    }
+
+    private func resolvedRightPaneWidth(availableWidth: CGFloat) -> CGFloat {
+        let proportionalMaximum = availableWidth * 0.46
+        let workspaceConstrainedMaximum = availableWidth - 220
+        let maximumPaneWidth = max(240, min(proportionalMaximum, workspaceConstrainedMaximum))
+        return min(preferredRightPaneWidth, maximumPaneWidth)
     }
 
     @ViewBuilder

@@ -1003,8 +1003,7 @@ private struct KiteAgentPaneContent: View {
             Divider()
             KiteAgentChatSurface(agent: agent, presentation: .inspector)
         }
-        .frame(width: KiteTheme.agentWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .onAppear {
             agent.selectFolderPath(model.currentPath)
@@ -1021,9 +1020,13 @@ private struct KiteAgentPaneContent: View {
                 onAgent: {}
             )
             Spacer(minLength: 2)
+            KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
+                _ = agent.createSession()
+            }
+
             Menu {
                 Section("当前目录") {
-                    Text(agent.selectedFolderPath)
+                    Text(agent.workspace.folderName)
                 }
                 if !agent.filteredSessions.isEmpty {
                     Section("会话") {
@@ -1031,33 +1034,39 @@ private struct KiteAgentPaneContent: View {
                             Button {
                                 agent.selectSession(session.id)
                             } label: {
-                                Label(session.displayTitle, systemImage: session.id == agent.activeSession?.id ? "checkmark" : "bubble.left")
+                                Label(
+                                    session.displayTitle,
+                                    systemImage: session.id == agent.activeSession?.id
+                                        ? "checkmark"
+                                        : "bubble.left"
+                                )
                             }
                         }
                     }
                 }
+                Divider()
+                Button("Agent 设置") {
+                    KiteSettingsWindowController.open(pane: .agent)
+                }
+                Button("在独立窗口中打开") {
+                    let folder = agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
+                    _ = KiteAgentWindowController.show(
+                        model: model,
+                        agent: agent,
+                        folderPath: folder,
+                        navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                    )
+                }
             } label: {
-                Image(systemName: "list.bullet.rectangle")
+                Image(systemName: "ellipsis.circle")
                     .frame(width: 22, height: 22)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .help("切换当前目录的会话")
-            KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
-                _ = agent.createSession()
-            }
-            KiteToolbarIconButton(systemName: "gearshape", title: "Agent 设置") {
-                KiteSettingsWindowController.open(pane: .agent)
-            }
-            KiteToolbarIconButton(systemName: "macwindow.on.rectangle", title: "在独立窗口中打开 Agent") {
-                let folder = agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
-                _ = KiteAgentWindowController.show(
-                    model: model,
-                    agent: agent,
-                    folderPath: folder,
-                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
-                )
-            }
+            .fixedSize()
+            .help("更多 Agent 操作")
+            .accessibilityLabel("更多 Agent 操作")
+
             KiteToolbarIconButton(systemName: "xmark", title: "关闭 Agent", action: onClose)
                 .scaleEffect(0.9)
         }

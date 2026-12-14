@@ -121,8 +121,7 @@ struct KitePreviewPane: View {
             .scrollIndicators(.hidden)
         }
         .padding(10)
-        .frame(width: KiteTheme.previewWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .task(id: "\(entry.path):\(entry.modifiedUnixMs ?? 0)") {
             content.load(capability: model.capability, entry: entry)
@@ -551,8 +550,7 @@ struct KiteMultiSelectionPreviewPane: View {
             .scrollIndicators(.hidden)
         }
         .padding(10)
-        .frame(width: KiteTheme.previewWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .contextMenu {
             KiteContextMenuView(
@@ -819,8 +817,7 @@ struct KitePreviewEmptyPane: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .frame(width: KiteTheme.previewWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
     }
 }
