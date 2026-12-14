@@ -116,6 +116,7 @@ final class KiteAgentPanelModel: ObservableObject {
     @Published private(set) var canCancel = false
     @Published private(set) var runtimeState: AgentRuntimeState?
     @Published private(set) var runtimeActivities: [KiteAgentRuntimeActivity] = []
+    @Published private(set) var queuedPrompts: [KiteAgentQueuedPrompt] = []
     @Published private(set) var ccswitchCodex: KiteCCSwitchCodexConfiguration?
     @Published var autoFollow = true
 
@@ -128,6 +129,7 @@ final class KiteAgentPanelModel: ObservableObject {
     private var pendingPromptContextPaths: [String] = []
     private var promptSent = false
     private var savedTerminalSnapshot = false
+    private var promptQueue = KiteAgentPromptQueue()
     private var windowWidth: UInt32 = 1_080
     private var windowHeight: UInt32 = 720
     private var workspaceObserver: AnyCancellable?
@@ -200,8 +202,8 @@ final class KiteAgentPanelModel: ObservableObject {
         profile != nil
             && profileSupportsSession
             && hasContext
-            && workspace.canSend
-            && !phase.isRunning
+            && !workspace.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (phase.isRunning || workspace.canSend)
     }
 
     var canRetry: Bool {
@@ -449,6 +451,7 @@ final class KiteAgentPanelModel: ObservableObject {
             return
         }
         if canonicalFolder != workspace.selectedFolderPath {
+            resetQueuedPrompts()
             persistCurrentSession()
         }
         workspace.selectFolder(folder)
@@ -509,6 +512,9 @@ final class KiteAgentPanelModel: ObservableObject {
             notice = "当前会话运行中，请等待完成后再切换会话"
             return
         }
+        if sessionID != workspace.activeSessionID {
+            resetQueuedPrompts()
+        }
         persistCurrentSession()
         workspace.selectSession(sessionID)
         _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
@@ -526,6 +532,7 @@ final class KiteAgentPanelModel: ObservableObject {
             notice = "请先配置 Agent"
             return nil
         }
+        resetQueuedPrompts()
         persistCurrentSession()
         let session = workspace.createSession(
             id: core.newAgentConversationId(),
@@ -543,6 +550,9 @@ final class KiteAgentPanelModel: ObservableObject {
         guard !phase.isRunning || sessionID != activeRuntimeSessionID else {
             notice = "运行中的会话不能删除"
             return
+        }
+        if sessionID == workspace.activeSessionID {
+            resetQueuedPrompts()
         }
         workspace.deleteSession(sessionID)
         _ = try? core.deleteAgentConversation(conversationId: sessionID)
@@ -688,10 +698,95 @@ final class KiteAgentPanelModel: ObservableObject {
             errorMessage = "当前会话目录不可用"
             return
         }
-        guard !phase.isRunning else { return }
 
+        if phase.isRunning {
+            enqueueCurrentPrompt(text: text)
+            return
+        }
+
+        let started = startPromptTurn(
+            text: text,
+            folder: folder,
+            profile: profile,
+            thinkingEnabled: workspace.thinkingEnabled,
+            searchEnabled: workspace.searchEnabled,
+            attachments: workspace.attachments,
+            editingMessageID: workspace.editingMessageID
+        )
+        if started {
+            workspace.setDraft("")
+            workspace.cancelEditing()
+        }
+    }
+
+    func editQueuedPrompt(_ promptID: String) {
+        guard let prompt = promptQueue.remove(promptID) else { return }
+        syncQueuedPrompts()
+        workspace.setDraft(prompt.text)
+        workspace.setAttachments(prompt.attachments)
+        workspace.setThinkingEnabled(prompt.thinkingEnabled)
+        workspace.setSearchEnabled(prompt.searchEnabled)
+        notice = "已取回排队消息，可继续编辑"
+    }
+
+    func prioritizeQueuedPrompt(_ promptID: String) {
+        promptQueue.prioritize(promptID)
+        syncQueuedPrompts()
+        notice = "已提升排队消息优先级"
+    }
+
+    func removeQueuedPrompt(_ promptID: String) {
+        guard promptQueue.remove(promptID) != nil else { return }
+        syncQueuedPrompts()
+        notice = "已移除排队消息"
+    }
+
+    func clearQueuedPrompts() {
+        guard !promptQueue.isEmpty else { return }
+        promptQueue.removeAll()
+        syncQueuedPrompts()
+        notice = "已清空发送队列"
+    }
+
+    func resumeQueuedPrompts() {
+        guard !phase.isRunning, !promptQueue.isEmpty else { return }
+        scheduleNextQueuedPromptIfNeeded()
+    }
+
+    private func enqueueCurrentPrompt(text: String) {
+        let queued = KiteAgentQueuedPrompt(
+            text: text,
+            thinkingEnabled: workspace.thinkingEnabled,
+            searchEnabled: workspace.searchEnabled,
+            attachments: workspace.attachments
+        )
+        promptQueue.enqueue(queued)
+        syncQueuedPrompts()
+        workspace.setDraft("")
+        notice = "已加入发送队列（\(promptQueue.count)）"
+    }
+
+    private func syncQueuedPrompts() {
+        queuedPrompts = promptQueue.items
+    }
+
+    private func resetQueuedPrompts() {
+        guard !promptQueue.isEmpty else { return }
+        promptQueue.removeAll()
+        syncQueuedPrompts()
+    }
+
+    private func startPromptTurn(
+        text: String,
+        folder: String,
+        profile: AgentProfile,
+        thinkingEnabled: Bool,
+        searchEnabled: Bool,
+        attachments: [KiteAgentChatAttachment],
+        editingMessageID: String?
+    ) -> Bool {
         if let session = workspace.activeSession,
-           let editingMessageID = workspace.editingMessageID,
+           let editingMessageID,
            session.messages.contains(where: { $0.id == editingMessageID }) {
             _ = workspace.truncateForEditedMessage(editingMessageID)
         }
@@ -699,12 +794,12 @@ final class KiteAgentPanelModel: ObservableObject {
             id: core.newAgentConversationId(),
             folderPath: folder,
             profileID: profile.id,
-            modelID: profile.id
+            modelID: profile.model ?? profile.id
         )
         workspace.setSessionProfile(
             sessionID: session.id,
             profileID: profile.id,
-            modelID: profile.id
+            modelID: profile.model ?? profile.id
         )
         let restored = session.messages
             .filter { $0.status.isTerminal && !$0.text.isEmpty }
@@ -717,9 +812,9 @@ final class KiteAgentPanelModel: ObservableObject {
                     truncated: false
                 )
             }
-        let contextPaths = workspace.attachments.isEmpty
+        let contextPaths = attachments.isEmpty
             ? [folder]
-            : workspace.attachments.map(\.path)
+            : attachments.map(\.path)
 
         do {
             let runtime = try AgentRuntime.start(
@@ -736,20 +831,18 @@ final class KiteAgentPanelModel: ObservableObject {
                 role: .assistant,
                 text: "",
                 status: .streaming,
-                thinkingEnabled: workspace.thinkingEnabled
+                thinkingEnabled: thinkingEnabled
             )
             workspace.appendMessage(userMessage, to: session.id)
             workspace.appendMessage(assistantMessage, to: session.id)
-            workspace.setDraft("")
-            workspace.cancelEditing()
 
             self.runtime = runtime
             activeRuntimeSessionID = session.id
             activeRuntimeMessageID = assistantMessage.id
             pendingPrompt = transportPrompt(
                 text,
-                thinkingEnabled: workspace.thinkingEnabled,
-                searchEnabled: workspace.searchEnabled
+                thinkingEnabled: thinkingEnabled,
+                searchEnabled: searchEnabled
             )
             pendingPromptContextPaths = contextPaths
             promptSent = false
@@ -763,18 +856,50 @@ final class KiteAgentPanelModel: ObservableObject {
             runtimeActivities = []
             notice = "Agent 已启动"
             startPolling(runtime, sessionID: session.id, messageID: assistantMessage.id)
+            return true
         } catch {
             let failed = KiteAgentChatMessage(
                 role: .assistant,
                 text: error.localizedDescription,
                 status: .failed,
-                thinkingEnabled: workspace.thinkingEnabled
+                thinkingEnabled: thinkingEnabled
             )
             workspace.appendMessage(failed, to: session.id)
             phase = .error
             runtimeState = .failed
             errorMessage = error.localizedDescription
             notice = error.localizedDescription
+            return false
+        }
+    }
+
+    private func scheduleNextQueuedPromptIfNeeded() {
+        guard !promptQueue.isEmpty else { return }
+        refreshAgentProfiles(core: core)
+        guard let profile, profileSupportsSession else {
+            notice = "发送队列已暂停：Agent 配置不可用"
+            return
+        }
+        let folder = workspace.selectedFolderPath
+        guard FileManager.default.fileExists(atPath: folder),
+              let queued = promptQueue.takeFirst() else {
+            notice = "发送队列已暂停：当前工作区不可用"
+            return
+        }
+        syncQueuedPrompts()
+        let started = startPromptTurn(
+            text: queued.text,
+            folder: folder,
+            profile: profile,
+            thinkingEnabled: queued.thinkingEnabled,
+            searchEnabled: queued.searchEnabled,
+            attachments: queued.attachments,
+            editingMessageID: nil
+        )
+        if !started {
+            promptQueue.prepend(queued)
+            syncQueuedPrompts()
+            notice = "发送队列已暂停，请检查错误后重试"
         }
     }
 
@@ -868,6 +993,8 @@ final class KiteAgentPanelModel: ObservableObject {
                     }
                 }
                 if self.phase == .ended || self.phase == .error {
+                    let shouldContinueQueue = self.phase == .ended && !self.promptQueue.isEmpty
+                    let queuePaused = self.phase == .error && !self.promptQueue.isEmpty
                     runtime.shutdown()
                     if !self.savedTerminalSnapshot {
                         self.savedTerminalSnapshot = true
@@ -877,6 +1004,14 @@ final class KiteAgentPanelModel: ObservableObject {
                     self.runtime = nil
                     self.activeRuntimeSessionID = nil
                     self.activeRuntimeMessageID = nil
+                    if queuePaused {
+                        self.notice = "当前任务失败，发送队列已暂停"
+                    } else if shouldContinueQueue {
+                        Task { @MainActor [weak self] in
+                            await Task.yield()
+                            self?.scheduleNextQueuedPromptIfNeeded()
+                        }
+                    }
                     return
                 }
             }

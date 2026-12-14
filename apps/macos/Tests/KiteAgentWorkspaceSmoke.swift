@@ -101,6 +101,34 @@ struct KiteAgentWorkspaceSmoke {
         reloadedArchiveStore.clearSelection()
         precondition(reloadedArchiveStore.selectedFolderPath.isEmpty)
 
+        let queuedOne = KiteAgentQueuedPrompt(
+            id: "queued-1",
+            text: "第一条排队消息",
+            thinkingEnabled: true,
+            searchEnabled: false,
+            attachments: []
+        )
+        let queuedTwo = KiteAgentQueuedPrompt(
+            id: "queued-2",
+            text: "第二条排队消息",
+            thinkingEnabled: false,
+            searchEnabled: true,
+            attachments: []
+        )
+        var promptQueue = KiteAgentPromptQueue()
+        promptQueue.enqueue(queuedOne)
+        promptQueue.enqueue(queuedTwo)
+        precondition(promptQueue.count == 2)
+        promptQueue.prioritize("queued-2")
+        precondition(promptQueue.first?.id == "queued-2")
+        precondition(promptQueue.remove("queued-2")?.id == "queued-2")
+        precondition(promptQueue.first?.id == "queued-1")
+        precondition(promptQueue.takeFirst()?.id == "queued-1")
+        precondition(promptQueue.isEmpty)
+        promptQueue.prepend(queuedOne)
+        promptQueue.removeAll()
+        precondition(promptQueue.isEmpty)
+
         store.selectFolder(folderB)
         precondition(store.activeSessionID == "b-only")
         precondition(store.filteredSessions.count == 1)

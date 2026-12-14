@@ -155,6 +155,74 @@ struct KiteAgentWorkspaceGroup: Identifiable, Hashable, Sendable {
     }
 }
 
+struct KiteAgentQueuedPrompt: Identifiable, Hashable, Sendable {
+    let id: String
+    let text: String
+    let thinkingEnabled: Bool
+    let searchEnabled: Bool
+    let attachments: [KiteAgentChatAttachment]
+    let createdAt: Date
+
+    init(
+        id: String = UUID().uuidString,
+        text: String,
+        thinkingEnabled: Bool,
+        searchEnabled: Bool,
+        attachments: [KiteAgentChatAttachment],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.text = text
+        self.thinkingEnabled = thinkingEnabled
+        self.searchEnabled = searchEnabled
+        self.attachments = attachments
+        self.createdAt = createdAt
+    }
+}
+
+struct KiteAgentPromptQueue: Equatable, Sendable {
+    private(set) var items: [KiteAgentQueuedPrompt] = []
+
+    var isEmpty: Bool { items.isEmpty }
+    var count: Int { items.count }
+    var first: KiteAgentQueuedPrompt? { items.first }
+
+    mutating func enqueue(_ prompt: KiteAgentQueuedPrompt) {
+        items.append(prompt)
+    }
+
+    mutating func prepend(_ prompt: KiteAgentQueuedPrompt) {
+        items.insert(prompt, at: 0)
+    }
+
+    mutating func prioritize(_ promptID: String) {
+        guard let index = items.firstIndex(where: { $0.id == promptID }),
+              index > 0 else {
+            return
+        }
+        let prompt = items.remove(at: index)
+        items.insert(prompt, at: 0)
+    }
+
+    @discardableResult
+    mutating func remove(_ promptID: String) -> KiteAgentQueuedPrompt? {
+        guard let index = items.firstIndex(where: { $0.id == promptID }) else {
+            return nil
+        }
+        return items.remove(at: index)
+    }
+
+    @discardableResult
+    mutating func takeFirst() -> KiteAgentQueuedPrompt? {
+        guard !items.isEmpty else { return nil }
+        return items.removeFirst()
+    }
+
+    mutating func removeAll() {
+        items.removeAll()
+    }
+}
+
 struct KiteAgentRunOptions: Hashable, Sendable {
     let profileID: String
     let modelID: String
