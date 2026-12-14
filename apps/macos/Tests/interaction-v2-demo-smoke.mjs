@@ -53,7 +53,7 @@ const INDEPENDENT_REQUIRED_LABELS = [
   "MINDMAP CANVAS",
   "TOPIC INSPECTOR",
   "AGENT WORKSPACE",
-  "SESSIONS + CHAT",
+  "WORKSPACES + SESSIONS + CHAT",
   "PROPERTIES WORKSPACE",
   "TREEMAP + SELECTION",
 ];
@@ -727,6 +727,24 @@ async function main() {
     );
 
     await navigate(`${origin}/v2/?window=agentWindow`, 1440, 960);
+    const agentWorkspaceLayout = await evaluate(`(() => ({
+      workspaceRail: Boolean(document.querySelector(".agent-workspace-rail")),
+      sessionRail: Boolean(document.querySelector(".agent-session-rail")),
+      chat: Boolean(document.querySelector(".agent-window-chat")),
+      workspaceCount: document.querySelectorAll("[data-agent-select-folder]").length,
+      hasOpenProject: Boolean(document.querySelector("[data-agent-open-project]")),
+      hasArchiveAction: Boolean(document.querySelector("[data-agent-archive-folder]"))
+    }))()`);
+    check(
+      "Agent window exposes dedicated workspace, session, chat, and workspace actions",
+      agentWorkspaceLayout.workspaceRail &&
+        agentWorkspaceLayout.sessionRail &&
+        agentWorkspaceLayout.chat &&
+        agentWorkspaceLayout.workspaceCount >= 2 &&
+        agentWorkspaceLayout.hasOpenProject &&
+        agentWorkspaceLayout.hasArchiveAction,
+      agentWorkspaceLayout
+    );
     const ime = await evaluate(`(() => {
       const input = document.querySelector("[data-agent-input]");
       const count = () => document.querySelectorAll("[data-agent-message-id]").length;
