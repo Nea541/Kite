@@ -94,7 +94,12 @@ struct KiteAgentContextPath: Identifiable, Hashable {
 
 struct KiteAgentRuntimeActivity: Identifiable, Equatable, Sendable {
     let id: String
-    let text: String
+    let toolName: String
+    let status: String
+
+    var isCompleted: Bool {
+        status.caseInsensitiveCompare("completed") == .orderedSame
+    }
 }
 
 @MainActor
@@ -1023,17 +1028,44 @@ final class KiteAgentPanelModel: ObservableObject {
             guard let text = event.text?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                 !text.isEmpty,
-                runtimeActivities.last?.text != text else {
+                let activity = runtimeActivity(from: text, sequence: event.sequence),
+                runtimeActivities.last?.toolName != activity.toolName
+                    || runtimeActivities.last?.status != activity.status else {
                 continue
             }
-            runtimeActivities.append(KiteAgentRuntimeActivity(
-                id: String(event.sequence),
-                text: text
-            ))
+            runtimeActivities.append(activity)
             if runtimeActivities.count > 20 {
                 runtimeActivities.removeFirst(runtimeActivities.count - 20)
             }
         }
+    }
+
+    private func runtimeActivity(
+        from text: String,
+        sequence: UInt64
+    ) -> KiteAgentRuntimeActivity? {
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.contains("正在启动"),
+              normalized != "Agent 已就绪",
+              !normalized.contains("Agent 正在使用工具"),
+              !normalized.contains("Agent 已更新任务计划"),
+              !normalized.contains("Agent 通知") else {
+            return nil
+        }
+        let parts = normalized.components(separatedBy: " · ")
+        guard parts.count >= 2,
+              let status = parts.last?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !status.isEmpty else {
+            return nil
+        }
+        let toolName = parts.dropLast().joined(separator: " · ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !toolName.isEmpty else { return nil }
+        return KiteAgentRuntimeActivity(
+            id: String(sequence),
+            toolName: toolName,
+            status: status
+        )
     }
 
     private func apply(

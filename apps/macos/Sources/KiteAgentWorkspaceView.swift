@@ -161,34 +161,49 @@ struct KiteAgentChatSurface: View {
     }
 
     private var runtimeActivitySection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("工具调用")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(.tertiary)
-                .textCase(.uppercase)
-                .tracking(0.5)
-            ForEach(agent.runtimeActivities) { activity in
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "wrench.and.screwdriver.fill")
+        HStack(spacing: 4) {
+            ForEach(Array(agent.runtimeActivities.suffix(8))) { activity in
+                ZStack {
+                    Circle()
+                        .fill(toolActivityColor(activity).opacity(0.11))
+                    Image(systemName: toolActivityIcon(activity.toolName))
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 13)
-                    Text(activity.text)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                        .foregroundStyle(toolActivityColor(activity))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    Color.primary.opacity(0.035),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
+                .frame(width: 22, height: 22)
+                .help("\(activity.toolName) · \(activity.status)")
+                .accessibilityLabel(activity.toolName)
+                .accessibilityValue(activity.status)
             }
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent 工具调用")
+    }
+
+    private func toolActivityIcon(_ toolName: String) -> String {
+        let name = toolName.lowercased()
+        if name.contains("pwd") || name.contains("shell") || name.contains("command") || name.contains("终端") {
+            return "terminal.fill"
+        }
+        if name.contains("search") || name.contains("搜索") || name.contains("grep") {
+            return "magnifyingglass"
+        }
+        if name.contains("read") || name.contains("file") || name.contains("文件") {
+            return "doc.text.magnifyingglass"
+        }
+        if name.contains("write") || name.contains("edit") || name.contains("patch") || name.contains("修改") {
+            return "pencil"
+        }
+        return "wrench.and.screwdriver.fill"
+    }
+
+    private func toolActivityColor(_ activity: KiteAgentRuntimeActivity) -> Color {
+        if activity.status.caseInsensitiveCompare("failed") == .orderedSame {
+            return .red
+        }
+        return activity.isCompleted ? .green : .accentColor
     }
 
     private func messageRow(_ message: KiteAgentChatMessage) -> some View {
@@ -406,9 +421,7 @@ struct KiteAgentChatSurface: View {
 
                     Spacer(minLength: 4)
 
-                    if presentation == .inspector {
-                        modelMenu
-                    }
+                    modelMenu
                     sendControl
                 }
                 .padding(.horizontal, 5)
@@ -1015,8 +1028,6 @@ struct KiteAgentWindowWorkspace: View {
 
             Spacer(minLength: 8)
 
-            windowModelMenu
-
             Button {
                 KiteSettingsWindowController.open(pane: .agent)
             } label: {
@@ -1048,42 +1059,6 @@ struct KiteAgentWindowWorkspace: View {
         .background(.bar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent 工作区工具栏")
-    }
-
-    private var windowModelMenu: some View {
-        Menu {
-            if agent.modelChoices.isEmpty {
-                Text("未配置模型")
-            } else {
-                ForEach(agent.modelChoices) { choice in
-                    Button {
-                        agent.selectModel(choice)
-                    } label: {
-                        if choice.profileID == agent.profile?.id {
-                            Label(choice.title, systemImage: "checkmark")
-                        } else {
-                            Text(choice.title)
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Text(agent.selectedModelLabel)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
-            }
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 7)
-            .frame(width: 136, height: 22)
-            .background(Color.accentColor.opacity(0.10), in: Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .help(agent.ccswitchCodex?.providerName ?? "选择 Agent / 模型")
-        .accessibilityLabel("选择模型")
     }
 
     private func configureNavigator() {
