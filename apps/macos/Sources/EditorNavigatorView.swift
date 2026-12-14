@@ -23,6 +23,9 @@ struct EditorNavigatorView: View {
     var showsLocationBar = true
     var showsNavigatorStatusBar = true
     var showsFileTreeToolbar = false
+    var minWidth: CGFloat = 260
+    var idealWidth: CGFloat = 300
+    var maxWidth: CGFloat = 360
     var onToggleSidebar: (() -> Void)? = nil
 
     @FocusState private var focusedField: FocusedField?
@@ -67,7 +70,7 @@ struct EditorNavigatorView: View {
                     .background(Color.primary.opacity(0.018))
             }
         }
-        .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)
+        .frame(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth)
         .frame(maxHeight: .infinity)
         .background {
             KiteNavigationSurface()
@@ -698,6 +701,9 @@ struct EditorNavigatorShell<Workspace: View>: View {
     private let reservesTrafficLightSpace: Bool
     private let usesDocumentPathHeader: Bool
     private let documentTopBar: ((EditorDocumentTopBarContext) -> AnyView)?
+    private let navigatorMinWidth: CGFloat
+    private let navigatorIdealWidth: CGFloat
+    private let navigatorMaxWidth: CGFloat
     private let workspace: Workspace
 
     init(
@@ -705,12 +711,18 @@ struct EditorNavigatorShell<Workspace: View>: View {
         reservesTrafficLightSpace: Bool = true,
         usesDocumentPathHeader: Bool = false,
         documentTopBar: ((EditorDocumentTopBarContext) -> AnyView)? = nil,
+        navigatorMinWidth: CGFloat = 260,
+        navigatorIdealWidth: CGFloat = 300,
+        navigatorMaxWidth: CGFloat = 360,
         @ViewBuilder workspace: () -> Workspace
     ) {
         _model = ObservedObject(wrappedValue: model)
         self.reservesTrafficLightSpace = reservesTrafficLightSpace
         self.usesDocumentPathHeader = usesDocumentPathHeader
         self.documentTopBar = documentTopBar
+        self.navigatorMinWidth = navigatorMinWidth
+        self.navigatorIdealWidth = navigatorIdealWidth
+        self.navigatorMaxWidth = navigatorMaxWidth
         self.workspace = workspace()
     }
 
@@ -724,6 +736,9 @@ struct EditorNavigatorShell<Workspace: View>: View {
                     showsLocationBar: !usesDocumentPathHeader,
                     showsNavigatorStatusBar: !usesDocumentPathHeader,
                     showsFileTreeToolbar: usesDocumentPathHeader,
+                    minWidth: navigatorMinWidth,
+                    idealWidth: navigatorIdealWidth,
+                    maxWidth: navigatorMaxWidth,
                     onToggleSidebar: usesDocumentPathHeader
                         ? { withAnimation(.easeInOut(duration: 0.16)) { isSidebarVisible = false } }
                         : nil

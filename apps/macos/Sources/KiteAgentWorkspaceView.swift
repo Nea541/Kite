@@ -659,7 +659,10 @@ struct KiteAgentWindowWorkspace: View {
             usesDocumentPathHeader: true,
             documentTopBar: { context in
                 AnyView(agentWindowTopBar(context))
-            }
+            },
+            navigatorMinWidth: KiteAgentWorkspaceMetrics.navigatorMinWidth,
+            navigatorIdealWidth: KiteAgentWorkspaceMetrics.navigatorIdealWidth,
+            navigatorMaxWidth: KiteAgentWorkspaceMetrics.navigatorMaxWidth
         ) {
             HSplitView {
                 KiteAgentWorkspaceRail(agent: agent)

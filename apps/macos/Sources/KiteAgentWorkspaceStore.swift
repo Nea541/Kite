@@ -215,6 +215,9 @@ enum KiteAgentWorkspaceMetrics {
     static let windowMinHeight: CGFloat = 640
     static let windowIdealWidth: CGFloat = 1_360
     static let windowIdealHeight: CGFloat = 760
+    static let navigatorMinWidth: CGFloat = 208
+    static let navigatorIdealWidth: CGFloat = 220
+    static let navigatorMaxWidth: CGFloat = 248
     static let workspaceRailMinWidth: CGFloat = 184
     static let workspaceRailIdealWidth: CGFloat = 208
     static let workspaceRailMaxWidth: CGFloat = 256

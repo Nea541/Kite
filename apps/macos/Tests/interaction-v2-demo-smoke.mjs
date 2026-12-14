@@ -731,6 +731,7 @@ async function main() {
       workspaceRail: Boolean(document.querySelector(".agent-workspace-rail")),
       sessionRail: Boolean(document.querySelector(".agent-session-rail")),
       chat: Boolean(document.querySelector(".agent-window-chat")),
+      navigatorWidth: document.querySelector("#agentWindow .editor-window-sidebar")?.getBoundingClientRect().width || 0,
       workspaceCount: document.querySelectorAll("[data-agent-select-folder]").length,
       hasOpenProject: Boolean(document.querySelector("[data-agent-open-project]")),
       hasArchiveAction: Boolean(document.querySelector("[data-agent-archive-folder]"))
@@ -740,6 +741,8 @@ async function main() {
       agentWorkspaceLayout.workspaceRail &&
         agentWorkspaceLayout.sessionRail &&
         agentWorkspaceLayout.chat &&
+        agentWorkspaceLayout.navigatorWidth >= 180 &&
+        agentWorkspaceLayout.navigatorWidth <= 212 &&
         agentWorkspaceLayout.workspaceCount >= 2 &&
         agentWorkspaceLayout.hasOpenProject &&
         agentWorkspaceLayout.hasArchiveAction,
