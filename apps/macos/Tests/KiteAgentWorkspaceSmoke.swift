@@ -129,6 +129,37 @@ struct KiteAgentWorkspaceSmoke {
         promptQueue.removeAll()
         precondition(promptQueue.isEmpty)
 
+        let mainWorktree = KiteAgentWorktreeEntry(
+            path: folderA,
+            branch: "main",
+            headHash: "1234567890",
+            isCurrent: true,
+            isBare: false,
+            isDetached: false,
+            isNewDuringRun: false
+        )
+        let agentWorktree = KiteAgentWorktreeEntry(
+            path: "/tmp/kite-agent-worktree",
+            branch: "agent/task",
+            headHash: "abcdef1234",
+            isCurrent: false,
+            isBare: false,
+            isDetached: false,
+            isNewDuringRun: true
+        )
+        let worktreeSnapshot = KiteAgentWorktreeSnapshot(
+            openedPath: folderA + "/Sources",
+            repositoryRoot: folderA,
+            currentWorktreePath: folderA,
+            headBranch: "main",
+            headShortHash: "12345678",
+            dirty: false,
+            worktrees: [mainWorktree, agentWorktree]
+        )
+        precondition(worktreeSnapshot.newWorktreeCount == 1)
+        precondition(worktreeSnapshot.currentWorktree?.path == folderA)
+        precondition(agentWorktree.shortHeadHash == "abcdef12")
+
         store.selectFolder(folderB)
         precondition(store.activeSessionID == "b-only")
         precondition(store.filteredSessions.count == 1)

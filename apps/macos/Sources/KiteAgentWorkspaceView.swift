@@ -1114,6 +1114,7 @@ struct KiteAgentWindowWorkspace: View {
 struct KiteAgentWorkspaceRail: View {
     @ObservedObject var agent: KiteAgentPanelModel
     @State private var showsArchivedWorkspaces = false
+    @State private var showsWorktreeManager = false
 
     private var groups: [KiteAgentWorkspaceGroup] {
         agent.workspace.workspaceGroups
@@ -1143,6 +1144,12 @@ struct KiteAgentWorkspaceRail: View {
                         openNewProject()
                     } label: {
                         Label("打开新项目…", systemImage: "folder.badge.plus")
+                    }
+
+                    Button {
+                        showsWorktreeManager = true
+                    } label: {
+                        Label("管理路径与 Worktree…", systemImage: "square.stack.3d.up")
                     }
 
                     Divider()
@@ -1250,6 +1257,11 @@ struct KiteAgentWorkspaceRail: View {
                 .frame(width: 0.5)
         }
         .accessibilityLabel("Agent 工作区")
+        .sheet(isPresented: $showsWorktreeManager) {
+            KiteAgentWorktreeManagerView(agent: agent) {
+                showsWorktreeManager = false
+            }
+        }
     }
 
     private func workspaceRow(
@@ -1365,10 +1377,20 @@ struct KiteAgentWorkspaceRail: View {
     }
 
     private var footerText: String {
+        var parts: [String] = []
         if showsArchivedWorkspaces, !archivedGroups.isEmpty {
-            return "\(groups.count) 个活跃 · \(archivedGroups.count) 个已归档"
+            parts.append("\(groups.count) 个活跃")
+            parts.append("\(archivedGroups.count) 个已归档")
+        } else {
+            parts.append("\(groups.count) 个工作区")
         }
-        return "\(groups.count) 个工作区"
+        if let worktreeCount = agent.worktreeSnapshot?.worktrees.count {
+            parts.append("\(worktreeCount) 个 worktree")
+        }
+        if let newCount = agent.worktreeSnapshot?.newWorktreeCount, newCount > 0 {
+            parts.append("\(newCount) 个新增")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func openNewProject() {
@@ -1383,6 +1405,292 @@ struct KiteAgentWorkspaceRail: View {
         panel.resolvesAliases = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         agent.selectWorkspace(url.path)
+    }
+}
+
+struct KiteAgentWorktreeManagerView: View {
+    @ObservedObject var agent: KiteAgentPanelModel
+    let dismissManager: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("路径与 Worktree")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("比较当前打开路径与 Agent 运行时创建的工作树")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 10)
+                if agent.isRefreshingWorktrees {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button {
+                    agent.refreshWorktrees()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help("重新扫描 Worktree")
+                Button(action: dismissManager) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 54)
+            .background(.bar)
+
+            Divider()
+
+            if let snapshot = agent.worktreeSnapshot {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        currentPathCard(snapshot)
+                        summaryCards(snapshot)
+                        worktreeList(snapshot)
+                    }
+                    .padding(16)
+                }
+            } else if let error = agent.worktreeSnapshotError {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.orange)
+                    Text("无法读取 Worktree")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(error)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            } else {
+                ProgressView("正在读取当前路径…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 720, minHeight: 560)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { agent.refreshWorktrees() }
+        .accessibilityLabel("路径与 Worktree 管理")
+    }
+
+    private func currentPathCard(_ snapshot: KiteAgentWorktreeSnapshot) -> some View {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("当前打开路径")
+                    .font(.system(size: 10, weight: .semibold))
+                Spacer(minLength: 8)
+                badge(snapshot.dirty ? "有未提交修改" : "工作区干净", color: snapshot.dirty ? .orange : .green)
+            }
+            Text(snapshot.openedPath)
+                .font(.system(size: 10.5, design: .monospaced))
+                .textSelection(.enabled)
+                .lineLimit(2)
+            HStack(spacing: 8) {
+                if let branch = snapshot.headBranch, !branch.isEmpty {
+                    badge(branch, icon: "arrow.triangle.branch", color: .accentColor)
+                }
+                if let hash = snapshot.headShortHash {
+                    badge(hash, icon: "number", color: .secondary)
+                }
+                Text("所属 Worktree：\(URL(fileURLWithPath: snapshot.currentWorktreePath).lastPathComponent)")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+        }
+    }
+
+    private func summaryCards(_ snapshot: KiteAgentWorktreeSnapshot) -> some View {
+        HStack(spacing: 8) {
+            metricCard(
+                title: "仓库根目录",
+                value: URL(fileURLWithPath: snapshot.repositoryRoot).lastPathComponent,
+                detail: KiteAgentWorkspacePath.display(snapshot.repositoryRoot),
+                color: .accentColor
+            )
+            metricCard(
+                title: "Linked Worktrees",
+                value: "\(snapshot.worktrees.count)",
+                detail: "当前目录与所有关联工作树",
+                color: .blue
+            )
+            metricCard(
+                title: "运行期间新增",
+                value: "\(snapshot.newWorktreeCount)",
+                detail: snapshot.newWorktreeCount > 0 ? "需要检查并决定是否保留" : "本轮未检测到新工作树",
+                color: snapshot.newWorktreeCount > 0 ? .orange : .secondary
+            )
+        }
+    }
+
+    private func worktreeList(_ snapshot: KiteAgentWorktreeSnapshot) -> some View {
+        let orderedWorktrees = snapshot.worktrees.sorted { lhs, rhs in
+            let lhsRank = lhs.path == snapshot.currentWorktreePath ? 0 : (lhs.isNewDuringRun ? 1 : 2)
+            let rhsRank = rhs.path == snapshot.currentWorktreePath ? 0 : (rhs.isNewDuringRun ? 1 : 2)
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Worktree 列表")
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer()
+                Text("按路径打开为 Agent 工作区")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.tertiary)
+            }
+
+            ForEach(orderedWorktrees) { worktree in
+                worktreeRow(worktree, currentPath: snapshot.currentWorktreePath)
+            }
+        }
+    }
+
+    private func worktreeRow(
+        _ worktree: KiteAgentWorktreeEntry,
+        currentPath: String
+    ) -> some View {
+        let isCurrent = worktree.path == currentPath
+        return HStack(alignment: .top, spacing: 9) {
+            Image(systemName: isCurrent ? "square.stack.3d.up.fill" : "arrow.triangle.branch")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                .frame(width: 18, height: 20)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(worktree.displayName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    if isCurrent { badge("当前", color: .accentColor) }
+                    if worktree.isNewDuringRun {
+                        badge("运行期间新增", icon: "sparkles", color: .orange)
+                    }
+                    if worktree.isDetached { badge("Detached", color: .purple) }
+                    if worktree.isBare { badge("Bare", color: .secondary) }
+                }
+                Text(worktree.path)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(worktree.branch ?? "分离 HEAD")
+                    if let hash = worktree.shortHeadHash { Text(hash) }
+                }
+                .font(.system(size: 8.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 8)
+
+            if !isCurrent {
+                Button("打开") {
+                    agent.selectWorkspace(worktree.path)
+                    dismissManager()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([
+                    URL(fileURLWithPath: worktree.path)
+                ])
+            } label: {
+                Image(systemName: "folder")
+            }
+            .buttonStyle(.plain)
+            .help("在 Finder 中显示")
+            Button {
+                KitePlatform.copyText(worktree.path)
+            } label: {
+                Image(systemName: "doc.on.doc")
+            }
+            .buttonStyle(.plain)
+            .help("复制路径")
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            isCurrent ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.025),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(
+                    worktree.isNewDuringRun ? Color.orange.opacity(0.3) : Color.primary.opacity(0.06),
+                    lineWidth: 0.6
+                )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Worktree \(worktree.displayName)")
+        .accessibilityValue("\(worktree.branch ?? "分离 HEAD")，\(worktree.path)")
+        .accessibilityIdentifier("agent-worktree-\(worktree.path)")
+    }
+
+    private func metricCard(
+        title: String,
+        value: String,
+        detail: String,
+        color: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .textCase(.uppercase)
+            Text(value)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(color)
+                .lineLimit(1)
+            Text(detail)
+                .font(.system(size: 8))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func badge(
+        _ text: String,
+        icon: String? = nil,
+        color: Color
+    ) -> some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 7.5, weight: .semibold))
+            }
+            Text(text)
+                .lineLimit(1)
+        }
+        .font(.system(size: 8, weight: .semibold))
+        .foregroundStyle(color)
+        .padding(.horizontal, 5)
+        .frame(height: 17)
+        .background(color.opacity(0.10), in: Capsule())
     }
 }
 

@@ -122,6 +122,9 @@ final class KiteAgentPanelModel: ObservableObject {
     @Published private(set) var runtimeState: AgentRuntimeState?
     @Published private(set) var runtimeActivities: [KiteAgentRuntimeActivity] = []
     @Published private(set) var queuedPrompts: [KiteAgentQueuedPrompt] = []
+    @Published private(set) var worktreeSnapshot: KiteAgentWorktreeSnapshot?
+    @Published private(set) var worktreeSnapshotError: String?
+    @Published private(set) var isRefreshingWorktrees = false
     @Published private(set) var ccswitchCodex: KiteCCSwitchCodexConfiguration?
     @Published var autoFollow = true
 
@@ -135,6 +138,10 @@ final class KiteAgentPanelModel: ObservableObject {
     private var promptSent = false
     private var savedTerminalSnapshot = false
     private var promptQueue = KiteAgentPromptQueue()
+    private var worktreeBaseline: Set<String>?
+    private var agentCreatedWorktreePaths: Set<String> = []
+    private var worktreeRefreshGeneration = 0
+    private var worktreeMonitorTask: Task<Void, Never>?
     private var windowWidth: UInt32 = 1_080
     private var windowHeight: UInt32 = 720
     private var workspaceObserver: AnyCancellable?
@@ -149,10 +156,12 @@ final class KiteAgentPanelModel: ObservableObject {
         }
         refreshAgentProfiles(core: core)
         restoreSessions()
+        resetWorktreeTracking()
     }
 
     deinit {
         pollTask?.cancel()
+        worktreeMonitorTask?.cancel()
         runtime?.shutdown()
     }
 
@@ -460,6 +469,7 @@ final class KiteAgentPanelModel: ObservableObject {
             persistCurrentSession()
         }
         workspace.selectFolder(folder)
+        resetWorktreeTracking()
         _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
         runtimeActivities = []
         if workspace.activeSession == nil && createIfMissing {
@@ -473,6 +483,115 @@ final class KiteAgentPanelModel: ObservableObject {
 
     func selectWorkspace(_ path: String) {
         selectFolderPath(path)
+    }
+
+    func refreshWorktrees(captureBaseline: Bool = false) {
+        Task { [weak self] in
+            await self?.refreshWorktreesNow(captureBaseline: captureBaseline)
+        }
+    }
+
+    private func refreshWorktreesNow(
+        captureBaseline: Bool = false,
+        attributeToAgentRun: Bool = false
+    ) async {
+        let openedPath = workspace.selectedFolderPath
+        guard !openedPath.isEmpty else {
+            worktreeSnapshot = nil
+            worktreeSnapshotError = nil
+            return
+        }
+
+        worktreeRefreshGeneration &+= 1
+        let generation = worktreeRefreshGeneration
+        isRefreshingWorktrees = true
+        let core = self.core
+        do {
+            let dto = try await Task.detached(priority: .utility) {
+                try core.gitBranchSnapshot(path: openedPath)
+            }.value
+            guard generation == worktreeRefreshGeneration,
+                  openedPath == workspace.selectedFolderPath else {
+                return
+            }
+
+            let paths = Set(dto.worktrees.map { KiteAgentWorkspacePath.canonical($0.path) })
+            if captureBaseline || worktreeBaseline == nil {
+                worktreeBaseline = paths
+            }
+            let baseline = worktreeBaseline ?? paths
+            let newPaths = captureBaseline ? Set<String>() : paths.subtracting(baseline)
+            if captureBaseline {
+                agentCreatedWorktreePaths.removeAll()
+            } else if attributeToAgentRun {
+                agentCreatedWorktreePaths.formUnion(newPaths)
+            }
+            let attributedPaths = agentCreatedWorktreePaths
+            let currentWorktreePath = dto.worktrees
+                .map { KiteAgentWorkspacePath.canonical($0.path) }
+                .filter {
+                    openedPath == $0 || openedPath.hasPrefix($0 + "/")
+                }
+                .max { $0.count < $1.count }
+                ?? KiteAgentWorkspacePath.canonical(dto.repositoryRoot)
+
+            worktreeSnapshot = KiteAgentWorktreeSnapshot(
+                openedPath: openedPath,
+                repositoryRoot: KiteAgentWorkspacePath.canonical(dto.repositoryRoot),
+                currentWorktreePath: currentWorktreePath,
+                headBranch: dto.headBranch,
+                headShortHash: dto.headShortHash,
+                dirty: dto.dirty,
+                worktrees: dto.worktrees.map { worktree in
+                    let path = KiteAgentWorkspacePath.canonical(worktree.path)
+                    return KiteAgentWorktreeEntry(
+                        path: path,
+                        branch: worktree.branch,
+                        headHash: worktree.headHash,
+                        isCurrent: worktree.isCurrent,
+                        isBare: worktree.isBare,
+                        isDetached: worktree.isDetached,
+                        isNewDuringRun: attributedPaths.contains(path)
+                    )
+                }
+            )
+            worktreeSnapshotError = nil
+        } catch {
+            guard generation == worktreeRefreshGeneration,
+                  openedPath == workspace.selectedFolderPath else {
+                return
+            }
+            worktreeSnapshot = nil
+            worktreeSnapshotError = error.localizedDescription
+        }
+        if generation == worktreeRefreshGeneration {
+            isRefreshingWorktrees = false
+        }
+    }
+
+    private func resetWorktreeTracking(refresh: Bool = true) {
+        worktreeMonitorTask?.cancel()
+        worktreeBaseline = nil
+        agentCreatedWorktreePaths.removeAll()
+        worktreeSnapshot = nil
+        worktreeSnapshotError = nil
+        if refresh {
+            refreshWorktrees(captureBaseline: true)
+        }
+    }
+
+    private func startWorktreeMonitor() {
+        worktreeMonitorTask?.cancel()
+        worktreeMonitorTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshWorktreesNow(attributeToAgentRun: true)
+            while !Task.isCancelled, self.phase.isRunning {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !Task.isCancelled, self.phase.isRunning else { break }
+                await self.refreshWorktreesNow(attributeToAgentRun: true)
+            }
+            await self.refreshWorktreesNow(attributeToAgentRun: true)
+        }
     }
 
     func archiveWorkspace(_ path: String) {
@@ -522,6 +641,7 @@ final class KiteAgentPanelModel: ObservableObject {
         }
         persistCurrentSession()
         workspace.selectSession(sessionID)
+        resetWorktreeTracking()
         _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
         runtimeActivities = []
         syncRuntimePhaseForActiveSession()
@@ -854,6 +974,7 @@ final class KiteAgentPanelModel: ObservableObject {
             savedTerminalSnapshot = false
             runtimeState = .starting
             phase = .loading
+            startWorktreeMonitor()
             canCancel = true
             autoFollow = true
             errorMessage = nil
