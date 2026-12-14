@@ -1109,7 +1109,8 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 #gitWindow { left: 72px; top: 146px; width: 1050px; height: 690px; }
 #documentWindow { left: max(20px, calc((100vw - 1280px) / 2)); top: max(72px, calc((100vh - 760px) / 2)); width: min(1280px, calc(100vw - 40px)); height: min(760px, calc(100vh - 140px)); }
 #mindmapWindow { left: 122px; top: 116px; width: 1080px; height: 720px; }
-#agentWindow { left: max(24px, calc((100vw - 1320px) / 2)); top: max(78px, calc((100vh - 780px) / 2)); width: min(1320px, calc(100vw - 48px)); height: min(780px, calc(100vh - 128px)); }
+#agentWindow { --agent-navigator: 208px; left: max(24px, calc((100vw - 1320px) / 2)); top: max(78px, calc((100vh - 780px) / 2)); width: min(1320px, calc(100vw - 48px)); height: min(780px, calc(100vh - 128px)); }
+#agentWindow.editor-split-window { grid-template-columns: var(--agent-navigator) minmax(0, 1fr); }
 .editor-window .titlebar { background: color-mix(in srgb, var(--window) 96%, transparent); }
 .editor-window.editor-split-window {
   display: grid;
@@ -2009,6 +2010,7 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 .agent-root.full .agent-message.user { max-width: 72%; }
 
 @media (max-width: 1280px) {
+  #agentWindow { --agent-navigator: 192px; }
   .agent-window-body { grid-template-columns: 184px 212px minmax(0, 1fr); }
 }
 
