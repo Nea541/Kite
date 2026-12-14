@@ -777,8 +777,9 @@ struct ContentView: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 24)
-        .background {
-            KiteNavigationSurface()
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.58))
+        .overlay(alignment: .top) {
+            Divider().opacity(0.72)
         }
     }
 
@@ -1102,8 +1103,7 @@ private struct KiteStatusBadge: View {
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.tertiary)
             .labelStyle(.titleAndIcon)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.045), in: Capsule())
+            .padding(.horizontal, 2)
+            .padding(.vertical, 1)
     }
 }

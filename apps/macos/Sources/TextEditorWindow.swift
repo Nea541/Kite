@@ -1062,44 +1062,47 @@ struct TextEditorWindowView: View {
             KiteGlassBackdrop()
 
             VStack(spacing: 0) {
-                toolbar
-                if let externalChange = model.externalChange {
-                    externalChangeBanner(externalChange)
-                }
-                if model.isReadOnly {
-                    readOnlyBanner
-                }
-                if let saveFailure = model.saveFailure {
-                    saveFailureBanner(saveFailure)
-                }
-                HStack(spacing: 6) {
-                    canvas
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color(nsColor: .textBackgroundColor).opacity(0.72))
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                        }
-                    if uiState.inspectorExpanded {
-                        inspector
+                VStack(spacing: 0) {
+                    toolbar
+                    if let externalChange = model.externalChange {
+                        externalChangeBanner(externalChange)
+                    }
+                    if model.isReadOnly {
+                        readOnlyBanner
+                    }
+                    if let saveFailure = model.saveFailure {
+                        saveFailureBanner(saveFailure)
+                    }
+                    HStack(spacing: 6) {
+                        canvas
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.72))
+                            }
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
                             }
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                        if uiState.inspectorExpanded {
+                            inspector
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                                }
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
+                    .padding(.vertical, 3)
                 }
-                .padding(.vertical, 3)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+
                 statusBar
             }
-            .padding(.horizontal, 6)
-            .padding(.top, 6)
-            .padding(.bottom, 6)
         }
         .frame(
             minWidth: max(embedsInWorkbench ? 0 : 720, minimumWorkspaceWidth),
@@ -1782,7 +1785,10 @@ struct TextEditorWindowView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .kiteGlassGroup(cornerRadius: 10)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.58))
+        .overlay(alignment: .top) {
+            Divider().opacity(0.72)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("文档状态栏")
     }
