@@ -223,6 +223,45 @@ struct KiteAgentPromptQueue: Equatable, Sendable {
     }
 }
 
+struct KiteAgentWorktreeEntry: Identifiable, Hashable, Sendable {
+    let path: String
+    let branch: String?
+    let headHash: String?
+    let isCurrent: Bool
+    let isBare: Bool
+    let isDetached: Bool
+    let isNewDuringRun: Bool
+
+    var id: String { path }
+
+    var displayName: String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    var shortHeadHash: String? {
+        headHash.map { String($0.prefix(8)) }
+    }
+}
+
+struct KiteAgentWorktreeSnapshot: Equatable, Sendable {
+    let openedPath: String
+    let repositoryRoot: String
+    let currentWorktreePath: String
+    let headBranch: String?
+    let headShortHash: String?
+    let dirty: Bool
+    let worktrees: [KiteAgentWorktreeEntry]
+
+    var newWorktreeCount: Int {
+        worktrees.filter(\.isNewDuringRun).count
+    }
+
+    var currentWorktree: KiteAgentWorktreeEntry? {
+        worktrees.first { $0.path == currentWorktreePath }
+    }
+}
+
 struct KiteAgentRunOptions: Hashable, Sendable {
     let profileID: String
     let modelID: String
