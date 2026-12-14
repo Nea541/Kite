@@ -19,8 +19,7 @@ enum KiteFileDragProvider {
     }
 
     static func makeProvider(paths: [String], primaryPath: String) -> NSItemProvider {
-        var seen = Set<String>()
-        let uniquePaths = paths.filter { seen.insert($0).inserted }
+        let uniquePaths = uniquePaths(paths)
         let primaryURL = URL(fileURLWithPath: primaryPath)
         let primaryType = fileContentType(for: primaryURL)
 
@@ -58,6 +57,11 @@ enum KiteFileDragProvider {
         return provider
     }
 
+    private static func uniquePaths(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        return paths.filter { seen.insert($0).inserted }
+    }
+
     private static func fileContentType(for url: URL) -> UTType {
         let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey])
         if values?.isDirectory == true {
@@ -70,6 +74,29 @@ enum KiteFileDragProvider {
             return contentType
         }
         return .data
+    }
+
+    static func paths(from pasteboard: NSPasteboard) -> [String] {
+        if let data = pasteboard.data(
+            forType: NSPasteboard.PasteboardType(contentType.identifier)
+        ), let payload = try? JSONDecoder().decode(FileDragPayload.self, from: data) {
+            return uniquePaths(payload.paths)
+        }
+
+        let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [NSURL] ?? []
+        if !urls.isEmpty {
+            return uniquePaths(urls.map { ($0 as URL).path })
+        }
+
+        if let rawURL = pasteboard.string(forType: .fileURL),
+           let url = URL(string: rawURL),
+           url.isFileURL {
+            return [url.path]
+        }
+        return []
     }
 
     static func loadInternalPaths(

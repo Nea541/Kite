@@ -504,12 +504,20 @@ extension View {
             of: KiteExtensionWorkspaceDropPolicy.acceptedContentTypes,
             isTargeted: isTargeted
         ) { providers in
+            let pasteboard = NSPasteboard(name: .drag)
+            let immediatePaths = KiteFileDragProvider.paths(from: pasteboard)
+            if !immediatePaths.isEmpty {
+                model.expand()
+                _ = model.add(paths: immediatePaths)
+                return true
+            }
+
             guard !providers.isEmpty else { return false }
-            Task {
+            Task { @MainActor in
                 let paths = await KiteExtensionWorkspaceDropPolicy.loadPaths(from: providers)
-                _ = await MainActor.run {
-                    model.add(paths: paths)
-                }
+                guard !paths.isEmpty else { return }
+                model.expand()
+                _ = model.add(paths: paths)
             }
             return true
         }
