@@ -227,12 +227,17 @@ enum KiteAgentWorkspaceMetrics {
     static let messageVerticalInset: CGFloat = 12
 }
 
+private struct KiteAgentWorkspaceArchiveState: Codable {
+    let archivedWorkspacePaths: [String]
+}
+
 @MainActor
 final class KiteAgentWorkspaceStore: ObservableObject {
     @Published private(set) var sessions: [KiteAgentWorkspaceSession]
     @Published private(set) var selectedFolderPath: String
     @Published private(set) var activeSessionID: String?
     @Published private(set) var knownWorkspacePaths: [String]
+    @Published private(set) var archivedWorkspacePaths: [String]
     @Published var selectedModelID: String
     @Published var draft = ""
     @Published var thinkingEnabled = false
@@ -242,11 +247,24 @@ final class KiteAgentWorkspaceStore: ObservableObject {
     @Published private(set) var revision: UInt64 = 0
     @Published private(set) var transcriptRevision: UInt64 = 0
     @Published var errorMessage: String?
+    private let archiveFileURL: URL?
+
+    static var defaultArchiveFileURL: URL {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return support
+            .appendingPathComponent("Kite", isDirectory: true)
+            .appendingPathComponent("agent-workspaces.json")
+    }
 
     init(
         sessions: [KiteAgentWorkspaceSession] = [],
         selectedFolderPath: String = "",
-        selectedModelID: String = ""
+        selectedModelID: String = "",
+        archiveFileURL: URL? = nil
     ) {
         let restoredSessions = Self.uniqueSessions(sessions)
         let canonicalSelectedFolder = KiteAgentWorkspacePath.canonical(selectedFolderPath)
@@ -263,6 +281,8 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             paths.insert(canonicalSelectedFolder, at: 0)
         }
         self.knownWorkspacePaths = paths
+        self.archiveFileURL = archiveFileURL
+        self.archivedWorkspacePaths = Self.loadArchivedWorkspacePaths(from: archiveFileURL)
         if let latest = restoredSessions
             .filter({ $0.folderPath == canonicalSelectedFolder })
             .max(by: { $0.updatedAt < $1.updatedAt }) {
@@ -291,7 +311,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    var workspaceGroups: [KiteAgentWorkspaceGroup] {
+    private var allWorkspaceGroups: [KiteAgentWorkspaceGroup] {
         let grouped = Dictionary(grouping: sessions, by: \.folderPath)
         let knownPaths = knownWorkspacePaths
         var paths = Set(knownPaths).union(grouped.keys)
@@ -320,6 +340,16 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             }
             return lhs.folderName.localizedStandardCompare(rhs.folderName) == .orderedAscending
         }
+    }
+
+    var workspaceGroups: [KiteAgentWorkspaceGroup] {
+        let archived = Set(archivedWorkspacePaths)
+        return allWorkspaceGroups.filter { !archived.contains($0.folderPath) }
+    }
+
+    var archivedWorkspaceGroups: [KiteAgentWorkspaceGroup] {
+        let archived = Set(archivedWorkspacePaths)
+        return allWorkspaceGroups.filter { archived.contains($0.folderPath) }
     }
 
     var messages: [KiteAgentChatMessage] {
@@ -363,6 +393,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         let canonical = KiteAgentWorkspacePath.canonical(folderPath)
         selectedFolderPath = canonical
         rememberWorkspace(canonical)
+        unarchiveWorkspace(canonical)
         let candidates = sessions
             .filter { $0.folderPath == canonical }
             .sorted { $0.updatedAt > $1.updatedAt }
@@ -384,6 +415,41 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         revision &+= 1
         transcriptRevision &+= 1
         return session
+    }
+
+    func archiveWorkspace(_ folderPath: String) {
+        let canonical = KiteAgentWorkspacePath.canonical(folderPath)
+        guard !canonical.isEmpty,
+              knownWorkspacePaths.contains(canonical) || sessions.contains(where: {
+                  $0.folderPath == canonical
+              }),
+              !archivedWorkspacePaths.contains(canonical) else {
+            return
+        }
+        archivedWorkspacePaths.insert(canonical, at: 0)
+        persistArchivedWorkspacePaths()
+        revision &+= 1
+    }
+
+    func unarchiveWorkspace(_ folderPath: String) {
+        let canonical = KiteAgentWorkspacePath.canonical(folderPath)
+        guard archivedWorkspacePaths.contains(canonical) else { return }
+        archivedWorkspacePaths.removeAll { $0 == canonical }
+        persistArchivedWorkspacePaths()
+        revision &+= 1
+    }
+
+    func clearSelection() {
+        selectedFolderPath = ""
+        activeSessionID = nil
+        draft = ""
+        thinkingEnabled = false
+        searchEnabled = false
+        attachments = []
+        editingMessageID = nil
+        errorMessage = nil
+        revision &+= 1
+        transcriptRevision &+= 1
     }
 
     @discardableResult
@@ -614,6 +680,43 @@ final class KiteAgentWorkspaceStore: ObservableObject {
                 : sessions[index].modelID
         }
         revision &+= 1
+    }
+
+    private static func loadArchivedWorkspacePaths(from url: URL?) -> [String] {
+        guard let url,
+              let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(KiteAgentWorkspaceArchiveState.self, from: data) else {
+            return []
+        }
+        var paths: [String] = []
+        for rawPath in state.archivedWorkspacePaths {
+            let path = KiteAgentWorkspacePath.canonical(rawPath)
+            if !path.isEmpty, !paths.contains(path) {
+                paths.append(path)
+            }
+        }
+        return paths
+    }
+
+    private func persistArchivedWorkspacePaths() {
+        guard let archiveFileURL else { return }
+        let state = KiteAgentWorkspaceArchiveState(
+            archivedWorkspacePaths: archivedWorkspacePaths
+        )
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: archiveFileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: archiveFileURL, options: .atomic)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: archiveFileURL.path
+            )
+        } catch {
+            // Archiving remains available for the current session if persistence fails.
+        }
     }
 
     private func rememberWorkspace(_ path: String) {

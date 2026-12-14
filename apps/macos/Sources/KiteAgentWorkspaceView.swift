@@ -836,9 +836,14 @@ struct KiteAgentWindowWorkspace: View {
 
 struct KiteAgentWorkspaceRail: View {
     @ObservedObject var agent: KiteAgentPanelModel
+    @State private var showsArchivedWorkspaces = false
 
     private var groups: [KiteAgentWorkspaceGroup] {
         agent.workspace.workspaceGroups
+    }
+
+    private var archivedGroups: [KiteAgentWorkspaceGroup] {
+        agent.workspace.archivedWorkspaceGroups
     }
 
     var body: some View {
@@ -855,6 +860,30 @@ struct KiteAgentWorkspaceRail: View {
                     .background(Color.primary.opacity(0.055), in: Capsule())
 
                 Spacer(minLength: 0)
+
+                Menu {
+                    Button {
+                        openNewProject()
+                    } label: {
+                        Label("打开新项目…", systemImage: "folder.badge.plus")
+                    }
+
+                    Divider()
+
+                    Toggle(isOn: $showsArchivedWorkspaces) {
+                        Label("显示已归档工作区", systemImage: "archivebox")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 23, height: 23)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .foregroundStyle(.secondary)
+                .help("工作区操作")
+                .accessibilityLabel("工作区操作")
             }
             .padding(.horizontal, 10)
             .frame(height: 38)
@@ -867,8 +896,48 @@ struct KiteAgentWorkspaceRail: View {
 
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(groups) { group in
-                        workspaceRow(group)
+                    if groups.isEmpty {
+                        Button {
+                            openNewProject()
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: "folder.badge.plus")
+                                    .font(.system(size: 17, weight: .light))
+                                    .foregroundStyle(.tertiary)
+                                Text("暂无工作区")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Text("打开一个项目目录")
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ForEach(groups) { group in
+                            workspaceRow(group)
+                        }
+                    }
+
+                    if showsArchivedWorkspaces, !archivedGroups.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "archivebox")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("已归档")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
+
+                        ForEach(archivedGroups) { group in
+                            workspaceRow(group, isArchived: true)
+                        }
                     }
                 }
                 .padding(.horizontal, 6)
@@ -880,7 +949,7 @@ struct KiteAgentWorkspaceRail: View {
             HStack(spacing: 5) {
                 Image(systemName: "square.stack.3d.up")
                     .font(.system(size: 8.5, weight: .medium))
-                Text("\(groups.count) 个工作区")
+                Text(footerText)
                     .font(.system(size: 8.5, weight: .medium))
                 Spacer(minLength: 3)
             }
@@ -906,16 +975,25 @@ struct KiteAgentWorkspaceRail: View {
         .accessibilityLabel("Agent 工作区")
     }
 
-    private func workspaceRow(_ group: KiteAgentWorkspaceGroup) -> some View {
-        let isActive = group.folderPath == agent.workspace.selectedFolderPath
+    private func workspaceRow(
+        _ group: KiteAgentWorkspaceGroup,
+        isArchived: Bool = false
+    ) -> some View {
+        let isActive = !isArchived && group.folderPath == agent.workspace.selectedFolderPath
         let isAvailable = FileManager.default.fileExists(atPath: group.folderPath)
         return Button {
-            agent.selectWorkspace(group.folderPath)
+            if isArchived {
+                agent.unarchiveWorkspace(group.folderPath)
+            } else {
+                agent.selectWorkspace(group.folderPath)
+            }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: !isAvailable
-                    ? "folder.badge.questionmark"
-                    : (isActive ? "folder.fill" : "folder"))
+                Image(systemName: isArchived
+                    ? "archivebox.fill"
+                    : (!isAvailable
+                        ? "folder.badge.questionmark"
+                        : (isActive ? "folder.fill" : "folder")))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(
                         !isAvailable
@@ -963,14 +1041,71 @@ struct KiteAgentWorkspaceRail: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled(!isAvailable || (agent.phase.isRunning && !isActive))
-        .opacity(isAvailable ? 1 : 0.58)
+        .disabled(
+            (!isAvailable && !isArchived)
+                || (agent.phase.isRunning && (isArchived || !isActive))
+        )
+        .opacity(isArchived ? 0.68 : (isAvailable ? 1 : 0.58))
         .help(isAvailable ? group.displayPath : "目录不可用：\(group.displayPath)")
+        .contextMenu {
+            if isArchived {
+                Button {
+                    agent.unarchiveWorkspace(group.folderPath)
+                } label: {
+                    Label("恢复工作区", systemImage: "arrow.uturn.backward")
+                }
+            } else {
+                Button {
+                    agent.archiveWorkspace(group.folderPath)
+                } label: {
+                    Label("归档工作区", systemImage: "archivebox")
+                }
+                .disabled(agent.phase.isRunning && isActive)
+            }
+
+            Divider()
+
+            Button {
+                openNewProject()
+            } label: {
+                Label("打开新项目…", systemImage: "folder.badge.plus")
+            }
+
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([
+                    URL(fileURLWithPath: group.folderPath)
+                ])
+            } label: {
+                Label("在 Finder 中显示", systemImage: "folder")
+            }
+            .disabled(!isAvailable)
+        }
         .accessibilityLabel("工作区 \(group.folderName)")
         .accessibilityValue(
-            "\(group.sessions.count) 个会话，\(group.displayPath)\(isAvailable ? "" : "，目录不可用")"
+            "\(group.sessions.count) 个会话，\(group.displayPath)\(isAvailable ? "" : "，目录不可用")\(isArchived ? "，已归档" : "")"
         )
         .accessibilityIdentifier("agent-workspace-\(group.folderPath)")
+    }
+
+    private var footerText: String {
+        if showsArchivedWorkspaces, !archivedGroups.isEmpty {
+            return "\(groups.count) 个活跃 · \(archivedGroups.count) 个已归档"
+        }
+        return "\(groups.count) 个工作区"
+    }
+
+    private func openNewProject() {
+        let panel = NSOpenPanel()
+        panel.title = "打开新项目"
+        panel.message = "选择目录作为新的 Agent 工作区"
+        panel.prompt = "打开工作区"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.resolvesAliases = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        agent.selectWorkspace(url.path)
     }
 }
 

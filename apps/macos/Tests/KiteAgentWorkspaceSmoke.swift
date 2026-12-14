@@ -66,6 +66,41 @@ struct KiteAgentWorkspaceSmoke {
             "recent workspaces were not ordered deterministically"
         )
 
+        let archiveURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kite-agent-workspaces-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let archiveStore = KiteAgentWorkspaceStore(
+            sessions: [sessionAOld, sessionB, sessionANew],
+            selectedFolderPath: folderA,
+            archiveFileURL: archiveURL
+        )
+        archiveStore.archiveWorkspace(folderB)
+        precondition(
+            !archiveStore.workspaceGroups.contains { $0.folderPath == folderB },
+            "archived workspace remained in the active workspace list"
+        )
+        precondition(
+            archiveStore.archivedWorkspaceGroups.map(\.folderPath) == [folderB],
+            "archived workspace was not exposed through the archive list"
+        )
+
+        let reloadedArchiveStore = KiteAgentWorkspaceStore(
+            sessions: [sessionAOld, sessionB, sessionANew],
+            selectedFolderPath: folderA,
+            archiveFileURL: archiveURL
+        )
+        precondition(
+            reloadedArchiveStore.archivedWorkspacePaths == [folderB],
+            "workspace archive state was not persisted"
+        )
+        reloadedArchiveStore.unarchiveWorkspace(folderB)
+        precondition(
+            reloadedArchiveStore.workspaceGroups.contains { $0.folderPath == folderB },
+            "unarchived workspace did not return to the active workspace list"
+        )
+        reloadedArchiveStore.clearSelection()
+        precondition(reloadedArchiveStore.selectedFolderPath.isEmpty)
+
         store.selectFolder(folderB)
         precondition(store.activeSessionID == "b-only")
         precondition(store.filteredSessions.count == 1)
