@@ -134,7 +134,9 @@ final class KiteAgentPanelModel: ObservableObject {
 
     init(core: KiteCore = KiteCore()) {
         self.core = core
-        workspace = KiteAgentWorkspaceStore()
+        workspace = KiteAgentWorkspaceStore(
+            archiveFileURL: KiteAgentWorkspaceStore.defaultArchiveFileURL
+        )
         workspaceObserver = workspace.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -463,6 +465,43 @@ final class KiteAgentPanelModel: ObservableObject {
 
     func selectWorkspace(_ path: String) {
         selectFolderPath(path)
+    }
+
+    func archiveWorkspace(_ path: String) {
+        let canonical = KiteAgentWorkspacePath.canonical(path)
+        guard !canonical.isEmpty else { return }
+        guard !phase.isRunning || canonical != workspace.selectedFolderPath else {
+            notice = "当前会话运行中，请等待完成后再归档工作区"
+            return
+        }
+
+        let wasActive = canonical == workspace.selectedFolderPath
+        if wasActive {
+            persistCurrentSession()
+        }
+        workspace.archiveWorkspace(canonical)
+
+        guard wasActive else {
+            notice = "工作区已归档"
+            return
+        }
+        if let next = workspace.workspaceGroups.first(where: {
+            FileManager.default.fileExists(atPath: $0.folderPath)
+        }) {
+            selectFolderPath(next.folderPath)
+        } else {
+            workspace.clearSelection()
+            runtimeActivities = []
+            permissionRequests = []
+            runtimeState = nil
+            phase = .empty
+        }
+        notice = "工作区已归档"
+    }
+
+    func unarchiveWorkspace(_ path: String) {
+        workspace.unarchiveWorkspace(path)
+        notice = "工作区已恢复"
     }
 
     func selectSession(_ sessionID: String) {
