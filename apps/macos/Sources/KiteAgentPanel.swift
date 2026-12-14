@@ -443,6 +443,7 @@ final class KiteAgentPanelModel: ObservableObject {
             if !phase.isRunning {
                 phase = profile == nil ? .unconfigured : .ended
             }
+            errorMessage = nil
             return
         }
         if canonicalFolder != workspace.selectedFolderPath {

@@ -181,9 +181,10 @@ struct KiteAgentWorkspaceSmoke {
         precondition(store.messages.map(\.text) == ["hello", "world"])
         precondition(store.revision > 0)
         precondition(store.transcriptRevision > 0)
-        precondition(KiteAgentWorkspaceMetrics.windowMinWidth == 980)
+        precondition(KiteAgentWorkspaceMetrics.windowMinWidth == 1_180)
         precondition(KiteAgentWorkspaceMetrics.windowMinHeight == 640)
-        precondition(KiteAgentWorkspaceMetrics.sessionRailMaxWidth == 260)
+        precondition(KiteAgentWorkspaceMetrics.workspaceRailMaxWidth == 256)
+        precondition(KiteAgentWorkspaceMetrics.sessionRailMaxWidth == 300)
         precondition(KiteAgentWorkspaceMetrics.inspectorComposerMinHeight > 0)
 
         print("KiteAgentWorkspaceSmoke passed")
