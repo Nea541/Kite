@@ -39,6 +39,32 @@ struct KiteAgentWorkspaceSmoke {
         )
         precondition(store.activeSessionID == "a-new", "most recent folder session was not restored")
         precondition(store.filteredSessions.map(\.id) == ["a-new", "a-old"], "session rail was not folder scoped")
+        precondition(
+            store.workspaceGroups.map(\.folderPath) == [folderA, folderB],
+            "workspace groups did not place the active workspace first"
+        )
+        precondition(store.workspaceGroups.first?.sessions.map(\.id) == ["a-new", "a-old"])
+
+        let activeEmptyFolder = "/tmp/kite-agent-empty"
+        let emptyWorkspaceStore = KiteAgentWorkspaceStore(
+            sessions: [sessionB],
+            selectedFolderPath: activeEmptyFolder
+        )
+        precondition(
+            emptyWorkspaceStore.workspaceGroups.map(\.folderPath) == [activeEmptyFolder, folderB],
+            "the active empty workspace was omitted from the workspace groups"
+        )
+        precondition(emptyWorkspaceStore.workspaceGroups.first?.sessions.isEmpty == true)
+        emptyWorkspaceStore.selectFolder(folderB)
+        precondition(
+            emptyWorkspaceStore.workspaceGroups.contains { $0.folderPath == activeEmptyFolder },
+            "visited empty workspaces were not retained during the window session"
+        )
+        precondition(
+            emptyWorkspaceStore.workspaceGroups.prefix(2).map(\.folderPath)
+                == [folderB, activeEmptyFolder],
+            "recent workspaces were not ordered deterministically"
+        )
 
         store.selectFolder(folderB)
         precondition(store.activeSessionID == "b-only")

@@ -135,6 +135,26 @@ struct KiteAgentWorkspaceSession: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+struct KiteAgentWorkspaceGroup: Identifiable, Hashable, Sendable {
+    let folderPath: String
+    let sessions: [KiteAgentWorkspaceSession]
+
+    var id: String { folderPath }
+
+    var folderName: String {
+        let name = URL(fileURLWithPath: folderPath).lastPathComponent
+        return name.isEmpty ? folderPath : name
+    }
+
+    var displayPath: String {
+        KiteAgentWorkspacePath.display(folderPath)
+    }
+
+    var latestUpdatedAt: Date {
+        sessions.map(\.updatedAt).max() ?? .distantPast
+    }
+}
+
 struct KiteAgentRunOptions: Hashable, Sendable {
     let profileID: String
     let modelID: String
@@ -209,6 +229,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
     @Published private(set) var sessions: [KiteAgentWorkspaceSession]
     @Published private(set) var selectedFolderPath: String
     @Published private(set) var activeSessionID: String?
+    @Published private(set) var knownWorkspacePaths: [String]
     @Published var selectedModelID: String
     @Published var draft = ""
     @Published var thinkingEnabled = false
@@ -224,12 +245,23 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         selectedFolderPath: String = "",
         selectedModelID: String = ""
     ) {
-        self.sessions = Self.uniqueSessions(sessions)
-        self.selectedFolderPath = KiteAgentWorkspacePath.canonical(selectedFolderPath)
+        let restoredSessions = Self.uniqueSessions(sessions)
+        let canonicalSelectedFolder = KiteAgentWorkspacePath.canonical(selectedFolderPath)
+        self.sessions = restoredSessions
+        self.selectedFolderPath = canonicalSelectedFolder
         self.selectedModelID = selectedModelID
         self.activeSessionID = nil
-        if let latest = self.sessions
-            .filter({ $0.folderPath == self.selectedFolderPath })
+        var paths: [String] = []
+        for folderPath in restoredSessions.map(\.folderPath) where !paths.contains(folderPath) {
+            paths.append(folderPath)
+        }
+        if !canonicalSelectedFolder.isEmpty {
+            paths.removeAll { $0 == canonicalSelectedFolder }
+            paths.insert(canonicalSelectedFolder, at: 0)
+        }
+        self.knownWorkspacePaths = paths
+        if let latest = restoredSessions
+            .filter({ $0.folderPath == canonicalSelectedFolder })
             .max(by: { $0.updatedAt < $1.updatedAt }) {
             self.activeSessionID = latest.id
             loadEditorState(from: latest)
@@ -256,6 +288,37 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    var workspaceGroups: [KiteAgentWorkspaceGroup] {
+        let grouped = Dictionary(grouping: sessions, by: \.folderPath)
+        let knownPaths = knownWorkspacePaths
+        var paths = Set(knownPaths).union(grouped.keys)
+        if !selectedFolderPath.isEmpty {
+            paths.insert(selectedFolderPath)
+        }
+        let knownOrder = Dictionary(
+            uniqueKeysWithValues: knownPaths.enumerated().map { ($0.element, $0.offset) }
+        )
+        return paths.map { path in
+            KiteAgentWorkspaceGroup(
+                folderPath: path,
+                sessions: (grouped[path] ?? []).sorted { $0.updatedAt > $1.updatedAt }
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.folderPath == selectedFolderPath { return true }
+            if rhs.folderPath == selectedFolderPath { return false }
+            if let lhsIndex = knownOrder[lhs.folderPath],
+               let rhsIndex = knownOrder[rhs.folderPath],
+               lhsIndex != rhsIndex {
+                return lhsIndex < rhsIndex
+            }
+            if lhs.latestUpdatedAt != rhs.latestUpdatedAt {
+                return lhs.latestUpdatedAt > rhs.latestUpdatedAt
+            }
+            return lhs.folderName.localizedStandardCompare(rhs.folderName) == .orderedAscending
+        }
+    }
+
     var messages: [KiteAgentChatMessage] {
         activeSession?.messages ?? []
     }
@@ -280,6 +343,9 @@ final class KiteAgentWorkspaceStore: ObservableObject {
 
     func replaceSessions(_ sessions: [KiteAgentWorkspaceSession]) {
         self.sessions = Self.uniqueSessions(sessions)
+        for folderPath in self.sessions.map(\.folderPath) {
+            rememberWorkspace(folderPath)
+        }
         if let activeSessionID,
            !self.sessions.contains(where: { $0.id == activeSessionID }) {
             self.activeSessionID = nil
@@ -293,6 +359,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
     func selectFolder(_ folderPath: String, preferredSessionID: String? = nil) -> KiteAgentWorkspaceSession? {
         let canonical = KiteAgentWorkspacePath.canonical(folderPath)
         selectedFolderPath = canonical
+        rememberWorkspace(canonical)
         let candidates = sessions
             .filter { $0.folderPath == canonical }
             .sorted { $0.updatedAt > $1.updatedAt }
@@ -332,6 +399,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         )
         sessions.append(session)
         selectedFolderPath = session.folderPath
+        rememberWorkspace(session.folderPath)
         activeSessionID = session.id
         selectedModelID = modelID
         draft = ""
@@ -543,6 +611,12 @@ final class KiteAgentWorkspaceStore: ObservableObject {
                 : sessions[index].modelID
         }
         revision &+= 1
+    }
+
+    private func rememberWorkspace(_ path: String) {
+        guard !path.isEmpty else { return }
+        knownWorkspacePaths.removeAll { $0 == path }
+        knownWorkspacePaths.insert(path, at: 0)
     }
 
     private func replace(_ session: KiteAgentWorkspaceSession) {
