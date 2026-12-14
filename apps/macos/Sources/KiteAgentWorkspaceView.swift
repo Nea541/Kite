@@ -690,16 +690,6 @@ struct KiteAgentWindowWorkspace: View {
                 Color.clear
                     .frame(width: 62, height: 1)
                     .allowsHitTesting(false)
-                Button(action: context.toggleSidebar) {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("显示导航栏")
-                .accessibilityLabel("显示导航栏")
             }
 
             Image(systemName: "sparkles")
@@ -737,6 +727,19 @@ struct KiteAgentWindowWorkspace: View {
             .foregroundStyle(.secondary)
             .help("Agent 设置")
             .accessibilityLabel("Agent 设置")
+
+            if !context.isSidebarVisible {
+                Button(action: context.toggleSidebar) {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 25, height: 25)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("显示导航栏")
+                .accessibilityLabel("显示导航栏")
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 38)
