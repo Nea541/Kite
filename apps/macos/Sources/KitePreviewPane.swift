@@ -834,10 +834,6 @@ private struct KitePreviewHeader: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "rectangle.righthalf.inset.filled")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-
             KiteRightPaneTabs(
                 mode: .preview,
                 onPreview: {},

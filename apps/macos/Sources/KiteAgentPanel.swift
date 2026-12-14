@@ -942,8 +942,8 @@ struct KiteRightPaneTabs: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            modeButton("预览", systemImage: "rectangle.righthalf.inset.filled", active: mode == .preview, action: onPreview)
-            modeButton("Agent", systemImage: "sparkles", active: mode == .agent, action: onAgent)
+            modeButton("预览", active: mode == .preview, action: onPreview)
+            modeButton("Agent", active: mode == .agent, action: onAgent)
         }
         .padding(2)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -951,14 +951,13 @@ struct KiteRightPaneTabs: View {
 
     private func modeButton(
         _ title: String,
-        systemImage: String,
         active: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
+            Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 9)
                 .frame(height: 23)
                 .background {
                     if active {
