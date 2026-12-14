@@ -686,20 +686,25 @@ struct EditorNavigatorView: View {
     }
 }
 
+struct EditorDocumentTopBarContext {
+    let isSidebarVisible: Bool
+    let toggleSidebar: () -> Void
+}
+
 /// Drop-in two-column window body. Tool-specific content stays entirely in `workspace`.
 struct EditorNavigatorShell<Workspace: View>: View {
     @ObservedObject private var model: EditorNavigatorModel
     @State private var isSidebarVisible = true
     private let reservesTrafficLightSpace: Bool
     private let usesDocumentPathHeader: Bool
-    private let documentTopBar: AnyView?
+    private let documentTopBar: ((EditorDocumentTopBarContext) -> AnyView)?
     private let workspace: Workspace
 
     init(
         model: EditorNavigatorModel,
         reservesTrafficLightSpace: Bool = true,
         usesDocumentPathHeader: Bool = false,
-        documentTopBar: AnyView? = nil,
+        documentTopBar: ((EditorDocumentTopBarContext) -> AnyView)? = nil,
         @ViewBuilder workspace: () -> Workspace
     ) {
         _model = ObservedObject(wrappedValue: model)
@@ -733,16 +738,21 @@ struct EditorNavigatorShell<Workspace: View>: View {
             if usesDocumentPathHeader {
                 VStack(spacing: 0) {
                     if let documentTopBar {
-                        documentTopBar
+                        documentTopBar(
+                            EditorDocumentTopBarContext(
+                                isSidebarVisible: isSidebarVisible,
+                                toggleSidebar: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        isSidebarVisible.toggle()
+                                    }
+                                }
+                            )
+                        )
                     }
                     EditorDocumentPathHeader(
                         breadcrumbs: model.context.breadcrumbs,
-                        showsSidebarToggle: !isSidebarVisible,
-                        toggleSidebar: {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                isSidebarVisible = true
-                            }
-                        }
+                        showsSidebarToggle: false,
+                        toggleSidebar: nil
                     )
                     Rectangle()
                         .fill(Color.primary.opacity(0.10))

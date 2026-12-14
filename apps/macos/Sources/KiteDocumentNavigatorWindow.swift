@@ -463,15 +463,21 @@ final class KiteDocumentNavigatorWindowController: NSWindowController, NSWindowD
         EditorNavigatorShell(
             model: navigator,
             usesDocumentPathHeader: true,
-            documentTopBar: AnyView(
-                KiteDocumentTabBar(
-                    tabs: tabs,
-                    activeTabID: activeTabID,
-                    activate: { [weak self] id in self?.activateTab(id) },
-                    close: { [weak self] id in self?.closeTab(id) },
-                    add: { [weak self] in self?.chooseDocumentTab() }
+            documentTopBar: { [weak self] context in
+                guard let self else { return AnyView(EmptyView()) }
+                return AnyView(
+                    KiteDocumentTabBar(
+                        tabs: self.tabs,
+                        activeTabID: self.activeTabID,
+                        reservesTrafficLightSpace: !context.isSidebarVisible,
+                        showsSidebarToggle: !context.isSidebarVisible,
+                        toggleSidebar: context.toggleSidebar,
+                        activate: { [weak self] id in self?.activateTab(id) },
+                        close: { [weak self] id in self?.closeTab(id) },
+                        add: { [weak self] in self?.chooseDocumentTab() }
+                    )
                 )
-            )
+            }
         ) {
             TextEditorWindowView(
                 model: documentModel,
