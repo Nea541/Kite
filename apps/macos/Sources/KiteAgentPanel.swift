@@ -434,6 +434,10 @@ final class KiteAgentPanelModel: ObservableObject {
             return
         }
         let canonicalFolder = KiteAgentWorkspacePath.canonical(folder)
+        guard !phase.isRunning || canonicalFolder == workspace.selectedFolderPath else {
+            notice = "当前会话运行中，请等待完成后再切换工作区"
+            return
+        }
         if canonicalFolder == workspace.selectedFolderPath,
            workspace.activeSession != nil {
             if !phase.isRunning {
@@ -456,7 +460,15 @@ final class KiteAgentPanelModel: ObservableObject {
         }
     }
 
+    func selectWorkspace(_ path: String) {
+        selectFolderPath(path)
+    }
+
     func selectSession(_ sessionID: String) {
+        guard !phase.isRunning || sessionID == workspace.activeSessionID else {
+            notice = "当前会话运行中，请等待完成后再切换会话"
+            return
+        }
         persistCurrentSession()
         workspace.selectSession(sessionID)
         _ = synchronizeProfileSelection(preferCCSwitchWhenNoSession: true)
@@ -1230,46 +1242,45 @@ private struct KiteAgentPaneContent: View {
 struct KiteAgentWindowView: View {
     @ObservedObject var model: KiteModel
     @EnvironmentObject private var agent: KiteAgentPanelModel
-    let folderPath: String
     let navigatorDataSource: (any EditorNavigatorDataSource)?
 
     init(
         model: KiteModel,
-        folderPath: String,
         navigatorDataSource: (any EditorNavigatorDataSource)? = nil
     ) {
         self.model = model
-        self.folderPath = folderPath
         self.navigatorDataSource = navigatorDataSource
     }
 
     var body: some View {
+        let folderPath = KiteAgentWorkspacePath.canonical(
+            agent.selectedFolderPath.isEmpty ? model.currentPath : agent.selectedFolderPath
+        )
         KiteAgentWindowWorkspace(
             model: model,
             agent: agent,
             folderPath: folderPath,
             navigatorDataSource: navigatorDataSource
         )
+            .id(folderPath)
             .frame(
                 minWidth: KiteAgentWorkspaceMetrics.windowMinWidth,
                 minHeight: KiteAgentWorkspaceMetrics.windowMinHeight
             )
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Kite Agent 独立窗口")
+            .accessibilityLabel("Kite Agent 工作区窗口")
     }
 }
 
 @MainActor
 final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
-    private static var controllers: [KiteAgentWindowAddress: KiteAgentWindowController] = [:]
+    private static let frameAutosaveName = "KiteAgentWorkspaceHub"
+    private static var hub: KiteAgentWindowController?
 
-    private let address: KiteAgentWindowAddress
     private weak var model: KiteModel?
-    private weak var preferredAgent: KiteAgentPanelModel?
     private var agent: KiteAgentPanelModel
     private let navigatorDataSource: any EditorNavigatorDataSource
-    private var usesSharedAgent: Bool
-    private var folderObserver: AnyCancellable?
+    private var workspaceObserver: AnyCancellable?
 
     @discardableResult
     static func show(
@@ -1278,68 +1289,49 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         folderPath: String,
         navigatorDataSource: (any EditorNavigatorDataSource)? = nil
     ) -> Bool {
-        let address = KiteAgentWindowAddress(folderPath: folderPath)
-        guard !address.folderPath.isEmpty else { return false }
+        let destination = KiteAgentWorkspacePath.canonical(folderPath)
+        guard !destination.isEmpty else { return false }
 
-        if let existing = controllers[address] {
-            existing.reattachIfPossible(to: agent)
+        if let existing = hub {
+            existing.activate(folderPath: destination, agent: agent)
             existing.focus()
             return true
         }
 
-        let selectedFolder = KiteAgentWorkspacePath.canonical(agent.selectedFolderPath)
-        let usesSharedAgent = selectedFolder.isEmpty || selectedFolder == address.folderPath
-        let windowAgent: KiteAgentPanelModel
-        if usesSharedAgent {
-            agent.selectFolderPath(address.folderPath)
-            windowAgent = agent
-        } else {
-            let scoped = KiteAgentPanelModel()
-            scoped.selectFolderPath(address.folderPath)
-            windowAgent = scoped
-        }
+        agent.selectFolderPath(destination)
         let dataSource = navigatorDataSource ?? KiteEditorNavigatorDataSource(model: model)
         let controller = KiteAgentWindowController(
-            address: address,
             model: model,
-            preferredAgent: agent,
-            agent: windowAgent,
-            navigatorDataSource: dataSource,
-            usesSharedAgent: usesSharedAgent
+            agent: agent,
+            navigatorDataSource: dataSource
         )
-        controllers[address] = controller
+        hub = controller
         controller.focus()
         return true
     }
 
     private init(
-        address: KiteAgentWindowAddress,
         model: KiteModel,
-        preferredAgent: KiteAgentPanelModel,
         agent: KiteAgentPanelModel,
-        navigatorDataSource: any EditorNavigatorDataSource,
-        usesSharedAgent: Bool
+        navigatorDataSource: any EditorNavigatorDataSource
     ) {
-        self.address = address
         self.model = model
-        self.preferredAgent = preferredAgent
         self.agent = agent
         self.navigatorDataSource = navigatorDataSource
-        self.usesSharedAgent = usesSharedAgent
         let hosting = NSHostingController(rootView: AnyView(EmptyView()))
         let preferredSize = agent.preferredWindowSize
         let agentWindow = NSWindow(
             contentRect: NSRect(
                 x: 0,
                 y: 0,
-                width: max(preferredSize.width, KiteAgentWorkspaceMetrics.windowMinWidth),
-                height: max(preferredSize.height, KiteAgentWorkspaceMetrics.windowMinHeight)
+                width: max(preferredSize.width, KiteAgentWorkspaceMetrics.windowIdealWidth),
+                height: max(preferredSize.height, KiteAgentWorkspaceMetrics.windowIdealHeight)
             ),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        agentWindow.title = address.windowTitle
+        agentWindow.title = "Kite Agent"
         agentWindow.titlebarAppearsTransparent = true
         agentWindow.titleVisibility = .hidden
         agentWindow.isMovableByWindowBackground = true
@@ -1349,7 +1341,7 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         )
         agentWindow.isReleasedWhenClosed = false
         agentWindow.contentViewController = hosting
-        agentWindow.setFrameAutosaveName(address.frameAutosaveName)
+        agentWindow.setFrameAutosaveName(Self.frameAutosaveName)
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
             let margin: CGFloat = 24
@@ -1375,8 +1367,9 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         }
         super.init(window: agentWindow)
         agentWindow.delegate = self
+        updateWindowTitle()
         rebuildContent()
-        installPreferredAgentObserver()
+        installWorkspaceObserver()
     }
 
     required init?(coder: NSCoder) {
@@ -1392,14 +1385,14 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func reattachIfPossible(to sharedAgent: KiteAgentPanelModel) {
-        guard !usesSharedAgent,
-              KiteAgentWorkspacePath.canonical(sharedAgent.selectedFolderPath) == address.folderPath else {
-            return
+    private func activate(folderPath: String, agent: KiteAgentPanelModel) {
+        if self.agent !== agent {
+            self.agent = agent
+            rebuildContent()
+            installWorkspaceObserver()
         }
-        agent = sharedAgent
-        usesSharedAgent = true
-        rebuildContent()
+        self.agent.selectFolderPath(folderPath)
+        updateWindowTitle()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1407,45 +1400,37 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
         let width = UInt32(max(CGFloat(1), window.frame.width.rounded()))
         let height = UInt32(max(CGFloat(1), window.frame.height.rounded()))
         agent.persistWindowState(width: width, height: height)
-        folderObserver = nil
-        Self.controllers.removeValue(forKey: address)
+        workspaceObserver = nil
+        if Self.hub === self {
+            Self.hub = nil
+        }
     }
 
-    private func installPreferredAgentObserver() {
-        guard let preferredAgent else { return }
-        folderObserver = preferredAgent.workspace.$selectedFolderPath.sink { [weak self] path in
+    private func installWorkspaceObserver() {
+        workspaceObserver = agent.workspace.$selectedFolderPath.sink { [weak self] path in
             Task { @MainActor [weak self] in
-                self?.preferredAgentDidChangeFolder(to: path)
+                self?.workspaceDidChange(to: path)
             }
         }
     }
 
-    private func preferredAgentDidChangeFolder(to path: String) {
-        guard let preferredAgent else { return }
-        let canonicalPath = KiteAgentWorkspacePath.canonical(path)
-        if canonicalPath == address.folderPath {
-            reattachIfPossible(to: preferredAgent)
-        } else if usesSharedAgent {
-            detachFromSharedAgent()
-        }
-    }
-
-    private func detachFromSharedAgent() {
-        let detached = KiteAgentPanelModel()
-        detached.selectFolderPath(address.folderPath)
-        agent = detached
-        usesSharedAgent = false
-        rebuildContent()
+    private func workspaceDidChange(to path: String) {
+        guard !KiteAgentWorkspacePath.canonical(path).isEmpty else { return }
+        updateWindowTitle()
     }
 
     private func rebuildContent() {
         guard let model, let window else { return }
         let root = KiteAgentWindowView(
             model: model,
-            folderPath: address.folderPath,
             navigatorDataSource: navigatorDataSource
         )
         .environmentObject(agent)
         window.contentViewController = NSHostingController(rootView: root)
+    }
+
+    private func updateWindowTitle() {
+        let folderName = URL(fileURLWithPath: agent.selectedFolderPath).lastPathComponent
+        window?.title = folderName.isEmpty ? "Kite Agent" : "Kite Agent — \(folderName)"
     }
 }
