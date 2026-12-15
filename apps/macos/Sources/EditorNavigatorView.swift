@@ -185,22 +185,23 @@ struct EditorNavigatorView: View {
     private var documentChromeBar: some View {
         HStack(spacing: 8) {
             Color.clear
-                .frame(width: 58, height: 1)
+                .frame(width: max(KiteTheme.trafficLightInset - 10, 0), height: 1)
                 .allowsHitTesting(false)
+
+            Spacer(minLength: 8)
 
             EditorNavigatorIconButton(
                 title: "折叠导航栏",
                 systemImage: "sidebar.left",
                 isDisabled: onToggleSidebar == nil,
-                size: 24
+                size: 28
             ) {
                 onToggleSidebar?()
             }
-
-            Spacer(minLength: 8)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: 36)
         .background(EditorNavigatorWindowDragRegion())
         .background(Color.primary.opacity(0.012))
         .overlay(alignment: .bottom) {

@@ -1595,6 +1595,7 @@ struct KiteAgentWindowView: View {
                 minWidth: KiteAgentWorkspaceMetrics.windowMinWidth,
                 minHeight: KiteAgentWorkspaceMetrics.windowMinHeight
             )
+            .ignoresSafeArea(.container, edges: .top)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Kite Agent 工作区窗口")
     }
