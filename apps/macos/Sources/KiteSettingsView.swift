@@ -490,13 +490,14 @@ struct KiteSettingsView: View {
                             model.checkForUpdates()
                         } label: {
                             HStack(spacing: 6) {
-                                if model.updateInProgress {
+                                if updateCheckInProgress {
                                     ProgressView()
                                         .controlSize(.small)
+                                    Text("正在检查…")
                                 } else {
                                     Image(systemName: "arrow.triangle.2.circlepath")
+                                    Text("检查更新…")
                                 }
-                                Text("检查更新…")
                             }
                         }
                         .controlSize(.small)
@@ -549,8 +550,7 @@ struct KiteSettingsView: View {
                     }
 
                     if model.updateDownload != nil
-                        || model.updateLatestVersion == nil
-                        || model.errorMessage != nil,
+                        || shouldShowUpdateStatus,
                        let message = model.updateStatusMessage {
                         SettingsDivider()
                         if let download = model.updateDownload,
@@ -595,6 +595,15 @@ struct KiteSettingsView: View {
                 }
             }
         }
+    }
+
+    private var updateCheckInProgress: Bool {
+        model.updateInProgress && model.updateDownload == nil
+    }
+
+    private var shouldShowUpdateStatus: Bool {
+        !model.updateInProgress
+            && (model.updateLatestVersion == nil || model.errorMessage != nil)
     }
 
     private var aboutSettings: some View {
