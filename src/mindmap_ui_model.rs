@@ -446,6 +446,8 @@ pub struct MindmapTopic {
     /// Full normalized task semantics shared by the Windows and macOS parity
     /// projections.
     pub task: Option<MindmapTaskSemantics>,
+    pub(crate) search_title: String,
+    pub(crate) search_id: String,
 }
 
 /// XMind 27.1 task fields retained verbatim for canonical UI parity checks.
@@ -1294,8 +1296,8 @@ impl MindmapTree {
         let marker_values = object
             .get("markers")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let markers = marker_values
             .iter()
             .filter_map(MindmapMarker::from_json)
@@ -1306,8 +1308,8 @@ impl MindmapTree {
             .and_then(Value::as_object)
             .and_then(|children| children.get("attached"))
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let child_ids = child_values
             .iter()
             .filter_map(|child| child.get("id").and_then(Value::as_str))
@@ -1318,8 +1320,8 @@ impl MindmapTree {
             .and_then(Value::as_object)
             .and_then(|children| children.get("detached"))
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let task = MindmapTaskSemantics::from_topic(object, &markers);
         let task_presentation = task
             .as_ref()
@@ -1330,6 +1332,8 @@ impl MindmapTree {
             .as_ref()
             .and_then(|task| task.effective_status.as_deref())
             .is_some_and(|status| status == "done");
+        let search_title = title.to_lowercase();
+        let search_id = id.to_lowercase();
         self.topics.insert(
             id.clone(),
             MindmapTopic {
@@ -1348,6 +1352,8 @@ impl MindmapTree {
                 todo_status,
                 todo_progress,
                 task,
+                search_title,
+                search_id,
             },
         );
         for child in child_values {
@@ -1444,9 +1450,7 @@ impl MindmapTree {
         let mut rows = Vec::with_capacity(MINDMAP_OUTLINE_SEARCH_LIMIT);
         let mut total_matches = 0usize;
         self.visit_preorder(root_id, &mut |topic| {
-            if topic.title.to_lowercase().contains(&query)
-                || topic.id.to_lowercase().contains(&query)
-            {
+            if topic.search_title.contains(&query) || topic.search_id.contains(&query) {
                 total_matches += 1;
                 if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
                     rows.push(MindmapOutlineRow::from_topic(topic));
@@ -1456,9 +1460,7 @@ impl MindmapTree {
         for detached_id in &self.detached_root_ids {
             if detached_id != root_id {
                 self.visit_preorder(detached_id, &mut |topic| {
-                    if topic.title.to_lowercase().contains(&query)
-                        || topic.id.to_lowercase().contains(&query)
-                    {
+                    if topic.search_title.contains(&query) || topic.search_id.contains(&query) {
                         total_matches += 1;
                         if rows.len() < MINDMAP_OUTLINE_SEARCH_LIMIT {
                             rows.push(MindmapOutlineRow::from_topic(topic));
@@ -1781,6 +1783,34 @@ pub fn overlay_rect_for_topic_ids(
     }))
 }
 
+pub fn overlay_rect_for_topic_ids_indexed(
+    layout: &MindmapLayout,
+    index: &MindmapSceneIndex,
+    topic_ids: &[String],
+) -> Option<MindmapOverlayRect> {
+    let mut nodes = topic_ids
+        .iter()
+        .filter_map(|id| index.node(id).and_then(|index| layout.nodes.get(index)))
+        .map(|node| MindmapOverlayRect {
+            x: node.center_x - node.width / 2.0,
+            y: node.center_y - node.height / 2.0,
+            width: node.width,
+            height: node.height,
+        });
+    let first = nodes.next()?;
+    Some(nodes.fold(first, |mut bounds, node| {
+        let left = bounds.x.min(node.x);
+        let top = bounds.y.min(node.y);
+        let right = bounds.right().max(node.right());
+        let bottom = bounds.bottom().max(node.bottom());
+        bounds.x = left;
+        bounds.y = top;
+        bounds.width = right - left;
+        bounds.height = bottom - top;
+        bounds
+    }))
+}
+
 impl MindmapLayout {
     /// Scene layout geometry is linear in zoom. Reuse the current core or tree
     /// layout while changing zoom instead of reopening and reparsing the XMind
@@ -1820,129 +1850,96 @@ impl MindmapLayout {
     /// Node positions, edge anchors, zoom, and detached groups are therefore
     /// shared with the macOS renderer rather than recomputed in the UI.
     pub fn from_scene_json(scene_json: &str) -> Result<Self, String> {
-        let scene: Value = serde_json::from_str(scene_json)
+        let scene: SceneJsonProjection = serde_json::from_str(scene_json)
             .map_err(|error| format!("invalid_scene_json: {error}"))?;
-        let node_values = scene
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "invalid_scene_nodes: scene.nodes 必须是数组".to_string())?;
-        let mut nodes = Vec::with_capacity(node_values.len());
-        for value in node_values {
-            let id = value
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| "invalid_scene_node: node 缺少 id".to_string())?
-                .to_owned();
-            let rect = value
-                .get("rect")
-                .and_then(Value::as_object)
-                .ok_or_else(|| format!("invalid_scene_node: {id} 缺少 rect"))?;
-            let x = scene_number(rect.get("x"), "rect.x")?;
-            let y = scene_number(rect.get("y"), "rect.y")?;
-            let width = scene_number(rect.get("width"), "rect.width")?.max(0.0);
-            let height = scene_number(rect.get("height"), "rect.height")?.max(0.0);
-            let depth = value
-                .get("depth")
-                .and_then(Value::as_u64)
-                .unwrap_or_default() as usize;
+        let mut nodes = Vec::with_capacity(scene.nodes.len());
+        for node in scene.nodes {
+            if node.id.is_empty() {
+                return Err("invalid_scene_node: node 缺少 id".to_string());
+            }
+            let rect = node.rect;
+            if !rect.x.is_finite()
+                || !rect.y.is_finite()
+                || !rect.width.is_finite()
+                || !rect.height.is_finite()
+            {
+                return Err(format!("invalid_scene_node: {} rect 无效", node.id));
+            }
+            let width = rect.width.max(0.0);
+            let height = rect.height.max(0.0);
             nodes.push(MindmapNodeLayout {
-                id,
-                center_x: x + width / 2.0,
-                center_y: y + height / 2.0,
+                id: node.id,
+                center_x: rect.x + width / 2.0,
+                center_y: rect.y + height / 2.0,
                 width,
                 height,
-                parent_id: value
-                    .get("parentId")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned),
-                depth,
-                detached: value
-                    .get("detached")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                collapsed: value
-                    .get("collapsed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                parent_id: node.parent_id,
+                depth: node.depth,
+                detached: node.detached,
+                collapsed: node.collapsed,
             });
         }
 
-        let mut edges = Vec::new();
-        if let Some(edge_values) = scene.get("edges").and_then(Value::as_array) {
-            for value in edge_values {
-                let parent_id = value
-                    .get("parentId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "invalid_scene_edge: edge 缺少 parentId".to_string())?
-                    .to_owned();
-                let child_id = value
-                    .get("childId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "invalid_scene_edge: edge 缺少 childId".to_string())?
-                    .to_owned();
-                let start = value
-                    .get("start")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| "invalid_scene_edge: edge 缺少 start".to_string())?;
-                let end = value
-                    .get("end")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| "invalid_scene_edge: edge 缺少 end".to_string())?;
-                edges.push(MindmapEdgeLayout {
-                    parent_id,
-                    child_id,
-                    anchors: MindmapEdgeAnchors {
-                        start_x: scene_number(start.get("x"), "start.x")?,
-                        start_y: scene_number(start.get("y"), "start.y")?,
-                        end_x: scene_number(end.get("x"), "end.x")?,
-                        end_y: scene_number(end.get("y"), "end.y")?,
-                    },
-                });
+        let mut edges = Vec::with_capacity(scene.edges.len());
+        for edge in scene.edges {
+            if !edge.start.x.is_finite()
+                || !edge.start.y.is_finite()
+                || !edge.end.x.is_finite()
+                || !edge.end.y.is_finite()
+            {
+                return Err("invalid_scene_edge: edge 锚点无效".to_string());
             }
+            edges.push(MindmapEdgeLayout {
+                parent_id: edge.parent_id,
+                child_id: edge.child_id,
+                anchors: MindmapEdgeAnchors {
+                    start_x: edge.start.x,
+                    start_y: edge.start.y,
+                    end_x: edge.end.x,
+                    end_y: edge.end.y,
+                },
+            });
         }
 
-        let bounds = scene.get("bounds").and_then(Value::as_object);
-        let min_x = bounds
-            .and_then(|bounds| scene_number(bounds.get("x"), "bounds.x").ok())
-            .unwrap_or_else(|| {
-                nodes
-                    .iter()
-                    .map(|node| node.center_x - node.width / 2.0)
-                    .fold(f32::INFINITY, f32::min)
-            });
-        let min_y = bounds
-            .and_then(|bounds| scene_number(bounds.get("y"), "bounds.y").ok())
-            .unwrap_or_else(|| {
-                nodes
-                    .iter()
-                    .map(|node| node.center_y - node.height / 2.0)
-                    .fold(f32::INFINITY, f32::min)
-            });
-        let width = bounds
-            .and_then(|bounds| scene_number(bounds.get("width"), "bounds.width").ok())
-            .unwrap_or_else(|| {
-                nodes
-                    .iter()
-                    .map(|node| node.center_x + node.width / 2.0)
-                    .fold(f32::NEG_INFINITY, f32::max)
-                    - min_x
-            })
-            .max(0.0);
-        let height = bounds
-            .and_then(|bounds| scene_number(bounds.get("height"), "bounds.height").ok())
-            .unwrap_or_else(|| {
-                nodes
-                    .iter()
-                    .map(|node| node.center_y + node.height / 2.0)
-                    .fold(f32::NEG_INFINITY, f32::max)
-                    - min_y
-            })
-            .max(0.0);
-        let (min_x, min_y) = if nodes.is_empty() {
-            (0.0, 0.0)
+        let (min_x, min_y, width, height) = if let Some(bounds) = scene.bounds {
+            if !bounds.x.is_finite()
+                || !bounds.y.is_finite()
+                || !bounds.width.is_finite()
+                || !bounds.height.is_finite()
+            {
+                return Err("invalid_scene_bounds: bounds 无效".to_string());
+            }
+            (
+                bounds.x,
+                bounds.y,
+                bounds.width.max(0.0),
+                bounds.height.max(0.0),
+            )
+        } else if nodes.is_empty() {
+            (0.0, 0.0, 0.0, 0.0)
         } else {
-            (min_x, min_y)
+            let min_x = nodes
+                .iter()
+                .map(|node| node.center_x - node.width / 2.0)
+                .fold(f32::INFINITY, f32::min);
+            let min_y = nodes
+                .iter()
+                .map(|node| node.center_y - node.height / 2.0)
+                .fold(f32::INFINITY, f32::min);
+            let max_x = nodes
+                .iter()
+                .map(|node| node.center_x + node.width / 2.0)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let max_y = nodes
+                .iter()
+                .map(|node| node.center_y + node.height / 2.0)
+                .fold(f32::NEG_INFINITY, f32::max);
+            (
+                min_x,
+                min_y,
+                (max_x - min_x).max(0.0),
+                (max_y - min_y).max(0.0),
+            )
         };
         Ok(Self {
             nodes,
@@ -2218,11 +2215,59 @@ impl MindmapViewport {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneJsonProjection {
+    nodes: Vec<SceneJsonNode>,
+    #[serde(default)]
+    edges: Vec<SceneJsonEdge>,
+    #[serde(default)]
+    bounds: Option<SceneJsonRect>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneJsonNode {
+    id: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    depth: usize,
+    rect: SceneJsonRect,
+    #[serde(default)]
+    detached: bool,
+    #[serde(default)]
+    collapsed: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneJsonEdge {
+    parent_id: String,
+    child_id: String,
+    start: SceneJsonPoint,
+    end: SceneJsonPoint,
+}
+
+#[derive(serde::Deserialize)]
+struct SceneJsonPoint {
+    x: f32,
+    y: f32,
+}
+
+#[derive(serde::Deserialize)]
+struct SceneJsonRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
 struct LayoutEngine<'a> {
     tree: &'a MindmapTree,
     collapsed: &'a std::collections::BTreeSet<String>,
     zoom: f32,
-    nodes: BTreeMap<String, MindmapNodeLayout>,
+    nodes: Vec<MindmapNodeLayout>,
     next_leaf: f32,
 }
 
@@ -2236,25 +2281,20 @@ impl<'a> LayoutEngine<'a> {
             tree,
             collapsed,
             zoom: zoom.clamp(0.25, 2.5),
-            nodes: BTreeMap::new(),
+            nodes: Vec::with_capacity(tree.topics.len()),
             next_leaf: 0.0,
         }
     }
 
-    fn node_width(&self, topic: &MindmapTopic) -> f32 {
-        let marker_chars = topic.marker_summary().chars().count().min(18) as f32;
+    fn node_metrics(&self, topic: &MindmapTopic) -> (f32, f32) {
+        let marker_summary = topic.marker_summary();
+        let marker_chars = marker_summary.chars().count().min(18) as f32;
         let chars = (topic.title.chars().count() as f32 + marker_chars / 2.0).min(34.0);
-        ((MIN_NODE_WIDTH + chars * 5.6) * self.zoom)
-            .clamp(MIN_NODE_WIDTH * self.zoom, MAX_NODE_WIDTH * self.zoom)
-    }
-
-    fn node_height(&self, topic: &MindmapTopic) -> f32 {
-        let marker_row = if topic.marker_summary().is_empty() {
-            0.0
-        } else {
-            14.0
-        };
-        (NODE_HEIGHT + marker_row) * self.zoom
+        let width = ((MIN_NODE_WIDTH + chars * 5.6) * self.zoom)
+            .clamp(MIN_NODE_WIDTH * self.zoom, MAX_NODE_WIDTH * self.zoom);
+        let marker_row = if marker_summary.is_empty() { 0.0 } else { 14.0 };
+        let height = (NODE_HEIGHT + marker_row) * self.zoom;
+        (width, height)
     }
 
     fn child_y_gap(&self) -> f32 {
@@ -2289,20 +2329,18 @@ impl<'a> LayoutEngine<'a> {
                 .collect::<Vec<_>>();
             child_centers.iter().sum::<f32>() / child_centers.len().max(1) as f32
         };
-        self.nodes.insert(
-            id.to_owned(),
-            MindmapNodeLayout {
-                id: id.to_owned(),
-                center_x: direction * depth as f32 * self.horizontal_step(),
-                center_y: y,
-                width: self.node_width(topic),
-                height: self.node_height(topic),
-                parent_id: topic.parent_id.clone(),
-                depth,
-                detached: topic.detached,
-                collapsed: self.collapsed.contains(id),
-            },
-        );
+        let (width, height) = self.node_metrics(topic);
+        self.nodes.push(MindmapNodeLayout {
+            id: id.to_owned(),
+            center_x: direction * depth as f32 * self.horizontal_step(),
+            center_y: y,
+            width,
+            height,
+            parent_id: topic.parent_id.clone(),
+            depth,
+            detached: topic.detached,
+            collapsed: self.collapsed.contains(id),
+        });
         y
     }
 
@@ -2347,20 +2385,18 @@ impl<'a> LayoutEngine<'a> {
             let left_mid = (left_top + left_bottom) / 2.0;
             (right_mid + left_mid) / 2.0
         };
-        self.nodes.insert(
-            root_id.to_owned(),
-            MindmapNodeLayout {
-                id: root_id.to_owned(),
-                center_x: 0.0,
-                center_y: y,
-                width: self.node_width(root),
-                height: self.node_height(root),
-                parent_id: None,
-                depth: 0,
-                detached: false,
-                collapsed: self.collapsed.contains(root_id),
-            },
-        );
+        let (width, height) = self.node_metrics(root);
+        self.nodes.push(MindmapNodeLayout {
+            id: root_id.to_owned(),
+            center_x: 0.0,
+            center_y: y,
+            width,
+            height,
+            parent_id: None,
+            depth: 0,
+            detached: false,
+            collapsed: self.collapsed.contains(root_id),
+        });
         y
     }
 
@@ -2384,20 +2420,18 @@ impl<'a> LayoutEngine<'a> {
                 .collect::<Vec<_>>();
             child_centers.iter().sum::<f32>() / child_centers.len().max(1) as f32
         };
-        self.nodes.insert(
-            id.to_owned(),
-            MindmapNodeLayout {
-                id: id.to_owned(),
-                center_x: direction * depth as f32 * self.horizontal_step(),
-                center_y: y,
-                width: self.node_width(topic),
-                height: self.node_height(topic),
-                parent_id: topic.parent_id.clone(),
-                depth,
-                detached: topic.detached,
-                collapsed: self.collapsed.contains(id),
-            },
-        );
+        let (width, height) = self.node_metrics(topic);
+        self.nodes.push(MindmapNodeLayout {
+            id: id.to_owned(),
+            center_x: direction * depth as f32 * self.horizontal_step(),
+            center_y: y,
+            width,
+            height,
+            parent_id: topic.parent_id.clone(),
+            depth,
+            detached: topic.detached,
+            collapsed: self.collapsed.contains(id),
+        });
         y
     }
 
@@ -2414,9 +2448,10 @@ impl<'a> LayoutEngine<'a> {
         } else {
             topic.child_ids.as_slice()
         };
+        let (width, height) = self.node_metrics(topic);
         let center_x = if children.is_empty() {
             let x = self.next_leaf;
-            self.next_leaf += self.node_width(topic) + 28.0 * self.zoom;
+            self.next_leaf += width + 28.0 * self.zoom;
             x
         } else {
             let child_centers = children
@@ -2426,25 +2461,22 @@ impl<'a> LayoutEngine<'a> {
             child_centers.iter().sum::<f32>() / child_centers.len().max(1) as f32
         };
         let center_y = depth as f32 * (NODE_HEIGHT + 76.0) * self.zoom;
-        self.nodes.insert(
-            id.to_owned(),
-            MindmapNodeLayout {
-                id: id.to_owned(),
-                center_x,
-                center_y,
-                width: self.node_width(topic),
-                height: self.node_height(topic),
-                parent_id: topic.parent_id.clone(),
-                depth,
-                detached: topic.detached,
-                collapsed: self.collapsed.contains(id),
-            },
-        );
+        self.nodes.push(MindmapNodeLayout {
+            id: id.to_owned(),
+            center_x,
+            center_y,
+            width,
+            height,
+            parent_id: topic.parent_id.clone(),
+            depth,
+            detached: topic.detached,
+            collapsed: self.collapsed.contains(id),
+        });
         center_x
     }
 
     fn finish(self) -> MindmapLayout {
-        let mut nodes = self.nodes.into_values().collect::<Vec<_>>();
+        let mut nodes = self.nodes;
         nodes.sort_by(|left, right| {
             left.depth
                 .cmp(&right.depth)
@@ -2481,14 +2513,6 @@ impl<'a> LayoutEngine<'a> {
             height: (max_y - min_y).max(0.0),
         }
     }
-}
-
-fn scene_number(value: Option<&Value>, field: &str) -> Result<f32, String> {
-    value
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-        .map(|value| value as f32)
-        .ok_or_else(|| format!("invalid_scene_number: {field} 必须是有限数字"))
 }
 
 pub fn topic_json(content_json: &str, topic_id: &str) -> Option<String> {

@@ -277,7 +277,13 @@ final class KiteInteractionV2Integration {
         windowTitle: String? = nil,
         activeFile: EditorNavigatorEntry? = nil
     ) -> EditorNavigatorModel {
-        let key = "\(tool.rawValue):\(EditorPath.canonical(workingDirectory)):\(activeFile?.path ?? "")"
+        let directoryKey = "\(tool.rawValue):\(EditorPath.canonical(workingDirectory))"
+        // Mindmap document tabs share one navigator per workspace directory so
+        // the left directory tree, search text, and expanded folders stay
+        // stable while only the right content column switches documents.
+        let key = tool == .mindmap
+            ? directoryKey
+            : "\(directoryKey):\(activeFile?.path ?? "")"
         if let existing = navigatorModels[key] {
             existing.update(
                 context: EditorNavigatorContext(

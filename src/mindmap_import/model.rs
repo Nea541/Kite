@@ -23,6 +23,8 @@ pub enum SourceFormat {
     Docx,
     Text,
     Html,
+    #[serde(rename = "freemind")]
+    FreeMind,
     Opml,
     Pdf,
     Other(String),
@@ -35,6 +37,7 @@ impl std::fmt::Display for SourceFormat {
             Self::Docx => formatter.write_str("docx"),
             Self::Text => formatter.write_str("text"),
             Self::Html => formatter.write_str("html"),
+            Self::FreeMind => formatter.write_str("freemind"),
             Self::Opml => formatter.write_str("opml"),
             Self::Pdf => formatter.write_str("pdf"),
             Self::Other(value) => formatter.write_str(value),

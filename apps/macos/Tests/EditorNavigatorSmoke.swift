@@ -190,6 +190,39 @@ struct EditorNavigatorSmoke {
         await model.refresh().value
         precondition(fakeSource.loadedDirectories.contains(alpha.path))
 
+        let mindmapContext = EditorNavigatorContext(
+            tool: .mindmap,
+            windowTitle: "README.md",
+            workingDirectory: project.path,
+            activeFile: activeFile,
+            homePath: documents.path
+        )
+        let mindmapModel = EditorNavigatorModel(context: mindmapContext, dataSource: fakeSource)
+        await mindmapModel.reload().value
+        precondition(mindmapModel.usesDirectoryTree, "mindmap navigator did not enable the directory tree")
+        precondition(mindmapModel.treeIncludesRootDirectory)
+        let rootRow = try require(mindmapModel.treeRows.first, "mindmap tree missing root directory row")
+        precondition(rootRow.entry.path == canonicalProject && rootRow.depth == 0)
+        precondition(rootRow.isExpanded && rootRow.childCount == 3)
+        precondition(
+            mindmapModel.treeRows.dropFirst().allSatisfy { $0.depth == 1 },
+            "mindmap children were not indented below the root folder"
+        )
+        precondition(mindmapModel.statusText == "3 项", "root row inflated the item count")
+        mindmapModel.toggleTreeDirectory(rootRow.entry)
+        precondition(
+            mindmapModel.treeRows.count == 1 && mindmapModel.treeRows.first?.isExpanded == false,
+            "root directory did not collapse"
+        )
+        mindmapModel.toggleTreeDirectory(rootRow.entry)
+        precondition(mindmapModel.treeRows.count == 4, "root directory did not expand")
+        mindmapModel.searchText = "read"
+        precondition(
+            mindmapModel.filteredTreeRows.first?.entry.path == canonicalProject
+                && mindmapModel.filteredTreeRows.contains { $0.entry.name == "README.md" },
+            "mindmap search lost the root hierarchy"
+        )
+
         let coordinator = EditorWindowRouteCoordinator()
         let documentRouter = FakeWindowRouter(tool: .document)
         coordinator.register(documentRouter)

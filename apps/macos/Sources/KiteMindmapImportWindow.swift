@@ -437,10 +437,9 @@ final class KiteMindmapImportWindowController: NSWindowController, NSWindowDeleg
             return
         }
         let extensions = Set(formats.filter(\.supported).flatMap(\.extensions))
-        let types = extensions.compactMap { UTType(filenameExtension: $0) }
-        if !types.isEmpty {
-            panel.allowedContentTypes = types
-        }
+        // `.mm` shares a UTType with Objective-C++ source files; exact
+        // extension filtering avoids hiding FreeMind files behind that UTI.
+        panel.allowedFileTypes = extensions.sorted()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         open(sourcePath: url.path)
     }

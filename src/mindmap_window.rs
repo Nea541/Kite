@@ -41,8 +41,8 @@ use crate::mindmap_ui_model::{
     MindmapNodeLayout, MindmapOutlineRow, MindmapOverlayRect, MindmapRange,
     MindmapRelationshipVisual, MindmapSceneIndex, MindmapSelection, MindmapSummaryVisual,
     MindmapTopic, MindmapTree, MindmapViewport, letter_spacing_preview, measurement_number,
-    missing_font_family, overlay_rect_for_topic_ids, resolve_render_font, system_date_pattern,
-    system_font_families, topic_json,
+    missing_font_family, overlay_rect_for_topic_ids_indexed, resolve_render_font,
+    system_date_pattern, system_font_families, topic_json,
 };
 use crate::windows_capability_ui as capability;
 
@@ -951,7 +951,11 @@ impl MindmapWindow {
 
     fn ensure_topic_visible(&mut self, topic_id: &str, window: &Window) {
         self.update_canvas_size(window);
-        let Some(node) = self.layout.node(topic_id) else {
+        let Some(node) = self
+            .scene_index
+            .node(topic_id)
+            .and_then(|index| self.layout.nodes.get(index))
+        else {
             return;
         };
         let (delta_x, delta_y) = reveal_pan_delta(
@@ -1165,7 +1169,7 @@ impl MindmapWindow {
 
     fn reconcile_selection_to_layout(&mut self) {
         if let Some(selected) = self.selection.primary().map(ToOwned::to_owned)
-            && self.layout.node(&selected).is_none()
+            && self.scene_index.node(&selected).is_none()
         {
             if let Some(root_id) = self.tree.root_id.clone() {
                 self.selection.replace(&self.tree, root_id);
@@ -4870,7 +4874,9 @@ impl MindmapWindow {
                 continue;
             };
             let topic_ids = self.tree.range_topic_ids(&boundary.owner_id, range);
-            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+            let Some(rect) =
+                overlay_rect_for_topic_ids_indexed(&self.layout, &self.scene_index, &topic_ids)
+            else {
                 continue;
             };
             let rect = rect.outset(10.0 * self.zoom);
@@ -4899,8 +4905,12 @@ impl MindmapWindow {
         }
         for relationship in &self.tree.advanced.relationships {
             let (Some(start), Some(end)) = (
-                self.layout.node(&relationship.end1_id),
-                self.layout.node(&relationship.end2_id),
+                self.scene_index
+                    .node(&relationship.end1_id)
+                    .and_then(|index| self.layout.nodes.get(index)),
+                self.scene_index
+                    .node(&relationship.end2_id)
+                    .and_then(|index| self.layout.nodes.get(index)),
             ) else {
                 continue;
             };
@@ -4939,7 +4949,9 @@ impl MindmapWindow {
                 continue;
             };
             let topic_ids = self.tree.range_topic_ids(&summary.owner_id, range);
-            let Some(rect) = overlay_rect_for_topic_ids(&self.layout, &topic_ids) else {
+            let Some(rect) =
+                overlay_rect_for_topic_ids_indexed(&self.layout, &self.scene_index, &topic_ids)
+            else {
                 continue;
             };
             let rect = MindmapOverlayRect {
@@ -6896,48 +6908,42 @@ fn validate_layout_projection(
         return Err("Core scene 布局边界不是有限数值".to_string());
     }
 
-    let expected = tree
-        .visible_topics(collapsed)
-        .into_iter()
-        .map(|topic| topic.id.clone())
-        .collect::<BTreeSet<_>>();
-    let mut actual = BTreeSet::new();
+    let visible = tree.visible_topics(collapsed);
+    let expected = visible
+        .iter()
+        .map(|topic| topic.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut actual = std::collections::HashSet::with_capacity(layout.nodes.len());
     for node in &layout.nodes {
-        if !actual.insert(node.id.clone()) {
+        if !actual.insert(node.id.as_str()) {
             return Err(format!("Core scene 包含重复主题节点：{}", node.id));
         }
-        if !expected.contains(&node.id) {
+        if !expected.contains(node.id.as_str()) {
             return Err(format!("Core scene 包含不可见主题节点：{}", node.id));
         }
     }
-    let missing = expected.difference(&actual).cloned().collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(format!(
-            "Core scene 缺少可见主题节点：{}",
-            missing.join(", ")
-        ));
+    if let Some(missing) = expected.difference(&actual).next() {
+        return Err(format!("Core scene 缺少可见主题节点：{missing}"));
     }
+    let mut incoming = std::collections::HashMap::with_capacity(layout.edges.len());
     for edge in &layout.edges {
-        if !actual.contains(&edge.parent_id) || !actual.contains(&edge.child_id) {
+        if !actual.contains(edge.parent_id.as_str()) || !actual.contains(edge.child_id.as_str()) {
             return Err(format!(
                 "Core scene 连线引用了不可见节点：{} -> {}",
                 edge.parent_id, edge.child_id
             ));
         }
+        *incoming.entry(edge.child_id.as_str()).or_insert(0usize) += 1;
     }
-    for topic in tree.visible_topics(collapsed) {
+    for topic in visible {
         if topic.parent_id.is_none() || topic.detached {
             continue;
         }
-        let incoming = layout
-            .edges
-            .iter()
-            .filter(|edge| edge.child_id == topic.id)
-            .count();
-        if incoming != 1 {
+        let count = incoming.get(topic.id.as_str()).copied().unwrap_or_default();
+        if count != 1 {
             return Err(format!(
                 "可见主题 {} 必须有且仅有一条父连线，实际为 {}",
-                topic.id, incoming
+                topic.id, count
             ));
         }
     }

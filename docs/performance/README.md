@@ -14,6 +14,7 @@
 当前 Git Graph scope 基准：[100,000 提交与 10,000 文件目录 scope](git-graph-v0.6.97.md)。
 当前 Agent ACP 基准：[启动、内存、吞吐与长输出](agent-v0.6.94.md)。
 当前 Mindmap 原生 UI 基准：[#297 大图虚拟化与交互帧](mindmap-ui-297.md)。
+当前 XMind 编辑器能力矩阵 1000x 专项：[能力、优化与实测边界](xmind-editor-capability-matrix-1000x.md)。
 当前运行时 100x 专项报告：[实现、结果、边界与后续专项](runtime-matrix-100x-report.md)。
 当前运行时 100x 矩阵：[能力、目标与约束](runtime-matrix-100x.md)。
 当前 100x 实施结果附录：[第一轮筛选结果](runtime-matrix-100x-results.md)。

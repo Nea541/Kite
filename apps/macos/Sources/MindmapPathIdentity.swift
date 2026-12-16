@@ -4,11 +4,31 @@ import Foundation
 enum MindmapPathIdentity {
     static func canonicalURL(_ url: URL) -> URL {
         let standardized = url.standardizedFileURL
-        if FileManager.default.fileExists(atPath: standardized.path) {
-            return standardized.resolvingSymlinksInPath()
+        var probe = standardized
+        var missingComponents: [String] = []
+        while true {
+            if let resolved = realPath(probe.path) {
+                var result = URL(fileURLWithPath: resolved)
+                for component in missingComponents.reversed() {
+                    result.appendPathComponent(component)
+                }
+                return result
+            }
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            missingComponents.append(probe.lastPathComponent)
+            probe = parent
         }
-        let parent = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-        return parent.appendingPathComponent(standardized.lastPathComponent)
+        return standardized.resolvingSymlinksInPath()
+    }
+
+    /// POSIX `realpath` resolves aliases such as `/tmp -> /private/tmp`
+    /// consistently with the Rust Core. Foundation's
+    /// `resolvingSymlinksInPath()` leaves those system aliases unresolved.
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     static func canonicalPath(_ path: String) -> String {

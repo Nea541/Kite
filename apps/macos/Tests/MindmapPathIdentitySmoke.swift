@@ -34,6 +34,25 @@ struct MindmapPathIdentitySmoke {
         guard !MindmapPathIdentity.sameFile(source, separate) else {
             fail("different files were treated as identical")
         }
+
+        // `/tmp` is a symlink to `/private/tmp` on macOS. Session/controller
+        // identities must match Rust Core's `realpath` output so the same file
+        // cannot appear twice in the document tab strip.
+        let systemTemporaryAlias = "/tmp/kite-path-identity-\(UUID().uuidString).xmind"
+        try Data("tmp".utf8).write(to: URL(fileURLWithPath: systemTemporaryAlias))
+        defer { try? FileManager.default.removeItem(atPath: systemTemporaryAlias) }
+        let canonicalSystemTemporaryAlias = MindmapPathIdentity.canonicalPath(systemTemporaryAlias)
+        if FileManager.default.fileExists(atPath: "/private/tmp") {
+            guard canonicalSystemTemporaryAlias.hasPrefix("/private/tmp/") else {
+                fail("system temporary directory alias was not resolved consistently")
+            }
+        }
+        guard MindmapPathIdentity.sameFile(
+            URL(fileURLWithPath: systemTemporaryAlias),
+            URL(fileURLWithPath: canonicalSystemTemporaryAlias)
+        ) else {
+            fail("system temporary directory alias lost file identity")
+        }
         let conflict = MindmapPathIdentity.firstMatchingPath(
             for: hardlink,
             among: [separate.path, source.path]

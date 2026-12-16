@@ -28,11 +28,31 @@ enum KiteWorkbenchPathPolicy {
 
     static func canonicalURL(_ url: URL) -> URL {
         let standardized = url.standardizedFileURL
-        if FileManager.default.fileExists(atPath: standardized.path) {
-            return standardized.resolvingSymlinksInPath()
+        var probe = standardized
+        var missingComponents: [String] = []
+        while true {
+            if let resolved = realPath(probe.path) {
+                var result = URL(fileURLWithPath: resolved)
+                for component in missingComponents.reversed() {
+                    result.appendPathComponent(component)
+                }
+                return result
+            }
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            missingComponents.append(probe.lastPathComponent)
+            probe = parent
         }
-        let parent = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-        return parent.appendingPathComponent(standardized.lastPathComponent)
+        return standardized.resolvingSymlinksInPath()
+    }
+
+    /// POSIX `realpath` resolves aliases such as `/tmp -> /private/tmp`
+    /// consistently with the Rust Core. Foundation's
+    /// `resolvingSymlinksInPath()` leaves those system aliases unresolved.
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     static func canonicalPath(_ path: String) -> String {
@@ -286,8 +306,27 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     /// NSWorkspace inside the Documents workspace.
     @discardableResult
     func openDocuments(_ paths: [String], queueIfUnavailable: Bool = true) -> Bool {
-        let normalized = uniqueCanonicalPaths(paths)
-        guard !normalized.isEmpty else { return false }
+        let requested = uniqueCanonicalPaths(paths)
+        guard !requested.isEmpty else { return false }
+
+        var converted = false
+        var normalized: [String] = []
+        for path in requested {
+            if KitePlatform.requiresMindmapConversion(path) {
+                converted = true
+                KiteMindmapDirectOpen.convertIfNeeded(sourcePath: path) { result in
+                    switch result {
+                    case .success(let outputPath):
+                        KiteMindmapDirectOpen.openInWorkspace(outputPath)
+                    case .failure(let error):
+                        KiteMindmapDirectOpen.presentError(error)
+                    }
+                }
+            } else {
+                normalized.append(path)
+            }
+        }
+        guard !normalized.isEmpty else { return converted }
 
         if let host = currentHost ?? visibleHost,
            let documentsWorkspace = host.documentsWorkspace {
@@ -297,12 +336,12 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
 
         let integration = KiteInteractionV2Integration.shared
         guard integration.isInstalled else {
-            guard queueIfUnavailable else { return false }
+            guard queueIfUnavailable else { return converted }
             pendingDocumentPaths = uniqueCanonicalPaths(pendingDocumentPaths + normalized)
             return true
         }
 
-        var opened = false
+        var opened = converted
         for path in normalized {
             if KitePlatform.isMindmapFile(path) {
                 KiteMindmapWindowController.open(path: path)

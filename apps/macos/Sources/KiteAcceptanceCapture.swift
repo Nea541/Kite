@@ -138,13 +138,21 @@ enum KiteAcceptanceCapture {
 
     private static func writeReady(window: NSWindow) {
         guard let readyFile else { return }
+        let mindmapTabs = KiteMindmapWindowController.acceptanceDocumentTabSnapshot(for: window)
+        let documentTabCount = mindmapTabs?.count ?? window.tabbedWindows?.count ?? 1
+        let documentTabTitles = mindmapTabs?.titles
+            ?? window.tabbedWindows?.map(\.title)
+            ?? [window.title]
         let payload: [String: Any] = [
             "status": "ready",
             "mode": mode ?? "unknown",
             "windowNumber": window.windowNumber,
             "windowTitle": window.title,
-            "tabbedWindowCount": window.tabbedWindows?.count ?? 1,
-            "tabbedWindowTitles": window.tabbedWindows?.map(\.title) ?? [window.title],
+            "documentTabCount": documentTabCount,
+            "documentTabTitles": documentTabTitles,
+            // Keep the historical keys for existing acceptance drivers.
+            "tabbedWindowCount": documentTabCount,
+            "tabbedWindowTitles": documentTabTitles,
             "screenshotFile": screenshotFile ?? "",
             "screenshotExists": screenshotFile.map {
                 FileManager.default.fileExists(atPath: $0)

@@ -14,8 +14,8 @@ the debug `KiteMindmapDev` app and `screencapture -l`.
 
 - `macos-mindmap-editor.png`: baseline editor with native AppKit text overlay
   support, current sheet, document graph inspector, markers, TODO and dates.
-- `macos-mindmap-tabs.png`: two documents in one Mindmap window tab bar. The
-  acceptance readiness record also requires `tabbedWindowCount >= 2`.
+- `macos-mindmap-tabs.png`: two documents in the right-column Mindmap document
+  tab strip. The acceptance readiness record also requires `documentTabCount >= 2`.
 - `macos-mindmap-sheets.png`: switched to sheet 2 of a generated two-sheet
   `.xmind`; the sheet picker shows `Delivery`. Structural tree controls are
   visibly disabled because the current Core edit DTO only targets sheet 0.

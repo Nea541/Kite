@@ -480,29 +480,33 @@ extension KiteCapabilityClient {
         }
     }
 
-    private func mindmapContent(_ content: String, sheet: Int, request: [String: Any]) throws -> MindmapWire {
-        let result = try invoke("mindmap_content", arguments: [
-            "content_json": content, "sheet_index": sheet, "request": request,
-        ])
-        return MindmapWire(value: result.object)
-    }
-
     func mindmapStyle(_ content: String, sheet: Int) throws -> MindmapDocumentStyleDto {
-        try MindmapDocumentStyleDto(mindmapWire: mindmapContent(content, sheet: sheet, request: ["operation": "style"]))
+        try readMindmapDocumentStyleFromContent(
+            contentJson: content,
+            sheetIndex: UInt32(clamping: sheet)
+        )
     }
 
     func mindmapScene(
         _ content: String, sheet: Int, collapsed: [String], structure: MindmapGraphStructureDto,
         connector: MindmapConnectorKindDto
     ) throws -> String {
-        try mindmapContent(content, sheet: sheet, request: [
-            "operation": "scene", "collapsed_topic_ids": collapsed,
-            "structure": structure.mindmapWire, "connector_kind": connector.mindmapWire, "zoom": 1.0,
-        ]).required("scene_json")
+        try buildMindmapSceneFromContent(
+            contentJson: content,
+            sheetIndex: UInt32(clamping: sheet),
+            collapsedTopicIds: collapsed,
+            structure: structure,
+            connectorKind: connector,
+            zoom: 1.0
+        ).sceneJson
     }
 
     func mindmapEditedContent(_ content: String, sheet: Int, edit: KiteMindmapContentEdit) throws -> String {
-        try mindmapContent(content, sheet: sheet, request: edit.wire).required("content_json")
+        try applyMindmapContentEdit(
+            contentJson: content,
+            sheetIndex: UInt32(clamping: sheet),
+            edit: edit.contentEditDto
+        )
     }
 }
 
@@ -517,17 +521,26 @@ enum KiteMindmapContentEdit {
     case todo(topic: String)
     case date(topic: String, request: MindmapDateRequestDto)
 
-    fileprivate var wire: [String: Any] {
+    fileprivate var contentEditDto: MindmapContentEditDto {
         switch self {
-        case .sheet(let edit): return ["operation": "sheet_edit", "edit": edit.mindmapWire]
-        case .graphStyle(let patch): return ["operation": "graph_style", "patch": patch.mindmapWire]
-        case .topicStyle(let topic, let style): return ["operation": "topic_style", "topic_id": topic, "style": style.mindmapWire]
-        case .priority(let topic, let level): return ["operation": "priority", "topic_id": topic, "level": level]
-        case .taskProgress(let topic, let marker): return ["operation": "task_progress", "topic_id": topic, "marker_id": marker]
-        case .addMarker(let topic, let marker): return ["operation": "add_marker", "topic_id": topic, "marker_id": marker]
-        case .removeMarker(let topic, let marker): return ["operation": "remove_marker", "topic_id": topic, "marker_id": marker]
-        case .todo(let topic): return ["operation": "toggle_todo", "topic_id": topic]
-        case .date(let topic, let request): return ["operation": "insert_date", "topic_id": topic, "request": request.mindmapWire]
+        case .sheet(let edit):
+            return .sheet(edit: edit)
+        case .graphStyle(let patch):
+            return .graphStyle(patch: patch)
+        case .topicStyle(let topic, let style):
+            return .topicStyle(topicId: topic, style: style)
+        case .priority(let topic, let level):
+            return .priority(topicId: topic, level: level)
+        case .taskProgress(let topic, let marker):
+            return .taskProgress(topicId: topic, markerId: marker)
+        case .addMarker(let topic, let marker):
+            return .addMarker(topicId: topic, markerId: marker)
+        case .removeMarker(let topic, let marker):
+            return .removeMarker(topicId: topic, markerId: marker)
+        case .todo(let topic):
+            return .toggleTodo(topicId: topic)
+        case .date(let topic, let request):
+            return .insertDate(topicId: topic, request: request)
         }
     }
 }

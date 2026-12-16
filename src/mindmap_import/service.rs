@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256};
 
 use crate::mindmap_import::{
     ConversionOptions, ConversionReport, ConversionStats, ConversionWarning, ConversionWarningCode,
-    DocxAdapter, HtmlAdapter, ImportError, MarkdownAdapter, OpmlAdapter, OutlineAdapter,
-    OutlineDocument, OutlineNode, OutlineNodeKind, SourceFormat, SourceInput, TextAdapter,
-    write_xmind_bytes,
+    DocxAdapter, FreeMindAdapter, HtmlAdapter, ImportError, MarkdownAdapter, OpmlAdapter,
+    OutlineAdapter, OutlineDocument, OutlineNode, OutlineNodeKind, SourceFormat, SourceInput,
+    TextAdapter, write_xmind_bytes,
 };
 
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
@@ -119,7 +119,14 @@ pub fn supported_formats() -> Vec<ImportFormatInfo> {
         ("text", "纯文本", &["txt", "text", "log"][..], true, ""),
         ("docx", "Word 文档", &["docx"][..], true, ""),
         ("html", "HTML", &["html", "htm"][..], true, ""),
-        ("opml", "OPML 大纲", &["opml"][..], true, ""),
+        (
+            "freemind",
+            "FreeMind / Freeplane",
+            &["mm", "freemind"][..],
+            true,
+            "",
+        ),
+        ("opml", "OPML 大纲", &["opml", "opmlm"][..], true, ""),
         (
             "pdf",
             "PDF",
@@ -382,6 +389,7 @@ fn extract_document(
         SourceFormat::Text => TextAdapter::default().extract(input, options)?,
         SourceFormat::Docx => DocxAdapter::default().extract(input, options)?,
         SourceFormat::Html => HtmlAdapter.extract(input, options)?,
+        SourceFormat::FreeMind => FreeMindAdapter.extract(input, options)?,
         SourceFormat::Opml => OpmlAdapter.extract(input, options)?,
         _ => {
             return Err(ImportError::UnsupportedFormat(format));
@@ -407,6 +415,7 @@ fn source_format(id: &str) -> Result<SourceFormat, ImportError> {
         "text" => Ok(SourceFormat::Text),
         "docx" => Ok(SourceFormat::Docx),
         "html" => Ok(SourceFormat::Html),
+        "freemind" => Ok(SourceFormat::FreeMind),
         "opml" => Ok(SourceFormat::Opml),
         other => Err(ImportError::UnsupportedFormat(SourceFormat::Other(
             other.to_string(),

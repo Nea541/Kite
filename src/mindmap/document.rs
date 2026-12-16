@@ -4,7 +4,7 @@
 //! stable identifiers, sheet/topic lookup, search, and explicit opaque field
 //! buckets without ever serializing the typed projection back over the file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -75,6 +75,8 @@ pub struct MindmapTopic {
     /// introduced by later XMind releases. The package still retains the exact
     /// original JSON; this map is a typed inspection/editing boundary.
     pub opaque_fields: Map<String, Value>,
+    pub(crate) search_title: String,
+    pub(crate) search_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,21 +103,24 @@ impl MindmapDocument {
         }
 
         let mut output = Vec::with_capacity(sheets.len());
-        let mut sheet_ids = BTreeSet::new();
-        let mut topic_ids = BTreeSet::new();
+        let mut sheet_ids = HashSet::with_capacity(sheets.len());
         for (sheet_index, value) in sheets.iter().enumerate() {
             let sheet = MindmapSheet::from_value(sheet_index, value)?;
             if !sheet_ids.insert(sheet.id.clone()) {
                 return Err(MindmapDocumentError::DuplicateSheetId { sheet_id: sheet.id });
             }
+            output.push(sheet);
+        }
+        let topic_count = output.iter().map(|sheet| sheet.topic_order.len()).sum();
+        let mut topic_ids = HashSet::with_capacity(topic_count);
+        for sheet in &output {
             for topic_id in &sheet.topic_order {
-                if !topic_ids.insert(topic_id.clone()) {
+                if !topic_ids.insert(topic_id.as_str()) {
                     return Err(MindmapDocumentError::DuplicateTopicIdAcrossSheets {
                         topic_id: topic_id.clone(),
                     });
                 }
             }
-            output.push(sheet);
         }
         Ok(Self { sheets: output })
     }
@@ -212,9 +217,9 @@ impl MindmapDocument {
                 let Some(topic) = sheet.topics.get(id) else {
                     continue;
                 };
-                let title = topic.title.to_lowercase();
-                let id_matches = topic.id.to_lowercase().contains(&query);
-                let rank = if title == query {
+                let title = &topic.search_title;
+                let id_matches = topic.search_id.contains(&query);
+                let rank = if title.as_str() == query {
                     0
                 } else if title.starts_with(&query) {
                     1
@@ -268,12 +273,13 @@ impl MindmapSheet {
             .ok_or(MindmapDocumentError::MissingRootTopic { sheet_index: index })?;
         let mut topics = BTreeMap::new();
         let mut topic_order = Vec::new();
+        let mut steps = Vec::new();
         let root_topic_id = parse_topic(
             index,
             root,
             None,
             0,
-            &format!("content.json[{index}].rootTopic"),
+            &mut steps,
             &mut topics,
             &mut topic_order,
         )?;
@@ -281,10 +287,7 @@ impl MindmapSheet {
             return Err(MindmapDocumentError::MissingRootTopic { sheet_index: index });
         }
 
-        let mut opaque_fields = object.clone();
-        opaque_fields.remove("id");
-        opaque_fields.remove("title");
-        opaque_fields.remove("rootTopic");
+        let opaque_fields = opaque_fields_excluding(object, &["id", "title", "rootTopic"]);
         Ok(Self {
             index,
             id,
@@ -297,26 +300,55 @@ impl MindmapSheet {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ChildStep {
+    branch: &'static str,
+    index: usize,
+}
+
+fn opaque_fields_excluding(object: &Map<String, Value>, excluded: &[&str]) -> Map<String, Value> {
+    let mut output = Map::with_capacity(object.len().saturating_sub(excluded.len()));
+    for (key, value) in object {
+        if !excluded
+            .iter()
+            .any(|excluded_key| *excluded_key == key.as_str())
+        {
+            output.insert(key.clone(), value.clone());
+        }
+    }
+    output
+}
+
+fn render_topic_path(sheet_index: usize, steps: &[ChildStep]) -> String {
+    use std::fmt::Write;
+
+    let mut path = format!("content.json[{sheet_index}].rootTopic");
+    for step in steps {
+        let _ = write!(path, ".children.{}[{}]", step.branch, step.index);
+    }
+    path
+}
+
 fn parse_topic(
     sheet_index: usize,
     value: &Value,
     parent_id: Option<&str>,
     depth: usize,
-    path: &str,
+    steps: &mut Vec<ChildStep>,
     topics: &mut BTreeMap<String, MindmapTopic>,
     topic_order: &mut Vec<String>,
 ) -> Result<String, MindmapDocumentError> {
     let object = value
         .as_object()
         .ok_or_else(|| MindmapDocumentError::InvalidTopic {
-            path: path.to_owned(),
+            path: render_topic_path(sheet_index, steps),
         })?;
     let id = object
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| MindmapDocumentError::MissingTopicId {
-            path: path.to_owned(),
+            path: render_topic_path(sheet_index, steps),
         })?
         .to_owned();
     if topics.contains_key(&id) {
@@ -331,23 +363,22 @@ fn parse_topic(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let search_title = title.to_lowercase();
+    let search_id = id.to_lowercase();
     let children = match object.get("children") {
         None => None,
         Some(Value::Object(children)) => Some(children),
         Some(_) => {
             return Err(MindmapDocumentError::InvalidChildren {
-                path: path.to_owned(),
+                path: render_topic_path(sheet_index, steps),
                 reason: "children 必须是对象".to_string(),
             });
         }
     };
-    let attached = child_branch(children, "attached", path)?;
-    let detached = child_branch(children, "detached", path)?;
+    let attached = child_branch(children, "attached", sheet_index, steps)?;
+    let detached = child_branch(children, "detached", sheet_index, steps)?;
 
-    let mut opaque_fields = object.clone();
-    opaque_fields.remove("id");
-    opaque_fields.remove("title");
-    opaque_fields.remove("children");
+    let opaque_fields = opaque_fields_excluding(object, &["id", "title", "children"]);
     topics.insert(
         id.clone(),
         MindmapTopic {
@@ -359,6 +390,8 @@ fn parse_topic(
             child_ids: Vec::new(),
             detached_child_ids: Vec::new(),
             opaque_fields,
+            search_title,
+            search_id,
         },
     );
     topic_order.push(id.clone());
@@ -368,7 +401,7 @@ fn parse_topic(
         &id,
         depth + 1,
         attached,
-        path,
+        steps,
         "attached",
         topics,
         topic_order,
@@ -378,7 +411,7 @@ fn parse_topic(
         &id,
         depth + 1,
         detached,
-        path,
+        steps,
         "detached",
         topics,
         topic_order,
@@ -393,14 +426,15 @@ fn parse_topic(
 
 fn child_branch<'a>(
     children: Option<&'a Map<String, Value>>,
-    branch: &str,
-    path: &str,
+    branch: &'static str,
+    sheet_index: usize,
+    steps: &[ChildStep],
 ) -> Result<&'a [Value], MindmapDocumentError> {
     match children.and_then(|children| children.get(branch)) {
         None => Ok(&[]),
         Some(Value::Array(values)) => Ok(values),
         Some(_) => Err(MindmapDocumentError::InvalidChildren {
-            path: path.to_owned(),
+            path: render_topic_path(sheet_index, steps),
             reason: format!("children.{branch} 必须是数组"),
         }),
     }
@@ -412,23 +446,25 @@ fn parse_children(
     parent_id: &str,
     depth: usize,
     children: &[Value],
-    parent_path: &str,
-    branch: &str,
+    steps: &mut Vec<ChildStep>,
+    branch: &'static str,
     topics: &mut BTreeMap<String, MindmapTopic>,
     topic_order: &mut Vec<String>,
 ) -> Result<Vec<String>, MindmapDocumentError> {
     let mut ids = Vec::with_capacity(children.len());
     for (index, child) in children.iter().enumerate() {
-        let path = format!("{parent_path}.children.{branch}[{index}]");
+        let step = ChildStep { branch, index };
+        steps.push(step);
         ids.push(parse_topic(
             sheet_index,
             child,
             Some(parent_id),
             depth,
-            &path,
+            steps,
             topics,
             topic_order,
         )?);
+        steps.pop();
     }
     Ok(ids)
 }

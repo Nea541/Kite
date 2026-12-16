@@ -1,8 +1,11 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::ffi::KiteError;
 use crate::mindmap::{
@@ -568,6 +571,47 @@ pub enum MindmapSheetEditDto {
     },
 }
 
+/// Typed, content-only edits used by native editors that keep the working
+/// copy in memory between commands. This contract covers every Inspector,
+/// format, semantic, and structural command without an intermediate JSON IPC
+/// envelope.
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum MindmapContentEditDto {
+    Sheet {
+        edit: MindmapSheetEditDto,
+    },
+    GraphStyle {
+        patch: MindmapDocumentStylePatchDto,
+    },
+    TopicStyle {
+        topic_id: String,
+        style: MindmapTopicStyleDto,
+    },
+    Priority {
+        topic_id: String,
+        level: u8,
+    },
+    TaskProgress {
+        topic_id: String,
+        marker_id: String,
+    },
+    AddMarker {
+        topic_id: String,
+        marker_id: String,
+    },
+    RemoveMarker {
+        topic_id: String,
+        marker_id: String,
+    },
+    ToggleTodo {
+        topic_id: String,
+    },
+    InsertDate {
+        topic_id: String,
+        request: MindmapDateRequestDto,
+    },
+}
+
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum MindmapEditDto {
     Rename {
@@ -830,20 +874,210 @@ pub fn build_mindmap_scene_from_content(
     connector_kind: MindmapConnectorKindDto,
     zoom: f64,
 ) -> Result<MindmapSceneDto, KiteError> {
-    let document =
-        crate::mindmap::MindmapDocument::from_content_json(&content_json).map_err(|error| {
-            KiteError::OperationFailed {
-                message: error.to_string(),
-            }
-        })?;
-    build_mindmap_scene_from_document(
-        &document,
+    let digest: [u8; 32] = Sha256::digest(content_json.as_bytes()).into();
+    let collapsed = normalized_collapsed(&collapsed_topic_ids);
+    if let Some(scene) = cached_scene_layout(
+        digest,
+        sheet_index,
+        &collapsed,
+        structure,
+        connector_kind,
+        zoom,
+    ) {
+        return Ok(scene);
+    }
+    let document = cached_mindmap_document(&content_json)?;
+    let scene = build_mindmap_scene_from_document(
+        document.as_ref(),
         sheet_index,
         collapsed_topic_ids,
         structure,
         connector_kind,
         zoom,
-    )
+    )?;
+    remember_scene_layout(
+        digest,
+        sheet_index,
+        collapsed,
+        structure,
+        connector_kind,
+        zoom,
+        scene.clone(),
+    );
+    Ok(scene)
+}
+
+const CONTENT_DOCUMENT_CACHE_CAPACITY: usize = 3;
+const CONTENT_DOCUMENT_CACHE_BYTE_BUDGET: usize = 16 * 1024 * 1024;
+
+struct CachedContentDocument {
+    digest: [u8; 32],
+    content: String,
+    document: Arc<crate::mindmap::MindmapDocument>,
+}
+
+#[derive(Default)]
+struct ContentDocumentCache {
+    entries: VecDeque<CachedContentDocument>,
+    total_bytes: usize,
+}
+
+static CONTENT_DOCUMENT_CACHE: OnceLock<Mutex<ContentDocumentCache>> = OnceLock::new();
+
+fn cached_mindmap_document(
+    content_json: &str,
+) -> Result<Arc<crate::mindmap::MindmapDocument>, KiteError> {
+    let digest: [u8; 32] = Sha256::digest(content_json.as_bytes()).into();
+    let cache = CONTENT_DOCUMENT_CACHE.get_or_init(|| Mutex::new(ContentDocumentCache::default()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard
+            .entries
+            .iter()
+            .find(|entry| entry.digest == digest && entry.content == content_json)
+        {
+            return Ok(Arc::clone(&entry.document));
+        }
+    }
+    let document = Arc::new(
+        crate::mindmap::MindmapDocument::from_content_json(content_json).map_err(|error| {
+            KiteError::OperationFailed {
+                message: error.to_string(),
+            }
+        })?,
+    );
+    remember_cached_mindmap_document(content_json, digest, Arc::clone(&document));
+    Ok(document)
+}
+
+fn remember_cached_mindmap_document(
+    content_json: &str,
+    digest: [u8; 32],
+    document: Arc<crate::mindmap::MindmapDocument>,
+) {
+    if content_json.len() > CONTENT_DOCUMENT_CACHE_BYTE_BUDGET / 2 {
+        return;
+    }
+    let cache = CONTENT_DOCUMENT_CACHE.get_or_init(|| Mutex::new(ContentDocumentCache::default()));
+    if let Ok(mut guard) = cache.lock() {
+        guard.entries.retain(|entry| entry.digest != digest);
+        guard.total_bytes = guard.entries.iter().map(|entry| entry.content.len()).sum();
+        while guard.entries.len() >= CONTENT_DOCUMENT_CACHE_CAPACITY
+            || guard.total_bytes + content_json.len() > CONTENT_DOCUMENT_CACHE_BYTE_BUDGET
+        {
+            let Some(evicted) = guard.entries.pop_front() else {
+                break;
+            };
+            guard.total_bytes = guard.total_bytes.saturating_sub(evicted.content.len());
+        }
+        guard.total_bytes += content_json.len();
+        guard.entries.push_back(CachedContentDocument {
+            digest,
+            content: content_json.to_owned(),
+            document,
+        });
+    }
+}
+
+const SCENE_CACHE_CAPACITY: usize = 4;
+const SCENE_CACHE_BYTE_BUDGET: usize = 16 * 1024 * 1024;
+
+struct CachedSceneLayout {
+    digest: [u8; 32],
+    sheet_index: u32,
+    collapsed: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom_bits: u64,
+    scene: MindmapSceneDto,
+    weight: usize,
+}
+
+#[derive(Default)]
+struct SceneLayoutCache {
+    entries: VecDeque<CachedSceneLayout>,
+    total_bytes: usize,
+}
+
+static SCENE_LAYOUT_CACHE: OnceLock<Mutex<SceneLayoutCache>> = OnceLock::new();
+
+fn normalized_collapsed(collapsed_topic_ids: &[String]) -> Vec<String> {
+    let mut collapsed = collapsed_topic_ids.to_vec();
+    collapsed.sort_unstable();
+    collapsed.dedup();
+    collapsed
+}
+
+fn cached_scene_layout(
+    digest: [u8; 32],
+    sheet_index: u32,
+    collapsed: &[String],
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+) -> Option<MindmapSceneDto> {
+    let cache = SCENE_LAYOUT_CACHE.get_or_init(|| Mutex::new(SceneLayoutCache::default()));
+    let Ok(guard) = cache.lock() else {
+        return None;
+    };
+    let zoom_bits = zoom.to_bits();
+    guard
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.digest == digest
+                && entry.sheet_index == sheet_index
+                && entry.collapsed == collapsed
+                && entry.structure == structure
+                && entry.connector_kind == connector_kind
+                && entry.zoom_bits == zoom_bits
+        })
+        .map(|entry| entry.scene.clone())
+}
+
+fn remember_scene_layout(
+    digest: [u8; 32],
+    sheet_index: u32,
+    collapsed: Vec<String>,
+    structure: MindmapGraphStructureDto,
+    connector_kind: MindmapConnectorKindDto,
+    zoom: f64,
+    scene: MindmapSceneDto,
+) {
+    let weight = scene.scene_json.len();
+    if weight > SCENE_CACHE_BYTE_BUDGET / 2 {
+        return;
+    }
+    let cache = SCENE_LAYOUT_CACHE.get_or_init(|| Mutex::new(SceneLayoutCache::default()));
+    if let Ok(mut guard) = cache.lock() {
+        guard.entries.retain(|entry| {
+            !(entry.digest == digest
+                && entry.sheet_index == sheet_index
+                && entry.collapsed == collapsed
+                && entry.structure == structure
+                && entry.connector_kind == connector_kind
+                && entry.zoom_bits == zoom.to_bits())
+        });
+        guard.total_bytes = guard.entries.iter().map(|entry| entry.weight).sum();
+        while guard.entries.len() >= SCENE_CACHE_CAPACITY
+            || guard.total_bytes + weight > SCENE_CACHE_BYTE_BUDGET
+        {
+            let Some(evicted) = guard.entries.pop_front() else {
+                break;
+            };
+            guard.total_bytes = guard.total_bytes.saturating_sub(evicted.weight);
+        }
+        guard.total_bytes += weight;
+        guard.entries.push_back(CachedSceneLayout {
+            digest,
+            sheet_index,
+            collapsed,
+            structure,
+            connector_kind,
+            zoom_bits: zoom.to_bits(),
+            scene,
+            weight,
+        });
+    }
 }
 
 fn build_mindmap_scene_from_document(
@@ -870,7 +1104,7 @@ fn build_mindmap_scene_from_document(
         MindmapConnectorKindDto::Unknown => crate::mindmap::SceneConnectorKind::Unknown,
     };
     let collapsed = collapsed_topic_ids.into_iter().collect();
-    let scene = crate::mindmap::MindmapScene::from_document(
+    let scene = crate::mindmap::scene::MindmapSceneLayout::from_document(
         document,
         sheet_index as usize,
         &collapsed,
@@ -941,14 +1175,20 @@ pub fn apply_mindmap_edit_content(
         })?;
     apply_edit_in_sheet(&mut content, sheet_index as usize, edit)
         .map_err(|message| KiteError::OperationFailed { message })?;
-    crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
-        KiteError::OperationFailed {
-            message: error.to_string(),
-        }
-    })?;
-    serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
-        message: format!("Mindmap 内容序列化失败：{error}"),
-    })
+    let document = Arc::new(
+        crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
+            KiteError::OperationFailed {
+                message: error.to_string(),
+            }
+        })?,
+    );
+    let serialized =
+        serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容序列化失败：{error}"),
+        })?;
+    let digest: [u8; 32] = Sha256::digest(serialized.as_bytes()).into();
+    remember_cached_mindmap_document(&serialized, digest, document);
+    Ok(serialized)
 }
 
 /// Apply one sheet-scoped command to in-memory content without touching the
@@ -960,26 +1200,96 @@ pub fn apply_mindmap_sheet_edit_content(
     sheet_index: u32,
     edit: MindmapSheetEditDto,
 ) -> Result<String, KiteError> {
+    apply_mindmap_content_edit(
+        content_json,
+        sheet_index,
+        MindmapContentEditDto::Sheet { edit },
+    )
+}
+
+/// Apply one typed content edit in memory. The document is parsed, mutated,
+/// validated, and serialized once so native inspectors can update a large
+/// XMind graph without several JSON/FFI round trips.
+#[uniffi::export]
+pub fn apply_mindmap_content_edit(
+    content_json: String,
+    sheet_index: u32,
+    edit: MindmapContentEditDto,
+) -> Result<String, KiteError> {
     let sheet_index = usize::try_from(sheet_index).map_err(|_| KiteError::OperationFailed {
         message: "sheet_index 超出平台范围".to_string(),
     })?;
-    let command = sheet_edit_command(sheet_index, edit)?;
     let mut content: Value =
         serde_json::from_str(&content_json).map_err(|error| KiteError::OperationFailed {
             message: format!("Mindmap 内容不是有效 JSON：{error}"),
         })?;
-    crate::mindmap::session::apply_command_to_content(&mut content, &command)
-        .map_err(|message| KiteError::OperationFailed { message })?;
-    crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
-        KiteError::OperationFailed {
-            message: error.to_string(),
-        }
+    let sheet_u32 = u32::try_from(sheet_index).map_err(|_| KiteError::OperationFailed {
+        message: "sheet_index 超出平台范围".to_string(),
     })?;
+    match edit {
+        MindmapContentEditDto::Sheet { edit } => {
+            let command = sheet_edit_command(sheet_index, edit)?;
+            crate::mindmap::session::apply_command_to_content(&mut content, &command)
+                .map_err(|message| KiteError::OperationFailed { message })?;
+        }
+        MindmapContentEditDto::GraphStyle { patch } => {
+            update_mindmap_document_style_in_content(&mut content, sheet_u32, patch)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::TopicStyle { topic_id, style } => {
+            update_mindmap_topic_style_in_content(&mut content, sheet_u32, topic_id, style)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::Priority { topic_id, level } => {
+            set_mindmap_priority_in_content(&mut content, sheet_u32, topic_id, level)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::TaskProgress {
+            topic_id,
+            marker_id,
+        } => {
+            set_mindmap_task_progress_in_content(&mut content, sheet_u32, topic_id, marker_id)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::AddMarker {
+            topic_id,
+            marker_id,
+        } => {
+            add_mindmap_marker_in_content(&mut content, sheet_u32, topic_id, marker_id)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::RemoveMarker {
+            topic_id,
+            marker_id,
+        } => {
+            remove_mindmap_marker_in_content(&mut content, sheet_u32, topic_id, marker_id)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::ToggleTodo { topic_id } => {
+            toggle_mindmap_todo_in_content(&mut content, sheet_u32, topic_id)
+                .map_err(mindmap_error)?;
+        }
+        MindmapContentEditDto::InsertDate { topic_id, request } => {
+            insert_mindmap_date_in_content(&mut content, sheet_u32, topic_id, request)
+                .map_err(mindmap_error)?;
+        }
+    }
+    let document = Arc::new(
+        crate::mindmap::MindmapDocument::from_content_value(&content).map_err(|error| {
+            KiteError::OperationFailed {
+                message: error.to_string(),
+            }
+        })?,
+    );
     crate::mindmap::editing::validate_global_topic_ids(&content)
         .map_err(|message| KiteError::OperationFailed { message })?;
-    serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
-        message: format!("Mindmap 内容序列化失败：{error}"),
-    })
+    let serialized =
+        serde_json::to_string(&content).map_err(|error| KiteError::OperationFailed {
+            message: format!("Mindmap 内容序列化失败：{error}"),
+        })?;
+    let digest: [u8; 32] = Sha256::digest(serialized.as_bytes()).into();
+    remember_cached_mindmap_document(&serialized, digest, document);
+    Ok(serialized)
 }
 
 #[uniffi::export]
@@ -2987,6 +3297,71 @@ mod tests {
         assert_eq!(dto.node_fill.as_deref(), Some("#FAFAFA"));
         assert_eq!(dto.border_width, Some(2.0));
         assert_eq!(dto.corner_radius, Some(9));
+    }
+
+    #[test]
+    fn typed_content_edit_covers_structural_format_and_semantic_capabilities() {
+        let mut content = fixture().to_string();
+        content = apply_mindmap_content_edit(
+            content,
+            0,
+            MindmapContentEditDto::TopicStyle {
+                topic_id: "a".to_string(),
+                style: MindmapTopicStyleDto {
+                    font_size: Some(18.0),
+                    ..MindmapTopicStyleDto::default()
+                },
+            },
+        )
+        .expect("topic style");
+        content = apply_mindmap_content_edit(
+            content,
+            0,
+            MindmapContentEditDto::Priority {
+                topic_id: "a".to_string(),
+                level: 2,
+            },
+        )
+        .expect("priority");
+        content = apply_mindmap_content_edit(
+            content,
+            0,
+            MindmapContentEditDto::ToggleTodo {
+                topic_id: "a".to_string(),
+            },
+        )
+        .expect("todo");
+        content = apply_mindmap_content_edit(
+            content,
+            0,
+            MindmapContentEditDto::Sheet {
+                edit: MindmapSheetEditDto::Rename {
+                    topic_id: "a".to_string(),
+                    title: "Renamed in one pass".to_string(),
+                },
+            },
+        )
+        .expect("rename");
+        let value: Value = serde_json::from_str(&content).expect("edited JSON");
+        let topic = &value[0]["rootTopic"]["children"]["attached"][0];
+        assert_eq!(topic["title"], "Renamed in one pass");
+        assert_eq!(topic["style"]["properties"]["fo:font-size"], "18pt");
+        assert!(
+            topic["markers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|marker| marker["markerId"] == "priority-2")
+        );
+        assert!(
+            topic["markers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|marker| marker["markerId"] == "task-done")
+        );
+        assert_eq!(value[0]["rootTopic"]["unknown"]["keep"], true);
+        assert_eq!(topic["future"], 1);
     }
 
     #[test]

@@ -92,11 +92,11 @@ capture_window() {
     window_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["windowNumber"])' "$ready")"
     if [[ "$mode" == "editor-tabs" || "$mode" == "editor-tabs-3" || "$mode" == "editor-restore" ]]; then
         local tab_count
-        tab_count="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("tabbedWindowCount", 1))' "$ready")"
+        tab_count="$(python3 -c 'import json, sys; data=json.load(open(sys.argv[1], encoding="utf-8")); print(data.get("documentTabCount", data.get("tabbedWindowCount", 1)))' "$ready")"
         local required_tabs=2
         [[ "$mode" == "editor-tabs-3" || "$mode" == "editor-restore" ]] && required_tabs=3
         if (( tab_count < required_tabs )); then
-            echo "editor-tabs acceptance did not create native window tabs (count=$tab_count)" >&2
+            echo "editor-tabs acceptance did not create content-scoped document tabs (count=$tab_count)" >&2
             return 1
         fi
         if [[ "$mode" == "editor-tabs-3" ]]; then

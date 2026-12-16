@@ -225,7 +225,11 @@ enum MindmapTreeCanonicalizer {
         }
     }
 
-    static func parse(contentJSON: String, sheetIndex: Int = 0) throws -> MindmapTreeParseResult {
+    static func parse(
+        contentJSON: String,
+        sheetIndex: Int = 0,
+        clampSheetIndex: Bool = false
+    ) throws -> MindmapTreeParseResult {
         let data = Data(contentJSON.utf8)
         let rootObject: Any
         do {
@@ -236,10 +240,13 @@ enum MindmapTreeCanonicalizer {
         guard let sheets = rootObject as? [[String: Any]] else {
             throw MindmapTreeCanonicalizationError.invalidRootShape
         }
-        guard sheets.indices.contains(sheetIndex) else {
+        let resolvedSheetIndex = clampSheetIndex && !sheets.isEmpty
+            ? min(max(0, sheetIndex), sheets.count - 1)
+            : sheetIndex
+        guard sheets.indices.contains(resolvedSheetIndex) else {
             throw MindmapTreeCanonicalizationError.sheetOutOfRange(sheetIndex)
         }
-        let sheet = sheets[sheetIndex]
+        let sheet = sheets[resolvedSheetIndex]
         guard let rootTopic = sheet["rootTopic"] as? [String: Any] else {
             throw MindmapTreeCanonicalizationError.missingRootTopic
         }
@@ -347,8 +354,8 @@ enum MindmapTreeCanonicalizer {
             structure: structureName(structureClass),
             structureClass: structureClass,
             connector: parseConnector(sheet: sheet, rootTopic: rootTopic),
-            sheetIndex: sheetIndex,
-            sheetTitle: sheetTitles[sheetIndex],
+            sheetIndex: resolvedSheetIndex,
+            sheetTitle: sheetTitles[resolvedSheetIndex],
             sheetTitles: sheetTitles,
             sheetCount: sheets.count,
             relationshipCount: parseRelationshipVisuals(value: sheet["relationships"]).count,
@@ -698,14 +705,25 @@ private func parseConnector(sheet: [String: Any], rootTopic: [String: Any]) -> M
     let theme = sheet["theme"] as? [String: Any]
     let centralTopic = theme?["centralTopic"] as? [String: Any]
     let themeProperties = centralTopic?["properties"] as? [String: Any]
-    let properties = rootProperties ?? themeProperties
-    guard let properties else { return MindmapCanonicalConnector() }
+
+    func value(_ key: String) -> Any? {
+        rootProperties?[key] ?? themeProperties?[key]
+    }
+
+    func stringValue(_ key: String) -> String? {
+        if let value = value(key) as? String { return value }
+        if let number = numberValue(value(key)) {
+            return number == number.rounded() ? String(Int64(number)) : String(number)
+        }
+        return nil
+    }
+
     return MindmapCanonicalConnector(
-        kind: (properties["line-class"] as? String).map(connectorKindName),
-        cornerRadius: propertyString(properties, key: "line-corner"),
-        width: propertyString(properties, key: "line-width"),
-        color: propertyString(properties, key: "line-color"),
-        pattern: propertyString(properties, key: "line-pattern")
+        kind: (value("line-class") as? String).map(connectorKindName),
+        cornerRadius: stringValue("line-corner"),
+        width: stringValue("line-width"),
+        color: stringValue("line-color"),
+        pattern: stringValue("line-pattern")
     )
 }
 

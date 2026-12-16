@@ -656,7 +656,20 @@ fn typed_ffi_exposes_document_search_and_scene_contract() {
     assert_eq!(scene.edge_count, 22);
     let decoded: Value = serde_json::from_str(&scene.scene_json).unwrap();
     assert_eq!(decoded["schemaVersion"], 1);
-    assert_eq!(decoded["nodes"].as_array().unwrap().len(), 24);
+    let nodes = decoded["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 24);
+    assert_eq!(decoded["sheetId"], "1fb9723a328b06763d296b8fee");
+    for node in nodes {
+        assert!(node.get("id").is_some());
+        assert!(node.get("rect").is_some());
+        assert!(
+            node.get("title").is_none()
+                && node.get("style").is_none()
+                && node.get("markers").is_none()
+                && node.get("hasNotes").is_none(),
+            "layout wire must not ship topic metadata to native canvases"
+        );
+    }
 }
 
 #[test]

@@ -23,7 +23,14 @@ enum KitePlatform {
 
     @MainActor
     static func openMindmapConversion(_ path: String) {
-        KiteMindmapImportWindowController.open(sourcePath: path)
+        KiteMindmapDirectOpen.convertIfNeeded(sourcePath: path) { result in
+            switch result {
+            case .success(let outputPath):
+                KiteMindmapDirectOpen.openInWorkspace(outputPath)
+            case .failure(let error):
+                KiteMindmapDirectOpen.presentError(error)
+            }
+        }
     }
 
     @MainActor
@@ -81,6 +88,39 @@ enum KitePlatform {
 
     static func isMindmapFile(_ path: String) -> Bool {
         URL(fileURLWithPath: path).pathExtension.lowercased() == "xmind"
+    }
+
+    /// Mindmap-only formats that Kite can convert to `.xmind` but does not edit
+    /// in place. `.md` is intentionally excluded because opening it normally
+    /// should continue to use the Markdown editor.
+    static func requiresMindmapConversion(_ path: String) -> Bool {
+        let extensionName = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return ["mm", "freemind", "opml", "opmlm"].contains(extensionName)
+    }
+
+    /// Extensions accepted by the explicit “打开 Mindmap 或文档” file picker.
+    /// The exact extension list is used instead of
+    /// `UTType` filtering because `.mm` is shared with Objective-C++ sources.
+    @MainActor
+    static func mindmapOpenExtensions() -> [String] {
+        var extensions = [
+            "xmind",
+            "md", "markdown", "mdx", "mk",
+            "txt", "text", "log",
+            "docx", "html", "htm",
+            "mm", "freemind",
+            "opml", "opmlm",
+        ]
+        let capability = KiteCapabilityClient(core: KiteCore())
+        if let formats = try? capability.mindmapFormats() {
+            for format in formats where format.supported {
+                extensions.append(contentsOf: format.extensions)
+            }
+        }
+        var seen = Set<String>()
+        return extensions
+            .map { $0.lowercased() }
+            .filter { seen.insert($0).inserted }
     }
 
     static func isMarkdownFile(_ path: String) -> Bool {

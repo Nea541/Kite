@@ -57,9 +57,34 @@ private struct MindmapViewportCacheKey: Equatable {
 }
 
 private struct MindmapViewportSelection {
-    let nodeIDs: [String]
-    let nodeIDSet: Set<String>
+    let nodeIndices: [Int]
     let edgeIndices: [Int]
+    let relationshipIndices: [Int]
+    let boundaryIndices: [Int]
+    let summaryIndices: [Int]
+}
+
+private struct MindmapOverlayBounds {
+    let index: Int
+    let minX: CGFloat
+    let maxX: CGFloat
+    let minY: CGFloat
+    let maxY: CGFloat
+}
+
+private struct MindmapRetainedOverlayIndex {
+    let relationships: [MindmapOverlayBounds]
+    let relationshipMaxHeight: CGFloat
+    let boundaries: [MindmapOverlayBounds]
+    let boundaryMaxHeight: CGFloat
+    let summaries: [MindmapOverlayBounds]
+    let summaryMaxHeight: CGFloat
+
+    static let empty = Self(
+        relationships: [], relationshipMaxHeight: 0,
+        boundaries: [], boundaryMaxHeight: 0,
+        summaries: [], summaryMaxHeight: 0
+    )
 }
 
 private struct MindmapDenseTileKey: Hashable {
@@ -67,7 +92,7 @@ private struct MindmapDenseTileKey: Hashable {
     let row: Int
 }
 
-private struct MindmapDenseTileBuilder {
+private final class MindmapDenseTileBuilder {
     var bounds = CGRect.null
     var regularNodes = Path()
     var rootNodes = Path()
@@ -79,7 +104,7 @@ private struct MindmapDenseTileBuilder {
     var extremeEdges = Path()
     var edgeCount = 0
 
-    mutating func include(_ rect: CGRect) {
+    func include(_ rect: CGRect) {
         bounds = bounds.isNull ? rect : bounds.union(rect)
     }
 }
@@ -114,10 +139,16 @@ private enum MindmapDenseSceneBuilder {
     ) -> MindmapRetainedDenseScene {
         var tiles: [MindmapDenseTileKey: MindmapDenseTileBuilder] = [:]
         tiles.reserveCapacity(min(layout.nodes.count, 512))
+        func tileBuilder(for key: MindmapDenseTileKey) -> MindmapDenseTileBuilder {
+            if let tile = tiles[key] { return tile }
+            let tile = MindmapDenseTileBuilder()
+            tiles[key] = tile
+            return tile
+        }
         for node in layout.nodes {
             guard let topic = topics[node.id] else { continue }
             let key = tileKey(node.rect.midX, node.rect.midY)
-            var tile = tiles[key] ?? MindmapDenseTileBuilder()
+            let tile = tileBuilder(for: key)
             tile.include(node.rect)
             let normalPath = Path(
                 roundedRect: node.rect,
@@ -134,7 +165,6 @@ private enum MindmapDenseSceneBuilder {
                 tile.regularNodes.addPath(normalPath)
                 tile.regularExtremeNodes.addPath(extremePath)
             }
-            tiles[key] = tile
         }
         for edge in layout.edges {
             let edgeBounds = CGRect(
@@ -144,14 +174,13 @@ private enum MindmapDenseSceneBuilder {
                 height: abs(edge.end.y - edge.start.y)
             ).insetBy(dx: -1, dy: -1)
             let key = tileKey(edgeBounds.midX, edgeBounds.midY)
-            var tile = tiles[key] ?? MindmapDenseTileBuilder()
+            let tile = tileBuilder(for: key)
             tile.include(edgeBounds)
             addEdge(edge, to: &tile.edges, extreme: false,
                     connectorKind: connectorKind, structure: structure)
             addEdge(edge, to: &tile.extremeEdges, extreme: true,
                     connectorKind: connectorKind, structure: structure)
             tile.edgeCount += 1
-            tiles[key] = tile
         }
         return MindmapRetainedDenseScene(tiles: tiles.values.map {
             MindmapDenseTile(
@@ -274,8 +303,24 @@ struct MindmapDocumentTab: Identifiable, Equatable {
     let path: String
     let title: String
     let isActive: Bool
+    let isDirty: Bool
+    let isReadOnly: Bool
 
     var id: String { path }
+
+    init(
+        path: String,
+        title: String,
+        isActive: Bool,
+        isDirty: Bool = false,
+        isReadOnly: Bool = false
+    ) {
+        self.path = path
+        self.title = title
+        self.isActive = isActive
+        self.isDirty = isDirty
+        self.isReadOnly = isReadOnly
+    }
 }
 
 @MainActor
@@ -347,13 +392,30 @@ final class MindmapEditorModel: ObservableObject {
 
     private var viewportSize = CGSize(width: 1_000, height: 700)
     private var layoutRevision = 0
-    private var viewportSelectionCache: (key: MindmapViewportCacheKey, selection: MindmapViewportSelection)?
+    private var viewportCacheKey: MindmapViewportCacheKey?
+    private var visibleNodeIndexBuffer: [Int] = []
+    private var visibleEdgeIndexBuffer: [Int] = []
+    private var visibleRelationshipIndexBuffer: [Int] = []
+    private var visibleBoundaryIndexBuffer: [Int] = []
+    private var visibleSummaryIndexBuffer: [Int] = []
+    private var overlayIndexCache: (revision: Int, index: MindmapRetainedOverlayIndex)?
     private var denseSceneCache: (revision: Int, scene: MindmapRetainedDenseScene)?
+    private var outlineRevision = 0
+    private var outlineRowsCache: (revision: Int, query: String, rows: [MindmapOutlineRow])?
+    private var outlineSearchCache: (revision: Int, titles: [String: String], ids: [String: String])?
+    private var projectionCache: [(key: String, projection: MindmapDerivedProjection, weight: Int)] = []
+    private var projectionCacheWeight = 0
+    private static let projectionCacheEntryLimit = 4
+    private static let projectionCacheWeightLimit = 24 * 1024 * 1024
     private var didFit = false
     private var copiedTopicJSON: String?
     private var undoStack: [MindmapSnapshot] = []
     private var redoStack: [MindmapSnapshot] = []
     private var lastSavedContentJson: String
+    private var topicFormatBaseline = MindmapTopicFormatDraft()
+    private var zoomAnimationTask: Task<Void, Never>?
+    private var zoomTargetZoom: CGFloat?
+    private var zoomTargetPan: CGSize?
     private let recoveryStore: MindmapRecoveryStore
     private let autosavesHistory: Bool
     private let capability: KiteCapabilityClient
@@ -375,8 +437,21 @@ final class MindmapEditorModel: ObservableObject {
             throw KiteCapabilityClientError.operationFailed("Mindmap Provider 未返回文档会话。")
         }
         let openedDocument: MindmapDocumentDto
+        let initialParsed: MindmapTreeParseResult
         do {
-            openedDocument = try Self.projectDocument(session)
+            let payload = try Self.documentPayload(session)
+            initialParsed = try MindmapTreeCanonicalizer.parse(
+                contentJSON: payload.contentJson,
+                sheetIndex: 0,
+                clampSheetIndex: true
+            )
+            openedDocument = MindmapDocumentDto(
+                path: payload.path,
+                contentJson: payload.contentJson,
+                sourceSha256: payload.sourceSha256,
+                sheetCount: UInt32(clamping: initialParsed.sheetCount),
+                entryCount: payload.entryCount
+            )
         } catch {
             try? capability.closeDocument(session, discardDirty: false)
             throw error
@@ -389,24 +464,51 @@ final class MindmapEditorModel: ObservableObject {
         self.capability = capability
         self.documentSession = session
         applyDocumentState(session)
-        rebuildFromDocument(initial: true)
+        rebuildFromDocument(initial: true, preparsedTree: initialParsed)
         refreshRecoverySnapshot()
         if sceneFailure == nil { status = "Rust Core 已读取 \(topics.count) 个主题" }
     }
 
-    private static func projectDocument(_ session: KiteDocumentSession) throws -> MindmapDocumentDto {
+    private struct MindmapDocumentPayload {
+        let path: String
+        let contentJson: String
+        let sourceSha256: String
+        let entryCount: UInt32
+    }
+
+    private static func documentPayload(_ session: KiteDocumentSession) throws -> MindmapDocumentPayload {
         guard let path = session.descriptor.path,
               let content = session.content, content.kind == "mindmap", !content.truncated,
               let json = content.contentJSON, let entryCount = content.entryCount else {
             throw KiteCapabilityClientError.invalidResponse("Mindmap 会话缺少工作副本内容。")
         }
-        return MindmapDocumentDto(
-            path: path, contentJson: json, sourceSha256: session.state.baselineDiskSHA256,
-            sheetCount: UInt32(clamping: MindmapTreeCanonicalizer.sheetTitles(contentJSON: json).count),
+        return MindmapDocumentPayload(
+            path: path,
+            contentJson: json,
+            sourceSha256: session.state.baselineDiskSHA256,
             entryCount: entryCount
         )
     }
 
+    private static func projectDocument(
+        _ session: KiteDocumentSession,
+        knownContent: String? = nil,
+        knownSheetCount: Int? = nil
+    ) throws -> MindmapDocumentDto {
+        let payload = try documentPayload(session)
+        let sheetCount: Int
+        if let knownSheetCount, knownContent == payload.contentJson {
+            sheetCount = knownSheetCount
+        } else {
+            sheetCount = MindmapTreeCanonicalizer.sheetTitles(contentJSON: payload.contentJson).count
+        }
+        return MindmapDocumentDto(
+            path: payload.path, contentJson: payload.contentJson,
+            sourceSha256: payload.sourceSha256,
+            sheetCount: UInt32(clamping: sheetCount),
+            entryCount: payload.entryCount
+        )
+    }
     var selectedTopic: MindmapTopic? {
         selectedID.flatMap { topics[$0] }
     }
@@ -508,44 +610,165 @@ final class MindmapEditorModel: ObservableObject {
 
     var outlineRows: [MindmapOutlineRow] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cached = outlineRowsCache,
+           cached.revision == outlineRevision,
+           cached.query == query {
+            return cached.rows
+        }
         guard let rootID else { return [] }
+        let lowerQuery = query.localizedLowercase
+        let search = lowerQuery.isEmpty ? nil : outlineSearchKeys()
         var rows: [MindmapOutlineRow] = []
 
-        func append(_ id: String, depth: Int) {
-            guard let topic = topics[id] else { return }
-            if query.isEmpty || topic.title.localizedCaseInsensitiveContains(query)
-                || topic.id.localizedCaseInsensitiveContains(query) {
-                rows.append(
-                    MindmapOutlineRow(
-                        id: id,
-                        title: topic.title,
-                        depth: depth,
-                        childCount: topic.childIDs.count,
-                        isCollapsed: collapsedIDs.contains(id)
+        func appendTree(from startID: String) {
+            var stack: [(id: String, depth: Int)] = [(startID, 0)]
+            while let (id, depth) = stack.popLast() {
+                guard rows.count < 40 || query.isEmpty else { return }
+                guard let topic = topics[id] else { continue }
+                let matches = query.isEmpty
+                    || search?.titles[id]?.contains(lowerQuery) == true
+                    || search?.ids[id]?.contains(lowerQuery) == true
+                if matches {
+                    rows.append(
+                        MindmapOutlineRow(
+                            id: id,
+                            title: topic.title,
+                            depth: depth,
+                            childCount: topic.childIDs.count,
+                            isCollapsed: collapsedIDs.contains(id)
+                        )
                     )
-                )
-                if !query.isEmpty && rows.count >= 40 {
-                    return
                 }
-            }
-            guard !query.isEmpty || !collapsedIDs.contains(id) else { return }
-            for childID in topic.childIDs {
-                append(childID, depth: depth + 1)
-                if !query.isEmpty && rows.count >= 40 {
-                    return
+                guard query.isEmpty || !collapsedIDs.contains(id) else { continue }
+                if !query.isEmpty && rows.count >= 40 { return }
+                for childID in topic.childIDs.reversed() {
+                    stack.append((childID, depth + 1))
                 }
             }
         }
 
-        append(rootID, depth: 0)
+        appendTree(from: rootID)
         for detachedRoot in projectedTree?.detachedRootIDs ?? [] where query.isEmpty || rows.count < 40 {
-            append(detachedRoot, depth: 0)
+            appendTree(from: detachedRoot)
         }
+        outlineRowsCache = (outlineRevision, query, rows)
         return rows
     }
 
+    private func outlineSearchKeys() -> (titles: [String: String], ids: [String: String]) {
+        if let cached = outlineSearchCache, cached.revision == outlineRevision {
+            return (cached.titles, cached.ids)
+        }
+        var titles: [String: String] = [:]
+        var ids: [String: String] = [:]
+        titles.reserveCapacity(topics.count)
+        ids.reserveCapacity(topics.count)
+        for (id, topic) in topics {
+            titles[id] = topic.title.localizedLowercase
+            ids[id] = id.localizedLowercase
+        }
+        let cache = (revision: outlineRevision, titles: titles, ids: ids)
+        outlineSearchCache = cache
+        return (titles, ids)
+    }
     func noteInteraction(_ interaction: String) {
         perfInteraction = interaction
+    }
+
+    private func retainedOverlayIndex() -> MindmapRetainedOverlayIndex {
+        if let cached = overlayIndexCache, cached.revision == layoutRevision {
+            return cached.index
+        }
+        let padding: CGFloat = 256
+        var relationships: [MindmapOverlayBounds] = []
+        relationships.reserveCapacity(self.relationships.count)
+        for (index, relationship) in self.relationships.enumerated() {
+            guard let start = layout.nodeMap[relationship.end1ID],
+                  let end = layout.nodeMap[relationship.end2ID] else { continue }
+            let curve = relationshipCurveGeometry(start: start, end: end)
+            let minX = min(start.rect.midX, end.rect.midX, curve.control.x) - padding
+            let maxX = max(start.rect.midX, end.rect.midX, curve.control.x) + padding
+            let minY = min(start.rect.midY, end.rect.midY, curve.control.y) - padding
+            let maxY = max(start.rect.midY, end.rect.midY, curve.control.y) + padding
+            relationships.append(
+                MindmapOverlayBounds(
+                    index: index, minX: minX, maxX: maxX, minY: minY, maxY: maxY
+                )
+            )
+        }
+        relationships.sort { $0.minY < $1.minY }
+        var boundaries: [MindmapOverlayBounds] = []
+        boundaries.reserveCapacity(self.boundaries.count)
+        for (index, boundary) in self.boundaries.enumerated() {
+            guard let node = layout.nodeMap[boundary.ownerID] else { continue }
+            let rect = node.rect.insetBy(dx: -12 - padding, dy: -10 - padding)
+            boundaries.append(
+                MindmapOverlayBounds(
+                    index: index, minX: rect.minX, maxX: rect.maxX,
+                    minY: rect.minY, maxY: rect.maxY
+                )
+            )
+        }
+        boundaries.sort { $0.minY < $1.minY }
+        var summaries: [MindmapOverlayBounds] = []
+        summaries.reserveCapacity(self.summaries.count)
+        for (index, summary) in self.summaries.enumerated() {
+            guard let node = layout.nodeMap[summary.ownerID] else { continue }
+            let rect = CGRect(
+                x: node.rect.minX - 16 - padding,
+                y: node.rect.maxY + 4 - padding,
+                width: 32 + padding * 2,
+                height: 18 + padding * 2
+            )
+            summaries.append(
+                MindmapOverlayBounds(
+                    index: index, minX: rect.minX, maxX: rect.maxX,
+                    minY: rect.minY, maxY: rect.maxY
+                )
+            )
+        }
+        summaries.sort { $0.minY < $1.minY }
+        let index = MindmapRetainedOverlayIndex(
+            relationships: relationships,
+            relationshipMaxHeight: relationships.map { $0.maxY - $0.minY }.max() ?? 0,
+            boundaries: boundaries,
+            boundaryMaxHeight: boundaries.map { $0.maxY - $0.minY }.max() ?? 0,
+            summaries: summaries,
+            summaryMaxHeight: summaries.map { $0.maxY - $0.minY }.max() ?? 0
+        )
+        overlayIndexCache = (layoutRevision, index)
+        return index
+    }
+
+    private func collectVisibleOverlays(
+        _ bounds: [MindmapOverlayBounds],
+        maxHeight: CGFloat,
+        viewport: CGRect,
+        into output: inout [Int]
+    ) {
+        output.removeAll(keepingCapacity: true)
+        guard !bounds.isEmpty else { return }
+        let firstTop = viewport.minY - maxHeight
+        var low = 0
+        var high = bounds.count
+        while low < high {
+            let middle = (low + high) / 2
+            if bounds[middle].minY < firstTop {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        output.reserveCapacity(min(bounds.count - low, 512))
+        for offset in low..<bounds.count {
+            let entry = bounds[offset]
+            if entry.minY > viewport.maxY { break }
+            if entry.maxX >= viewport.minX && entry.minX <= viewport.maxX
+                && entry.maxY >= viewport.minY {
+                output.append(entry.index)
+            }
+        }
+        output.sort()
     }
 
     fileprivate func retainedDenseScene() -> MindmapRetainedDenseScene {
@@ -576,50 +799,88 @@ final class MindmapEditorModel: ObservableObject {
             zoom: zoom,
             strokeOverscan: strokeOverscan
         )
-        if let cached = viewportSelectionCache, cached.key == key {
-            return cached.selection
+        if viewportCacheKey == key {
+            return MindmapViewportSelection(
+                nodeIndices: visibleNodeIndexBuffer,
+                edgeIndices: visibleEdgeIndexBuffer,
+                relationshipIndices: visibleRelationshipIndexBuffer,
+                boundaryIndices: visibleBoundaryIndexBuffer,
+                summaryIndices: visibleSummaryIndexBuffer
+            )
         }
 
-        var nodeIDs = viewportSelectionCache?.selection.nodeIDs ?? []
-        nodeIDs.removeAll(keepingCapacity: true)
-        let nodeIndices = layout.visibleNodeIndices(
-            canvasSize: canvasSize,
-            pan: pan,
-            zoom: zoom,
-            overscan: overscan
-        )
-        nodeIDs.reserveCapacity(nodeIndices.count)
-        var nodeIDSet = Set<String>()
-        nodeIDSet.reserveCapacity(nodeIndices.count)
-        for index in nodeIndices {
-            let id = layout.nodes[index].id
-            nodeIDs.append(id)
-            nodeIDSet.insert(id)
-        }
-        let edgeIndices = layout.visibleEdgeIndices(
+        layout.visibleNodeIndices(
             canvasSize: canvasSize,
             pan: pan,
             zoom: zoom,
             overscan: overscan,
-            strokeOverscan: strokeOverscan
+            into: &visibleNodeIndexBuffer
         )
-        let selection = MindmapViewportSelection(
-            nodeIDs: nodeIDs,
-            nodeIDSet: nodeIDSet,
-            edgeIndices: edgeIndices
+        layout.visibleEdgeIndices(
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: zoom,
+            overscan: overscan,
+            strokeOverscan: strokeOverscan,
+            into: &visibleEdgeIndexBuffer
         )
-        viewportSelectionCache = (key, selection)
-        return selection
+        let scale = max(0.01, zoom)
+        let originX = canvasSize.width / 2 + pan.width
+        let originY = canvasSize.height / 2 + pan.height
+        let worldViewport = CGRect(
+            x: (-overscan - originX) / scale,
+            y: (-overscan - originY) / scale,
+            width: (canvasSize.width + overscan * 2) / scale,
+            height: (canvasSize.height + overscan * 2) / scale
+        )
+        let overlays = retainedOverlayIndex()
+        collectVisibleOverlays(
+            overlays.relationships,
+            maxHeight: overlays.relationshipMaxHeight,
+            viewport: worldViewport,
+            into: &visibleRelationshipIndexBuffer
+        )
+        collectVisibleOverlays(
+            overlays.boundaries,
+            maxHeight: overlays.boundaryMaxHeight,
+            viewport: worldViewport,
+            into: &visibleBoundaryIndexBuffer
+        )
+        collectVisibleOverlays(
+            overlays.summaries,
+            maxHeight: overlays.summaryMaxHeight,
+            viewport: worldViewport,
+            into: &visibleSummaryIndexBuffer
+        )
+        viewportCacheKey = key
+        return MindmapViewportSelection(
+            nodeIndices: visibleNodeIndexBuffer,
+            edgeIndices: visibleEdgeIndexBuffer,
+            relationshipIndices: visibleRelationshipIndexBuffer,
+            boundaryIndices: visibleBoundaryIndexBuffer,
+            summaryIndices: visibleSummaryIndexBuffer
+        )
     }
 
     func visibleNodeIDs(canvasSize: CGSize, overscan: CGFloat = 80) -> Set<String> {
-        visibleViewportSelection(canvasSize: canvasSize, overscan: overscan).nodeIDSet
+        let selection = visibleViewportSelection(canvasSize: canvasSize, overscan: overscan)
+        return Set(selection.nodeIndices.map { layout.nodes[$0].id })
     }
 
     private func installLayout(_ nextLayout: MindmapCoreSceneLayout) {
+        cancelZoomAnimation()
         layout = nextLayout
         layoutRevision &+= 1
-        viewportSelectionCache = nil
+        outlineRevision &+= 1
+        outlineRowsCache = nil
+        outlineSearchCache = nil
+        viewportCacheKey = nil
+        visibleNodeIndexBuffer.removeAll(keepingCapacity: true)
+        visibleEdgeIndexBuffer.removeAll(keepingCapacity: true)
+        visibleRelationshipIndexBuffer.removeAll(keepingCapacity: true)
+        visibleBoundaryIndexBuffer.removeAll(keepingCapacity: true)
+        visibleSummaryIndexBuffer.removeAll(keepingCapacity: true)
+        overlayIndexCache = nil
         denseSceneCache = nil
     }
 
@@ -1044,28 +1305,100 @@ final class MindmapEditorModel: ObservableObject {
         performDocumentOperation(.date(topic: topicID, request: request), status: "已插入日期")
     }
 
+    var hasUnappliedTopicFormat: Bool {
+        topicFormat != topicFormatBaseline
+    }
+
+    /// Returns the rendered style for a topic, overlaying the selected topic's
+    /// Inspector draft so formatting changes preview live before they are saved.
+    func previewTopicStyle(for topic: MindmapTopic) -> MindmapTopicVisualStyle {
+        guard topic.id == selectedID, hasUnappliedTopicFormat else { return topic.style }
+        var style = topic.style
+        let fontFamily = topicFormat.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        style.fontFamily = fontFamily.isEmpty ? nil : fontFamily
+        style.fontSize = topicFormat.fontSize
+        style.fontWeight = topicFormat.fontWeight
+        style.italic = topicFormat.italic
+        style.underline = topicFormat.underline
+        style.strike = topicFormat.strike
+        style.textColorHex = topicFormat.textColorHex
+        style.fillColorHex = topicFormat.fillColorHex
+        style.borderColorHex = topicFormat.borderColorHex
+        style.borderWidth = topicFormat.borderWidth
+        style.borderPattern = topicFormat.borderPattern
+        style.cornerRadius = topicFormat.cornerRadius
+        style.alignment = topicFormat.alignment
+        style.lineHeight = topicFormat.lineHeight.isEmpty ? nil : topicFormat.lineHeight
+        style.letterSpacing = topicFormat.letterSpacing.isEmpty ? nil : topicFormat.letterSpacing
+        return style
+    }
+
     func applyTopicFormat() {
         guard let topicID = selectedID else { return }
+        let baseline = topicFormatBaseline
+        let draft = topicFormat
+        func changed(_ lhs: String, _ rhs: String) -> Bool {
+            lhs.caseInsensitiveCompare(rhs) != .orderedSame
+        }
+        let fontFamily = draft.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         let style = MindmapTopicStyleDto(
-            fontFamily: topicFormat.fontFamily.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            fontFamily: fontFamily == baseline.fontFamily
                 ? nil
-                : topicFormat.fontFamily,
-            fontSize: topicFormat.fontSize,
-            fontWeight: topicFormat.fontWeight,
-            italic: topicFormat.italic,
-            underline: topicFormat.underline,
-            strike: topicFormat.strike,
-            textColor: topicFormat.textColorHex,
-            alignment: topicFormat.alignment,
-            lineHeight: topicFormat.lineHeight.isEmpty ? nil : topicFormat.lineHeight,
-            letterSpacing: topicFormat.letterSpacing.isEmpty ? nil : topicFormat.letterSpacing,
-            nodeFill: topicFormat.fillColorHex,
-            borderColor: topicFormat.borderColorHex,
-            borderWidth: topicFormat.borderWidth,
-            borderPattern: topicFormat.borderPattern,
-            cornerRadius: UInt16(max(0, min(512, topicFormat.cornerRadius)))
+                : (fontFamily.isEmpty ? nil : fontFamily),
+            fontSize: draft.fontSize == baseline.fontSize ? nil : draft.fontSize,
+            fontWeight: draft.fontWeight == baseline.fontWeight ? nil : draft.fontWeight,
+            italic: draft.italic == baseline.italic ? nil : draft.italic,
+            underline: draft.underline == baseline.underline ? nil : draft.underline,
+            strike: draft.strike == baseline.strike ? nil : draft.strike,
+            textColor: changed(draft.textColorHex, baseline.textColorHex)
+                ? draft.textColorHex
+                : nil,
+            alignment: draft.alignment == baseline.alignment ? nil : draft.alignment,
+            lineHeight: draft.lineHeight == baseline.lineHeight
+                ? nil
+                : (draft.lineHeight.isEmpty ? nil : draft.lineHeight),
+            letterSpacing: draft.letterSpacing == baseline.letterSpacing
+                ? nil
+                : (draft.letterSpacing.isEmpty ? nil : draft.letterSpacing),
+            nodeFill: changed(draft.fillColorHex, baseline.fillColorHex)
+                ? draft.fillColorHex
+                : nil,
+            borderColor: changed(draft.borderColorHex, baseline.borderColorHex)
+                ? draft.borderColorHex
+                : nil,
+            borderWidth: draft.borderWidth == baseline.borderWidth ? nil : draft.borderWidth,
+            borderPattern: draft.borderPattern == baseline.borderPattern
+                ? nil
+                : draft.borderPattern,
+            cornerRadius: draft.cornerRadius == baseline.cornerRadius
+                ? nil
+                : UInt16(max(0, min(512, draft.cornerRadius)))
         )
-        performDocumentOperation(.topicStyle(topic: topicID, style: style), status: "已更新文字与节点格式")
+        let hasChanges = [
+            style.fontFamily != nil,
+            style.fontSize != nil,
+            style.fontWeight != nil,
+            style.italic != nil,
+            style.underline != nil,
+            style.strike != nil,
+            style.textColor != nil,
+            style.alignment != nil,
+            style.lineHeight != nil,
+            style.letterSpacing != nil,
+            style.nodeFill != nil,
+            style.borderColor != nil,
+            style.borderWidth != nil,
+            style.borderPattern != nil,
+            style.cornerRadius != nil,
+        ].contains(true)
+        guard hasChanges else {
+            status = "没有需要应用的格式更改"
+            return
+        }
+        performDocumentOperation(
+            .topicStyle(topic: topicID, style: style),
+            status: "已更新文字与节点格式"
+        )
     }
 
     func toggleZenMode() {
@@ -1073,10 +1406,12 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func zoomReset() {
+        cancelZoomAnimation()
         zoom = 1
     }
 
     func centerRoot() {
+        cancelZoomAnimation()
         guard let rootID, let root = layout.nodeMap[rootID] else { return }
         pan = CGSize(
             width: -viewportSize.width * 0.32,
@@ -1129,14 +1464,109 @@ final class MindmapEditorModel: ObservableObject {
         rebuildLayout(collapsed: collapsedIDs.union([id]))
     }
 
-    func zoomIn() {
+    static let minimumZoom: CGFloat = 0.04
+    static let maximumZoom: CGFloat = 2.2
+    private static let zoomAnimationDuration: TimeInterval = 0.14
+
+    func cancelZoomAnimation() {
+        zoomAnimationTask?.cancel()
+        zoomAnimationTask = nil
+        zoomTargetZoom = nil
+        zoomTargetPan = nil
+    }
+
+    func zoom(
+        by factor: CGFloat,
+        around point: CGPoint? = nil,
+        canvasSize: CGSize? = nil,
+        animated: Bool = false
+    ) {
+        guard factor.isFinite, factor > 0 else { return }
+        let baseZoom = animated ? (zoomTargetZoom ?? zoom) : zoom
+        let basePan = animated ? (zoomTargetPan ?? pan) : pan
+        guard baseZoom > 0 else { return }
+        let nextZoom = max(Self.minimumZoom, min(Self.maximumZoom, baseZoom * factor))
+        guard abs(nextZoom - baseZoom) > 0.0001 else { return }
+
         noteInteraction("zoom")
-        zoom = min(2.2, zoom * 1.18)
+        var nextPan = basePan
+        if let point, let canvasSize, canvasSize.width > 0, canvasSize.height > 0 {
+            let ratio = nextZoom / baseZoom
+            let offset = CGPoint(
+                x: point.x - canvasSize.width / 2 - basePan.width,
+                y: point.y - canvasSize.height / 2 - basePan.height
+            )
+            nextPan = CGSize(
+                width: basePan.width + offset.x * (1 - ratio),
+                height: basePan.height + offset.y * (1 - ratio)
+            )
+        }
+
+        guard animated else {
+            cancelZoomAnimation()
+            pan = nextPan
+            zoom = nextZoom
+            return
+        }
+
+        zoomTargetZoom = nextZoom
+        zoomTargetPan = nextPan
+        startZoomAnimation(toZoom: nextZoom, targetPan: nextPan)
+    }
+
+    private func startZoomAnimation(toZoom: CGFloat, targetPan: CGSize) {
+        zoomAnimationTask?.cancel()
+        let fromZoom = zoom
+        let fromPan = pan
+        if abs(toZoom - fromZoom) < 0.0001,
+           abs(targetPan.width - fromPan.width) < 0.0001,
+           abs(targetPan.height - fromPan.height) < 0.0001 {
+            zoom = toZoom
+            pan = targetPan
+            zoomTargetZoom = nil
+            zoomTargetPan = nil
+            zoomAnimationTask = nil
+            return
+        }
+
+        let startedAt = Date()
+        zoomAnimationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                let progress = min(
+                    1,
+                    Date().timeIntervalSince(startedAt) / Self.zoomAnimationDuration
+                )
+                let eased = CGFloat(1 - pow(1 - progress, 3))
+                self.zoom = fromZoom + (toZoom - fromZoom) * eased
+                self.pan = CGSize(
+                    width: fromPan.width + (targetPan.width - fromPan.width) * eased,
+                    height: fromPan.height + (targetPan.height - fromPan.height) * eased
+                )
+                if progress >= 1 { break }
+                do {
+                    try await Task.sleep(nanoseconds: 8_000_000)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.zoom = toZoom
+            self.pan = targetPan
+            if self.zoomTargetZoom == toZoom && self.zoomTargetPan == targetPan {
+                self.zoomTargetZoom = nil
+                self.zoomTargetPan = nil
+                self.zoomAnimationTask = nil
+            }
+        }
+    }
+
+    func zoomIn() {
+        zoom(by: 1.18, animated: true)
     }
 
     func zoomOut() {
-        noteInteraction("zoom")
-        zoom = max(0.04, zoom / 1.18)
+        zoom(by: 1 / 1.18, animated: true)
     }
 
     func updateViewport(_ size: CGSize) {
@@ -1149,13 +1579,17 @@ final class MindmapEditorModel: ObservableObject {
     }
 
     func fit() {
+        cancelZoomAnimation()
         let bounds = layout.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         let available = CGSize(
             width: max(200, viewportSize.width - 120),
             height: max(200, viewportSize.height - 120)
         )
-        zoom = max(0.04, min(1.15, min(available.width / bounds.width, available.height / bounds.height)))
+        zoom = max(
+            Self.minimumZoom,
+            min(1.15, min(available.width / bounds.width, available.height / bounds.height))
+        )
         pan = CGSize(
             width: -bounds.midX * zoom,
             height: -bounds.midY * zoom
@@ -1307,7 +1741,11 @@ final class MindmapEditorModel: ObservableObject {
         previousIDs: Set<String>,
         selectionRule: SelectionRule
     ) throws -> MindmapDerivedProjection {
-        let accepted = try Self.projectDocument(session)
+        let accepted = try Self.projectDocument(
+            session,
+            knownContent: requestedContent,
+            knownSheetCount: requestedProjection?.sheetTitles.count
+        )
         let projection: MindmapDerivedProjection
         if let requestedProjection, let requestedContent, accepted.contentJson == requestedContent {
             projection = requestedProjection.replacingDocument(accepted)
@@ -1513,19 +1951,21 @@ final class MindmapEditorModel: ObservableObject {
         projection.taskProgressMarkerID = topic.markers.first(where: { $0.family == "task" })?.id
             ?? topic.task?.effectiveTaskMarkerID
             ?? ""
+        let isRoot = topic.parentID == nil
         projection.topicFormat = MindmapTopicFormatDraft(
             fontFamily: topic.style.fontFamily ?? "",
             fontSize: topic.style.fontSize,
-            fontWeight: topic.style.fontWeight ?? "normal",
+            fontWeight: topic.style.fontWeight ?? (isRoot ? "600" : "500"),
             italic: topic.style.italic,
             underline: topic.style.underline,
             strike: topic.style.strike,
-            textColorHex: topic.style.textColorHex ?? "#1F2328",
-            fillColorHex: topic.style.fillColorHex ?? (topic.parentID == nil ? "#1B1D20" : "#F6F8FA"),
-            borderColorHex: topic.style.borderColorHex ?? "#D0D7DE",
+            textColorHex: topic.style.textColorHex ?? (isRoot ? "#FFFFFF" : "#1F201F"),
+            fillColorHex: topic.style.fillColorHex ?? (isRoot ? "#1A1B1C" : "#FBFAF2"),
+            borderColorHex: topic.style.borderColorHex ?? (isRoot ? "#1C1C1E" : "#D2D0CA"),
             borderWidth: topic.style.borderWidth,
             borderPattern: topic.style.borderPattern ?? "solid",
-            cornerRadius: topic.style.cornerRadius ?? (topic.shapeClass?.contains("rounded") == true ? 8 : 2),
+            cornerRadius: topic.style.cornerRadius
+                ?? (topic.shapeClass?.contains("rounded") == true ? 8 : 3),
             alignment: topic.style.alignment ?? "left",
             lineHeight: topic.style.lineHeight ?? "",
             letterSpacing: topic.style.letterSpacing ?? ""
@@ -1535,6 +1975,7 @@ final class MindmapEditorModel: ObservableObject {
 
     private func applyInspector(_ projection: MindmapInspectorProjection) {
         topicFormat = projection.topicFormat
+        topicFormatBaseline = projection.topicFormat
         topicMarkers = projection.topicMarkers
         priorityLevel = projection.priorityLevel
         taskProgressMarkerID = projection.taskProgressMarkerID
@@ -1570,7 +2011,13 @@ final class MindmapEditorModel: ObservableObject {
         case .keep(let id), .specific(let id):
             return parsed.topics[id] == nil ? parsed.rootID : id
         case .newest:
-            return Set(parsed.topics.keys).subtracting(previousIDs).sorted().first ?? parsed.rootID
+            var newest: String?
+            for id in parsed.topics.keys where !previousIDs.contains(id) {
+                if newest == nil || id < newest! {
+                    newest = id
+                }
+            }
+            return newest ?? parsed.rootID
         }
     }
 
@@ -1581,22 +2028,41 @@ final class MindmapEditorModel: ObservableObject {
         document: MindmapDocumentDto,
         initial: Bool,
         previousIDs: Set<String>,
-        selectionRule: SelectionRule
+        selectionRule: SelectionRule,
+        preparsedTree: MindmapTreeParseResult? = nil
     ) throws -> MindmapDerivedProjection {
-        let sheetTitles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: contentJSON)
-        guard !sheetTitles.isEmpty else {
-            throw MindmapProjectionError(message: "Mindmap 内容没有可用的 sheet")
+        let cacheKey = Self.contentCacheKey(contentJSON)
+        if let cached = cachedProjection(
+            key: cacheKey,
+            requestedSheetIndex: requestedSheetIndex,
+            collapsedIDs: collapsedIDs,
+            document: document,
+            initial: initial,
+            previousIDs: previousIDs,
+            selectionRule: selectionRule
+        ) {
+            return cached
         }
-        let sheetIndex = min(max(0, requestedSheetIndex), sheetTitles.count - 1)
-        let parsed = try MindmapTreeCanonicalizer.parse(
-            contentJSON: contentJSON,
-            sheetIndex: sheetIndex
-        )
+        let parsed: MindmapTreeParseResult
+        if let preparsedTree {
+            parsed = preparsedTree
+        } else {
+            do {
+                parsed = try MindmapTreeCanonicalizer.parse(
+                    contentJSON: contentJSON,
+                    sheetIndex: requestedSheetIndex,
+                    clampSheetIndex: true
+                )
+            } catch MindmapTreeCanonicalizationError.sheetOutOfRange {
+                throw MindmapProjectionError(message: "Mindmap 内容没有可用的 sheet")
+            }
+        }
+        let sheetTitles = parsed.sheetTitles
+        let sheetIndex = parsed.sheetIndex
         guard let rootID = parsed.rootID, parsed.topics[rootID] != nil else {
             throw MindmapProjectionError(message: "Mindmap 内容缺少 root topic")
         }
-        let style = try capability.mindmapStyle(contentJSON, sheet: sheetIndex)
-        let graphDraft = Self.graphDraft(from: style)
+        let graphDraft = Self.graphDraft(from: parsed)
         let selectedID = resolveSelectionID(
             parsed: parsed,
             initial: initial,
@@ -1624,7 +2090,7 @@ final class MindmapEditorModel: ObservableObject {
             throw MindmapProjectionError(message: "Core scene 与主题树不一致")
         }
         let inspector = try inspectorProjection(from: selectedID.flatMap { parsed.topics[$0] })
-        return MindmapDerivedProjection(
+        let projection = MindmapDerivedProjection(
             document: document,
             sheetTitles: sheetTitles,
             sheetIndex: sheetIndex,
@@ -1635,6 +2101,94 @@ final class MindmapEditorModel: ObservableObject {
             selectedID: selectedID,
             inspector: inspector
         )
+        rememberProjection(projection, key: cacheKey)
+        return projection
+    }
+
+    private static func contentCacheKey(_ contentJSON: String) -> String {
+        SHA256.hash(data: Data(contentJSON.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private func cachedProjection(
+        key: String,
+        requestedSheetIndex: Int,
+        collapsedIDs: Set<String>,
+        document: MindmapDocumentDto,
+        initial: Bool,
+        previousIDs: Set<String>,
+        selectionRule: SelectionRule
+    ) -> MindmapDerivedProjection? {
+        guard let index = projectionCache.firstIndex(where: { $0.key == key }) else {
+            return nil
+        }
+        let base = projectionCache[index].projection
+        let clampedSheetIndex = min(max(0, requestedSheetIndex), max(0, base.sheetTitles.count - 1))
+        guard base.sheetIndex == clampedSheetIndex else { return nil }
+        let selectedID = resolveSelectionID(
+            parsed: base.parsed,
+            initial: initial,
+            previousIDs: previousIDs,
+            rule: selectionRule
+        )
+        let switchingSheet = requestedSheetIndex != self.sheetIndex
+        var effectiveCollapsed: Set<String>
+        if initial || switchingSheet {
+            effectiveCollapsed = Set(
+                base.parsed.topics.values.lazy
+                    .filter { $0.depth >= 1 && $0.hasChildren }
+                    .map(\.id)
+            )
+        } else {
+            effectiveCollapsed = collapsedIDs.intersection(base.parsed.topics.keys)
+        }
+        var ancestor = selectedID.flatMap { base.parsed.topics[$0]?.parentID }
+        while let id = ancestor {
+            effectiveCollapsed.remove(id)
+            ancestor = base.parsed.topics[id]?.parentID
+        }
+        guard effectiveCollapsed == base.collapsedIDs else { return nil }
+        let inspector: MindmapInspectorProjection
+        do {
+            inspector = try inspectorProjection(from: selectedID.flatMap { base.parsed.topics[$0] })
+        } catch {
+            return nil
+        }
+        if index != 0 {
+            let entry = projectionCache.remove(at: index)
+            projectionCache.insert(entry, at: 0)
+        }
+        return MindmapDerivedProjection(
+            document: document,
+            sheetTitles: base.sheetTitles,
+            sheetIndex: base.sheetIndex,
+            parsed: base.parsed,
+            graphDraft: base.graphDraft,
+            collapsedIDs: base.collapsedIDs,
+            layout: base.layout,
+            selectedID: selectedID,
+            inspector: inspector
+        )
+    }
+
+    private func rememberProjection(_ projection: MindmapDerivedProjection, key: String) {
+        projectionCache.removeAll { entry in
+            if entry.key == key {
+                projectionCacheWeight -= entry.weight
+                return true
+            }
+            return false
+        }
+        let weight = projection.document.contentJson.utf8.count + projection.layout.nodes.count * 512
+        guard weight <= Self.projectionCacheWeightLimit else { return }
+        projectionCache.insert((key: key, projection: projection, weight: weight), at: 0)
+        projectionCacheWeight += weight
+        while projectionCache.count > Self.projectionCacheEntryLimit
+                || projectionCacheWeight > Self.projectionCacheWeightLimit {
+            let removed = projectionCache.removeLast()
+            projectionCacheWeight -= removed.weight
+        }
     }
 
     private func applyProjection(_ projection: MindmapDerivedProjection, initial: Bool) {
@@ -1662,14 +2216,31 @@ final class MindmapEditorModel: ObservableObject {
         applyInspector(projection.inspector)
     }
 
-    private static func graphDraft(from style: MindmapDocumentStyleDto) -> MindmapGraphDraft {
-        MindmapGraphDraft(
-            structure: style.structure == .unknown ? .logicRight : style.structure,
-            connectorKind: style.connectorKind == .unknown ? .curved : style.connectorKind,
-            cornerRadius: Double(style.connectorCornerRadius ?? 12),
-            connectorWidth: style.connectorWidth,
-            connectorColor: style.connectorColor,
-            connectorPattern: style.connectorPattern
+    private static func graphDraft(from parsed: MindmapTreeParseResult) -> MindmapGraphDraft {
+        let structure: MindmapGraphStructureDto
+        switch parsed.structure {
+        case "mind-map": structure = .mindMap
+        case "logic-left": structure = .logicLeft
+        case "org-chart": structure = .orgChart
+        case "tree": structure = .tree
+        case "logic-right": structure = .logicRight
+        default: structure = .logicRight
+        }
+        let connectorKind: MindmapConnectorKindDto
+        switch parsed.connector.kind {
+        case "straight": connectorKind = .straight
+        case "elbow": connectorKind = .elbow
+        case "rounded-elbow": connectorKind = .roundedElbow
+        case "curved": connectorKind = .curved
+        default: connectorKind = .curved
+        }
+        return MindmapGraphDraft(
+            structure: structure,
+            connectorKind: connectorKind,
+            cornerRadius: parsed.connector.cornerRadius.flatMap(Double.init) ?? 12,
+            connectorWidth: parsed.connector.width,
+            connectorColor: parsed.connector.color,
+            connectorPattern: parsed.connector.pattern
         )
     }
 
@@ -1730,7 +2301,12 @@ final class MindmapEditorModel: ObservableObject {
             status = "文档只读"
             return false
         }
-        let previousIDs = Set(topics.keys)
+        let previousIDs: Set<String>
+        if case .newest = rule {
+            previousIDs = Set(topics.keys)
+        } else {
+            previousIDs = []
+        }
         let snapshot = historySnapshot()
         do {
             let content = try capability.mindmapEditedContent(snapshot.contentJson, sheet: sheetIndex, edit: edit)
@@ -1921,7 +2497,7 @@ final class MindmapEditorModel: ObservableObject {
             return false
         }
         let previousGraphDraft = graphDraft
-        let previousIDs = Set(topics.keys)
+        let previousIDs: Set<String> = []
         let switchingSheet = sheetIndex != snapshot.sheetIndex
         let restoredSelection = switchingSheet
             ? snapshot.selection
@@ -1949,12 +2525,11 @@ final class MindmapEditorModel: ObservableObject {
                     selectionRule: rule
                 )
             } else {
-                let titles = MindmapTreeCanonicalizer.sheetTitles(contentJSON: snapshot.contentJson)
                 let inMemoryDocument = MindmapDocumentDto(
                     path: document.path,
                     contentJson: snapshot.contentJson,
                     sourceSha256: document.sourceSha256,
-                    sheetCount: UInt32(titles.count),
+                    sheetCount: document.sheetCount,
                     entryCount: document.entryCount
                 )
                 applied = try derivedProjection(
@@ -1995,7 +2570,8 @@ final class MindmapEditorModel: ObservableObject {
         initial: Bool,
         targetSheet: Int? = nil,
         previousIDs: Set<String> = [],
-        selectionRule: SelectionRule = .specific("")
+        selectionRule: SelectionRule = .specific(""),
+        preparsedTree: MindmapTreeParseResult? = nil
     ) {
         do {
             let projection = try derivedProjection(
@@ -2005,7 +2581,8 @@ final class MindmapEditorModel: ObservableObject {
                 document: document,
                 initial: initial,
                 previousIDs: previousIDs,
-                selectionRule: selectionRule
+                selectionRule: selectionRule,
+                preparsedTree: preparsedTree
             )
             applyProjection(projection, initial: initial)
             status = "已自动保存 · \(topics.count) 个主题"
@@ -2055,6 +2632,22 @@ final class MindmapEditorModel: ObservableObject {
 
 }
 
+private enum MindmapInspectorTab: String, CaseIterable, Identifiable {
+    case outline
+    case format
+    case semantics
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .outline: return "大纲"
+        case .format: return "格式"
+        case .semantics: return "语义"
+        }
+    }
+}
+
 @MainActor
 struct KiteMindmapEditorView: View {
     @ObservedObject var model: MindmapEditorModel
@@ -2062,8 +2655,11 @@ struct KiteMindmapEditorView: View {
     private let performanceMode: Bool
     private let onOpenDocument: ((URL) -> Void)?
     private let onSaveAs: ((URL) -> Bool)?
+    private let documentPathBarNavigator: EditorNavigatorModel?
+    private let showsDocumentTitleInHeader: Bool
     @State private var dragOrigin: CGSize?
     @State private var magnificationOrigin: CGFloat?
+    @State private var inspectorTab: MindmapInspectorTab = .outline
     @FocusState private var inlineEditorFocused: Bool
     @FocusState private var searchFocused: Bool
     @FocusState private var inspectorTitleFocused: Bool
@@ -2072,7 +2668,9 @@ struct KiteMindmapEditorView: View {
         model: MindmapEditorModel,
         embedsInWorkbench: Bool = false,
         onOpenDocument: ((URL) -> Void)? = nil,
-        onSaveAs: ((URL) -> Bool)? = nil
+        onSaveAs: ((URL) -> Bool)? = nil,
+        documentPathBarNavigator: EditorNavigatorModel? = nil,
+        showsDocumentTitleInHeader: Bool = true
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
@@ -2080,12 +2678,13 @@ struct KiteMindmapEditorView: View {
             ProcessInfo.processInfo.environment["KITE_MINDMAP_PERF_TRACE"] != nil
         self.onOpenDocument = onOpenDocument
         self.onSaveAs = onSaveAs
+        self.documentPathBarNavigator = documentPathBarNavigator
+        self.showsDocumentTitleInHeader = showsDocumentTitleInHeader
     }
 
     var body: some View {
         editorBody
         .frame(minWidth: embedsInWorkbench ? 0 : 1000, minHeight: embedsInWorkbench ? 0 : 700)
-        .preferredColorScheme(.dark)
         .onAppear {
             searchFocused = false
             inspectorTitleFocused = false
@@ -2134,20 +2733,22 @@ struct KiteMindmapEditorView: View {
             canvas
         } else {
             ZStack {
-                Color(red: 0.075, green: 0.078, blue: 0.082)
+                Color(nsColor: .windowBackgroundColor)
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
                     if !model.zenMode {
                         header
-                        Divider().overlay(Color.white.opacity(0.08))
-                        if model.documentTabs.count > 1 {
-                            documentTabBar
-                            Divider().overlay(Color.white.opacity(0.08))
+                        Divider().overlay(Color.primary.opacity(0.10))
+                        if let documentPathBarNavigator {
+                            MindmapDocumentPathBar(
+                                documentPath: model.path,
+                                navigator: documentPathBarNavigator
+                            )
                         }
                         if model.externalChangeDetected {
                             externalChangeBanner
-                            Divider().overlay(Color.white.opacity(0.08))
+                            Divider().overlay(Color.primary.opacity(0.08))
                         }
                     }
                     HStack(spacing: 0) {
@@ -2155,7 +2756,7 @@ struct KiteMindmapEditorView: View {
                             canvas
                             if model.showSidebar && !model.zenMode {
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.08))
+                                    .fill(Color.primary.opacity(0.08))
                                     .frame(width: 1)
                                 sidebar
                             }
@@ -2163,14 +2764,14 @@ struct KiteMindmapEditorView: View {
                             if model.showSidebar && !model.zenMode {
                                 sidebar
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.08))
+                                    .fill(Color.primary.opacity(0.08))
                                     .frame(width: 1)
                             }
                             canvas
                         }
                     }
                     if !model.zenMode || model.sceneFailure != nil {
-                        Divider().overlay(Color.white.opacity(0.08))
+                        Divider().overlay(Color.primary.opacity(0.08))
                         statusBar
                     }
                 }
@@ -2178,51 +2779,89 @@ struct KiteMindmapEditorView: View {
         }
     }
 
+    private var documentStatusLabel: String {
+        if model.isReadOnly { return "XMind · 只读" }
+        return model.hasUnsavedChanges ? "XMind · 正在保存…" : "XMind · 已自动保存"
+    }
+
+    private var documentStatusColor: Color {
+        if model.errorMessage != nil || model.sceneFailure != nil {
+            return Color.red.opacity(0.88)
+        }
+        if model.isReadOnly || model.hasUnsavedChanges {
+            return Color.orange.opacity(0.92)
+        }
+        return Color.secondary.opacity(0.58)
+    }
+
+    private var documentStatusRow: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(documentStatusColor)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+
+            Text(documentStatusLabel)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if model.sheetTitles.count > 1 {
+                Menu {
+                    ForEach(Array(model.sheetTitles.enumerated()), id: \.offset) { index, title in
+                        Button {
+                            model.selectSheet(index)
+                        } label: {
+                            if index == model.sheetIndex {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(model.sheetTitles[model.sheetIndex], systemImage: "square.stack.3d.up")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("切换工作表")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(documentStatusLabel)
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color(red: 0.72, green: 0.34, blue: 0.15))
                 Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(.white)
             }
-            .frame(width: 28, height: 28)
+            .frame(width: 26, height: 26)
+            .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.documentName)
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    Text("XMind · Rust Core · 自动保存")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    if model.sheetTitles.count > 1 {
-                        Menu {
-                            ForEach(Array(model.sheetTitles.enumerated()), id: \.offset) { index, title in
-                                Button {
-                                    model.selectSheet(index)
-                                } label: {
-                                    if index == model.sheetIndex {
-                                        Label(title, systemImage: "checkmark")
-                                    } else {
-                                        Text(title)
-                                    }
-                                }
-                            }
-                        } label: {
-                            Label(model.sheetTitles[model.sheetIndex], systemImage: "square.stack.3d.up")
-                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
+            if showsDocumentTitleInHeader {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.documentName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    documentStatusRow
                 }
+            } else {
+                documentStatusRow
+                    .layoutPriority(1)
             }
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 16)
 
-            HStack(spacing: 5) {
+            HStack(spacing: 2) {
                 headerButton(
                     "arrow.uturn.backward",
                     "撤销 (Command+Z)",
@@ -2230,6 +2869,7 @@ struct KiteMindmapEditorView: View {
                 ) {
                     model.undo()
                 }
+                .accessibilityIdentifier("mindmap.toolbar.undo")
                 headerButton(
                     "arrow.uturn.forward",
                     "重做 (Command+Shift+Z)",
@@ -2237,11 +2877,20 @@ struct KiteMindmapEditorView: View {
                 ) {
                     model.redo()
                 }
-                headerButton("folder", "打开") { performDocumentAction(.open) }
+                .accessibilityIdentifier("mindmap.toolbar.redo")
+                toolbarDivider
+                headerButton("folder", "打开 Mindmap 或文档") { performDocumentAction(.open) }
+                    .accessibilityIdentifier("mindmap.toolbar.open")
                 headerButton("arrow.clockwise", "重新载入") { model.reloadFromDisk() }
+                    .accessibilityIdentifier("mindmap.toolbar.reload")
+                toolbarDivider
                 headerButton("minus.magnifyingglass", "缩小") { model.zoomOut() }
+                    .accessibilityIdentifier("mindmap.toolbar.zoomOut")
                 headerButton("plus.magnifyingglass", "放大") { model.zoomIn() }
-                headerButton("arrow.up.left.and.arrow.down.right", "适应画布") { model.fit() }
+                    .accessibilityIdentifier("mindmap.toolbar.zoomIn")
+                headerButton("aspectratio", "适应画布") { model.fit() }
+                    .accessibilityIdentifier("mindmap.toolbar.fit")
+                toolbarDivider
                 Menu {
                     Button("保存") { model.saveCurrentContent() }
                         .disabled(model.isReadOnly)
@@ -2255,13 +2904,17 @@ struct KiteMindmapEditorView: View {
                     Divider()
                     Button("在 Finder 中显示") { model.revealInFinder() }
                 } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .medium))
                         .frame(width: 28, height: 26)
-                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .help("更多操作")
+                .accessibilityLabel("更多操作")
+                .accessibilityIdentifier("mindmap.toolbar.more")
             }
 
             if let progress = model.exportProgress {
@@ -2280,9 +2933,17 @@ struct KiteMindmapEditorView: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 54)
-        .background(.black.opacity(0.32))
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(.bar)
+    }
+
+    private var toolbarDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.12))
+            .frame(width: 1, height: 18)
+            .padding(.horizontal, 4)
+            .accessibilityHidden(true)
     }
 
     private func performDocumentAction(_ action: KiteMindmapDocumentAction) {
@@ -2309,20 +2970,33 @@ struct KiteMindmapEditorView: View {
 
     private func chooseEmbeddedDocument() {
         let panel = NSOpenPanel()
-        panel.title = "打开 XMind"
+        panel.title = "打开 Mindmap 或文档"
         panel.prompt = "打开"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if let type = UTType(filenameExtension: "xmind") {
-            panel.allowedContentTypes = [type]
-        }
+        panel.allowedFileTypes = KitePlatform.mindmapOpenExtensions()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard let onOpenDocument else {
             model.errorMessage = "Documents 容器尚未配置文档打开处理器。"
             return
         }
-        onOpenDocument(url)
+        if KitePlatform.isMindmapFile(url.path) {
+            onOpenDocument(url)
+            return
+        }
+        model.status = "正在转换为 Mindmap…"
+        let openDocument = onOpenDocument
+        KiteMindmapDirectOpen.convertIfNeeded(sourcePath: url.path) { result in
+            switch result {
+            case .success(let outputPath):
+                model.status = "已打开 Mindmap"
+                openDocument(URL(fileURLWithPath: outputPath))
+            case .failure(let error):
+                model.status = "无法打开 Mindmap"
+                model.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func chooseEmbeddedSaveAs() {
@@ -2358,91 +3032,145 @@ struct KiteMindmapEditorView: View {
         .background(Color.orange.opacity(0.12))
     }
 
-    private var documentTabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(model.documentTabs) { tab in
-                    Button {
-                        KiteMindmapWindowController.activateDocumentTab(path: tab.path)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(tab.title)
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(tab.isActive ? Color.white : Color.white.opacity(0.58))
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(
-                            tab.isActive ? Color.white.opacity(0.11) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-        }
-        .frame(height: 36)
-        .background(.black.opacity(0.26))
-    }
-
     private var sidebar: some View {
-        GeometryReader { proxy in
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            inspectorTabBar
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 0.5)
+            switch inspectorTab {
+            case .outline:
                 outlinePanel
-                    .frame(height: max(180, proxy.size.height * 0.43))
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 1)
-                ScrollView {
-                    inspectorContent
-                        .padding(14)
-                }
+            case .format:
+                inspectorScroll { formatInspectorContent }
+            case .semantics:
+                inspectorScroll { semanticsInspectorContent }
             }
         }
         .frame(width: 292)
-        .background(Color.black.opacity(0.24))
+        .background {
+            KiteNavigationSurface(layer: .raised)
+        }
+    }
+
+    private var inspectorTabBar: some View {
+        Picker("检查器分类", selection: $inspectorTab) {
+            ForEach(MindmapInspectorTab.allCases) { tab in
+                Text(tab.title).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.025))
+        .accessibilityLabel("检查器分类")
+    }
+
+    private func inspectorScroll<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        ScrollView {
+            content()
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var outlinePanel: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("OUTLINE")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(1.3)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(model.outlineRows.count)")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                TextField("搜索主题", text: $model.searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11))
-                    .focused($searchFocused)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 27)
-            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.outlineRows) { row in
-                        outlineRow(row)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        TextField("搜索主题", text: $model.searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11))
+                            .focused($searchFocused)
                     }
+                    .padding(.horizontal, 8)
+                    .frame(height: 29)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+
+                    Text("\(model.outlineRows.count)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .frame(minWidth: 24, alignment: .trailing)
+                        .help("\(model.outlineRows.count) 个可见主题")
+                }
+
+                if model.outlineRows.isEmpty {
+                    Text("没有匹配主题")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(model.outlineRows) { row in
+                                outlineRow(row)
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
                 }
             }
-            .scrollIndicators(.hidden)
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if let topic = model.selectedTopic {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(height: 0.5)
+                outlineActionsFooter(topic)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            }
         }
-        .padding(12)
+    }
+
+    private func outlineActionsFooter(_ topic: MindmapTopic) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Button("添加子主题") { model.addChild() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!model.canEditTopicTree)
+                Button("添加同级") { model.addSibling() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(topic.parentID == nil || !model.canEditTopicTree)
+            }
+            HStack(spacing: 6) {
+                Button(topic.childIDs.isEmpty ? "无子级" : "展开") { model.expandSelected() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(topic.childIDs.isEmpty)
+                Button(topic.childIDs.isEmpty ? "无子级" : "折叠") { model.collapseSelected() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(topic.childIDs.isEmpty)
+                Spacer(minLength: 0)
+                Button(role: .destructive) {
+                    model.deleteSelected()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(topic.parentID == nil || !model.canEditTopicTree)
+                .help("删除主题")
+                .accessibilityLabel("删除主题")
+            }
+            Text(topic.title.isEmpty ? "未命名主题" : topic.title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 
     private func outlineRow(_ row: MindmapOutlineRow) -> some View {
@@ -2481,9 +3209,9 @@ struct KiteMindmapEditorView: View {
                 .frame(height: 22)
                 .background(
                     model.selectedID == row.id
-                        ? Color(red: 0.72, green: 0.34, blue: 0.15).opacity(0.18)
+                        ? Color.accentColor.opacity(0.12)
                         : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 4)
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
             }
             .buttonStyle(.plain)
@@ -2495,107 +3223,83 @@ struct KiteMindmapEditorView: View {
         }
     }
 
-    private var inspectorContent: some View {
+    private var formatInspectorContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("INSPECTOR")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(1.3)
-                    .foregroundStyle(.secondary)
-                Text("格式与语义")
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
-            }
-
             documentStylePanel
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(Color.primary.opacity(0.08))
 
             if let topic = model.selectedTopic {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("标题")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("主题标题", text: $model.titleDraft)
-                        .textFieldStyle(.plain)
-                        .disabled(!model.canEditTopicTree)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .focused($inspectorTitleFocused)
-                        .padding(.horizontal, 9)
-                        .frame(height: 30)
-                        .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 6))
-                        .onSubmit { model.renameSelected() }
-                    HStack(spacing: 6) {
-                        Button("应用") { model.renameSelected() }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(!model.canEditTopicTree)
-                        Button("添加子主题") { model.addChild() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!model.canEditTopicTree)
+                topicFormatPanel
+                Divider().overlay(Color.primary.opacity(0.08))
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("TOPIC INFO")
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
+                        metaRow("深度", "\(topic.depth)")
+                        metaRow("子主题", "\(topic.childIDs.count)")
+                        metaRow("形状", topic.shapeClass ?? "默认")
+                        metaRow("字体", model.previewTopicStyle(for: topic).fontFamily ?? "系统")
                     }
                 }
-
-                Divider().overlay(Color.white.opacity(0.08))
-                topicSemanticPanel
-                Divider().overlay(Color.white.opacity(0.08))
-                topicContentPanel(topic)
-                Divider().overlay(Color.white.opacity(0.08))
-                topicFormatPanel
-                Divider().overlay(Color.white.opacity(0.08))
-
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
-                    metaRow("深度", "\(topic.depth)")
-                    metaRow("子主题", "\(topic.childIDs.count)")
-                    metaRow("形状", topic.shapeClass ?? "默认")
-                    metaRow("字体", topic.style.fontFamily ?? "系统")
-                }
-
-                HStack(spacing: 6) {
-                    Button("添加同级") { model.addSibling() }
-                        .controlSize(.small)
-                        .disabled(topic.parentID == nil || !model.canEditTopicTree)
-                    Button(topic.childIDs.isEmpty ? "无子级" : "展开") { model.expandSelected() }
-                        .controlSize(.small)
-                        .disabled(topic.childIDs.isEmpty)
-                    Button(topic.childIDs.isEmpty ? "无子级" : "折叠") { model.collapseSelected() }
-                        .controlSize(.small)
-                        .disabled(topic.childIDs.isEmpty)
-                }
-
-                Button(role: .destructive) {
-                    model.deleteSelected()
-                } label: {
-                    Label("删除主题", systemImage: "trash")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(topic.parentID == nil || !model.canEditTopicTree)
-
-                Text(topic.id)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .textSelection(.enabled)
             } else {
-                Text("在画布上选择一个主题")
+                Text("选择一个主题以编辑文字和节点格式")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
 
-            Divider().overlay(Color.white.opacity(0.08))
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("能力基线")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Label("\(model.topics.count) 个主题", systemImage: "circle.grid.3x3")
-                Label("\(model.document.sheetCount) 个 sheet", systemImage: "square.stack.3d.up")
-                Label("\(model.document.entryCount) 个 ZIP 条目", systemImage: "archivebox")
-                Label("\(model.relationshipCount) 关系 · \(model.boundaryCount) 外框 · \(model.summaryCount) 概要", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(.secondary)
+            Divider().overlay(Color.primary.opacity(0.08))
+            documentInfoSummary
         }
+    }
+
+    private var semanticsInspectorContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let topic = model.selectedTopic {
+                topicTitleSection
+                Divider().overlay(Color.primary.opacity(0.08))
+                topicSemanticPanel
+                Divider().overlay(Color.primary.opacity(0.08))
+                topicContentPanel(topic)
+            } else {
+                Text("选择一个主题以编辑标题、标记、TODO 和内容")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var topicTitleSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            sectionHeader("TITLE")
+            TextField("主题标题", text: $model.titleDraft)
+                .textFieldStyle(.plain)
+                .disabled(!model.canEditTopicTree)
+                .font(.system(size: 12.5, weight: .medium))
+                .focused($inspectorTitleFocused)
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+                .onSubmit { model.renameSelected() }
+            HStack(spacing: 6) {
+                Button("应用") { model.renameSelected() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!model.canEditTopicTree)
+            }
+        }
+    }
+
+    private var documentInfoSummary: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(
+                "\(model.topics.count) 个主题 · \(model.document.sheetCount) 个 sheet",
+                systemImage: "square.stack.3d.up"
+            )
+            if model.relationshipCount + model.boundaryCount + model.summaryCount > 0 {
+                Text("\(model.relationshipCount) 关系 · \(model.boundaryCount) 外框 · \(model.summaryCount) 概要")
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.tertiary)
     }
 
     private func topicContentPanel(_ topic: MindmapTopic) -> some View {
@@ -2688,7 +3392,7 @@ struct KiteMindmapEditorView: View {
             .font(.system(size: 8.5, weight: .semibold))
             .padding(.horizontal, 6)
             .frame(height: 20)
-            .background(Color.white.opacity(0.08), in: Capsule())
+            .background(Color.primary.opacity(0.08), in: Capsule())
     }
 
     private var documentStylePanel: some View {
@@ -2835,7 +3539,7 @@ struct KiteMindmapEditorView: View {
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 7)
                     .frame(height: 26)
-                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
                 Stepper(value: $model.topicFormat.fontSize, in: 8...72, step: 1) {
                     Text("\(Int(model.topicFormat.fontSize)) pt")
                         .font(.system(size: 9, design: .monospaced))
@@ -2870,9 +3574,16 @@ struct KiteMindmapEditorView: View {
             }
             .font(.system(size: 9.5))
             .controlSize(.mini)
-            Button("应用文字与节点格式") { model.applyTopicFormat() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            HStack(spacing: 8) {
+                Button("应用文字与节点格式") { model.applyTopicFormat() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                if model.hasUnappliedTopicFormat {
+                    Text("预览中 · 点击应用保存")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                }
+            }
         }
     }
 
@@ -2922,19 +3633,19 @@ struct KiteMindmapEditorView: View {
             )
             scene.scaleBy(x: model.zoom, y: model.zoom)
             let viewport = model.visibleViewportSelection(canvasSize: canvasSize)
-            let visibleIDs = viewport.nodeIDs
+            let visibleIndices = viewport.nodeIndices
             var renderedEdges = 0
-            let denseOverview = model.zoom <= 0.12 || visibleIDs.count >= 400
+            let denseOverview = model.zoom <= 0.12 || visibleIndices.count >= 400
             if denseOverview {
                 renderedEdges = drawDenseOverviewEdges(
                     context: &scene,
                     canvasSize: canvasSize,
-                    visibleNodeCount: visibleIDs.count
+                    visibleNodeCount: visibleIndices.count
                 )
                 drawDenseOverviewNodes(
                     context: &scene,
-                    canvasSize: canvasSize,
-                    visibleIDs: visibleIDs
+                    visibleNodeIndices: visibleIndices,
+                    canvasSize: canvasSize
                 )
             } else {
                 for index in viewport.edgeIndices {
@@ -2943,13 +3654,14 @@ struct KiteMindmapEditorView: View {
                     drawEdge(context: &scene, edge: edge, colorHex: topic.style.accentHex, isComplete: topic.isComplete)
                     renderedEdges += 1
                 }
-                for id in visibleIDs {
-                    guard let node = model.layout.nodeMap[id],
-                          let topic = model.topics[id] else { continue }
+                for index in visibleIndices {
+                    let node = model.layout.nodes[index]
+                    guard let topic = model.topics[node.id] else { continue }
                     drawNode(context: &scene, topic: topic, layout: node)
                 }
             }
-            for relationship in model.relationships {
+            for index in viewport.relationshipIndices {
+                let relationship = model.relationships[index]
                 guard let start = model.layout.nodeMap[relationship.end1ID],
                       let end = model.layout.nodeMap[relationship.end2ID],
                       model.relationshipCurveIntersectsViewport(start, end, canvasSize: canvasSize) else {
@@ -2957,7 +3669,8 @@ struct KiteMindmapEditorView: View {
                 }
                 drawRelationship(context: &scene, start: start, end: end)
             }
-            for boundary in model.boundaries {
+            for index in viewport.boundaryIndices {
+                let boundary = model.boundaries[index]
                 guard let node = model.layout.nodeMap[boundary.ownerID],
                       model.rectIntersectsViewport(
                           node.rect.insetBy(dx: -12, dy: -10),
@@ -2966,7 +3679,8 @@ struct KiteMindmapEditorView: View {
                       ) else { continue }
                 drawBoundary(context: &scene, node: node)
             }
-            for summary in model.summaries {
+            for index in viewport.summaryIndices {
+                let summary = model.summaries[index]
                 guard let node = model.layout.nodeMap[summary.ownerID],
                       model.rectIntersectsViewport(
                           CGRect(
@@ -2983,16 +3697,20 @@ struct KiteMindmapEditorView: View {
             model.logCanvasFrame(
                 startedAt: frameStartedAt,
                 canvasSize: canvasSize,
-                renderedNodes: visibleIDs.count,
+                renderedNodes: visibleIndices.count,
                 renderedEdges: renderedEdges
             )
         }
+        .background(MindmapScrollZoomMonitor(model: model))
         .background(Color(red: 0.92, green: 0.91, blue: 0.875))
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { value in
-                    if dragOrigin == nil { dragOrigin = model.pan }
+                    if dragOrigin == nil {
+                        dragOrigin = model.pan
+                        model.cancelZoomAnimation()
+                    }
                     let origin = dragOrigin ?? .zero
                     model.noteInteraction("pan")
                     model.pan = CGSize(
@@ -3005,9 +3723,15 @@ struct KiteMindmapEditorView: View {
         .gesture(
             MagnificationGesture()
                 .onChanged { value in
-                    if magnificationOrigin == nil { magnificationOrigin = model.zoom }
+                    if magnificationOrigin == nil {
+                        magnificationOrigin = model.zoom
+                        model.cancelZoomAnimation()
+                    }
                     model.noteInteraction("zoom")
-                    model.zoom = max(0.04, min(2.2, (magnificationOrigin ?? 1) * value))
+                    model.zoom = max(
+                        MindmapEditorModel.minimumZoom,
+                        min(MindmapEditorModel.maximumZoom, (magnificationOrigin ?? 1) * value)
+                    )
                 }
                 .onEnded { _ in magnificationOrigin = nil }
         )
@@ -3016,9 +3740,8 @@ struct KiteMindmapEditorView: View {
                 .onEnded { value in
                     clearTextInputFocus()
                     let point = worldPoint(value.location, size: size)
-                    if let hit = model.layout.order.reversed().first(where: {
-                        model.layout.nodeMap[$0]?.rect.contains(point) == true
-                    }), let node = model.layout.nodeMap[hit], let topic = model.topics[hit] {
+                    if let node = model.layout.hitTest(point), let topic = model.topics[node.id] {
+                        let hit = node.id
                         if toggleBadgeRect(for: node).contains(point) {
                             model.toggleCollapse(hit)
                         } else if topic.hasTodo && todoCheckboxRect(for: node).contains(point) {
@@ -3035,9 +3758,8 @@ struct KiteMindmapEditorView: View {
                 .onEnded { value in
                     clearTextInputFocus()
                     let point = worldPoint(value.location, size: size)
-                    if let hit = model.layout.order.reversed().first(where: {
-                        model.layout.nodeMap[$0]?.rect.contains(point) == true
-                    }), let node = model.layout.nodeMap[hit], let topic = model.topics[hit] {
+                    if let node = model.layout.hitTest(point), let topic = model.topics[node.id] {
+                        let hit = node.id
                         if toggleBadgeRect(for: node).contains(point) {
                             model.select(hit)
                             model.toggleCollapse(hit)
@@ -3066,7 +3788,8 @@ struct KiteMindmapEditorView: View {
     private func inlineEditor(topic: MindmapTopic, node: MindmapNodeLayout, size: CGSize) -> some View {
         let rect = screenRect(node.rect, size: size)
         let lineCount = max(1, model.inlineTitle.split(separator: "\n", omittingEmptySubsequences: false).count)
-        let scaledFont = max(8, min(32, topic.style.fontSize * max(0.25, model.zoom)))
+        let style = model.previewTopicStyle(for: topic)
+        let scaledFont = max(8, min(32, style.fontSize * max(0.25, model.zoom)))
         let editorHeight = max(rect.height, CGFloat(min(12, lineCount)) * 18 * max(0.6, model.zoom) + 14)
         return MindmapNativeTextView(
             text: Binding(
@@ -3075,11 +3798,11 @@ struct KiteMindmapEditorView: View {
             ),
             focused: $inlineEditorFocused,
             fontSize: scaledFont,
-            fontWeight: topic.style.fontWeight,
-            italic: topic.style.italic,
-            underline: topic.style.underline,
-            strike: topic.style.strike,
-            textColorHex: topic.style.textColorHex,
+            fontWeight: style.fontWeight,
+            italic: style.italic,
+            underline: style.underline,
+            strike: style.strike,
+            textColorHex: style.textColorHex,
             onCommit: { _ = model.commitInlineEdit() },
             onCancel: model.cancelInlineEdit
         )
@@ -3120,6 +3843,7 @@ struct KiteMindmapEditorView: View {
             .padding(.vertical, 5)
             .background(.black.opacity(0.72), in: Capsule())
             .foregroundStyle(.white.opacity(0.8))
+            .help("按住 Command 滚动鼠标滚轮缩放")
     }
 
     private func drawRelationship(
@@ -3327,13 +4051,13 @@ struct KiteMindmapEditorView: View {
 
     private func drawDenseOverviewNodes(
         context: inout GraphicsContext,
-        canvasSize: CGSize,
-        visibleIDs: [String]
+        visibleNodeIndices: [Int],
+        canvasSize: CGSize
     ) {
         var regular = Path()
         var roots = Path()
         var complete = Path()
-        let extremeOverview = visibleIDs.count >= 3_000 || model.zoom <= 0.05
+        let extremeOverview = visibleNodeIndices.count >= 3_000 || model.zoom <= 0.05
         let retainedScene = model.retainedDenseScene()
         for tile in retainedScene.tiles
         where model.rectIntersectsViewport(tile.bounds, canvasSize: canvasSize) {
@@ -3351,8 +4075,9 @@ struct KiteMindmapEditorView: View {
         context.stroke(roots, with: .color(.black.opacity(0.6)), lineWidth: 1)
 
         var selected = Path()
-        for id in visibleIDs where id == model.selectedID {
-            guard let node = model.layout.nodeMap[id] else { continue }
+        if let selectedID = model.selectedID,
+           visibleNodeIndices.contains(where: { model.layout.nodes[$0].id == selectedID }),
+           let node = model.layout.nodeMap[selectedID] {
             selected.addPath(
                 extremeOverview
                     ? Path(node.rect)
@@ -3368,7 +4093,7 @@ struct KiteMindmapEditorView: View {
 
     private func drawNode(context: inout GraphicsContext, topic: MindmapTopic, layout: MindmapNodeLayout) {
         let rect = layout.rect
-        let style = topic.style
+        let style = model.previewTopicStyle(for: topic)
         let selected = model.selectedID == topic.id
         let isRoot = topic.parentID == nil
         let accent = Color(hex: style.accentHex) ?? Color(red: 0.72, green: 0.34, blue: 0.15)
@@ -3496,13 +4221,14 @@ struct KiteMindmapEditorView: View {
     }
 
     private func topicFont(_ topic: MindmapTopic, isRoot: Bool) -> Font {
-        let size = max(9.5, min(24, topic.style.fontSize * 0.86))
-        let weight = fontWeight(topic.style.fontWeight, root: isRoot)
-        let family = topic.style.fontFamily?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let style = model.previewTopicStyle(for: topic)
+        let size = max(9.5, min(24, style.fontSize * 0.86))
+        let weight = fontWeight(style.fontWeight, root: isRoot)
+        let family = style.fontFamily?.trimmingCharacters(in: .whitespacesAndNewlines)
         var font = family?.isEmpty == false
             ? Font.custom(family!, size: size).weight(weight)
             : Font.system(size: size, weight: weight, design: .rounded)
-        if topic.style.italic {
+        if style.italic {
             font = font.italic()
         }
         return font
@@ -3566,7 +4292,7 @@ struct KiteMindmapEditorView: View {
             Text(model.document.sourceSha256.prefix(10))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.tertiary)
-            Text("Tab 子主题 · Enter 同级 · Space 编辑")
+            Text("Tab 子主题 · Enter 同级 · Space 编辑 · ⌘ 滚轮缩放")
                 .foregroundStyle(.tertiary)
             Text("\(model.layout.order.count) visible")
             Text("Rust Core")
@@ -3575,7 +4301,7 @@ struct KiteMindmapEditorView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .frame(height: 30)
-        .background(.black.opacity(0.32))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.58))
     }
 
     private func headerButton(
@@ -3584,16 +4310,12 @@ struct KiteMindmapEditorView: View {
         enabled: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .frame(width: 28, height: 26)
-                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.36)
-        .help(help)
+        MindmapHeaderToolbarButton(
+            symbol: symbol,
+            help: help,
+            enabled: enabled,
+            action: action
+        )
     }
 
     private func metaRow(_ label: String, _ value: String) -> some View {
@@ -3605,6 +4327,138 @@ struct KiteMindmapEditorView: View {
                 .lineLimit(1)
         }
         .font(.system(size: 10.5, design: .monospaced))
+    }
+}
+
+@MainActor
+private struct MindmapHeaderToolbarButton: View {
+    let symbol: String
+    let help: String
+    let enabled: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .frame(width: 28, height: 26)
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(
+                    isHovering && enabled
+                        ? Color.primary.opacity(0.09)
+                        : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.42))
+        .disabled(!enabled)
+        .onHover { isHovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// HIG-aligned shell for a standalone Mindmap window.
+///
+/// The left navigator is a workspace surface shared by documents in the same
+/// directory. Document tabs live only in the right content column, directly
+/// above the editor toolbar, and macOS native window tabbing is disabled so
+/// the tab strip can never span the sidebar/content boundary.
+@MainActor
+private struct KiteMindmapStandaloneWindowView: View {
+    @ObservedObject var navigator: EditorNavigatorModel
+    @ObservedObject var editor: MindmapEditorModel
+    @AppStorage("KiteMindmapNavigatorVisible.v1") private var isSidebarVisible = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if isSidebarVisible {
+                EditorNavigatorView(
+                    model: navigator,
+                    reservesTrafficLightSpace: false,
+                    showsWindowTitleBar: false,
+                    showsLocationBar: false,
+                    showsNavigatorStatusBar: true,
+                    showsFileTreeToolbar: true,
+                    showsFileTreeActionBar: true,
+                    showsDocumentChromeBar: true,
+                    documentChromeBarHeight: 38,
+                    fileTreeToolbarHeight: 38,
+                    fileTreeActionBarHeight: 32,
+                    reservesTrafficLightSpaceInFileTreeToolbar: false,
+                    showsStatusBarPath: false,
+                    usesUnifiedSidebarSurface: true,
+                    minWidth: 260,
+                    idealWidth: 300,
+                    maxWidth: 360,
+                    onToggleSidebar: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isSidebarVisible = false
+                        }
+                    }
+                )
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 0.5)
+                    .ignoresSafeArea()
+            }
+            VStack(spacing: 0) {
+                MindmapDocumentTabBar(
+                    tabs: resolvedDocumentTabs,
+                    activePath: editor.path,
+                    reservesTrafficLightSpace: !isSidebarVisible,
+                    showsSidebarToggle: !isSidebarVisible,
+                    toggleSidebar: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isSidebarVisible = true
+                        }
+                    },
+                    activate: { path in
+                        KiteMindmapWindowController.activateDocumentTab(path: path)
+                    },
+                    close: { path in
+                        KiteMindmapWindowController.closeDocumentTab(path: path)
+                    },
+                    add: {
+                        KiteMindmapWindowController.chooseAndOpen()
+                    }
+                )
+                KiteMindmapEditorView(
+                    model: editor,
+                    embedsInWorkbench: true,
+                    documentPathBarNavigator: navigator,
+                    showsDocumentTitleInHeader: false
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            KiteGlassBackdrop()
+        }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private var resolvedDocumentTabs: [MindmapDocumentTab] {
+        let source = editor.documentTabs.isEmpty
+            ? [MindmapDocumentTab(
+                path: editor.path,
+                title: editor.documentName,
+                isActive: true
+            )]
+            : editor.documentTabs
+        return source.map { tab in
+            guard tab.path == editor.path else { return tab }
+            return MindmapDocumentTab(
+                path: tab.path,
+                title: editor.documentName,
+                isActive: true,
+                isDirty: editor.hasUnsavedChanges,
+                isReadOnly: editor.isReadOnly
+            )
+        }
     }
 }
 
@@ -3626,9 +4480,12 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     private static var windowSession = MindmapWindowSession()
     private static var activeExportToken: MindmapExportCancellationToken?
     private let model: MindmapEditorModel
+    private let navigator: EditorNavigatorModel
     private var keyMonitor: Any?
     private var externalChangeTimer: Timer?
     private var performanceObserver: NSObjectProtocol?
+    private var menuTrackingObservers: [NSObjectProtocol] = []
+    private var isTrackingMenu = false
 
     init(path: String) throws {
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -3638,7 +4495,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             autosavesHistory: false
         )
         self.model = editorModel
-        let title = "Mindmap — \(URL(fileURLWithPath: normalized).lastPathComponent)"
+        let title = URL(fileURLWithPath: normalized).lastPathComponent
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1_360, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -3646,12 +4503,17 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.title = title
+        window.representedURL = URL(fileURLWithPath: normalized)
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "com.wyz541.kite.mindmap-editor"
+        // Document tabs are rendered inside the right content column. Native
+        // NSWindow tabbing would span the sidebar/content split and visually
+        // compete with the window controls, so it is disabled explicitly.
+        window.tabbingMode = .disallowed
         let workingDirectory = URL(fileURLWithPath: normalized).deletingLastPathComponent().path
         let activeFile = EditorNavigatorEntry(
             path: normalized,
@@ -3665,15 +4527,18 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             windowTitle: title,
             activeFile: activeFile
         )
+        self.navigator = navigator
         window.contentViewController = NSHostingController(
-            rootView: EditorNavigatorShell(model: navigator) {
-                KiteMindmapEditorView(model: editorModel, embedsInWorkbench: true)
-            }
+            rootView: KiteMindmapStandaloneWindowView(
+                navigator: navigator,
+                editor: editorModel
+            )
         )
         window.setFrameAutosaveName("KiteMindmapEditorWindow")
         super.init(window: window)
         window.delegate = self
         window.center()
+        installMenuTrackingMonitor()
         installKeyboardMonitor()
         installExternalChangeMonitor()
         performanceObserver = NotificationCenter.default.addObserver(
@@ -3700,38 +4565,27 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     static func open(path: String) {
         let normalized = MindmapPathIdentity.canonicalPath(path)
         if let existing = controllerMatching(url: URL(fileURLWithPath: normalized)) {
+            let anchor = frontmostController()
             mostRecentController = existing
             windowSession.addTab(path: existing.model.path, sheetIndex: existing.model.sheetIndex)
             windowSession.activate(path: existing.model.path)
             persistWindowSession()
-            existing.showWindow(nil)
-            existing.window?.makeKeyAndOrderFront(nil)
-            existing.window?.makeFirstResponder(existing.window?.contentView)
-            NSApp.activate(ignoringOtherApps: true)
+            presentDocumentWindow(
+                existing,
+                replacing: anchor === existing ? nil : anchor
+            )
             refreshDocumentTabs()
             return
         }
         do {
+            let anchor = frontmostController()
             let controller = try KiteMindmapWindowController(path: normalized)
             controllers[normalized] = controller
             windowSession.addTab(path: normalized, sheetIndex: 0)
             windowSession.activate(path: normalized)
-            let anchor = frontmostController()
             mostRecentController = controller
-            controller.showWindow(nil)
-            if let anchor,
-               anchor !== controller,
-                let anchorWindow = anchor.window,
-                let controllerWindow = controller.window {
-                anchorWindow.addTabbedWindow(controllerWindow, ordered: .above)
-                if anchorWindow.tabbedWindows == nil {
-                    anchorWindow.toggleTabBar(nil)
-                }
-            }
-            controller.window?.makeKeyAndOrderFront(nil)
-            controller.window?.makeFirstResponder(controller.window?.contentView)
-            NSApp.activate(ignoringOtherApps: true)
             persistWindowSession()
+            presentDocumentWindow(controller, replacing: anchor)
             refreshDocumentTabs()
         } catch {
             let alert = NSAlert()
@@ -3742,18 +4596,60 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Present one document from the shared tab set in the same window slot.
+    /// Each document keeps its own controller so dirty/undo/inspector state is
+    /// isolated, while only one document surface and one shared sidebar are
+    /// visible at a time.
+    private static func presentDocumentWindow(
+        _ controller: KiteMindmapWindowController,
+        replacing anchor: KiteMindmapWindowController?
+    ) {
+        guard let window = controller.window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        if let anchor,
+           anchor !== controller,
+           let anchorWindow = anchor.window,
+           anchorWindow !== window {
+            if !anchorWindow.styleMask.contains(.fullScreen)
+                && !window.styleMask.contains(.fullScreen) {
+                window.setFrame(anchorWindow.frame, display: false)
+            }
+            anchorWindow.orderOut(nil)
+            anchorWindow.isExcludedFromWindowsMenu = true
+        }
+        for other in controllers.values where other !== controller {
+            guard let otherWindow = other.window,
+                  otherWindow !== window,
+                  otherWindow.isVisible else { continue }
+            otherWindow.orderOut(nil)
+            otherWindow.isExcludedFromWindowsMenu = true
+        }
+        window.isExcludedFromWindowsMenu = false
+        controller.showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     static func chooseAndOpen() {
         let panel = NSOpenPanel()
-        panel.title = "打开 XMind"
+        panel.title = "打开 Mindmap 或文档"
         panel.prompt = "打开"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if let type = UTType(filenameExtension: "xmind") {
-            panel.allowedContentTypes = [type]
-        }
+        panel.allowedFileTypes = KitePlatform.mindmapOpenExtensions()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(path: url.path)
+        KiteMindmapDirectOpen.convertIfNeeded(sourcePath: url.path) { result in
+            switch result {
+            case .success(let outputPath):
+                KiteMindmapWindowController.open(path: outputPath)
+            case .failure(let error):
+                KiteMindmapDirectOpen.presentError(error)
+            }
+        }
     }
 
     static func openSample() {
@@ -3862,14 +4758,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             guard let existing = controllerMatching(
                 url: URL(fileURLWithPath: existingPath)
             ) else { return }
-            mostRecentController = existing
-            windowSession.activate(path: existing.model.path)
-            persistWindowSession()
-            existing.showWindow(nil)
-            existing.window?.makeKeyAndOrderFront(nil)
-            existing.window?.makeFirstResponder(existing.window?.contentView)
-            NSApp.activate(ignoringOtherApps: true)
-            refreshDocumentTabs()
+            activateDocumentTab(path: existing.model.path)
             presentAlert(
                 title: "目标文件已在 Kite 中打开",
                 message: "已切换到现有文档标签页，未覆盖任何文件。请选择另一个另存为路径。"
@@ -4115,11 +5004,21 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 Set([primary.model.path, secondary.model.path, tertiary.model.path]).count == 3,
                 "the three acceptance documents did not resolve to distinct identities"
             )
+            let initialDirtyStates = [
+                ("primary", primary),
+                ("secondary", secondary),
+                ("tertiary", tertiary),
+            ].map { label, controller in
+                "\(label)[dirty=\(controller.model.hasUnsavedChanges), "
+                    + "documentDirty=\(controller.model.documentDirty), "
+                    + "editing=\(controller.model.editingID != nil), "
+                    + "status=\(controller.model.status)]"
+            }.joined(separator: "; ")
             try requireScenario(
                 !primary.model.hasUnsavedChanges
                     && !secondary.model.hasUnsavedChanges
                     && !tertiary.model.hasUnsavedChanges,
-                "documents opened dirty before any acceptance edit"
+                "documents opened dirty before any acceptance edit: \(initialDirtyStates)"
             )
             guard let primaryRoot = primary.model.rootID,
                   let secondaryRoot = secondary.model.rootID,
@@ -4297,16 +5196,29 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             )
 
             for controller in [primary, secondary, tertiary] {
-                let expectedTitle = "Mindmap — \(URL(fileURLWithPath: controller.model.path).lastPathComponent)"
+                let expectedTitle = URL(fileURLWithPath: controller.model.path).lastPathComponent
                 try requireScenario(
                     controller.window?.title == expectedTitle,
                     "window title drifted from the document tab title: \(controller.window?.title ?? "<nil>")"
                 )
             }
-            let tabbedWindowCount = primary.window?.tabbedWindows?.count ?? 1
+            let documentTabCount = primary.model.documentTabs.count
+            let visibleWindowCount = controllers.values.filter { $0.window?.isVisible == true }.count
             try requireScenario(
-                tabbedWindowCount == 3,
-                "expected one window with three native document tabs, got \(tabbedWindowCount)"
+                documentTabCount == 3
+                    && [primary, secondary, tertiary].allSatisfy {
+                        $0.model.documentTabs.count == 3
+                    },
+                "expected three documents in the content-scoped tab strip, got \(documentTabCount)"
+            )
+            try requireScenario(
+                primary.window?.tabbingMode == .disallowed
+                    && primary.window?.tabbedWindows == nil,
+                "native window tabbing must stay disabled so tabs never span the sidebar"
+            )
+            try requireScenario(
+                visibleWindowCount == 1,
+                "only the active document window may be visible, got \(visibleWindowCount)"
             )
 
             let report: [String: Any] = [
@@ -4315,7 +5227,9 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 "platform": "macos",
                 "status": "passed",
                 "captured_at": ISO8601DateFormatter().string(from: Date()),
-                "window_tab_count": tabbedWindowCount,
+                "window_tab_count": documentTabCount,
+                "document_tab_titles": primary.model.documentTabs.map(\.title),
+                "window_tab_style": "content-scoped",
                 "active_tab": secondary.model.documentName,
                 "documents": [
                     [
@@ -4358,6 +5272,9 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                     "save_as_hardlink_collision_refused": true,
                     "save_as_current_document_guarded": true,
                     "window_titles_match_tabs": true,
+                    "content_scoped_tab_strip": true,
+                    "native_window_tabbing_disabled": true,
+                    "only_one_visible_document_window": true,
                 ],
             ]
             KiteAcceptanceCapture.writeReport(report)
@@ -4405,7 +5322,10 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             applyRestorePlan(plan, showMissingWarning: false)
             try requireScenario(
                 controllers.count == 3 && windowSession.tabs.count == 3,
-                "restored session did not produce three document tabs"
+                "restored session did not produce three document tabs "
+                    + "(controllers=\(controllers.count), sessionTabs=\(windowSession.tabs.count), "
+                    + "controllerPaths=\(controllers.keys.sorted()), "
+                    + "sessionPaths=\(windowSession.tabs.map(\.path)))"
             )
             let primary = try scenarioController(for: primaryPath, label: "primary")
             let secondary = try scenarioController(for: secondaryPath, label: "secondary")
@@ -4422,10 +5342,12 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 windowSession.activePath == secondary.model.path,
                 "restore did not activate the recorded active tab"
             )
-            let tabbedWindowCount = primary.window?.tabbedWindows?.count ?? 1
+            let documentTabCount = primary.model.documentTabs.count
             try requireScenario(
-                tabbedWindowCount == 3,
-                "restored session did not create one window with three tabs"
+                documentTabCount == 3
+                    && primary.window?.tabbingMode == .disallowed
+                    && primary.window?.tabbedWindows == nil,
+                "restored session did not recreate three content-scoped document tabs"
             )
             let report: [String: Any] = [
                 "schema_version": 1,
@@ -4433,7 +5355,9 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                 "platform": "macos",
                 "status": "passed",
                 "captured_at": ISO8601DateFormatter().string(from: Date()),
-                "window_tab_count": tabbedWindowCount,
+                "window_tab_count": documentTabCount,
+                "document_tab_titles": primary.model.documentTabs.map(\.title),
+                "window_tab_style": "content-scoped",
                 "restored_tabs": windowSession.tabs.map {
                     ["path": $0.path, "sheet_index": $0.sheetIndex]
                 },
@@ -4447,6 +5371,8 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
                     "per_tab_sheet_restored": true,
                     "active_tab_restored": true,
                     "window_tab_count_is_three": true,
+                    "content_scoped_tab_strip": true,
+                    "native_window_tabbing_disabled": true,
                 ],
             ]
             KiteAcceptanceCapture.writeReport(report)
@@ -4496,15 +5422,27 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             NSEvent.removeMonitor(keyMonitor)
         }
         keyMonitor = nil
+        removeMenuTrackingMonitor()
         externalChangeTimer?.invalidate()
         externalChangeTimer = nil
         let canonicalPath = MindmapPathIdentity.canonicalPath(model.path)
+        let closedActiveTab = KiteMindmapWindowController.windowSession.activePath == canonicalPath
+            || window?.isKeyWindow == true
         KiteMindmapWindowController.controllers.removeValue(forKey: canonicalPath)
         if !KiteMindmapWindowController.isTerminating {
             KiteMindmapWindowController.windowSession.removeTab(path: canonicalPath)
             KiteMindmapWindowController.persistWindowSession()
         }
         KiteMindmapWindowController.refreshDocumentTabs()
+        guard !KiteMindmapWindowController.isTerminating,
+              closedActiveTab,
+              let nextPath = KiteMindmapWindowController.windowSession.activePath,
+              let next = KiteMindmapWindowController.controllerMatching(
+                url: URL(fileURLWithPath: nextPath)
+              ) else { return }
+        DispatchQueue.main.async {
+            KiteMindmapWindowController.activateDocumentTab(path: next.model.path)
+        }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -4541,7 +5479,34 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         KiteMindmapWindowController.windowSession.activate(path: model.path)
         KiteMindmapWindowController.persistWindowSession()
+        syncNavigatorToCurrentDocument(reloadEntries: false)
         KiteMindmapWindowController.refreshDocumentTabs()
+    }
+
+    private func navigatorContextForCurrentDocument() -> EditorNavigatorContext {
+        let fileName = model.documentName
+        return EditorNavigatorContext(
+            tool: .mindmap,
+            windowTitle: fileName,
+            workingDirectory: URL(fileURLWithPath: model.path).deletingLastPathComponent().path,
+            activeFile: EditorNavigatorEntry(
+                path: model.path,
+                name: fileName,
+                isDirectory: false,
+                kindLabel: "XMind"
+            ),
+            locations: navigator.context.locations
+        )
+    }
+
+    private func syncNavigatorToCurrentDocument(reloadEntries: Bool) {
+        navigator.update(
+            context: navigatorContextForCurrentDocument(),
+            reloadEntries: reloadEntries
+        )
+        if !reloadEntries {
+            navigator.focus(.activeFile)
+        }
     }
 
     private func didChangePath(from oldPath: String, to path: String) {
@@ -4550,7 +5515,10 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
             forKey: MindmapPathIdentity.canonicalPath(oldPath)
         )
         KiteMindmapWindowController.controllers[normalized] = self
-        window?.title = "Mindmap — \(URL(fileURLWithPath: normalized).lastPathComponent)"
+        let fileName = URL(fileURLWithPath: normalized).lastPathComponent
+        window?.title = fileName
+        window?.representedURL = URL(fileURLWithPath: normalized)
+        syncNavigatorToCurrentDocument(reloadEntries: true)
         KiteMindmapWindowController.windowSession.replacePath(
             from: MindmapPathIdentity.canonicalPath(oldPath),
             to: normalized,
@@ -4560,11 +5528,50 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         KiteMindmapWindowController.refreshDocumentTabs()
     }
 
+    static func reopenForDockActivation() -> Bool {
+        let activePathController = windowSession.activePath.flatMap { path in
+            controllerMatching(url: URL(fileURLWithPath: path))
+        }
+        guard let controller = mostRecentController
+            ?? activePathController
+            ?? frontmostController() else { return false }
+        presentDocumentWindow(controller, replacing: nil)
+        return true
+    }
+
     static func activateDocumentTab(path: String) {
-        windowSession.activate(path: path)
+        let normalized = MindmapPathIdentity.canonicalPath(path)
+        guard let controller = controllerMatching(
+            url: URL(fileURLWithPath: normalized)
+        ) else {
+            open(path: normalized)
+            return
+        }
+        let anchor = frontmostController()
+        mostRecentController = controller
+        windowSession.addTab(
+            path: controller.model.path,
+            sheetIndex: controller.model.sheetIndex
+        )
+        windowSession.activate(path: controller.model.path)
         persistWindowSession()
+        presentDocumentWindow(
+            controller,
+            replacing: anchor === controller ? nil : anchor
+        )
         refreshDocumentTabs()
-        open(path: path)
+    }
+
+    static func closeDocumentTab(path: String) {
+        let normalized = MindmapPathIdentity.canonicalPath(path)
+        guard let controller = controllerMatching(
+            url: URL(fileURLWithPath: normalized)
+        ), let window = controller.window else { return }
+        if window.isVisible {
+            window.performClose(nil)
+        } else if controller.windowShouldClose(window) {
+            window.close()
+        }
     }
 
     static func updateSessionSheet(path: String, sheetIndex: Int) {
@@ -4584,15 +5591,69 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func installMenuTrackingMonitor() {
+        let center = NotificationCenter.default
+        menuTrackingObservers = [
+            center.addObserver(
+                forName: NSMenu.didBeginTrackingNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isTrackingMenu = true
+                }
+            },
+            center.addObserver(
+                forName: NSMenu.didEndTrackingNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isTrackingMenu = false
+                }
+            },
+        ]
+    }
+
+    private func removeMenuTrackingMonitor() {
+        let center = NotificationCenter.default
+        for observer in menuTrackingObservers {
+            center.removeObserver(observer)
+        }
+        menuTrackingObservers.removeAll()
+    }
+
     private func installKeyboardMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.window?.isKeyWindow == true else { return event }
+            guard let self,
+                  event.window === self.window,
+                  self.window?.isKeyWindow == true,
+                  !self.isTrackingMenu,
+                  NSApp.modalWindow == nil else { return event }
 
             let command = event.modifierFlags.contains(.command)
             let option = event.modifierFlags.contains(.option)
             let control = event.modifierFlags.contains(.control)
             let shift = event.modifierFlags.contains(.shift)
             let key = event.charactersIgnoringModifiers?.lowercased()
+
+            // ⌘W closes the active document tab, keeping the remaining tab
+            // group on screen. Native window tabbing is disabled, so this is
+            // the single, predictable close affordance advertised by the strip.
+            if command, !shift, !option, key == "w" {
+                self.window?.performClose(nil)
+                return nil
+            }
+            if command, !shift, !option,
+               let key,
+               let tabNumber = Int(key),
+               (1...9).contains(tabNumber),
+               self.model.documentTabs.indices.contains(tabNumber - 1) {
+                KiteMindmapWindowController.activateDocumentTab(
+                    path: self.model.documentTabs[tabNumber - 1].path
+                )
+                return nil
+            }
 
             if self.model.textInputFocused
                 || self.model.editingID != nil
@@ -4770,13 +5831,23 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
               ["editor", "editor-tabs", "editor-tabs-3", "editor-restore", "editor-sheet", "editor-edit", "editor-full", "editor-advanced"]
                 .contains(mode),
               let window else { return }
-        let captureWindow = window.tabbedWindows?.first(where: { $0.isVisible })
-            ?? window.tabbedWindows?.first
-            ?? window
-        KiteAcceptanceCapture.waitUntilReady(window: captureWindow) { [weak self] in
+        KiteAcceptanceCapture.waitUntilReady(window: window) { [weak self] in
             guard let self else { return false }
             return !self.model.layout.order.isEmpty
         }
+    }
+
+    static func acceptanceDocumentTabSnapshot(
+        for window: NSWindow
+    ) -> (count: Int, titles: [String])? {
+        guard let controller = window.windowController as? KiteMindmapWindowController else {
+            return nil
+        }
+        let tabs = controller.model.documentTabs
+        if tabs.isEmpty {
+            return (1, [controller.model.documentName])
+        }
+        return (tabs.count, tabs.map(\.title))
     }
 
     private static func frontmostController() -> KiteMindmapWindowController? {
@@ -4804,12 +5875,7 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     private static func focusOpenController(for url: URL) -> Bool {
         guard let existing = controllerMatching(url: url) else { return false }
-        mostRecentController = existing
-        windowSession.activate(path: existing.model.path)
-        persistWindowSession()
-        existing.showWindow(nil)
-        existing.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        activateDocumentTab(path: existing.model.path)
         presentAlert(
             title: "目标文件已在 Kite 中打开",
             message: "已切换到现有文档标签页，未覆盖或重复注册该路径。"
@@ -4862,18 +5928,26 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private static func refreshDocumentTabs() {
-        let controllerPaths = Set(controllers.values.map { MindmapPathIdentity.canonicalPath($0.model.path) })
+        let controllersByPath = Dictionary(
+            uniqueKeysWithValues: controllers.values.map {
+                (MindmapPathIdentity.canonicalPath($0.model.path), $0)
+            }
+        )
+        let controllerPaths = Set(controllersByPath.keys)
         var orderedPaths = windowSession.tabs.map(\.path).filter { controllerPaths.contains($0) }
         for path in controllerPaths.sorted() where !orderedPaths.contains(path) {
             orderedPaths.append(path)
         }
+        let activePath = windowSession.activePath.map(MindmapPathIdentity.canonicalPath)
         for controller in controllers.values {
             controller.model.documentTabs = orderedPaths.compactMap { path in
-                guard let candidate = controllers[path] else { return nil }
+                guard let candidate = controllersByPath[path] else { return nil }
                 return MindmapDocumentTab(
                     path: path,
                     title: candidate.model.documentName,
-                    isActive: path == windowSession.activePath
+                    isActive: path == activePath,
+                    isDirty: candidate.model.hasUnsavedChanges,
+                    isReadOnly: candidate.model.isReadOnly
                 )
             }
         }
@@ -4902,7 +5976,7 @@ private struct FlowMarkerRow: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(height: 20)
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .background(Color.primary.opacity(0.08), in: Capsule())
             }
         }
     }

@@ -93,6 +93,8 @@ final class KiteAppleEventRouter: NSObject {
 
 @MainActor
 final class KiteAppDelegate: NSObject, NSApplicationDelegate {
+    private weak var lastKeyWindow: NSWindow?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         let manager = NSAppleEventManager.shared()
@@ -109,6 +111,19 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: KiteAppleEventRouter.finderEventClass,
             andEventID: AEEventID(KiteAppleEventRouter.finderShowEvent)
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
+    }
+
+    @objc
+    private func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              isTrackableWindow(window) else { return }
+        lastKeyWindow = window
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -145,24 +160,60 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
-        !sender.windows.contains { $0.isVisible }
+        !sender.windows.contains { isReopenableWindow($0) }
     }
 
     func applicationShouldHandleReopen(
         _ sender: NSApplication,
-        hasVisibleWindows flag: Bool
+        hasVisibleWindows _: Bool
     ) -> Bool {
-        if flag {
-            sender.windows.first(where: { $0.isVisible })?.makeKeyAndOrderFront(nil)
+        if let lastKeyWindow, isReopenableWindow(lastKeyWindow) {
+            focus(lastKeyWindow)
+            return false
+        }
+        if let frontmost = sender.orderedWindows.first(where: isReopenableWindow) {
+            focus(frontmost)
+            return false
+        }
+        if KiteAgentWindowController.reopenForDockActivation() {
+            return false
+        }
+        if KiteMindmapWindowController.reopenForDockActivation() {
             return false
         }
         return true
+    }
+
+    private func focus(_ window: NSWindow) {
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func isTrackableWindow(_ window: NSWindow) -> Bool {
+        window.windowNumber != 0
+            && window.styleMask.contains(.titled)
+            && window.canBecomeMain
+            && window.level == .normal
+            && window.sheetParent == nil
+            && !window.isSheet
+    }
+
+    private func isReopenableWindow(_ window: NSWindow) -> Bool {
+        isTrackableWindow(window) && (window.isVisible || window.isMiniaturized)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         KiteGlobalCaptureHotkey.shared.unregister()
         KiteMindmapWindowController.prepareForTermination()
     }
+}
+
+@MainActor
+private enum KiteAcceptanceLaunchGate {
+    static var didStart = false
 }
 
 @MainActor
@@ -200,6 +251,10 @@ struct KiteMacApp: App {
                         let arguments = ProcessInfo.processInfo.arguments
                         if let mode = environment["KITE_MINDMAP_ACCEPTANCE"],
                            let path = environment["KITE_MINDMAP_ACCEPTANCE_PATH"] {
+                            // SwiftUI may restore more than one WindowGroup window.
+                            // The acceptance launch must drive exactly one scenario.
+                            guard !KiteAcceptanceLaunchGate.didStart else { return }
+                            KiteAcceptanceLaunchGate.didStart = true
                             switch mode {
                             case "editor-restore":
                                 guard let secondary = environment["KITE_MINDMAP_ACCEPTANCE_SECONDARY_PATH"],
@@ -280,7 +335,7 @@ struct KiteMacApp: App {
         .defaultSize(width: 1240, height: 800)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("打开 Mindmap…") {
+                Button("打开 Mindmap 或文档…") {
                     KiteMindmapWindowController.chooseAndOpen()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -370,7 +425,7 @@ struct KiteMacApp: App {
                 }
                 .keyboardShortcut("t", modifiers: [.command])
 
-                Button("打开 XMind…") {
+                Button("打开 Mindmap 或文档…") {
                     KiteMindmapWindowController.chooseAndOpen()
                 }
 
@@ -394,10 +449,6 @@ struct KiteMacApp: App {
                     KiteMindmapWindowController.shareKeyWindow()
                 }
                 .disabled(!KiteMindmapWindowController.isKeyWindowMindmap)
-
-                Button("转换文档为 Mindmap…") {
-                    KiteMindmapImportWindowController.chooseSource()
-                }
 
                 Button("打开示例") {
                     KiteMindmapWindowController.openSample()

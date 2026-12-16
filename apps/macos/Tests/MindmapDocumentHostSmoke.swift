@@ -21,6 +21,32 @@ struct MindmapDocumentHostSmoke {
         let detected = try client.mindmapImportSource(path: markdown.path)!
         precondition(detected.format.id == "markdown")
 
+        // Opening a Markdown source through the Mindmap flow should create a
+        // fresh XMind file and return it directly, without touching the source
+        // or replacing an existing sibling XMind.
+        let existingXmind = root.appendingPathComponent("outline.xmind")
+        let existingSentinel = Data("existing xmind must remain untouched".utf8)
+        try existingSentinel.write(to: existingXmind)
+        let originalMarkdown = try Data(contentsOf: markdown)
+        let directOutput = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<String, Error>) in
+            KiteMindmapDirectOpen.convertIfNeeded(sourcePath: markdown.path) { result in
+                continuation.resume(with: result)
+            }
+        }
+        precondition(
+            directOutput == root.appendingPathComponent("outline 2.xmind").path,
+            "direct conversion should choose a unique XMind path, got \(directOutput)"
+        )
+        let markdownAfter = try Data(contentsOf: markdown)
+        let existingAfter = try Data(contentsOf: existingXmind)
+        precondition(markdownAfter == originalMarkdown)
+        precondition(existingAfter == existingSentinel)
+        guard case .opened(let directDocument) = try client.openDocument(path: directOutput, mode: "edit") else {
+            preconditionFailure("direct conversion did not create an openable XMind")
+        }
+        try client.closeDocument(directDocument, discardDirty: false)
+
         // Drive the production import model and its completion handler. No host
         // means no queued open or legacy popout, but the generated result survives.
         let importer = KiteMindmapImportModel(source: detected, formats: formats, capability: client)
@@ -132,6 +158,65 @@ struct MindmapDocumentHostSmoke {
         }
 
         let sceneModel = try MindmapEditorModel(path: sceneSource.path, capability: client)
+
+        // Command+wheel zoom is pointer anchored and follows physical wheel up
+        // even when natural scrolling is enabled.
+        let originalZoom = sceneModel.zoom
+        let originalPan = sceneModel.pan
+        sceneModel.zoom = 1
+        sceneModel.pan = .zero
+        let zoomCanvas = CGSize(width: 900, height: 600)
+        let zoomAnchor = CGPoint(x: 720, y: 140)
+        func worldPoint(at point: CGPoint) -> CGPoint {
+            CGPoint(
+                x: (point.x - zoomCanvas.width / 2 - sceneModel.pan.width) / sceneModel.zoom,
+                y: (point.y - zoomCanvas.height / 2 - sceneModel.pan.height) / sceneModel.zoom
+            )
+        }
+        let worldBeforeZoom = worldPoint(at: zoomAnchor)
+        sceneModel.zoom(by: 1.25, around: zoomAnchor, canvasSize: zoomCanvas)
+        let worldAfterZoom = worldPoint(at: zoomAnchor)
+        precondition(abs(sceneModel.zoom - 1.25) < 0.0001)
+        precondition(abs(worldAfterZoom.x - worldBeforeZoom.x) < 0.0001)
+        precondition(abs(worldAfterZoom.y - worldBeforeZoom.y) < 0.0001)
+        sceneModel.zoom = MindmapEditorModel.maximumZoom
+        sceneModel.zoom(by: 4, around: zoomAnchor, canvasSize: zoomCanvas)
+        precondition(abs(sceneModel.zoom - MindmapEditorModel.maximumZoom) < 0.0001)
+        let discreteWheelStep = MindmapScrollZoomPolicy.factor(
+            deltaY: 1,
+            precise: false,
+            directionInverted: false
+        )
+        precondition(discreteWheelStep > 1 && discreteWheelStep < 1.06)
+        precondition(
+            MindmapScrollZoomPolicy.factor(deltaY: -1, precise: false, directionInverted: true) > 1
+        )
+        precondition(
+            MindmapScrollZoomPolicy.factor(deltaY: -1, precise: true, directionInverted: false) < 1
+        )
+        precondition(
+            abs(discreteWheelStep * MindmapScrollZoomPolicy.factor(
+                deltaY: -1,
+                precise: false,
+                directionInverted: false
+            ) - 1) < 0.0001
+        )
+
+        sceneModel.zoom = 1
+        sceneModel.pan = .zero
+        let animatedWorldBefore = worldPoint(at: zoomAnchor)
+        sceneModel.zoom(by: 1.10, around: zoomAnchor, canvasSize: zoomCanvas, animated: true)
+        precondition(sceneModel.zoom < 1.05, "animated wheel zoom jumped to its target")
+        try await Task.sleep(nanoseconds: 260_000_000)
+        precondition(abs(sceneModel.zoom - 1.10) < 0.002, "animated wheel zoom did not settle")
+        let animatedWorldAfter = worldPoint(at: zoomAnchor)
+        precondition(abs(animatedWorldAfter.x - animatedWorldBefore.x) < 0.001)
+        precondition(abs(animatedWorldAfter.y - animatedWorldBefore.y) < 0.001)
+
+        sceneModel.cancelZoomAnimation()
+        sceneModel.zoom = originalZoom
+        sceneModel.pan = originalPan
+
         precondition(sceneModel.topics[detachedTopic] != nil)
         precondition(sceneModel.topics[detachedChild]?.parentID == detachedTopic)
         sceneModel.select(detachedTopic)
@@ -341,6 +426,32 @@ struct MindmapDocumentHostSmoke {
         let fixture = repositoryRoot.appendingPathComponent("tests/fixtures/mindmap/xmind-advanced-objects.xmind")
         let source = root.appendingPathComponent("derived-state.xmind")
         try FileManager.default.copyItem(at: fixture, to: source)
+
+        let styleSource = root.appendingPathComponent("topic-style-inheritance.xmind")
+        try FileManager.default.copyItem(at: fixture, to: styleSource)
+        let styleModel = try MindmapEditorModel(path: styleSource.path, capability: client)
+        defer { _ = styleModel.closeDocumentSession(discardDirty: true) }
+        let styleRoot = styleModel.rootID!
+        styleModel.select(styleRoot)
+        precondition(
+            styleModel.topicFormat.textColorHex == "#FFFFFF",
+            "root Inspector did not show the effective white text color"
+        )
+        precondition(
+            styleModel.topicFormat.fillColorHex == "#1A1B1C",
+            "root Inspector did not show the effective dark fill color"
+        )
+        styleModel.topicFormat.fontSize = 18
+        let previewStyle = styleModel.previewTopicStyle(for: styleModel.topics[styleRoot]!)
+        precondition(previewStyle.fontSize == 18 && previewStyle.textColorHex == "#FFFFFF")
+        precondition(styleModel.hasUnappliedTopicFormat, "format draft was not exposed as live preview")
+        styleModel.applyTopicFormat()
+        precondition(styleModel.errorMessage == nil)
+        precondition(!styleModel.hasUnappliedTopicFormat)
+        let appliedStyle = styleModel.topics[styleRoot]!.style
+        precondition(appliedStyle.fontSize == 18)
+        precondition(appliedStyle.textColorHex == nil, "root text color inheritance was overwritten")
+        precondition(appliedStyle.fillColorHex == nil, "root fill inheritance was overwritten")
 
         let model = try MindmapEditorModel(path: source.path, capability: client)
         defer { _ = model.closeDocumentSession(discardDirty: true) }
