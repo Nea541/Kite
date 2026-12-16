@@ -73,7 +73,11 @@ struct KiteAgentChatSurface: View {
             Divider()
             composer
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            if presentation == .window {
+                Color(nsColor: .windowBackgroundColor)
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
@@ -372,6 +376,19 @@ struct KiteAgentChatSurface: View {
         .background(Color.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private var agentOutputHelpNote: String {
+        "内容可能不准确，请核对重要信息"
+    }
+
+    private var composerHelpText: String {
+        switch agent.interactionMode {
+        case .standard:
+            return agentOutputHelpNote
+        case .fast, .plan:
+            return "\(agent.interactionMode.title)模式：\(agent.interactionMode.summary) · \(agentOutputHelpNote)"
+        }
+    }
+
     private var composer: some View {
         VStack(spacing: 6) {
             if !agent.queuedPrompts.isEmpty {
@@ -406,6 +423,7 @@ struct KiteAgentChatSurface: View {
                     .accessibilityLabel("Agent 问题或指令")
                     .accessibilityIdentifier("agent-composer")
                     .kiteAgentWritingToolsDisabled()
+                    .help(composerHelpText)
                 }
                 .frame(
                     minHeight: presentation.composerMinHeight,
@@ -459,22 +477,15 @@ struct KiteAgentChatSurface: View {
                         lineWidth: 0.7
                     )
             }
-
-            Text(agent.interactionMode == .standard
-                ? "内容可能不准确，请核对重要信息"
-                : "\(agent.interactionMode.title)模式：\(agent.interactionMode.summary)")
-                .font(.system(size: 8))
-                .foregroundStyle(agent.interactionMode == .standard ? .tertiary : .secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .lineLimit(1)
-                .help(agent.interactionMode == .standard
-                    ? "内容可能不准确，请核对重要信息"
-                    : "\(agent.interactionMode.title)：\(agent.interactionMode.summary)")
         }
         .padding(.horizontal, presentation.horizontalInset)
         .padding(.top, 8)
         .padding(.bottom, presentation == .inspector ? 7 : 9)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            if presentation == .window {
+                Color(nsColor: .windowBackgroundColor)
+            }
+        }
     }
 
     private var queuedPromptStack: some View {
@@ -1045,14 +1056,15 @@ struct KiteAgentChatSurface: View {
     }
 
     private func interactionModeHelp(_ mode: KiteAgentInteractionMode) -> String {
-        switch mode {
+        let detail: String = switch mode {
         case .standard:
-            return mode.summary
+            mode.summary
         case .fast:
-            return "快速模式（仅 Codex）：\(mode.summary)"
+            "快速模式（仅 Codex）：\(mode.summary)"
         case .plan:
-            return "计划模式：\(mode.summary)"
+            "计划模式：\(mode.summary)"
         }
+        return "\(detail) · \(agentOutputHelpNote)"
     }
 
     private func modeTint(_ mode: KiteAgentInteractionMode) -> Color {

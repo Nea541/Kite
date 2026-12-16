@@ -862,8 +862,7 @@ private struct KiteWorkbenchDocumentView: View {
                     embedsInWorkbench: true,
                     onOpenDocument: { url in
                         _ = hostContext.documentsWorkspace?.open(path: url.path)
-                    },
-                    showsDocumentTitleInHeader: false
+                    }
                 )
             } else {
                 Color.clear

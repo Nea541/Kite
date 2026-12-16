@@ -138,13 +138,6 @@ struct KiteColumnBrowser: View {
                                 animated: false
                             )
                         }
-                        .onChange(of: rightPaneMode) { _ in
-                            scrollToActiveColumn(
-                                proxy,
-                                viewportWidth: columnViewport.size.width,
-                                animated: false
-                            )
-                        }
                         .onChange(of: model.selectedColumnEntry?.path) { _ in
                             scrollToActiveColumn(
                                 proxy,
@@ -198,15 +191,20 @@ struct KiteColumnBrowser: View {
                 .clipped()
 
                 if showsPreview {
+                    let paneShape = RoundedRectangle(
+                        cornerRadius: KiteTheme.panelRadius,
+                        style: .continuous
+                    )
                     rightPaneView
                         .frame(width: resolvedRightPaneWidth(availableWidth: geometry.size.width))
+                        .frame(maxHeight: .infinity)
+                        .clipShape(paneShape)
+                        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
                         .layoutPriority(1)
-                        .clipped()
                 }
             }
         }
         .animation(.snappy(duration: 0.22), value: showsColumnDetails)
-        .animation(.snappy(duration: 0.22), value: rightPaneMode)
         .task(id: detailsMeasurementKey) {
             await measureDetailedColumnWidth()
         }
@@ -277,15 +275,11 @@ struct KiteColumnBrowser: View {
         PerformanceTrace.markOnce("macos.first_content")
     }
 
-    private var preferredRightPaneWidth: CGFloat {
-        rightPaneMode == .agent ? KiteTheme.agentWidth : KiteTheme.previewWidth
-    }
-
     private func resolvedRightPaneWidth(availableWidth: CGFloat) -> CGFloat {
         let proportionalMaximum = availableWidth * 0.46
         let workspaceConstrainedMaximum = availableWidth - 220
         let maximumPaneWidth = max(240, min(proportionalMaximum, workspaceConstrainedMaximum))
-        return min(preferredRightPaneWidth, maximumPaneWidth)
+        return min(KiteTheme.rightPaneWidth, maximumPaneWidth)
     }
 
     @ViewBuilder

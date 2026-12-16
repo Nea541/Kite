@@ -2656,7 +2656,6 @@ struct KiteMindmapEditorView: View {
     private let onOpenDocument: ((URL) -> Void)?
     private let onSaveAs: ((URL) -> Bool)?
     private let documentPathBarNavigator: EditorNavigatorModel?
-    private let showsDocumentTitleInHeader: Bool
     @State private var dragOrigin: CGSize?
     @State private var magnificationOrigin: CGFloat?
     @State private var inspectorTab: MindmapInspectorTab = .outline
@@ -2669,8 +2668,7 @@ struct KiteMindmapEditorView: View {
         embedsInWorkbench: Bool = false,
         onOpenDocument: ((URL) -> Void)? = nil,
         onSaveAs: ((URL) -> Bool)? = nil,
-        documentPathBarNavigator: EditorNavigatorModel? = nil,
-        showsDocumentTitleInHeader: Bool = true
+        documentPathBarNavigator: EditorNavigatorModel? = nil
     ) {
         self.model = model
         self.embedsInWorkbench = embedsInWorkbench
@@ -2679,7 +2677,6 @@ struct KiteMindmapEditorView: View {
         self.onOpenDocument = onOpenDocument
         self.onSaveAs = onSaveAs
         self.documentPathBarNavigator = documentPathBarNavigator
-        self.showsDocumentTitleInHeader = showsDocumentTitleInHeader
     }
 
     var body: some View {
@@ -2780,86 +2777,42 @@ struct KiteMindmapEditorView: View {
     }
 
     private var documentStatusLabel: String {
-        if model.isReadOnly { return "XMind · 只读" }
-        return model.hasUnsavedChanges ? "XMind · 正在保存…" : "XMind · 已自动保存"
+        if model.isReadOnly { return "只读" }
+        return model.hasUnsavedChanges ? "正在保存…" : "已自动保存"
     }
 
-    private var documentStatusColor: Color {
-        if model.errorMessage != nil || model.sceneFailure != nil {
-            return Color.red.opacity(0.88)
-        }
-        if model.isReadOnly || model.hasUnsavedChanges {
-            return Color.orange.opacity(0.92)
-        }
-        return Color.secondary.opacity(0.58)
-    }
-
-    private var documentStatusRow: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(documentStatusColor)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-
-            Text(documentStatusLabel)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if model.sheetTitles.count > 1 {
-                Menu {
-                    ForEach(Array(model.sheetTitles.enumerated()), id: \.offset) { index, title in
-                        Button {
-                            model.selectSheet(index)
-                        } label: {
-                            if index == model.sheetIndex {
-                                Label(title, systemImage: "checkmark")
-                            } else {
-                                Text(title)
-                            }
-                        }
-                    }
+    private var sheetPickerMenu: some View {
+        Menu {
+            ForEach(Array(model.sheetTitles.enumerated()), id: \.offset) { index, title in
+                Button {
+                    model.selectSheet(index)
                 } label: {
-                    Label(model.sheetTitles[model.sheetIndex], systemImage: "square.stack.3d.up")
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
+                    if index == model.sheetIndex {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("切换工作表")
             }
+        } label: {
+            Label(model.sheetTitles[model.sheetIndex], systemImage: "square.stack.3d.up")
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(documentStatusLabel)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("切换工作表")
+        .accessibilityLabel("切换工作表")
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(red: 0.72, green: 0.34, blue: 0.15))
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 26, height: 26)
-            .accessibilityHidden(true)
-
-            if showsDocumentTitleInHeader {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.documentName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    documentStatusRow
-                }
-            } else {
-                documentStatusRow
-                    .layoutPriority(1)
+            if model.sheetTitles.count > 1 {
+                sheetPickerMenu
             }
 
-            Spacer(minLength: 16)
+            Spacer(minLength: 0)
 
             HStack(spacing: 2) {
                 headerButton(
@@ -4295,7 +4248,8 @@ struct KiteMindmapEditorView: View {
             Text("Tab 子主题 · Enter 同级 · Space 编辑 · ⌘ 滚轮缩放")
                 .foregroundStyle(.tertiary)
             Text("\(model.layout.order.count) visible")
-            Text("Rust Core")
+            Text(documentStatusLabel)
+                .foregroundStyle(.secondary)
         }
         .font(.system(size: 10, weight: .medium, design: .monospaced))
         .foregroundStyle(.secondary)
@@ -4429,8 +4383,7 @@ private struct KiteMindmapStandaloneWindowView: View {
                 KiteMindmapEditorView(
                     model: editor,
                     embedsInWorkbench: true,
-                    documentPathBarNavigator: navigator,
-                    showsDocumentTitleInHeader: false
+                    documentPathBarNavigator: navigator
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
