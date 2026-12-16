@@ -281,6 +281,54 @@
       "issue": null
     },
     {
+      "id": "macos-kite-mindmap-capability-projection",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteMindmapCapability.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:(?:buildMindmapSceneFromContent|readMindmapDocumentStyleFromContent)$"
+      ],
+      "category": "ui-only",
+      "owner": "mindmap",
+      "reason": "Typed scene and document-style projection helpers avoid JSON and invoke round-trips for render-only editor state; they have no storage, session, or network side effects.",
+      "acceptance": "MindmapCoreSceneLayoutSmoke and MindmapDocumentHostSmoke verify scene projection and style readback.",
+      "release_blocking": false,
+      "issue": null
+    },
+    {
+      "id": "macos-kite-mindmap-capability-edit",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteMindmapCapability.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-function:applyMindmapContentEdit$"
+      ],
+      "category": "business-debt",
+      "owner": "mindmap",
+      "reason": "The editor uses a typed in-memory edit helper for low-latency previews before the canonical save path; this direct FFI bypass should be replaced once equivalent capability performance exists.",
+      "acceptance": "Keep MindmapDocumentHostSmoke and MindmapCoreSceneLayoutSmoke passing; route edits through a typed canonical Mindmap capability that preserves the measured latency.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/186"
+    },
+    {
+      "id": "macos-kiteccswitchagentprofilesync-swift-swift-ffi-method",
+      "platform": "macos",
+      "files": [
+        "apps/macos/Sources/KiteCCSwitchAgentProfileSync.swift"
+      ],
+      "fingerprint_patterns": [
+        "^swift-ffi-method:.*$"
+      ],
+      "category": "business-debt",
+      "owner": "agent",
+      "reason": "macOS Agent profile synchronization reads and writes agent configuration through direct UniFFI profile methods.",
+      "acceptance": "Route profile synchronization through KiteCapabilityClient.invokeCapability with a profile config capability and pass macOS build plus agent workspace smoke.",
+      "release_blocking": true,
+      "issue": "https://github.com/wyz541/Kite/issues/275"
+    },
+    {
       "id": "windows-actions-rs-rust-agent",
       "platform": "windows",
       "files": [
