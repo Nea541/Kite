@@ -929,14 +929,13 @@ fn cached_mindmap_document(
 ) -> Result<Arc<crate::mindmap::MindmapDocument>, KiteError> {
     let digest: [u8; 32] = Sha256::digest(content_json.as_bytes()).into();
     let cache = CONTENT_DOCUMENT_CACHE.get_or_init(|| Mutex::new(ContentDocumentCache::default()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(entry) = guard
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard
             .entries
             .iter()
             .find(|entry| entry.digest == digest && entry.content == content_json)
-        {
-            return Ok(Arc::clone(&entry.document));
-        }
+    {
+        return Ok(Arc::clone(&entry.document));
     }
     let document = Arc::new(
         crate::mindmap::MindmapDocument::from_content_json(content_json).map_err(|error| {

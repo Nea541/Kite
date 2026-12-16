@@ -1357,7 +1357,7 @@ impl MindmapTree {
             },
         );
         for child in child_values {
-            self.walk_topic(&child, Some(&id), depth + 1, false)?;
+            self.walk_topic(child, Some(&id), depth + 1, false)?;
         }
         for child in detached_values {
             let child_id = child
@@ -1368,7 +1368,7 @@ impl MindmapTree {
             if !self.detached_root_ids.contains(&child_id) {
                 self.detached_root_ids.push(child_id);
             }
-            self.walk_topic(&child, Some(&id), depth + 1, true)?;
+            self.walk_topic(child, Some(&id), depth + 1, true)?;
         }
         Ok(())
     }

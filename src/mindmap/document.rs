@@ -309,10 +309,7 @@ struct ChildStep {
 fn opaque_fields_excluding(object: &Map<String, Value>, excluded: &[&str]) -> Map<String, Value> {
     let mut output = Map::with_capacity(object.len().saturating_sub(excluded.len()));
     for (key, value) in object {
-        if !excluded
-            .iter()
-            .any(|excluded_key| *excluded_key == key.as_str())
-        {
+        if !excluded.contains(&key.as_str()) {
             output.insert(key.clone(), value.clone());
         }
     }

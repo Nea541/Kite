@@ -1137,9 +1137,11 @@ mod tests {
         let mut topic_order = Vec::with_capacity(nodes);
         for index in 0..nodes {
             let id = format!("topic-{index:05}");
-            let child_ids = (index + 1 < nodes)
-                .then(|| vec![format!("topic-{:05}", index + 1)])
-                .unwrap_or_default();
+            let child_ids = if index + 1 < nodes {
+                vec![format!("topic-{:05}", index + 1)]
+            } else {
+                Vec::new()
+            };
             let parent_id = index
                 .checked_sub(1)
                 .map(|parent| format!("topic-{parent:05}"));

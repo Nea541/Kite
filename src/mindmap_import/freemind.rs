@@ -241,29 +241,19 @@ fn node_title(node: Node<'_, '_>) -> Option<String> {
 fn notes_for(node: Node<'_, '_>, source: &SourceLocation) -> Vec<OutlineNote> {
     let mut notes = Vec::new();
     for child in node.children().filter(|node| node.is_element()) {
-        if is_element(child, "richcontent")
+        let is_rich_note = is_element(child, "richcontent")
             && child
                 .attribute("TYPE")
                 .or_else(|| child.attribute("type"))
-                .is_some_and(|value| value.eq_ignore_ascii_case("NOTE"))
-        {
-            let text = element_text(child);
-            if !text.is_empty() {
-                notes.push(OutlineNote {
-                    text,
-                    format: NoteFormat::Plain,
-                    label: Some("FreeMind note".to_string()),
-                    source: Some(source.clone()),
-                });
-            }
-        } else if is_element(child, "hook")
+                .is_some_and(|value| value.eq_ignore_ascii_case("NOTE"));
+        let is_hook_note = is_element(child, "hook")
             && child
                 .attribute("NAME")
                 .or_else(|| child.attribute("name"))
                 .is_some_and(|value| {
                     value.eq_ignore_ascii_case("accessories/plugins/NodeNote.properties")
-                })
-        {
+                });
+        if is_rich_note || is_hook_note {
             let text = element_text(child);
             if !text.is_empty() {
                 notes.push(OutlineNote {
@@ -278,20 +268,19 @@ fn notes_for(node: Node<'_, '_>, source: &SourceLocation) -> Vec<OutlineNote> {
                 .attribute("NAME")
                 .or_else(|| child.attribute("name"))
                 .unwrap_or_default();
-            if name.eq_ignore_ascii_case("note") {
-                if let Some(value) = child
+            if name.eq_ignore_ascii_case("note")
+                && let Some(value) = child
                     .attribute("VALUE")
                     .or_else(|| child.attribute("value"))
-                {
-                    let text = normalize_inline(value);
-                    if !text.is_empty() {
-                        notes.push(OutlineNote {
-                            text,
-                            format: NoteFormat::Plain,
-                            label: Some(name.to_string()),
-                            source: Some(source.clone()),
-                        });
-                    }
+            {
+                let text = normalize_inline(value);
+                if !text.is_empty() {
+                    notes.push(OutlineNote {
+                        text,
+                        format: NoteFormat::Plain,
+                        label: Some(name.to_string()),
+                        source: Some(source.clone()),
+                    });
                 }
             }
         }
