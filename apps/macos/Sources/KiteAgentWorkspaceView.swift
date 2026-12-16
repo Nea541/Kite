@@ -27,6 +27,13 @@ enum KiteAgentChatPresentation: Equatable {
     }
 }
 
+private struct KiteAgentModelMenuGroup: Identifiable {
+    let harness: KiteAgentHarnessKind
+    let choices: [KiteAgentModelChoice]
+
+    var id: KiteAgentHarnessKind { harness }
+}
+
 struct KiteAgentChatSurface: View {
     @ObservedObject var agent: KiteAgentPanelModel
     let presentation: KiteAgentChatPresentation
@@ -34,9 +41,26 @@ struct KiteAgentChatSurface: View {
     @FocusState private var composerFocused: Bool
     @State private var hoveredMessageID: String?
     @State private var isQueueExpanded = false
+    @State private var openComposerMenu: KiteAgentComposerMenu?
 
     private var session: KiteAgentWorkspaceSession? {
         agent.activeSession
+    }
+
+    private var isCompactComposer: Bool {
+        presentation == .inspector
+    }
+
+    private var composerControlSize: CGFloat {
+        isCompactComposer ? 22 : 23
+    }
+
+    private var modelMenuGroups: [KiteAgentModelMenuGroup] {
+        KiteAgentHarnessKind.allCases.compactMap { harness in
+            let choices = agent.modelChoices.filter { $0.harness == harness }
+            guard !choices.isEmpty else { return nil }
+            return KiteAgentModelMenuGroup(harness: harness, choices: choices)
+        }
     }
 
     var body: some View {
@@ -63,14 +87,6 @@ struct KiteAgentChatSurface: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if agent.profile != nil {
-                Text(agent.selectedModelLabel)
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(agent.ccswitchCodex?.providerName ?? agent.selectedModelLabel)
-            }
             Spacer(minLength: 4)
             if let session {
                 Text("\(session.messages.count) 条")
@@ -399,32 +415,37 @@ struct KiteAgentChatSurface: View {
                 Divider()
                     .opacity(0.55)
 
-                HStack(spacing: 4) {
-                    composerIcon("paperclip", title: "添加附件") {
+                HStack(spacing: isCompactComposer ? 1.5 : 4) {
+                    composerIcon("plus", title: "添加文件或文件夹到上下文") {
                         let paths = KitePlatform.chooseContextPaths(prompt: "添加到 Agent 上下文")
                         agent.addPaths(paths)
                     }
-                    toggleButton(
-                        title: "思考",
-                        systemImage: "sparkles",
-                        isOn: agent.workspace.thinkingEnabled
-                    ) {
-                        agent.toggleThinking()
+
+                    modelMenu
+
+                    reasoningMenu
+
+                    accessMenu
+
+                    if agent.availableInteractionModes.contains(.fast) {
+                        interactionModeButton(.fast)
                     }
-                    toggleButton(
-                        title: "搜索",
-                        systemImage: "magnifyingglass",
-                        isOn: agent.workspace.searchEnabled
+                    interactionModeButton(.plan)
+
+                    composerToggleIcon(
+                        "magnifyingglass",
+                        title: agent.workspace.searchEnabled ? "关闭搜索能力" : "开启搜索能力",
+                        isOn: agent.workspace.searchEnabled,
+                        accessibilityIdentifier: "agent-search-toggle"
                     ) {
                         agent.toggleSearch()
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: isCompactComposer ? 0 : 3)
 
-                    modelMenu
                     sendControl
                 }
-                .padding(.horizontal, 5)
+                .padding(.horizontal, isCompactComposer ? 3 : 6)
                 .frame(height: 31)
             }
             .background(
@@ -439,10 +460,16 @@ struct KiteAgentChatSurface: View {
                     )
             }
 
-            Text("内容可能不准确，请核对重要信息")
+            Text(agent.interactionMode == .standard
+                ? "内容可能不准确，请核对重要信息"
+                : "\(agent.interactionMode.title)模式：\(agent.interactionMode.summary)")
                 .font(.system(size: 8))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(agent.interactionMode == .standard ? .tertiary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
+                .lineLimit(1)
+                .help(agent.interactionMode == .standard
+                    ? "内容可能不准确，请核对重要信息"
+                    : "\(agent.interactionMode.title)：\(agent.interactionMode.summary)")
         }
         .padding(.horizontal, presentation.horizontalInset)
         .padding(.top, 8)
@@ -769,44 +796,271 @@ struct KiteAgentChatSurface: View {
     }
 
     private var modelMenu: some View {
-        Menu {
-            if agent.modelChoices.isEmpty {
-                Text("未配置模型")
-            } else {
-                ForEach(agent.modelChoices) { choice in
-                    Button {
-                        agent.selectModel(choice)
-                    } label: {
-                        if choice.profileID == agent.profile?.id {
-                            Label(choice.title, systemImage: "checkmark")
-                        } else {
-                            Text(choice.title)
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(agent.selectedModelLabel)
+        KiteAgentMenuButton(
+            menu: .model,
+            openMenu: $openComposerMenu,
+            accessibilityLabel: "选择 Harness 与模型",
+            accessibilityValue: "\(agent.selectedHarnessKind.title)，\(agent.selectedModelDisplayLabel)",
+            accessibilityIdentifier: "agent-model-menu",
+            help: agent.phase.isRunning
+                ? "停止当前生成后可切换 Harness 或模型"
+                : "切换 Harness 与模型 · \(agent.selectedHarnessKind.title) · \(agent.selectedHarnessKind.description)",
+            isDisabled: agent.phase.isRunning
+        ) {
+            HStack(spacing: isCompactComposer ? 2.5 : 4) {
+                KiteAgentHarnessIcon(
+                    harness: agent.selectedHarnessKind,
+                    size: isCompactComposer ? 10 : 11
+                )
+                .foregroundStyle(Color.primary.opacity(0.78))
+                Text(agent.selectedModelDisplayLabel)
+                    .font(.system(size: isCompactComposer ? 9.5 : 10, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.86))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 7, weight: .bold))
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.72))
+                    .frame(width: 8, height: 8)
+                    .rotationEffect(.degrees(openComposerMenu == .model ? 180 : 0))
             }
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(Color.accentColor.opacity(0.10), in: Capsule())
+            .padding(.horizontal, 3)
+            .frame(height: composerControlSize)
+            .background(
+                openComposerMenu == .model ? Color.primary.opacity(0.055) : Color.clear,
+                in: Capsule()
+            )
+            .animation(.easeOut(duration: 0.12), value: openComposerMenu)
+        } content: {
+            KiteAgentMenuHeader(
+                title: "Harness 与模型",
+                subtitle: "不同 Harness 会在对话栏展示各自支持的能力"
+            )
+            if modelMenuGroups.isEmpty {
+                Text("未配置模型")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+            } else if agent.modelChoices.count > 7 {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        modelMenuRows
+                    }
+                }
+                .frame(maxHeight: 340)
+            } else {
+                modelMenuRows
+            }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 136, alignment: .trailing)
-        .help(agent.ccswitchCodex?.providerName ?? "选择 Agent / 模型")
-        .accessibilityLabel("选择模型")
-        .accessibilityIdentifier("agent-model-menu")
+    }
+
+    @ViewBuilder
+    private var modelMenuRows: some View {
+        ForEach(modelMenuGroups.indices, id: \.self) { index in
+            let group = modelMenuGroups[index]
+            if index > 0 {
+                Divider()
+                    .padding(.horizontal, 4)
+            }
+            ForEach(group.choices) { choice in
+                KiteAgentMenuRow(
+                    title: choice.menuTitle,
+                    subtitle: choice.detailLabel,
+                    selected: agent.isSelectedModelChoice(choice),
+                    action: {
+                        openComposerMenu = nil
+                        agent.selectModel(choice)
+                    }
+                ) {
+                    KiteAgentHarnessIcon(harness: group.harness, size: 13)
+                }
+            }
+        }
+    }
+
+    private var reasoningMenu: some View {
+        let deepReasoning = agent.workspace.thinkingEnabled
+        return KiteAgentMenuButton(
+            menu: .reasoning,
+            openMenu: $openComposerMenu,
+            accessibilityLabel: "推理强度",
+            accessibilityValue: deepReasoning ? "深入" : "标准",
+            accessibilityIdentifier: "agent-reasoning-menu",
+            help: deepReasoning
+                ? "推理强度：深入 · 先充分分析，再给出结论"
+                : "推理强度：标准 · 更快响应，适合明确的执行任务"
+        ) {
+            HStack(spacing: 3) {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text(deepReasoning ? "深入" : "标准")
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(deepReasoning ? Color.primary.opacity(0.82) : Color.secondary)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.72))
+                    .frame(width: 8, height: 8)
+                    .rotationEffect(.degrees(openComposerMenu == .reasoning ? 180 : 0))
+            }
+            .padding(.horizontal, 3)
+            .frame(height: composerControlSize)
+            .background(
+                openComposerMenu == .reasoning ? Color.primary.opacity(0.055) : Color.clear,
+                in: Capsule()
+            )
+            .animation(.easeOut(duration: 0.12), value: openComposerMenu)
+        } content: {
+            KiteAgentMenuHeader(
+                title: "推理强度",
+                subtitle: "决定 Agent 回答前的分析深度"
+            )
+            KiteAgentMenuRow(
+                title: "标准",
+                subtitle: "更快响应，适合明确的执行任务",
+                selected: !deepReasoning,
+                action: {
+                    agent.workspace.setThinkingEnabled(false)
+                    openComposerMenu = nil
+                }
+            ) {
+                Image(systemName: "bolt")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            KiteAgentMenuRow(
+                title: "深入",
+                subtitle: "先充分分析，再给出结论",
+                selected: deepReasoning,
+                action: {
+                    agent.workspace.setThinkingEnabled(true)
+                    openComposerMenu = nil
+                }
+            ) {
+                Image(systemName: "brain.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var accessMenu: some View {
+        let option = agent.selectedAccessOption
+        return KiteAgentMenuButton(
+            menu: .access,
+            openMenu: $openComposerMenu,
+            accessibilityLabel: "访问权限",
+            accessibilityValue: option.title,
+            accessibilityIdentifier: "agent-access-menu",
+            help: agent.phase.isRunning
+                ? "运行中的会话不能切换访问权限"
+                : "\(option.title)：\(option.summary)",
+            isDisabled: agent.phase.isRunning
+        ) {
+            HStack(spacing: 3) {
+                HStack(spacing: 2.5) {
+                    Image(systemName: option.systemImage)
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(isCompactComposer ? option.compactTitle : option.title)
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(option.policy == .readOnly
+                    ? Color.secondary
+                    : Color.primary.opacity(0.82))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.72))
+                    .frame(width: 8, height: 8)
+                    .rotationEffect(.degrees(openComposerMenu == .access ? 180 : 0))
+            }
+            .padding(.horizontal, isCompactComposer ? 4 : 5)
+            .frame(height: composerControlSize)
+            .background(
+                Color.primary.opacity(openComposerMenu == .access ? 0.10 : 0.08),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+            }
+            .animation(.easeOut(duration: 0.12), value: openComposerMenu)
+        } content: {
+            KiteAgentMenuHeader(
+                title: "访问权限",
+                subtitle: "由当前 Harness 与 Kite 安全策略共同决定"
+            )
+            ForEach(agent.selectedHarnessKind.accessOptions) { item in
+                KiteAgentMenuRow(
+                    title: item.title,
+                    subtitle: item.summary,
+                    selected: item.policy == KiteAgentAccessLevel(agent.accessPolicy),
+                    destructive: item.isDangerous,
+                    action: {
+                        openComposerMenu = nil
+                        agent.selectPermissionPolicy(item.policy.permissionPolicy)
+                    }
+                ) {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+            }
+            Text("更改会保存到当前 Harness 配置。")
+                .font(.system(size: 8.5))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 7)
+                .padding(.top, 2)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func interactionModeButton(_ mode: KiteAgentInteractionMode) -> some View {
+        let isActive = agent.interactionMode == mode
+        let systemImage: String = switch mode {
+        case .fast: isActive ? "bolt.fill" : "bolt"
+        case .plan: "checklist"
+        case .standard: mode.systemImage
+        }
+        return Button {
+            agent.setInteractionMode(isActive ? .standard : mode)
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: composerControlSize, height: composerControlSize)
+                .background(
+                    isActive ? modeTint(mode).opacity(0.14) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isActive ? modeTint(mode) : Color.secondary)
+        .help(interactionModeHelp(mode))
+        .accessibilityLabel("\(mode.title)模式")
+        .accessibilityValue(isActive ? "开启" : "关闭")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityIdentifier("agent-mode-\(mode.rawValue)")
+    }
+
+    private func interactionModeHelp(_ mode: KiteAgentInteractionMode) -> String {
+        switch mode {
+        case .standard:
+            return mode.summary
+        case .fast:
+            return "快速模式（仅 Codex）：\(mode.summary)"
+        case .plan:
+            return "计划模式：\(mode.summary)"
+        }
+    }
+
+    private func modeTint(_ mode: KiteAgentInteractionMode) -> Color {
+        switch mode {
+        case .standard: return .secondary
+        case .fast: return Color(red: 0.84, green: 0.51, blue: 0.06)
+        case .plan: return .accentColor
+        }
     }
 
     @ViewBuilder
@@ -819,7 +1073,7 @@ struct KiteAgentChatSurface: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 10.5, weight: .bold))
-                            .frame(width: 25, height: 25)
+                            .frame(width: composerControlSize + 2, height: composerControlSize + 2)
                             .background(Color.accentColor, in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -835,7 +1089,7 @@ struct KiteAgentChatSurface: View {
                 } label: {
                     Image(systemName: agent.canCancel ? "stop.fill" : "hourglass")
                         .font(.system(size: 10, weight: .bold))
-                        .frame(width: 25, height: 25)
+                        .frame(width: composerControlSize + 2, height: composerControlSize + 2)
                         .background(Color.red.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -851,7 +1105,7 @@ struct KiteAgentChatSurface: View {
             } label: {
                 Image(systemName: agent.workspace.editingMessageID == nil ? "arrow.up" : "arrow.clockwise")
                     .font(.system(size: 10.5, weight: .bold))
-                    .frame(width: 25, height: 25)
+                    .frame(width: composerControlSize + 2, height: composerControlSize + 2)
                     .background(
                         agent.canSend ? Color.accentColor : Color.primary.opacity(0.07),
                         in: Circle()
@@ -875,8 +1129,8 @@ struct KiteAgentChatSurface: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 10.5, weight: .medium))
-                .frame(width: 23, height: 23)
+                .font(.system(size: 10.5, weight: .semibold))
+                .frame(width: composerControlSize, height: composerControlSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -886,32 +1140,30 @@ struct KiteAgentChatSurface: View {
         .accessibilityIdentifier("agent-attachment-add")
     }
 
-    private func toggleButton(
+    private func composerToggleIcon(
+        _ systemImage: String,
         title: String,
-        systemImage: String,
         isOn: Bool,
+        accessibilityIdentifier: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 8.5, weight: .medium))
-                Text(title)
-                    .font(.system(size: 9, weight: .medium))
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(
-                isOn ? Color.accentColor.opacity(0.13) : Color.clear,
-                in: Capsule()
-            )
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: composerControlSize, height: composerControlSize)
+                .background(
+                    isOn ? Color.accentColor.opacity(0.12) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+        .fixedSize()
         .accessibilityLabel(title)
         .accessibilityValue(isOn ? "开启" : "关闭")
         .accessibilityAddTraits(isOn ? .isSelected : [])
-        .accessibilityIdentifier(title == "思考" ? "agent-thinking-toggle" : "agent-search-toggle")
+        .accessibilityIdentifier(accessibilityIdentifier)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {

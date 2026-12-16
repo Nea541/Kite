@@ -24,6 +24,200 @@ enum KiteAgentChatMessageStatus: String, Codable, Hashable, Sendable {
     }
 }
 
+enum KiteAgentInteractionMode: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case standard
+    case fast
+    case plan
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: return "标准"
+        case .fast: return "快速"
+        case .plan: return "计划"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .standard: return "slider.horizontal.3"
+        case .fast: return "bolt"
+        case .plan: return "checklist"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .standard:
+            return "遵循所选 Harness 的默认执行策略。"
+        case .fast:
+            return "减少额外探索，优先执行并给出可执行结果。"
+        case .plan:
+            return "先拆解步骤与风险，确认后再执行或修改文件。"
+        }
+    }
+
+}
+
+enum KiteAgentHarnessKind: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case claudeCode
+    case codex
+    case generic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claudeCode: return "Claude Code"
+        case .generic: return "Agent"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .codex:
+            return "OpenAI Codex · 支持快速模式与计划提示"
+        case .claudeCode:
+            return "Anthropic Claude Code · 支持计划与逐次权限确认"
+        case .generic:
+            return "通用 ACP Agent"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .codex: return "chevron.left.forwardslash.chevron.right"
+        case .claudeCode: return "sparkle"
+        case .generic: return "cpu"
+        }
+    }
+
+    var supportsFastMode: Bool {
+        self == .codex
+    }
+
+    var accessOptions: [KiteAgentAccessOption] {
+        switch self {
+        case .codex:
+            return [
+                KiteAgentAccessOption(
+                    policy: .readOnly,
+                    title: "只读",
+                    compactTitle: "只读",
+                    summary: "仅读取文件；修改、命令与联网由 Kite 拦截",
+                    systemImage: "lock.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .confirmWrites,
+                    title: "写入确认",
+                    compactTitle: "确认",
+                    summary: "修改文件或运行命令前逐次确认",
+                    systemImage: "checkmark.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .agentManaged,
+                    title: "完全访问",
+                    compactTitle: "完全",
+                    summary: "由 Codex 管理权限边界，Kite 不额外拦截",
+                    systemImage: "shield.slash",
+                    isDangerous: true
+                ),
+            ]
+        case .claudeCode:
+            return [
+                KiteAgentAccessOption(
+                    policy: .readOnly,
+                    title: "只读",
+                    compactTitle: "只读",
+                    summary: "仅分析上下文；拒绝写入与命令授权",
+                    systemImage: "lock.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .confirmWrites,
+                    title: "逐次确认",
+                    compactTitle: "确认",
+                    summary: "Claude Code 每次调用敏感工具前询问",
+                    systemImage: "checkmark.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .agentManaged,
+                    title: "完全访问",
+                    compactTitle: "完全",
+                    summary: "由 Claude Code 管理权限边界，Kite 不额外拦截",
+                    systemImage: "shield.slash",
+                    isDangerous: true
+                ),
+            ]
+        case .generic:
+            return [
+                KiteAgentAccessOption(
+                    policy: .readOnly,
+                    title: "只读",
+                    compactTitle: "只读",
+                    summary: "拒绝写入、命令和网络授权请求",
+                    systemImage: "lock.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .confirmWrites,
+                    title: "写入确认",
+                    compactTitle: "确认",
+                    summary: "敏感操作逐次确认",
+                    systemImage: "checkmark.shield"
+                ),
+                KiteAgentAccessOption(
+                    policy: .agentManaged,
+                    title: "完全访问",
+                    compactTitle: "完全",
+                    summary: "由所选 Harness 管理权限边界",
+                    systemImage: "shield.slash",
+                    isDangerous: true
+                ),
+            ]
+        }
+    }
+
+    func accessOption(for policy: KiteAgentAccessLevel) -> KiteAgentAccessOption {
+        accessOptions.first(where: { $0.policy == policy }) ?? accessOptions[0]
+    }
+}
+
+enum KiteAgentAccessLevel: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case readOnly
+    case confirmWrites
+    case agentManaged
+
+    var id: String { rawValue }
+}
+
+struct KiteAgentAccessOption: Identifiable, Hashable, Sendable {
+    let policy: KiteAgentAccessLevel
+    let title: String
+    let compactTitle: String
+    let summary: String
+    let systemImage: String
+    let isDangerous: Bool
+
+    var id: KiteAgentAccessLevel { policy }
+
+    init(
+        policy: KiteAgentAccessLevel,
+        title: String,
+        compactTitle: String,
+        summary: String,
+        systemImage: String,
+        isDangerous: Bool = false
+    ) {
+        self.policy = policy
+        self.title = title
+        self.compactTitle = compactTitle
+        self.summary = summary
+        self.systemImage = systemImage
+        self.isDangerous = isDangerous
+    }
+}
+
 struct KiteAgentChatAttachment: Identifiable, Hashable, Codable, Sendable {
     let path: String
     let isDirectory: Bool
@@ -82,6 +276,7 @@ struct KiteAgentWorkspaceSession: Identifiable, Hashable, Codable, Sendable {
     var attachments: [KiteAgentChatAttachment]
     var thinkingEnabled: Bool
     var searchEnabled: Bool
+    private var interactionModeRaw: String?
     var updatedAt: Date
 
     init(
@@ -95,6 +290,7 @@ struct KiteAgentWorkspaceSession: Identifiable, Hashable, Codable, Sendable {
         attachments: [KiteAgentChatAttachment] = [],
         thinkingEnabled: Bool = false,
         searchEnabled: Bool = false,
+        interactionMode: KiteAgentInteractionMode = .standard,
         updatedAt: Date = Date()
     ) {
         self.id = id
@@ -107,7 +303,13 @@ struct KiteAgentWorkspaceSession: Identifiable, Hashable, Codable, Sendable {
         self.attachments = Self.unique(attachments)
         self.thinkingEnabled = thinkingEnabled
         self.searchEnabled = searchEnabled
+        self.interactionModeRaw = interactionMode.rawValue
         self.updatedAt = updatedAt
+    }
+
+    var interactionMode: KiteAgentInteractionMode {
+        get { KiteAgentInteractionMode(rawValue: interactionModeRaw ?? "") ?? .standard }
+        set { interactionModeRaw = newValue.rawValue }
     }
 
     var lastUserMessage: KiteAgentChatMessage? {
@@ -160,6 +362,7 @@ struct KiteAgentQueuedPrompt: Identifiable, Hashable, Sendable {
     let text: String
     let thinkingEnabled: Bool
     let searchEnabled: Bool
+    let interactionMode: KiteAgentInteractionMode
     let attachments: [KiteAgentChatAttachment]
     let createdAt: Date
 
@@ -168,6 +371,7 @@ struct KiteAgentQueuedPrompt: Identifiable, Hashable, Sendable {
         text: String,
         thinkingEnabled: Bool,
         searchEnabled: Bool,
+        interactionMode: KiteAgentInteractionMode = .standard,
         attachments: [KiteAgentChatAttachment],
         createdAt: Date = Date()
     ) {
@@ -175,6 +379,7 @@ struct KiteAgentQueuedPrompt: Identifiable, Hashable, Sendable {
         self.text = text
         self.thinkingEnabled = thinkingEnabled
         self.searchEnabled = searchEnabled
+        self.interactionMode = interactionMode
         self.attachments = attachments
         self.createdAt = createdAt
     }
@@ -267,6 +472,7 @@ struct KiteAgentRunOptions: Hashable, Sendable {
     let modelID: String
     let thinkingEnabled: Bool
     let searchEnabled: Bool
+    let interactionMode: KiteAgentInteractionMode
 }
 
 struct KiteAgentModelChoice: Identifiable, Hashable, Sendable {
@@ -275,19 +481,42 @@ struct KiteAgentModelChoice: Identifiable, Hashable, Sendable {
     let modelID: String?
     let title: String
     let detail: String
+    let harness: KiteAgentHarnessKind
 
     init(
         id: String? = nil,
         profileID: String,
         modelID: String? = nil,
         title: String,
-        detail: String = ""
+        detail: String = "",
+        harness: KiteAgentHarnessKind = .generic
     ) {
         self.id = id ?? profileID
         self.profileID = profileID
         self.modelID = modelID
         self.title = title
         self.detail = detail
+        self.harness = harness
+    }
+
+    var menuTitle: String {
+        guard modelID != nil else { return title }
+        let modelTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !modelTitle.isEmpty,
+              modelTitle.caseInsensitiveCompare(harness.title) != .orderedSame else {
+            return harness.title
+        }
+        return "\(harness.title) · \(modelTitle)"
+    }
+
+    var detailLabel: String {
+        let value = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty,
+              value.caseInsensitiveCompare(harness.title) != .orderedSame,
+              value.caseInsensitiveCompare(title) != .orderedSame else {
+            return harness.description
+        }
+        return value
     }
 }
 
@@ -352,6 +581,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
     @Published var draft = ""
     @Published var thinkingEnabled = false
     @Published var searchEnabled = false
+    @Published var interactionMode: KiteAgentInteractionMode = .standard
     @Published private(set) var attachments: [KiteAgentChatAttachment] = []
     @Published private(set) var editingMessageID: String?
     @Published private(set) var revision: UInt64 = 0
@@ -475,7 +705,8 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             profileID: activeSession?.profileID ?? "",
             modelID: selectedModelID.isEmpty ? (activeSession?.modelID ?? "") : selectedModelID,
             thinkingEnabled: thinkingEnabled,
-            searchEnabled: searchEnabled
+            searchEnabled: searchEnabled,
+            interactionMode: interactionMode
         )
     }
 
@@ -519,6 +750,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             draft = ""
             thinkingEnabled = false
             searchEnabled = false
+            interactionMode = .standard
             attachments = []
             editingMessageID = nil
         }
@@ -555,6 +787,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         draft = ""
         thinkingEnabled = false
         searchEnabled = false
+        interactionMode = .standard
         attachments = []
         editingMessageID = nil
         errorMessage = nil
@@ -585,6 +818,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         attachments = []
         thinkingEnabled = false
         searchEnabled = false
+        interactionMode = .standard
         editingMessageID = nil
         errorMessage = nil
         revision &+= 1
@@ -686,6 +920,11 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         updateActiveDraft()
     }
 
+    func setInteractionMode(_ mode: KiteAgentInteractionMode) {
+        interactionMode = mode
+        updateActiveDraft()
+    }
+
     func setAttachments(_ values: [KiteAgentChatAttachment]) {
         attachments = KiteAgentWorkspaceSession.unique(values)
         updateActiveDraft()
@@ -757,6 +996,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
         draft = session.draft
         thinkingEnabled = session.thinkingEnabled
         searchEnabled = session.searchEnabled
+        interactionMode = session.interactionMode
         attachments = session.attachments
         editingMessageID = nil
     }
@@ -767,6 +1007,7 @@ final class KiteAgentWorkspaceStore: ObservableObject {
             session.draft = draft
             session.thinkingEnabled = thinkingEnabled
             session.searchEnabled = searchEnabled
+            session.interactionMode = interactionMode
             session.attachments = attachments
             if !selectedModelID.isEmpty {
                 session.modelID = selectedModelID

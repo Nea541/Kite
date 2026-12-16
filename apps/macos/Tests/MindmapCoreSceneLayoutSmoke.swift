@@ -67,6 +67,50 @@ struct MindmapCoreSceneLayoutSmoke {
             _ = try MindmapCoreSceneLayout.parse(sceneJSON: json.replacingOccurrences(of: "\"id\":\"left\"", with: "\"id\":\"root\""))
         }
 
+        let connectorContent = """
+        [
+          {
+            "id": "one",
+            "title": "One",
+            "theme": {
+              "centralTopic": {"properties": {
+                "line-width": "3pt",
+                "line-color": "#112233",
+                "line-pattern": "dash"
+              }}
+            },
+            "rootTopic": {
+              "id": "root-one",
+              "title": "Root One",
+              "structureClass": "org.xmind.ui.logic.left",
+              "style": {"properties": {"line-class": "org.xmind.branchConnection.straight"}},
+              "children": {"attached": [{"id": "child-one", "title": "Child"}]}
+            }
+          },
+          {"id": "two", "title": "Two", "rootTopic": {"id": "root-two", "title": "Root Two"}}
+        ]
+        """
+        do {
+            let connector = try MindmapTreeCanonicalizer.parse(contentJSON: connectorContent)
+            guard connector.connector.kind == "straight",
+                  connector.connector.width == "3pt",
+                  connector.connector.color == "#112233",
+                  connector.connector.pattern == "dash" else {
+                fail("Field-level connector inheritance regressed: \(connector.connector)")
+            }
+            let parsed = try MindmapTreeCanonicalizer.parse(
+                contentJSON: connectorContent,
+                sheetIndex: 99,
+                clampSheetIndex: true
+            )
+            guard parsed.sheetIndex == 1,
+                  parsed.sheetTitles == ["One", "Two"] else {
+                fail("Clamped sheet parsing regressed: \(parsed.sheetIndex) \(parsed.sheetTitles)")
+            }
+        } catch {
+            fail("Clamped multi-sheet parser failed: \(error)")
+        }
+
         let canvasSize = CGSize(width: 1_000, height: 700)
         let viewport = CGRect(origin: .zero, size: canvasSize)
         let visibleNodes = layout.visibleNodeIndices(
@@ -96,6 +140,76 @@ struct MindmapCoreSceneLayoutSmoke {
               abs(transformed.y - 440) < 0.001 else {
             fail("Viewport culling did not use the canvas screen transform")
         }
+
+        guard layout.hitTest(CGPoint(x: -150, y: 0))?.id == "left" else {
+            fail("Spatial hit testing did not resolve the topmost node")
+        }
+        var reusableVisibleBuffer = [99, 98, 97]
+        layout.visibleNodeIndices(
+            canvasSize: canvasSize,
+            pan: .zero,
+            zoom: 1,
+            overscan: 80,
+            into: &reusableVisibleBuffer
+        )
+        guard reusableVisibleBuffer == [0, 1] else {
+            fail("Reusable viewport buffer did not preserve culling order")
+        }
+
+        let denseNodeCount = 5_000
+        var denseNodes: [String] = []
+        var denseEdges: [String] = []
+        denseNodes.reserveCapacity(denseNodeCount)
+        denseEdges.reserveCapacity(denseNodeCount - 1)
+        denseNodes.append(
+            #"{"id":"root","parentId":null,"depth":0,"rect":{"x":-100,"y":-20,"width":200,"height":40},"detached":false,"collapsed":false}"#
+        )
+        for index in 1..<denseNodeCount {
+            let y = Double(index * 60)
+            denseNodes.append(
+                """
+                {"id":"n\(index)","parentId":"root","depth":1,"rect":{"x":120,"y":\(y),"width":140,"height":40},"detached":false,"collapsed":false}
+                """
+            )
+            denseEdges.append(
+                """
+                {"parentId":"root","childId":"n\(index)","start":{"x":100,"y":0},"end":{"x":120,"y":\(y + 20)}}
+                """
+            )
+        }
+        let denseJSON = """
+        {"schemaVersion":1,"sheetIndex":0,"bounds":{"x":-100,"y":-20,"width":5000,"height":\(denseNodeCount * 60)},"nodes":[\(denseNodes.joined(separator: ","))],"edges":[\(denseEdges.joined(separator: ","))]}
+        """
+        let parseStarted = CFAbsoluteTimeGetCurrent()
+        guard let denseLayout = try? MindmapCoreSceneLayout.parse(sceneJSON: denseJSON) else {
+            fail("5,000-node compact scene failed to decode")
+        }
+        let parseMs = (CFAbsoluteTimeGetCurrent() - parseStarted) * 1_000
+        var denseVisible: [Int] = []
+        let cullStarted = CFAbsoluteTimeGetCurrent()
+        for frame in 0..<400 {
+            let panY = CGFloat(frame) * 12
+            denseLayout.visibleNodeIndices(
+                canvasSize: CGSize(width: 1_180, height: 760),
+                pan: CGSize(width: 0, height: panY),
+                zoom: 0.5,
+                overscan: 80,
+                into: &denseVisible
+            )
+        }
+        let cullMs = (CFAbsoluteTimeGetCurrent() - cullStarted) * 1_000 / 400
+        let hitStarted = CFAbsoluteTimeGetCurrent()
+        for frame in 1..<401 {
+            let worldY = CGFloat(frame) * 60 - 20 + 20
+            guard denseLayout.hitTest(CGPoint(x: 150, y: worldY))?.id == "n\(frame)" else {
+                fail("Spatial hit testing missed node \(frame) in a 5,000-node scene")
+            }
+        }
+        let hitMs = (CFAbsoluteTimeGetCurrent() - hitStarted) * 1_000 / 400
+        guard parseMs < 2_000, cullMs < 2, hitMs < 2 else {
+            fail(String(format: "Dense scene budget missed: parse=%.2fms cull=%.3fms hit=%.3fms", parseMs, cullMs, hitMs))
+        }
+        print(String(format: "Mindmap dense scene smoke: parse=%.2fms cull=%.4fms hit=%.4fms", parseMs, cullMs, hitMs))
 
         guard MindmapViewportCulling.quadraticCurveIntersectsViewport(
             start: CGPoint(x: -200, y: 350),

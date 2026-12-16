@@ -273,12 +273,8 @@ impl EditorRegistry {
             provider(
                 PROVIDER_XMIND,
                 "Mindmap",
-                &[".xmind", ".mm", ".freemind", ".opml", ".opmlm"],
-                &[
-                    "application/x-xmind",
-                    "application/vnd.xmind.workbook",
-                    "text/x-opml",
-                ],
+                &[".xmind"],
+                &["application/x-xmind", "application/vnd.xmind.workbook"],
                 EditorCapabilities::lossless_edit(Some(64 * 1024 * 1024)),
                 DocumentKind::Mindmap,
                 EditorViewKind::Mindmap,

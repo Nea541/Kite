@@ -6,6 +6,7 @@
 
 mod adapter_support;
 mod docx;
+mod freemind;
 mod html;
 mod markdown;
 mod model;
@@ -18,6 +19,7 @@ mod tree_builder;
 mod writer;
 
 pub use docx::{DocxAdapter, DocxAdapterOptions};
+pub use freemind::FreeMindAdapter;
 pub use html::HtmlAdapter;
 pub use markdown::MarkdownAdapter;
 pub use model::{

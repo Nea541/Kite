@@ -3,13 +3,14 @@
 - Feature: #186
 - Scope: macOS editor shell only; Core/P0 storage work remains owned by the Core slice.
 - Target app: XMind `27.01.05089` on macOS.
+- 性能能力矩阵：[XMind 编辑器能力矩阵 1000x 性能专项](../performance/xmind-editor-capability-matrix-1000x.md)。
 
 ## Slice 2 status
 
 | Capability | Status | Evidence / boundary |
 |---|---|---|
 | Independent editor window | Implemented | Each document has an `NSWindowController`; all controllers share one Kite Mindmap window tab group. |
-| Multiple document tabs | Implemented | Native macOS window tabs use `NSWindow.addTabbedWindow`, with an always-visible industrial tab strip. Duplicate opens match by canonical path plus device/inode identity, so symlink and hardlink aliases activate the existing tab instead of creating another document. |
+| Multiple document tabs | Implemented | A content-scoped tab strip sits in the right column above the editor toolbar; the shared left directory tree stays outside the tab strip and native `NSWindow` tabbing is disabled. Duplicate opens match by canonical path plus device/inode identity, so symlink and hardlink aliases activate the existing tab instead of creating another document. |
 | New document | Implemented | A save panel creates a new `.xmind` through the existing Rust Markdown conversion contract. |
 | Open / Save / Save As | Implemented | Open uses `.xmind`; every structural edit auto-saves through Rust; Save As uses an atomic package copy and switches the tab to the new path. |
 | External modification handling | Implemented | A 1.25 s monitor compares file size, modification date, and SHA-256. A banner blocks save/structural edit until Reload. |
@@ -51,7 +52,7 @@
 `scripts/acceptance/mindmap_screenshots_macos.sh` captures these macOS-only states with `screencapture -l` when run on a physical Mac:
 
 - `macos-mindmap-editor.png` — baseline editor.
-- `macos-mindmap-tabs.png` — two documents in native window tabs.
+- `macos-mindmap-tabs.png` — two documents in the content-scoped right-column tab strip.
 - `macos-mindmap-sheets.png` — sheet switch to a generated two-sheet fixture.
 - `macos-mindmap-native-text-overlay.png` — focused native `NSTextView` overlay. Real marked-text lifecycle is covered by the editor lifecycle smoke, not claimed from pixels.
 - Existing conversion preview and low-confidence TXT preview captures.
@@ -63,8 +64,8 @@ These captures are UI evidence only. They do not substitute for XMind 27.01 read
 `scripts/acceptance/mindmap_screenshots_macos.sh` additionally runs the
 issue-specific acceptance modes when the debug app is available:
 
-- `editor-tabs-3` opens three distinct `.xmind` documents in one native tab
-  group, mutates dirty, undo, Inspector, and sheet state through each tab's
+- `editor-tabs-3` opens three distinct `.xmind` documents in one content-scoped
+  tab group, mutates dirty, undo, Inspector, and sheet state through each tab's
   model, then verifies the state stayed isolated. The same run opens a symlink
   and a hardlink to an existing document and requires both to activate the
   existing tab, and checks Save As conflict routing for symlink, hardlink,
@@ -74,6 +75,6 @@ issue-specific acceptance modes when the debug app is available:
   and records the missing path for the warning surface.
 
 Both modes emit a JSON report next to the screenshot. The capture script also
-requires `tabbedWindowCount == 3` and checks that every reported assertion
+requires `documentTabCount == 3` (with legacy `tabbedWindowCount` fallback) and checks that every reported assertion
 passed. These are macOS tab-lifecycle evidence; they do not close the remaining
 Windows or physical release gates.

@@ -287,6 +287,7 @@ struct EditorNavigatorTreeRow: Identifiable, Hashable, Sendable {
     let depth: Int
     let isExpanded: Bool
     let isLoading: Bool
+    let childCount: Int?
 
     var id: String { entry.id }
 }
@@ -746,7 +747,13 @@ final class EditorNavigatorModel: ObservableObject {
     }
 
     var usesDirectoryTree: Bool {
-        context.tool == .document
+        context.tool == .document || context.tool == .mindmap
+    }
+
+    /// The Mindmap navigator renders its workspace folder as the root tree
+    /// node so files and nested folders are visibly indented beneath it.
+    var treeIncludesRootDirectory: Bool {
+        context.tool == .mindmap
     }
 
     var activeEntry: EditorNavigatorEntry? {
@@ -778,7 +785,7 @@ final class EditorNavigatorModel: ObservableObject {
             return searchable.contains(query)
         }
         let matchingPaths = Set(matches.map(\.entry.path))
-        let ancestorPaths = matchingPaths.reduce(into: Set<String>()) { paths, path in
+        var ancestorPaths = matchingPaths.reduce(into: Set<String>()) { paths, path in
             var current = URL(fileURLWithPath: path).deletingLastPathComponent().path
             while current.hasPrefix(context.workingDirectory), current != context.workingDirectory {
                 paths.insert(current)
@@ -786,6 +793,9 @@ final class EditorNavigatorModel: ObservableObject {
                 if parent == current { break }
                 current = parent
             }
+        }
+        if treeIncludesRootDirectory {
+            ancestorPaths.insert(EditorPath.canonical(context.workingDirectory))
         }
         return treeRows.filter {
             matchingPaths.contains($0.entry.path) || ancestorPaths.contains($0.entry.path)
@@ -820,7 +830,13 @@ final class EditorNavigatorModel: ObservableObject {
     var statusText: String {
         if let lastError { return lastError }
         if isLoading { return "正在读取当前目录…" }
-        if usesDirectoryTree { return "\(filteredTreeRows.count) 项" }
+        if usesDirectoryTree {
+            let rows = filteredTreeRows
+            let includesRoot = treeIncludesRootDirectory
+                && rows.first?.entry.path == EditorPath.canonical(context.workingDirectory)
+            let itemCount = max(0, rows.count - (includesRoot ? 1 : 0))
+            return "\(itemCount) 项"
+        }
         return "\(filteredEntries.count) 项"
     }
 
@@ -1037,7 +1053,10 @@ final class EditorNavigatorModel: ObservableObject {
                         entry: entry,
                         depth: depth,
                         isExpanded: expanded,
-                        isLoading: loadingTreeDirectories.contains(entry.path)
+                        isLoading: loadingTreeDirectories.contains(entry.path),
+                        childCount: entry.isDirectory
+                            ? treeChildren[entry.path]?.count
+                            : nil
                     )
                 )
                 if expanded {
@@ -1046,7 +1065,28 @@ final class EditorNavigatorModel: ObservableObject {
             }
         }
 
-        appendChildren(of: context.workingDirectory, depth: 0)
+        let root = context.workingDirectory
+        let rootExpanded = expandedTreeDirectories.contains(root)
+        if treeIncludesRootDirectory {
+            let rootEntry = EditorNavigatorEntry(
+                path: root,
+                name: context.folderName,
+                isDirectory: true,
+                kindLabel: "文件夹"
+            )
+            rows.append(
+                EditorNavigatorTreeRow(
+                    entry: rootEntry,
+                    depth: 0,
+                    isExpanded: rootExpanded,
+                    isLoading: loadingTreeDirectories.contains(root),
+                    childCount: treeChildren[root]?.count
+                )
+            )
+        }
+        if !treeIncludesRootDirectory || rootExpanded {
+            appendChildren(of: root, depth: treeIncludesRootDirectory ? 1 : 0)
+        }
         treeRows = rows
         vcsSummary = reportedVcsSummary ?? EditorVcsSummary(entries: Array(seen.values))
     }

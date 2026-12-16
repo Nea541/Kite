@@ -207,7 +207,7 @@ final class KiteAgentPanelModel: ObservableObject {
         switch mode {
         case .readOnly: return "只读"
         case .confirmWrites: return "写入前确认"
-        case .agentManaged: return "由 Agent 管理"
+        case .agentManaged: return "完全访问"
         @unknown default: return "只读"
         }
     }
@@ -270,33 +270,85 @@ final class KiteAgentPanelModel: ObservableObject {
         return "\(profile.name) · \(model)"
     }
 
+    var selectedHarnessKind: KiteAgentHarnessKind {
+        guard let profile else { return .generic }
+        return KiteAgentHarnessKind(profile: profile)
+    }
+
+    var selectedModelDisplayLabel: String {
+        guard let profile else { return "选择模型" }
+        let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty else { return profile.name }
+        if let ccswitchCodex,
+           let display = ccswitchCodex.models.first(where: { $0.id == model })?.displayName,
+           !display.isEmpty {
+            return display
+        }
+        return model
+    }
+
+    var interactionMode: KiteAgentInteractionMode {
+        workspace.interactionMode
+    }
+
+    var availableInteractionModes: [KiteAgentInteractionMode] {
+        selectedHarnessKind.supportsFastMode ? [.standard, .fast, .plan] : [.standard, .plan]
+    }
+
+    var accessPolicy: PermissionPolicy {
+        profile?.permission ?? .readOnly
+    }
+
+    var selectedAccessOption: KiteAgentAccessOption {
+        selectedHarnessKind.accessOption(for: KiteAgentAccessLevel(accessPolicy))
+    }
+
     var modelChoices: [KiteAgentModelChoice] {
         profiles.flatMap { profile -> [KiteAgentModelChoice] in
             if profile.id == "codex-acp",
                let ccswitchCodex,
                !ccswitchCodex.models.isEmpty {
-                return ccswitchCodex.models.map { model in
+                let currentModel = profile.model?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                var models = ccswitchCodex.models
+                if !currentModel.isEmpty,
+                   !models.contains(where: { $0.id == currentModel }) {
+                    models.insert(
+                        KiteCCSwitchCodexModel(id: currentModel, displayName: currentModel),
+                        at: 0
+                    )
+                }
+                return models.map { model in
                     KiteAgentModelChoice(
                         id: "\(profile.id):\(model.id)",
                         profileID: profile.id,
                         modelID: model.id,
-                        title: "Codex · \(model.displayName)",
-                        detail: ccswitchCodex.providerName
+                        title: model.displayName,
+                        detail: ccswitchCodex.providerName,
+                        harness: .codex
                     )
                 }
             }
 
             let model = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let title = model.isEmpty ? profile.name : "\(profile.name) · \(model)"
+            let title = model.isEmpty ? profile.name : model
             return [
                 KiteAgentModelChoice(
                     profileID: profile.id,
                     modelID: model.isEmpty ? nil : model,
                     title: title,
-                    detail: profile.name
+                    detail: profile.name,
+                    harness: KiteAgentHarnessKind(profile: profile)
                 )
             ]
         }
+    }
+
+    func isSelectedModelChoice(_ choice: KiteAgentModelChoice) -> Bool {
+        guard let profile, choice.profileID == profile.id else { return false }
+        let selectedModel = profile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let choiceModel = choice.modelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return selectedModel == choiceModel
     }
 
     func refreshAgentProfiles(core: KiteCore) {
@@ -342,6 +394,7 @@ final class KiteAgentPanelModel: ObservableObject {
             workspace.selectedModelID = sessionModel.isEmpty
                 ? (profileModel.isEmpty ? sessionProfile.id : profileModel)
                 : sessionModel
+            normalizeInteractionModeIfNeeded()
             return true
         }
 
@@ -366,10 +419,15 @@ final class KiteAgentPanelModel: ObservableObject {
         profileSupportsSession = true
         let modelID = selectedProfile.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         workspace.selectedModelID = modelID.isEmpty ? selectedProfile.id : modelID
+        normalizeInteractionModeIfNeeded()
         return true
     }
 
     func selectProfile(_ profileID: String) {
+        guard !phase.isRunning else {
+            notice = "运行中的会话不能切换 Harness"
+            return
+        }
         guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
         selectedProfileID = profile.id
         self.profile = profile
@@ -382,12 +440,17 @@ final class KiteAgentPanelModel: ObservableObject {
                 modelID: modelID
             )
         }
+        normalizeInteractionModeIfNeeded()
         workspace.synchronizeActiveSession()
         persistCurrentSession()
         notice = "已切换到 \(profile.model ?? profile.name)"
     }
 
     func selectModel(_ choice: KiteAgentModelChoice) {
+        guard !phase.isRunning else {
+            notice = "运行中的会话不能切换 Harness 或模型"
+            return
+        }
         guard let profile = profiles.first(where: { $0.id == choice.profileID }),
               let modelID = choice.modelID,
               modelID != profile.model else {
@@ -432,9 +495,35 @@ final class KiteAgentPanelModel: ObservableObject {
                 modelID: modelID
             )
         }
+        normalizeInteractionModeIfNeeded()
         workspace.synchronizeActiveSession()
         persistCurrentSession()
         notice = "已切换到 \(choice.title)"
+    }
+
+    func selectPermissionPolicy(_ policy: PermissionPolicy) {
+        guard !phase.isRunning else {
+            notice = "运行中的会话不能切换访问权限"
+            return
+        }
+        guard var updated = profile, updated.permission != policy else { return }
+        updated.permission = policy
+        do {
+            _ = try core.saveAgentProfile(
+                profile: updated,
+                credential: nil,
+                clearCredential: false
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        profiles = profiles.map { $0.id == updated.id ? updated : $0 }
+        profile = updated
+        selectedProfileID = updated.id
+        workspace.synchronizeActiveSession()
+        persistCurrentSession()
+        notice = "访问权限已切换为\(selectedHarnessKind.accessOption(for: KiteAgentAccessLevel(policy)).title)"
     }
 
     func toggleThinking() {
@@ -443,6 +532,17 @@ final class KiteAgentPanelModel: ObservableObject {
 
     func toggleSearch() {
         workspace.setSearchEnabled(!workspace.searchEnabled)
+    }
+
+    func setInteractionMode(_ mode: KiteAgentInteractionMode) {
+        guard availableInteractionModes.contains(mode) else { return }
+        workspace.setInteractionMode(mode)
+    }
+
+    private func normalizeInteractionModeIfNeeded() {
+        if !availableInteractionModes.contains(workspace.interactionMode) {
+            workspace.setInteractionMode(.standard)
+        }
     }
 
     func selectFolderPath(_ path: String, createIfMissing: Bool = false) {
@@ -835,6 +935,7 @@ final class KiteAgentPanelModel: ObservableObject {
             profile: profile,
             thinkingEnabled: workspace.thinkingEnabled,
             searchEnabled: workspace.searchEnabled,
+            interactionMode: workspace.interactionMode,
             attachments: workspace.attachments,
             editingMessageID: workspace.editingMessageID
         )
@@ -851,6 +952,7 @@ final class KiteAgentPanelModel: ObservableObject {
         workspace.setAttachments(prompt.attachments)
         workspace.setThinkingEnabled(prompt.thinkingEnabled)
         workspace.setSearchEnabled(prompt.searchEnabled)
+        workspace.setInteractionMode(prompt.interactionMode)
         notice = "已取回排队消息，可继续编辑"
     }
 
@@ -883,6 +985,7 @@ final class KiteAgentPanelModel: ObservableObject {
             text: text,
             thinkingEnabled: workspace.thinkingEnabled,
             searchEnabled: workspace.searchEnabled,
+            interactionMode: workspace.interactionMode,
             attachments: workspace.attachments
         )
         promptQueue.enqueue(queued)
@@ -907,6 +1010,7 @@ final class KiteAgentPanelModel: ObservableObject {
         profile: AgentProfile,
         thinkingEnabled: Bool,
         searchEnabled: Bool,
+        interactionMode: KiteAgentInteractionMode,
         attachments: [KiteAgentChatAttachment],
         editingMessageID: String?
     ) -> Bool {
@@ -940,6 +1044,9 @@ final class KiteAgentPanelModel: ObservableObject {
         let contextPaths = attachments.isEmpty
             ? [folder]
             : attachments.map(\.path)
+        let effectiveInteractionMode = availableInteractionModes.contains(interactionMode)
+            ? interactionMode
+            : .standard
 
         do {
             let runtime = try AgentRuntime.start(
@@ -967,7 +1074,9 @@ final class KiteAgentPanelModel: ObservableObject {
             pendingPrompt = transportPrompt(
                 text,
                 thinkingEnabled: thinkingEnabled,
-                searchEnabled: searchEnabled
+                searchEnabled: searchEnabled,
+                interactionMode: effectiveInteractionMode,
+                harness: KiteAgentHarnessKind(profile: profile)
             )
             pendingPromptContextPaths = contextPaths
             promptSent = false
@@ -1019,6 +1128,7 @@ final class KiteAgentPanelModel: ObservableObject {
             profile: profile,
             thinkingEnabled: queued.thinkingEnabled,
             searchEnabled: queued.searchEnabled,
+            interactionMode: queued.interactionMode,
             attachments: queued.attachments,
             editingMessageID: nil
         )
@@ -1323,6 +1433,7 @@ final class KiteAgentPanelModel: ObservableObject {
                 profile = restoredProfile
                 profileSupportsSession = true
             }
+            normalizeInteractionModeIfNeeded()
             phase = profile == nil ? .unconfigured : .ended
         }
     }
@@ -1401,9 +1512,21 @@ final class KiteAgentPanelModel: ObservableObject {
     private func transportPrompt(
         _ text: String,
         thinkingEnabled: Bool,
-        searchEnabled: Bool
+        searchEnabled: Bool,
+        interactionMode: KiteAgentInteractionMode,
+        harness: KiteAgentHarnessKind
     ) -> String {
         var directives: [String] = []
+        switch interactionMode {
+        case .standard:
+            break
+        case .fast:
+            if harness.supportsFastMode {
+                directives.append("优先快速完成当前请求，减少不必要的探索；先给出可执行结果，再补充必要说明。")
+            }
+        case .plan:
+            directives.append("先制定清晰、可执行的计划并说明风险；未获得明确确认前不要修改文件或执行命令。")
+        }
         if thinkingEnabled {
             directives.append("先进行充分分析，再给出结论。")
         }
@@ -1424,6 +1547,42 @@ final class KiteAgentPanelModel: ObservableObject {
             path: canonical,
             isDirectory: isDirectory.boolValue
         )
+    }
+}
+
+extension KiteAgentHarnessKind {
+    init(profile: AgentProfile) {
+        let identity = [profile.id, profile.name, profile.executable ?? ""]
+            .joined(separator: " ")
+            .lowercased()
+        if identity.contains("claude") {
+            self = .claudeCode
+        } else if identity.contains("codex") {
+            self = .codex
+        } else {
+            self = .generic
+        }
+    }
+}
+
+extension KiteAgentAccessLevel {
+    init(_ policy: PermissionPolicy) {
+        switch policy {
+        case .readOnly:
+            self = .readOnly
+        case .confirmWrites:
+            self = .confirmWrites
+        case .agentManaged:
+            self = .agentManaged
+        }
+    }
+
+    var permissionPolicy: PermissionPolicy {
+        switch self {
+        case .readOnly: return .readOnly
+        case .confirmWrites: return .confirmWrites
+        case .agentManaged: return .agentManaged
+        }
     }
 }
 
@@ -1610,6 +1769,12 @@ final class KiteAgentWindowController: NSWindowController, NSWindowDelegate {
     private var agent: KiteAgentPanelModel
     private let navigatorDataSource: any EditorNavigatorDataSource
     private var workspaceObserver: AnyCancellable?
+
+    static func reopenForDockActivation() -> Bool {
+        guard let hub else { return false }
+        hub.focus()
+        return true
+    }
 
     @discardableResult
     static func show(

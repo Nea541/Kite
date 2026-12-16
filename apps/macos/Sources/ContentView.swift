@@ -428,7 +428,7 @@ struct ContentView: View {
             }
             .disabled(model.columns.last?.gitAvailable != true)
 
-            Button("打开 Mindmap…") {
+            Button("打开 Mindmap 或文档…") {
                 KiteMindmapWindowController.chooseAndOpen()
             }
 
@@ -535,19 +535,11 @@ struct ContentView: View {
                         )
                     }
 
-                    Button {
-                        v2.presentNewTabCurtain()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(width: 25, height: 25)
-                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .help("新建页签（打开近期目录）")
-                    .accessibilityLabel("新建页签")
+                    KiteTabAddButton(
+                        action: { v2.presentNewTabCurtain() },
+                        help: "新建页签（打开近期目录）",
+                        accessibilityLabel: "新建页签"
+                    )
                 }
                 .padding(.vertical, 2)
             }
@@ -983,59 +975,20 @@ private struct KiteTabItem: View {
     let closeOthers: () -> Void
     let duplicate: () -> Void
 
-    @State private var isHovering = false
-
     var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                model.activateTab(id: tab.id)
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-
-                    Text(tab.title)
-                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换到 \(tab.title)")
-
-            if model.canCloseTab {
-                Button {
-                    model.closeTab(id: tab.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .frame(width: 18, height: 18)
-                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("关闭页签")
-                .accessibilityLabel("关闭页签")
-            }
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 5)
-        .frame(width: 154, height: 26)
-        .background {
-            if isActive {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .kiteGlass(.selection, cornerRadius: 8)
-            } else if isHovering {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onHover { isHovering = $0 }
+        let closeAction: (() -> Void)? = model.canCloseTab
+            ? { model.closeTab(id: tab.id) }
+            : nil
+        KiteTabButton(
+            title: tab.title,
+            systemImage: "folder.fill",
+            isActive: isActive,
+            width: 154,
+            closeHelp: "关闭页签",
+            tabAccessibilityLabel: "切换到 \(tab.title)",
+            activate: { model.activateTab(id: tab.id) },
+            close: closeAction
+        )
         // Auxiliary Surface: tab controls remain separate from the file context Composer.
         .contextMenu {
             let state = KiteTabContextMenuState(

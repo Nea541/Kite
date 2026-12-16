@@ -13,49 +13,76 @@ use serde_json::{Map, Value, json};
 /// attached/detached graph. Summary and callout topics still carry global IDs,
 /// so edits validate them separately before committing history.
 pub fn validate_global_topic_ids(content: &Value) -> Result<(), String> {
-    use std::collections::BTreeMap;
+    use std::collections::HashSet;
 
     let sheets = content
         .as_array()
         .ok_or_else(|| "content.json 根节点必须是数组".to_string())?;
-    let mut ids = BTreeMap::<String, String>::new();
+    let mut ids = HashSet::new();
+    let mut steps = Vec::new();
     for (sheet_index, sheet) in sheets.iter().enumerate() {
         let root = sheet
             .get("rootTopic")
             .ok_or_else(|| format!("sheet {sheet_index} 缺少 rootTopic"))?;
-        collect_topic_ids(root, &format!("sheet[{sheet_index}].rootTopic"), &mut ids)?;
+        collect_topic_ids(root, sheet_index, &mut steps, &mut ids)?;
     }
     Ok(())
 }
 
-fn collect_topic_ids(
-    topic: &Value,
-    path: &str,
-    ids: &mut std::collections::BTreeMap<String, String>,
+#[derive(Clone, Copy)]
+struct TopicPathStep {
+    branch: &'static str,
+    index: usize,
+}
+
+fn topic_path(sheet_index: usize, steps: &[TopicPathStep]) -> String {
+    use std::fmt::Write;
+
+    let mut path = format!("sheet[{sheet_index}].rootTopic");
+    for step in steps {
+        let _ = write!(path, ".children.{}[{}]", step.branch, step.index);
+    }
+    path
+}
+
+fn collect_topic_ids<'a>(
+    topic: &'a Value,
+    sheet_index: usize,
+    steps: &mut Vec<TopicPathStep>,
+    ids: &mut std::collections::HashSet<&'a str>,
 ) -> Result<(), String> {
     let id = topic
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| format!("{path} 缺少稳定的 id"))?;
-    if let Some(previous) = ids.insert(id.to_string(), path.to_string()) {
-        return Err(format!("主题 id {id:?} 重复：{previous} 与 {path}"));
+        .ok_or_else(|| format!("{} 缺少稳定的 id", topic_path(sheet_index, steps)))?;
+    if !ids.insert(id) {
+        return Err(format!(
+            "主题 id {id:?} 重复：{}",
+            topic_path(sheet_index, steps)
+        ));
     }
     let Some(children) = topic.get("children") else {
         return Ok(());
     };
     let children = children
         .as_object()
-        .ok_or_else(|| format!("{path}.children 必须是对象"))?;
+        .ok_or_else(|| format!("{}.children 必须是对象", topic_path(sheet_index, steps)))?;
     for branch in ["attached", "detached", "summary", "callout"] {
         let Some(values) = children.get(branch) else {
             continue;
         };
-        let values = values
-            .as_array()
-            .ok_or_else(|| format!("{path}.children.{branch} 必须是数组"))?;
+        let values = values.as_array().ok_or_else(|| {
+            format!(
+                "{}.children.{branch} 必须是数组",
+                topic_path(sheet_index, steps)
+            )
+        })?;
         for (index, child) in values.iter().enumerate() {
-            collect_topic_ids(child, &format!("{path}.children.{branch}[{index}]"), ids)?;
+            steps.push(TopicPathStep { branch, index });
+            let result = collect_topic_ids(child, sheet_index, steps, ids);
+            steps.pop();
+            result?;
         }
     }
     Ok(())

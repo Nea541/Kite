@@ -857,7 +857,14 @@ private struct KiteWorkbenchDocumentView: View {
                     }
                 )
             } else if let mindmapModel = tab.mindmapModel {
-                KiteMindmapEditorView(model: mindmapModel, embedsInWorkbench: true)
+                KiteMindmapEditorView(
+                    model: mindmapModel,
+                    embedsInWorkbench: true,
+                    onOpenDocument: { url in
+                        _ = hostContext.documentsWorkspace?.open(path: url.path)
+                    },
+                    showsDocumentTitleInHeader: false
+                )
             } else {
                 Color.clear
             }

@@ -23,6 +23,14 @@ struct EditorNavigatorView: View {
     var showsLocationBar = true
     var showsNavigatorStatusBar = true
     var showsFileTreeToolbar = false
+    var showsFileTreeActionBar = false
+    var showsDocumentChromeBar = true
+    var documentChromeBarHeight: CGFloat = 36
+    var fileTreeToolbarHeight: CGFloat = 0
+    var fileTreeActionBarHeight: CGFloat = 30
+    var reservesTrafficLightSpaceInFileTreeToolbar = false
+    var showsStatusBarPath = true
+    var usesUnifiedSidebarSurface = false
     var minWidth: CGFloat = 260
     var idealWidth: CGFloat = 300
     var maxWidth: CGFloat = 360
@@ -40,10 +48,18 @@ struct EditorNavigatorView: View {
     var body: some View {
         VStack(spacing: 0) {
             if showsFileTreeToolbar {
-                documentChromeBar
+                if showsDocumentChromeBar {
+                    documentChromeBar
+                }
                 fileTreeToolbar
+                if showsFileTreeActionBar {
+                    fileTreeActionBar
+                }
                 if model.vcsSummary.total > 0 {
                     vcsSummaryBar
+                }
+                if showsLocationBar {
+                    locationBar
                 }
             } else {
                 VStack(spacing: 0) {
@@ -67,7 +83,11 @@ struct EditorNavigatorView: View {
             if showsNavigatorStatusBar {
                 Divider()
                 statusBar
-                    .background(Color.primary.opacity(0.018))
+                    .background(
+                        usesUnifiedSidebarSurface
+                            ? Color.clear
+                            : Color.primary.opacity(0.018)
+                    )
             }
         }
         .frame(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth)
@@ -201,9 +221,13 @@ struct EditorNavigatorView: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
-        .frame(height: 36)
+        .frame(height: documentChromeBarHeight)
         .background(EditorNavigatorWindowDragRegion())
-        .background(Color.primary.opacity(0.012))
+        .background(
+            usesUnifiedSidebarSurface
+                ? Color.clear
+                : Color.primary.opacity(0.012)
+        )
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.primary.opacity(0.075))
@@ -214,9 +238,70 @@ struct EditorNavigatorView: View {
     }
 
     private var fileTreeToolbar: some View {
-        HStack(spacing: 4) {
+        let expanded = fileTreeToolbarHeight > 0
+        return HStack(spacing: 6) {
+            if reservesTrafficLightSpaceInFileTreeToolbar {
+                Color.clear
+                    .frame(width: max(KiteTheme.trafficLightInset - 10, 0), height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
             searchControl
                 .layoutPriority(1)
+
+            if !showsFileTreeActionBar {
+                EditorNavigatorIconButton(
+                    title: "定位当前文件",
+                    systemImage: "scope",
+                    isDisabled: model.activeEntry == nil,
+                    size: expanded ? 28 : 24
+                ) {
+                    model.locateActiveFile()
+                }
+
+                EditorNavigatorIconButton(
+                    title: "刷新文件树",
+                    systemImage: "arrow.clockwise",
+                    size: expanded ? 28 : 24
+                ) {
+                    _ = model.refresh()
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, expanded ? 0 : 7)
+        .frame(height: expanded ? fileTreeToolbarHeight : nil)
+        .background(EditorNavigatorWindowDragRegion())
+        .background {
+            if usesUnifiedSidebarSurface {
+                Color.clear
+            } else if expanded {
+                Rectangle().fill(.bar)
+            } else {
+                Color.primary.opacity(0.018)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.075))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("文件树工具栏")
+    }
+
+    /// Secondary directory actions live below the search field so search keeps
+    /// the full sidebar width instead of competing with navigation controls.
+    private var fileTreeActionBar: some View {
+        HStack(spacing: 6) {
+            Text("工作区")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary.opacity(0.78))
+                .textCase(.uppercase)
+                .tracking(0.65)
+
+            Spacer(minLength: 4)
 
             EditorNavigatorIconButton(
                 title: "定位当前文件",
@@ -236,15 +321,19 @@ struct EditorNavigatorView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.018))
+        .frame(height: fileTreeActionBarHeight)
+        .background(
+            usesUnifiedSidebarSurface
+                ? Color.clear
+                : Color.primary.opacity(0.018)
+        )
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.primary.opacity(0.075))
                 .frame(height: 0.5)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("文件树工具栏")
+        .accessibilityLabel("目录导航操作")
     }
 
     private var vcsSummaryBar: some View {
@@ -269,7 +358,11 @@ struct EditorNavigatorView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 26)
-        .background(Color.primary.opacity(0.018))
+        .background(
+            usesUnifiedSidebarSurface
+                ? Color.clear
+                : Color.primary.opacity(0.018)
+        )
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(Color.primary.opacity(0.075))
@@ -413,6 +506,7 @@ struct EditorNavigatorView: View {
             }
         }
         .padding(.horizontal, 10)
+        .padding(.top, showsFileTreeToolbar ? 5 : 0)
         .padding(.bottom, 7)
         .onExitCommand {
             isEditingLocation = false
@@ -424,8 +518,10 @@ struct EditorNavigatorView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    currentDirectoryHeader
-                        .contextMenu { currentDirectoryContextMenu }
+                    if !model.treeIncludesRootDirectory {
+                        currentDirectoryHeader
+                            .contextMenu { currentDirectoryContextMenu }
+                    }
 
                     if model.usesDirectoryTree {
                         if model.filteredTreeRows.isEmpty {
@@ -441,11 +537,16 @@ struct EditorNavigatorView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             ForEach(model.filteredTreeRows) { row in
+                                let isRootRow = model.treeIncludesRootDirectory
+                                    && EditorPath.canonical(row.entry.path)
+                                        == EditorPath.canonical(model.context.workingDirectory)
                                 EditorNavigatorTreeRowView(
                                     row: row,
                                     isSelected: model.selectedEntryID == row.entry.id,
                                     isActive: model.context.isActive(row.entry),
-                                    contextMenu: entryContextMenu(for: row.entry)
+                                    contextMenu: isRootRow
+                                        ? currentDirectoryContextMenu
+                                        : entryContextMenu(for: row.entry)
                                 ) {
                                     if row.entry.isDirectory {
                                         model.toggleTreeDirectory(row.entry)
@@ -585,12 +686,14 @@ struct EditorNavigatorView: View {
 
             Spacer(minLength: 4)
 
-            Text(model.context.activeDisplayPath)
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(model.context.activeFile?.path ?? model.context.workingDirectory)
+            if showsStatusBarPath {
+                Text(model.context.activeDisplayPath)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(model.context.activeFile?.path ?? model.context.workingDirectory)
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
@@ -1064,36 +1167,33 @@ private struct EditorNavigatorTreeRowView: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                ForEach(0..<row.depth, id: \.self) { _ in
-                    ZStack {
+                if row.depth > 0 {
+                    ForEach(0..<row.depth, id: \.self) { _ in
                         Rectangle()
-                            .fill(Color.primary.opacity(0.055))
+                            .fill(Color.primary.opacity(0.07))
                             .frame(width: 0.5)
+                            .frame(width: 12, height: 26)
                     }
-                    .frame(width: 11, height: 23)
                 }
 
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Image(systemName: row.entry.isDirectory
                         ? (row.isExpanded ? "chevron.down" : "chevron.right")
                         : "chevron.right")
-                        .font(.system(size: 6.5, weight: .bold))
-                        .foregroundStyle(.quaternary)
-                        .frame(width: 9)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
                         .opacity(row.entry.isDirectory ? 1 : 0)
 
-                    Image(systemName: row.entry.systemImage)
-                        .font(.system(size: row.entry.isDirectory ? 10 : 9.5, weight: .medium))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                        .frame(width: 13)
+                    EditorNavigatorFileIcon(path: row.entry.path)
+                        .frame(width: 18, height: 18)
 
                     Text(row.entry.name)
                         .font(.system(
-                            size: 9,
+                            size: 11.5,
                             weight: (row.entry.isDirectory || isActive) ? .semibold : .regular
                         ))
-                        .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.88))
+                        .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.90))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .strikethrough(row.entry.vcsStatus == .deleted || row.entry.vcsStatus == .missing)
@@ -1101,27 +1201,30 @@ private struct EditorNavigatorTreeRowView: View {
                     Spacer(minLength: 3)
 
                     trailingStatus
-                        .frame(width: 18, height: 23, alignment: .center)
-                        .padding(.trailing, 1)
+                        .frame(minWidth: 34, alignment: .trailing)
+                        .padding(.trailing, 2)
                 }
                 .padding(.horizontal, 4)
-                .frame(height: 23)
+                .frame(height: 26)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? Color.primary.opacity(0.10)
-                                : (isHovering ? Color.primary.opacity(0.045) : Color.clear)
-                        )
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(
-                            isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
-                            lineWidth: 0.5
-                        )
-                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 26)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.primary.opacity(0.10)
+                            : (isHovering ? Color.primary.opacity(0.045) : Color.clear)
+                    )
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
+                        lineWidth: 0.5
+                    )
             }
         }
         .buttonStyle(.plain)
@@ -1157,9 +1260,22 @@ private struct EditorNavigatorTreeRowView: View {
                     )
                     .help(status.label)
             }
+        } else if row.entry.isDirectory {
+            if let childCount = row.childCount {
+                Text("\(childCount)")
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .help("\(childCount) 项")
+            } else {
+                Color.clear
+                    .frame(width: 16, height: 16)
+            }
         } else {
-            Color.clear
-                .frame(width: 16, height: 16)
+            Text(EditorNavigatorByteFormatter.string(row.entry.size))
+                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
         }
     }
 }
@@ -1947,7 +2063,7 @@ private enum EditorNavigatorByteFormatter {
 }
 
 /// Gives the transparent titlebar row a native drag surface without covering controls.
-private struct EditorNavigatorWindowDragRegion: NSViewRepresentable {
+struct EditorNavigatorWindowDragRegion: NSViewRepresentable {
     func makeNSView(context: Context) -> EditorNavigatorWindowDragView {
         EditorNavigatorWindowDragView()
     }
@@ -1955,7 +2071,7 @@ private struct EditorNavigatorWindowDragRegion: NSViewRepresentable {
     func updateNSView(_ nsView: EditorNavigatorWindowDragView, context: Context) {}
 }
 
-private final class EditorNavigatorWindowDragView: NSView {
+final class EditorNavigatorWindowDragView: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
     override var acceptsFirstResponder: Bool { false }
 }

@@ -50,7 +50,26 @@ struct MindmapCoreSceneLayout: Equatable {
         zoom: CGFloat,
         overscan: CGFloat
     ) -> [Int] {
-        guard canvasSize.width > 0, canvasSize.height > 0, !nodes.isEmpty else { return [] }
+        var visible: [Int] = []
+        visibleNodeIndices(
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: zoom,
+            overscan: overscan,
+            into: &visible
+        )
+        return visible
+    }
+
+    func visibleNodeIndices(
+        canvasSize: CGSize,
+        pan: CGSize,
+        zoom: CGFloat,
+        overscan: CGFloat,
+        into visible: inout [Int]
+    ) {
+        visible.removeAll(keepingCapacity: true)
+        guard canvasSize.width > 0, canvasSize.height > 0, !nodes.isEmpty else { return }
         let scale = max(0.01, zoom)
         let originX = canvasSize.width / 2 + pan.width
         let originY = canvasSize.height / 2 + pan.height
@@ -72,8 +91,7 @@ struct MindmapCoreSceneLayout: Equatable {
                 high = middle
             }
         }
-        var visible: [Int] = []
-        visible.reserveCapacity(min(nodes.count, 2_000))
+        visible.reserveCapacity(min(nodesByMinY.count - low, 2_000))
         for offset in low..<nodesByMinY.count {
             let index = nodesByMinY[offset]
             let node = nodes[index]
@@ -85,7 +103,6 @@ struct MindmapCoreSceneLayout: Equatable {
         // Layout order defines z-order and hit order. Sorting only culled
         // candidates preserves both without copying the full scene.
         visible.sort()
-        return visible
     }
 
     func visibleEdgeIndices(
@@ -95,7 +112,28 @@ struct MindmapCoreSceneLayout: Equatable {
         overscan: CGFloat,
         strokeOverscan: CGFloat
     ) -> [Int] {
-        guard canvasSize.width > 0, canvasSize.height > 0, !edges.isEmpty else { return [] }
+        var visible: [Int] = []
+        visibleEdgeIndices(
+            canvasSize: canvasSize,
+            pan: pan,
+            zoom: zoom,
+            overscan: overscan,
+            strokeOverscan: strokeOverscan,
+            into: &visible
+        )
+        return visible
+    }
+
+    func visibleEdgeIndices(
+        canvasSize: CGSize,
+        pan: CGSize,
+        zoom: CGFloat,
+        overscan: CGFloat,
+        strokeOverscan: CGFloat,
+        into visible: inout [Int]
+    ) {
+        visible.removeAll(keepingCapacity: true)
+        guard canvasSize.width > 0, canvasSize.height > 0, !edges.isEmpty else { return }
         let scale = max(0.01, zoom)
         let originX = canvasSize.width / 2 + pan.width
         let originY = canvasSize.height / 2 + pan.height
@@ -117,8 +155,7 @@ struct MindmapCoreSceneLayout: Equatable {
                 high = middle
             }
         }
-        var visible: [Int] = []
-        visible.reserveCapacity(min(edges.count, 2_000))
+        visible.reserveCapacity(min(edgeIndicesByMinY.count - low, 2_000))
         for offset in low..<edgeIndicesByMinY.count {
             let index = edgeIndicesByMinY[offset]
             let edge = edges[index]
@@ -135,7 +172,34 @@ struct MindmapCoreSceneLayout: Equatable {
             }
         }
         visible.sort()
-        return visible
+    }
+
+    /// Return the topmost node containing a world-space point. The vertical
+    /// broad phase avoids scanning every node on large maps.
+    func hitTest(_ point: CGPoint) -> MindmapCoreSceneNode? {
+        guard !nodes.isEmpty else { return nil }
+        let firstTop = point.y - maxNodeHeight
+        var low = 0
+        var high = nodesByMinY.count
+        while low < high {
+            let middle = (low + high) / 2
+            let node = nodes[nodesByMinY[middle]]
+            if node.rect.minY < firstTop {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        var bestIndex: Int?
+        for offset in low..<nodesByMinY.count {
+            let index = nodesByMinY[offset]
+            let node = nodes[index]
+            if node.rect.minY > point.y { break }
+            if node.rect.contains(point), bestIndex.map({ index > $0 }) ?? true {
+                bestIndex = index
+            }
+        }
+        return bestIndex.map { nodes[$0] }
     }
 
     static func parse(sceneJSON: String) throws -> MindmapCoreSceneLayout {
@@ -145,6 +209,7 @@ struct MindmapCoreSceneLayout: Equatable {
         }
         var nodes: [MindmapCoreSceneNode] = []
         var nodeMap: [String: MindmapCoreSceneNode] = [:]
+        var maxNodeHeight: CGFloat = 0
         nodes.reserveCapacity(document.nodes.count)
         nodeMap.reserveCapacity(document.nodes.count)
         for node in document.nodes {
@@ -157,9 +222,11 @@ struct MindmapCoreSceneLayout: Equatable {
             )
             nodes.append(projected)
             nodeMap[node.id] = projected
+            maxNodeHeight = max(maxNodeHeight, projected.rect.height)
         }
         var edgeList: [MindmapCoreSceneEdge] = []
         var edgesByChildID: [String: MindmapCoreSceneEdge] = [:]
+        var maxEdgeHeight: CGFloat = 0
         edgeList.reserveCapacity(document.edges.count)
         edgesByChildID.reserveCapacity(document.edges.count)
         for edge in document.edges {
@@ -174,6 +241,7 @@ struct MindmapCoreSceneLayout: Equatable {
             )
             edgeList.append(projected)
             edgesByChildID[edge.childId] = projected
+            maxEdgeHeight = max(maxEdgeHeight, abs(projected.start.y - projected.end.y))
         }
         for node in nodes where !node.detached && node.parentID != nil {
             guard edgesByChildID[node.id] != nil else {
@@ -199,9 +267,9 @@ struct MindmapCoreSceneLayout: Equatable {
             bounds: document.bounds.cgRect,
             order: nodes.map(\.id),
             nodesByMinY: nodesByMinY,
-            maxNodeHeight: nodes.map(\.rect.height).max() ?? 0,
+            maxNodeHeight: maxNodeHeight,
             edgeIndicesByMinY: edgeIndicesByMinY,
-            maxEdgeHeight: edgeList.map { abs($0.start.y - $0.end.y) }.max() ?? 0
+            maxEdgeHeight: maxEdgeHeight
         )
     }
 

@@ -113,6 +113,7 @@ fn format_catalog_and_detection_match_supported_adapters() {
     assert!(ids.contains(&"text"));
     assert!(ids.contains(&"docx"));
     assert!(ids.contains(&"html"));
+    assert!(ids.contains(&"freemind"));
     assert!(ids.contains(&"opml"));
 
     let markdown_path = std::env::temp_dir().join("a.MD");
@@ -130,6 +131,23 @@ fn format_catalog_and_detection_match_supported_adapters() {
         detect_mindmap_import_source(text_path.to_string_lossy().into_owned()).expect("text");
     assert_eq!(text.format.id, "text");
     assert!(text.format.supported);
+
+    for (name, expected_id) in [
+        ("map.mm", "freemind"),
+        ("map.freemind", "freemind"),
+        ("outline.opml", "opml"),
+        ("outline.opmlm", "opml"),
+    ] {
+        let path = std::env::temp_dir().join(name);
+        let detected =
+            detect_mindmap_import_source(path.to_string_lossy().into_owned()).expect(name);
+        assert_eq!(detected.format.id, expected_id);
+        assert!(detected.format.supported);
+        assert_eq!(
+            Path::new(&detected.default_output_path),
+            path.with_extension("xmind")
+        );
+    }
 
     let pdf_path = std::env::temp_dir().join("report.pdf");
     let pdf =
@@ -496,6 +514,60 @@ fn conversion_rejects_stale_sources_and_invalid_outputs() {
     )
     .expect_err("missing output directory");
     assert!(missing_directory.to_string().contains("输出目录"));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn freemind_preview_and_conversion_produce_openable_xmind() {
+    let root = temp_dir("freemind-roundtrip");
+    let source_path = root.join("product-plan.mm");
+    fs::write(
+        &source_path,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.0.1">
+  <node TEXT="产品路线图">
+    <node TEXT="第一阶段">
+      <node TEXT="支持 Markdown 导入"/>
+      <node TEXT="支持 FreeMind 导入"/>
+    </node>
+    <node TEXT="第二阶段">
+      <node TEXT="支持 OPML 大纲"/>
+    </node>
+  </node>
+</map>
+"#,
+    )
+    .expect("write FreeMind source");
+    let original = fs::read(&source_path).expect("read source");
+
+    let preview = preview_mindmap_conversion(
+        source_path.to_string_lossy().into_owned(),
+        MindmapConversionOptionsDto::default(),
+    )
+    .expect("preview FreeMind");
+    assert_eq!(preview.source.format.id, "freemind");
+    assert_eq!(preview.node_count, 5);
+    assert!(preview.output_path.ends_with("product-plan.xmind"));
+    assert_ne!(preview.output_path, source_path.to_string_lossy());
+
+    let result = convert_mindmap_file(
+        source_path.to_string_lossy().into_owned(),
+        preview.source_sha256,
+        preview.output_path.clone(),
+        false,
+        MindmapConversionOptionsDto::default(),
+    )
+    .expect("convert FreeMind");
+    assert!(result.source_unchanged);
+    assert_eq!(fs::read(&source_path).expect("source after"), original);
+    assert!(Path::new(&result.output_path).is_file());
+
+    let package = XmindPackage::open(Path::new(&result.output_path)).expect("generated XMind");
+    assert_eq!(package.summary().sheet_count, 1);
+    let content = serde_json::to_string(package.content()).expect("content");
+    assert!(content.contains("产品路线图"));
+    assert!(content.contains("支持 FreeMind 导入"));
 
     let _ = fs::remove_dir_all(root);
 }

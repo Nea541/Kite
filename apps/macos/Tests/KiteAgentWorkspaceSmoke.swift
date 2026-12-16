@@ -9,6 +9,47 @@ struct KiteAgentWorkspaceSmoke {
         let folderA = "/tmp/kite-agent-a"
         let folderB = "/tmp/kite-agent-b"
 
+        precondition(
+            KiteAgentHarnessKind.allCases == [.claudeCode, .codex, .generic],
+            "harness menu order should match the product picker"
+        )
+        precondition(KiteAgentHarnessKind.codex.supportsFastMode)
+        precondition(!KiteAgentHarnessKind.claudeCode.supportsFastMode)
+        precondition(
+            KiteAgentHarnessKind.codex.accessOptions.map(\.title)
+                == ["只读", "写入确认", "完全访问"]
+        )
+        precondition(
+            KiteAgentHarnessKind.claudeCode.accessOptions.map(\.title)
+                == ["只读", "逐次确认", "完全访问"]
+        )
+        precondition(
+            KiteAgentModelChoice(
+                profileID: "codex-acp",
+                modelID: "deepseek-flash",
+                title: "deepseek-flash",
+                detail: "My Codex-dp",
+                harness: .codex
+            ).menuTitle == "Codex · deepseek-flash"
+        )
+        precondition(
+            KiteAgentModelChoice(
+                profileID: "codex-acp",
+                modelID: "deepseek-flash",
+                title: "deepseek-flash",
+                detail: "My Codex-dp",
+                harness: .codex
+            ).detailLabel == "My Codex-dp"
+        )
+        precondition(
+            KiteAgentModelChoice(
+                profileID: "claude-code-acp",
+                modelID: nil,
+                title: "Claude Code",
+                harness: .claudeCode
+            ).menuTitle == "Claude Code"
+        )
+
         let sessionAOld = KiteAgentWorkspaceSession(
             id: "a-old",
             folderPath: folderA,
@@ -106,6 +147,7 @@ struct KiteAgentWorkspaceSmoke {
             text: "第一条排队消息",
             thinkingEnabled: true,
             searchEnabled: false,
+            interactionMode: .fast,
             attachments: []
         )
         let queuedTwo = KiteAgentQueuedPrompt(
@@ -113,14 +155,17 @@ struct KiteAgentWorkspaceSmoke {
             text: "第二条排队消息",
             thinkingEnabled: false,
             searchEnabled: true,
+            interactionMode: .plan,
             attachments: []
         )
         var promptQueue = KiteAgentPromptQueue()
         promptQueue.enqueue(queuedOne)
         promptQueue.enqueue(queuedTwo)
         precondition(promptQueue.count == 2)
+        precondition(promptQueue.first?.interactionMode == .fast)
         promptQueue.prioritize("queued-2")
         precondition(promptQueue.first?.id == "queued-2")
+        precondition(promptQueue.first?.interactionMode == .plan)
         precondition(promptQueue.remove("queued-2")?.id == "queued-2")
         precondition(promptQueue.first?.id == "queued-1")
         precondition(promptQueue.takeFirst()?.id == "queued-1")
@@ -198,12 +243,15 @@ struct KiteAgentWorkspaceSmoke {
         precondition(store.attachments.count == 2, "attachments were not deduplicated")
         store.setThinkingEnabled(true)
         store.setSearchEnabled(true)
+        store.setInteractionMode(.plan)
         store.setDraft("检查当前目录")
         precondition(store.activeSession?.thinkingEnabled == true)
         precondition(store.activeSession?.searchEnabled == true)
+        precondition(store.activeSession?.interactionMode == .plan)
         precondition(store.activeSession?.draft == "检查当前目录")
         precondition(store.activeRunOptions.thinkingEnabled)
         precondition(store.activeRunOptions.searchEnabled)
+        precondition(store.activeRunOptions.interactionMode == .plan)
         precondition(store.activeRunOptions.modelID == "profile-c")
 
         let user = KiteAgentChatMessage(role: .user, text: "检查当前目录")
@@ -268,11 +316,13 @@ struct KiteAgentWorkspaceSmoke {
                 KiteAgentChatMessage(role: .user, text: "hello"),
                 KiteAgentChatMessage(role: .assistant, text: "world", status: .complete),
             ],
+            interactionMode: .fast,
             updatedAt: Date(timeIntervalSince1970: 300)
         )
         store.replaceSessions([restored])
         store.selectFolder(folderB)
         precondition(store.messages.map(\.text) == ["hello", "world"])
+        precondition(store.interactionMode == .fast)
         precondition(store.revision > 0)
         precondition(store.transcriptRevision > 0)
         precondition(KiteAgentWorkspaceMetrics.windowMinWidth == 1_180)

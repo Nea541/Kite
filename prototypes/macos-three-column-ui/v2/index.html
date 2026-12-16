@@ -1671,10 +1671,13 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   height: 25px;
   padding: 0 7px;
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border-radius: var(--r-capsule);
-  color: var(--selection);
-  background: var(--selection-soft);
-  border: 1px solid color-mix(in srgb, var(--selection) 20%, transparent);
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
   font-size: 8px;
   font-weight: 650;
 }
@@ -1830,19 +1833,61 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
 }
 .agent-input::placeholder { color: var(--text-3); }
 .agent-input-footer { min-height: 30px; padding: 3px 5px; display: flex; align-items: center; gap: 4px; }
-.agent-tool-toggle {
-  height: 22px;
-  padding: 0 6px;
+.agent-tool-toggle,
+.agent-model-trigger {
+  height: 23px;
+  padding: 0 3px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  border-radius: 7px;
+  color: var(--text-2);
+  background: transparent;
+  font-size: 8.5px;
+  white-space: nowrap;
+}
+.agent-tool-toggle:hover,
+.agent-model-trigger:hover { color: var(--text); background: var(--surface-hover); }
+.agent-tool-toggle.active { color: var(--text); background: color-mix(in srgb, var(--surface-hover) 74%, transparent); }
+.agent-model-trigger {
+  min-width: 0;
+  max-width: 136px;
+  justify-content: flex-start;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+}
+.agent-model-trigger span:not(.chevron) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-model-trigger .chevron,
+.agent-tool-toggle .chevron { margin-left: auto; color: var(--text-3); }
+.agent-harness-icon { width: 10.5px; height: 10.5px; flex: none; color: currentColor; fill: currentColor; stroke: none; }
+.agent-capability-icon { width: 10px; height: 10px; flex: none; color: currentColor; fill: none; stroke: currentColor; }
+.agent-access-pill {
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--line);
+  padding: 0 5px;
+}
+.agent-access-pill:hover { border-color: color-mix(in srgb, var(--text-3) 45%, transparent); }
+.agent-mode-toggle {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex: none;
+  display: grid;
+  place-items: center;
   border-radius: 7px;
   color: var(--text-3);
   background: transparent;
-  font-size: 8.5px;
 }
-.agent-tool-toggle:hover { color: var(--text); background: var(--surface-hover); }
-.agent-tool-toggle.active { color: var(--purple); background: color-mix(in srgb, var(--purple) 12%, transparent); }
+.agent-mode-toggle:hover { color: var(--text); background: var(--surface-hover); }
+.agent-mode-toggle .icon { width: 11px; height: 11px; }
+.agent-mode-toggle.fast.active { color: #e6a12b; background: color-mix(in srgb, #e6a12b 13%, transparent); }
+.agent-mode-toggle.plan.active { color: var(--selection); background: var(--selection-soft); }
 .agent-composer-spacer { flex: 1; }
 .agent-round-button {
   width: 25px;
@@ -1854,6 +1899,8 @@ button.crumb:hover { color: var(--text); background: var(--surface-hover); }
   background: transparent;
 }
 .agent-round-button:hover { color: var(--text); background: var(--surface-hover); }
+.agent-round-button .icon { width: 11px; height: 11px; }
+.agent-round-button.active { color: var(--purple); background: color-mix(in srgb, var(--purple) 12%, transparent); }
 .agent-send-button {
   width: 28px;
   height: 28px;
@@ -2443,6 +2490,13 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
     <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.2 4.1 1 5.8-5.3-2.8-5.3 2.8 1-5.8-4.2-4.1 5.9-.9z"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2z"/><path d="M19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8zM5 14l.7 2.3L8 17l-2.3.7L5 20l-.7-2.3L2 17l2.3-.7z"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 2.5L5.5 13H11l-.8 8.5L19 10h-5.5z"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4.5a3.5 3.5 0 0 0-3.4 2.7A3.8 3.8 0 0 0 4 10.9c0 1.1.5 2.1 1.3 2.8a3.7 3.7 0 0 0 1.5 5.2A3.3 3.3 0 0 0 12 17.2V7.8a3.3 3.3 0 0 0-2.5-3.3z"/><path d="M14.5 4.5a3.5 3.5 0 0 1 3.4 2.7 3.8 3.8 0 0 1 2.1 3.7c0 1.1-.5 2.1-1.3 2.8a3.7 3.7 0 0 1-1.5 5.2 3.3 3.3 0 0 1-5.2-.9V7.8a3.3 3.3 0 0 1 2.5-3.3z"/><path d="M8 9h2M14 9h2M8 14h2M14 14h2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.8l7 3v5.1c0 4.6-2.7 8.2-7 10.3-4.3-2.1-7-5.7-7-10.3V5.8z"/><path d="M12 16.8V7.2"/></symbol>
+    <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M12 2.8l7 3v5.1c0 4.6-2.7 8.2-7 10.3-4.3-2.1-7-5.7-7-10.3V5.8z"/><path d="M4.5 4.5l15 15"/></symbol>
+    <symbol id="i-checklist" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M3.5 5l1.2 1.2L7 3.8M3.5 11l1.2 1.2L7 9.8M3.5 17l1.2 1.2L7 15.8"/></symbol>
+    <symbol id="i-openai" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></symbol>
+    <symbol id="i-claude" viewBox="0 0 24 24"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></symbol>
     <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M8 12.5l6.8-6.8a4 4 0 0 1 5.6 5.6l-8.7 8.7a5.5 5.5 0 0 1-7.8-7.8l8.2-8.2"/><path d="M7 16.5l7.5-7.5"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M3 11.5L21 4l-7.5 18-2.3-7.2z"/><path d="M11.2 14.8L21 4"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
@@ -3154,7 +3208,7 @@ NavigationSplitView(columnVisibility: $visibility) {
     <div class="editor-workspace">
       <div class="editor-chrome agent-window-chrome">
         <div class="editor-path"><svg class="icon sm"><use href="#i-sparkles"/></svg><span class="mono" id="agentWindowTitle">Design System › UI 重构优先级</span></div>
-        <button class="agent-model-pill" type="button" data-agent-model id="agentWindowModel" title="切换模型" aria-label="切换模型">DeepSeek · Flash</button>
+        <button class="agent-model-pill" type="button" data-agent-model id="agentWindowModel" title="选择 Harness 与模型" aria-label="选择 Harness 与模型"><svg class="agent-harness-icon"><use href="#i-openai"/></svg><span>deepseek-flash</span><span>⌄</span></button>
         <button class="icon-button" type="button" data-toast="Agent 设置（模拟）" title="Agent 设置" aria-label="Agent 设置"><svg class="icon"><use href="#i-settings"/></svg></button>
       </div>
       <div class="agent-window-body" data-label="WORKSPACES + SESSIONS + CHAT">
@@ -3310,9 +3364,12 @@ const state = {
       id: "agent-design-system",
       folder: "Design System",
       title: "UI 重构优先级",
+      harness: "codex",
       model: "deepseek-flash",
       thinking: true,
       search: false,
+      access: "agentManaged",
+      interactionMode: "plan",
       draft: "",
       updatedAt: Date.now(),
       contextFiles: [{ id: "readme", name: "README.md" }],
@@ -3325,9 +3382,12 @@ const state = {
       id: "agent-kite",
       folder: "Kite",
       title: "工具调用与模型映射",
+      harness: "codex",
       model: "deepseek-flash",
       thinking: false,
       search: true,
+      access: "confirmWrites",
+      interactionMode: "fast",
       draft: "",
       updatedAt: Date.now() - 6 * 60 * 1000,
       contextFiles: [{ id: "content-view", name: "ContentView.swift" }],
@@ -3340,9 +3400,12 @@ const state = {
       id: "agent-prototypes",
       folder: "Prototypes",
       title: "交互原型验收",
+      harness: "claudeCode",
       model: "deepseek-flash",
       thinking: false,
       search: false,
+      access: "readOnly",
+      interactionMode: "standard",
       draft: "",
       updatedAt: Date.now() - 48 * 60 * 1000,
       contextFiles: [],
@@ -4811,9 +4874,12 @@ function createAgentThread(folder, title = "新对话") {
     id: `agent-${Date.now()}-${agentMessageSeq++}`,
     folder,
     title,
+    harness: "codex",
     model: "deepseek-flash",
     thinking: false,
     search: false,
+    access: "agentManaged",
+    interactionMode: "standard",
     draft: "",
     updatedAt: Date.now(),
     contextFiles: [],
@@ -4947,6 +5013,84 @@ function selectAgentThread(id) {
 
 function agentModelLabel(model) {
   return model === "deepseek-reasoner" ? "DeepSeek Reasoner" : "DeepSeek Flash";
+}
+
+const agentModelOptions = [
+  { harness: "codex", model: "deepseek-flash", label: "Codex · deepseek-flash" },
+  { harness: "codex", model: "deepseek-reasoner", label: "Codex · deepseek-reasoner" },
+  { harness: "claudeCode", model: "sonnet", label: "Claude Code · Sonnet" }
+];
+
+function cycleAgentModel(thread) {
+  const index = agentModelOptions.findIndex((option) => option.harness === thread.harness && option.model === thread.model);
+  const next = agentModelOptions[(index + 1) % agentModelOptions.length];
+  thread.harness = next.harness;
+  thread.model = next.model;
+  if (next.harness !== "codex" && thread.interactionMode === "fast") {
+    thread.interactionMode = "standard";
+  }
+  return next;
+}
+
+function agentCompactModelLabel(thread) {
+  if (thread.harness === "claudeCode") return "Claude Code";
+  return thread.model === "deepseek-reasoner" ? "deepseek-reasoner" : "deepseek-flash";
+}
+
+function agentThreadModelLabel(thread) {
+  return thread.harness === "claudeCode"
+    ? "Claude Code · Sonnet"
+    : `Codex · ${thread.model}`;
+}
+
+function agentHarnessIcon(thread) {
+  return thread.harness === "claudeCode" ? "i-claude" : "i-openai";
+}
+
+function agentThinkingLabel(thread) {
+  return thread.thinking ? "深入" : "标准";
+}
+
+function agentAccessOptions(thread) {
+  if (thread.harness === "claudeCode") {
+    return [
+      { id: "readOnly", label: "只读", summary: "仅分析上下文；拒绝写入与命令授权" },
+      { id: "confirmWrites", label: "逐次确认", summary: "Claude Code 每次调用敏感工具前询问" },
+      { id: "agentManaged", label: "完全访问", summary: "由 Claude Code 管理权限边界，Kite 不额外拦截" }
+    ];
+  }
+  if (thread.harness === "codex") {
+    return [
+      { id: "readOnly", label: "只读", summary: "仅读取文件；修改、命令与联网由 Kite 拦截" },
+      { id: "confirmWrites", label: "写入确认", summary: "修改文件或运行命令前逐次确认" },
+      { id: "agentManaged", label: "完全访问", summary: "由 Codex 管理权限边界，Kite 不额外拦截" }
+    ];
+  }
+  return [
+    { id: "readOnly", label: "只读", summary: "拒绝写入、命令和网络授权请求" },
+    { id: "confirmWrites", label: "写入确认", summary: "敏感操作逐次确认" },
+    { id: "agentManaged", label: "完全访问", summary: "由所选 Harness 管理权限边界" }
+  ];
+}
+
+function agentAccessLabel(thread) {
+  const options = agentAccessOptions(thread);
+  return (options.find((option) => option.id === thread.access) ?? options[0]).label;
+}
+
+function agentAccessSummary(thread) {
+  const options = agentAccessOptions(thread);
+  return (options.find((option) => option.id === thread.access) ?? options[0]).summary;
+}
+
+function agentAccessIcon(access) {
+  return access === "agentManaged" ? "i-shield-off" : "i-shield";
+}
+
+function agentModeSummary(mode) {
+  if (mode === "fast") return "快速模式：减少额外探索，优先执行并给出可执行结果。";
+  if (mode === "plan") return "计划模式：先拆解步骤与风险，确认后再执行或修改文件。";
+  return "内容可能不准确，请核对重要信息";
 }
 
 function agentFolderPath(folder) {
@@ -5244,7 +5388,7 @@ function renderAgentRoot(thread, compact) {
   const header = compact ? `
     <div class="agent-chat-header">
       <div class="agent-folder-chip" title="${escapeHtml(agentFolderPath(thread.folder))}">${svg("i-folder", "icon sm")}<span>${escapeHtml(agentFolderPath(thread.folder))}</span><em>SESSION FOLDER</em></div>
-      <button class="agent-model-pill" type="button" data-agent-model title="切换模型" aria-label="切换模型">${escapeHtml(thread.model === "deepseek-flash" ? "Flash" : "Reasoner")}</button>
+      <button class="agent-model-pill" type="button" data-agent-model title="切换 Harness / 模型" aria-label="切换 Harness 和模型">${svg(agentHarnessIcon(thread), "agent-harness-icon")}${escapeHtml(agentCompactModelLabel(thread))}<span>⌄</span></button>
       <button class="agent-header-action" type="button" data-agent-new title="新建 Agent 会话" aria-label="新建 Agent 会话">${svg("i-plus", "icon sm")}</button>
       <button class="agent-header-action" type="button" data-agent-popout title="在独立窗口中打开" aria-label="在独立窗口中打开">${svg("i-open", "icon sm")}</button>
     </div>` : "";
@@ -5259,17 +5403,24 @@ function renderAgentRoot(thread, compact) {
       <div class="agent-input-shell">
         <textarea class="agent-input" data-agent-input rows="2" placeholder="向 Agent 询问当前目录…">${escapeHtml(thread.draft)}</textarea>
         <div class="agent-input-footer">
-          <button class="agent-tool-toggle${thread.thinking ? " active" : ""}" type="button" data-agent-toggle="thinking" aria-pressed="${thread.thinking}">${svg("i-sparkles", "icon sm")}思考</button>
-          <button class="agent-tool-toggle${thread.search ? " active" : ""}" type="button" data-agent-toggle="search" aria-pressed="${thread.search}">${svg("i-search", "icon sm")}搜索</button>
+          <button class="agent-round-button" type="button" data-agent-attach title="添加文件或文件夹到上下文" aria-label="添加文件或文件夹到上下文">${svg("i-plus", "icon sm")}</button>
+          <button class="agent-model-trigger" type="button" data-agent-model title="选择 Harness 与模型" aria-label="选择 Harness 与模型">
+            ${svg(agentHarnessIcon(thread), "agent-harness-icon")}
+            <span>${escapeHtml(agentCompactModelLabel(thread))}</span>
+            <span class="chevron">⌄</span>
+          </button>
+          <button class="agent-tool-toggle${thread.thinking ? " active" : ""}" type="button" data-agent-toggle="thinking" aria-pressed="${thread.thinking}" title="推理强度：${thread.thinking ? "深入 · 先充分分析，再给出结论" : "标准 · 更快响应，适合明确的执行任务"}">${svg("i-brain", "agent-capability-icon")}${escapeHtml(agentThinkingLabel(thread))}<span>⌄</span></button>
+          <button class="agent-tool-toggle agent-access-pill" type="button" data-agent-access title="访问权限：${escapeHtml(agentAccessLabel(thread))} · ${escapeHtml(agentAccessSummary(thread))}">${svg(agentAccessIcon(thread.access), "agent-capability-icon")}${escapeHtml(agentAccessLabel(thread))}<span>⌄</span></button>
+          ${thread.harness === "codex" ? `<button class="agent-mode-toggle fast${thread.interactionMode === "fast" ? " active" : ""}" type="button" data-agent-mode="fast" aria-pressed="${thread.interactionMode === "fast"}" title="快速模式（仅 Codex）：减少额外探索，优先执行并给出可执行结果">${svg("i-bolt", "icon sm")}</button>` : ""}
+          <button class="agent-mode-toggle plan${thread.interactionMode === "plan" ? " active" : ""}" type="button" data-agent-mode="plan" aria-pressed="${thread.interactionMode === "plan"}" title="计划模式：先拆解步骤与风险，确认后再执行或修改文件">${svg("i-checklist", "icon sm")}</button>
+          <button class="agent-round-button${thread.search ? " active" : ""}" type="button" data-agent-toggle="search" aria-pressed="${thread.search}" title="${thread.search ? "关闭搜索能力" : "开启搜索能力"}" aria-label="搜索能力">${svg("i-search", "icon sm")}</button>
           <span class="agent-composer-spacer"></span>
-          <button class="agent-round-button" type="button" data-agent-attach title="添加当前选择" aria-label="添加当前选择">${svg("i-paperclip", "icon sm")}</button>
-          <button class="agent-round-button" type="button" data-agent-mic title="语音输入" aria-label="语音输入">${svg("i-mic", "icon sm")}</button>
           ${streaming
             ? `<button class="agent-send-button stop" type="button" data-agent-stop title="停止生成" aria-label="停止生成">${svg("i-stop", "icon sm")}</button>`
             : `<button class="agent-send-button" type="button" data-agent-send title="发送" aria-label="发送">${svg("i-send", "icon sm")}</button>`}
         </div>
       </div>
-      <div class="agent-disclaimer">内容可能不准确，请核对重要信息</div>
+      <div class="agent-disclaimer">${escapeHtml(agentModeSummary(thread.interactionMode))}</div>
     </div>
   `;
 }
@@ -5287,7 +5438,7 @@ function renderAgentSessionList() {
     ? threads.map((thread) => `
       <button class="agent-session-item${thread.id === state.agentActiveThreadId ? " active" : ""}" type="button" data-agent-select-thread="${escapeHtml(thread.id)}">
         <span class="agent-avatar">${svg("i-sparkles", "icon sm")}</span>
-        <span class="agent-session-copy"><span class="agent-session-title">${escapeHtml(thread.title)}</span><span class="agent-session-folder">${thread.messages.length} 条消息 · ${escapeHtml(agentModelLabel(thread.model))}</span></span>
+        <span class="agent-session-copy"><span class="agent-session-title">${escapeHtml(thread.title)}</span><span class="agent-session-folder">${thread.messages.length} 条消息 · ${escapeHtml(agentThreadModelLabel(thread))}</span></span>
         <span class="agent-session-count">${thread.messages.length}</span>
       </button>
     `).join("")
@@ -5304,7 +5455,9 @@ function renderAgent() {
   const title = byId("agentWindowTitle");
   if (title) title.textContent = `${thread.folder} › ${thread.title}`;
   const windowModel = byId("agentWindowModel");
-  if (windowModel) windowModel.textContent = `Codex · ${thread.model}`;
+  if (windowModel) {
+    windowModel.innerHTML = `${svg(agentHarnessIcon(thread), "agent-harness-icon")}<span>${escapeHtml(agentCompactModelLabel(thread))}</span><span>⌄</span>`;
+  }
   renderAgentDirectoryList();
   renderAgentWorkspaceList();
   renderAgentWorkspaceMenu();
@@ -7944,13 +8097,34 @@ function initEvents() {
       }
       return;
     }
+    const mode = event.target.closest("[data-agent-mode]");
+    if (mode) {
+      const thread = currentAgentThread();
+      if (thread) {
+        const selected = mode.dataset.agentMode;
+        thread.interactionMode = thread.interactionMode === selected ? "standard" : selected;
+        renderAgent();
+      }
+      return;
+    }
+    const access = event.target.closest("[data-agent-access]");
+    if (access) {
+      const thread = currentAgentThread();
+      if (thread) {
+        const order = agentAccessOptions(thread).map((option) => option.id);
+        thread.access = order[(order.indexOf(thread.access) + 1) % order.length];
+        renderAgent();
+        toast(`访问权限：${agentAccessLabel(thread)}，${agentAccessSummary(thread)}`);
+      }
+      return;
+    }
     const model = event.target.closest("[data-agent-model]");
     if (model) {
       const thread = currentAgentThread();
       if (thread) {
-        thread.model = thread.model === "deepseek-flash" ? "deepseek-reasoner" : "deepseek-flash";
+        const next = cycleAgentModel(thread);
         renderAgent();
-        toast(`Agent 模型：${agentModelLabel(thread.model)}`);
+        toast(`Harness / 模型：${next.label}`);
       }
       return;
     }

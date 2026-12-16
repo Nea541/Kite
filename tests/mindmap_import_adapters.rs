@@ -2,9 +2,9 @@ use std::path::Path;
 
 use kite_core::mindmap::XmindPackage;
 use kite_core::mindmap_import::{
-    ContentKind, ConversionOptions, ConversionWarningCode, HtmlAdapter, LinkKind, MarkdownAdapter,
-    NoteFormat, OpmlAdapter, OutlineAdapter, OutlineDocument, OutlineNode, SourceFormat,
-    SourceInput, StructureKind, TaskState, write_xmind_bytes,
+    ContentKind, ConversionOptions, ConversionWarningCode, FreeMindAdapter, HtmlAdapter, LinkKind,
+    MarkdownAdapter, NoteFormat, OpmlAdapter, OutlineAdapter, OutlineDocument, OutlineNode,
+    SourceFormat, SourceInput, StructureKind, TaskState, write_xmind_bytes,
 };
 
 fn extract_markdown(input: &str) -> OutlineDocument {
@@ -53,6 +53,20 @@ fn extract_opml(input: &str) -> OutlineDocument {
             &ConversionOptions::default(),
         )
         .expect("OPML extraction")
+}
+
+fn extract_freemind(input: &str) -> OutlineDocument {
+    let format = SourceFormat::FreeMind;
+    FreeMindAdapter
+        .extract(
+            SourceInput {
+                path: Some(Path::new("plan.mm")),
+                bytes: input.as_bytes(),
+                format: &format,
+            },
+            &ConversionOptions::default(),
+        )
+        .expect("FreeMind extraction")
 }
 
 fn child<'a>(node: &'a OutlineNode, title: &str) -> &'a OutlineNode {
@@ -436,6 +450,102 @@ fn opml_parse_errors_and_limits_are_explicit() {
             .warnings
             .iter()
             .any(|warning| { warning.code == ConversionWarningCode::DepthLimitExceeded })
+    );
+}
+
+#[test]
+fn freemind_maps_hierarchy_and_preserves_notes_links_and_tasks() {
+    let document = extract_freemind(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<map version="freeplane 1.11.5">
+  <node TEXT="Product Plan" ID="ID_1" LINK="https://example.com/plan">
+    <richcontent TYPE="NOTE"><html><body><p>Root note preserved.</p></body></html></richcontent>
+    <node TEXT="Platform" ID="ID_2" LINK="https://example.com/platform">
+      <icon BUILTIN="button_cancel"/>
+      <node TEXT="macOS" ID="ID_3"><icon BUILTIN="button_ok"/></node>
+      <node TEXT="Windows" ID="ID_4">
+        <richcontent TYPE="NOTE"><html><body><p>Ship after parity.</p></body></html></richcontent>
+      </node>
+    </node>
+    <node text="Notes" ID="ID_5">
+      <attribute NAME="Note" VALUE="Attribute note"/>
+    </node>
+  </node>
+</map>"#,
+    );
+
+    assert_eq!(document.title, "Product Plan");
+    assert_eq!(document.links[0].target, "https://example.com/plan");
+    assert!(
+        document
+            .notes
+            .iter()
+            .any(|note| note.text.contains("Root note preserved."))
+    );
+
+    let platform = top(&document, "Platform");
+    assert_eq!(platform.task, Some(TaskState::Todo));
+    assert_eq!(platform.links[0].target, "https://example.com/platform");
+    assert_eq!(child(platform, "macOS").task, Some(TaskState::Done));
+    assert!(
+        child(platform, "Windows")
+            .notes
+            .iter()
+            .any(|note| note.text.contains("Ship after parity."))
+    );
+    assert!(
+        top(&document, "Notes")
+            .notes
+            .iter()
+            .any(|note| note.text == "Attribute note")
+    );
+
+    let written = write_xmind_bytes(&document, &ConversionOptions::default()).expect("write XMind");
+    XmindPackage::from_bytes(written.bytes).expect("valid produced package");
+}
+
+#[test]
+fn freemind_parse_errors_and_limits_are_explicit() {
+    let format = SourceFormat::FreeMind;
+    let error = FreeMindAdapter
+        .extract(
+            SourceInput {
+                path: None,
+                bytes: b"<map><node TEXT='broken'></map>".as_slice(),
+                format: &format,
+            },
+            &ConversionOptions::default(),
+        )
+        .expect_err("malformed XML must fail");
+    assert!(error.to_string().contains("invalid FreeMind XML"));
+
+    let empty = extract_freemind("<map />");
+    assert!(
+        empty
+            .warnings
+            .iter()
+            .any(|warning| warning.code == ConversionWarningCode::EmptyInput)
+    );
+
+    let deep = r#"<map><node TEXT="1"><node TEXT="2"><node TEXT="3" /></node></node></map>"#;
+    let limited = FreeMindAdapter
+        .extract(
+            SourceInput {
+                path: None,
+                bytes: deep.as_bytes(),
+                format: &format,
+            },
+            &ConversionOptions {
+                max_depth: 1,
+                ..ConversionOptions::default()
+            },
+        )
+        .expect("limited depth extraction");
+    assert!(
+        limited
+            .warnings
+            .iter()
+            .any(|warning| warning.code == ConversionWarningCode::DepthLimitExceeded)
     );
 }
 

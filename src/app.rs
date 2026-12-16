@@ -3837,8 +3837,16 @@ impl KiteApp {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let is_xmind = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("xmind"));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.open_mindmap_path(path, window, cx)
+                if is_xmind {
+                    this.open_mindmap_path(path, window, cx)
+                } else {
+                    this.open_mindmap_import_path(path, window, cx)
+                }
             });
         })
         .detach();
@@ -3847,7 +3855,8 @@ impl KiteApp {
     fn convert_selected_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.selected_entry(cx) else {
             self.notice = None;
-            self.error = Some("请先选择一个 Markdown、DOCX、TXT、HTML 或 OPML 文件".into());
+            self.error =
+                Some("请先选择一个 Markdown、DOCX、TXT、HTML、FreeMind 或 OPML 文件".into());
             cx.notify();
             return;
         };
