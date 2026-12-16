@@ -1586,6 +1586,43 @@ extension KiteAgentAccessLevel {
     }
 }
 
+struct KiteRightPaneHeader<Accessory: View>: View {
+    let mode: KiteRightPaneMode
+    let onPreview: () -> Void
+    let onAgent: () -> Void
+    private let accessory: Accessory
+
+    init(
+        mode: KiteRightPaneMode,
+        onPreview: @escaping () -> Void,
+        onAgent: @escaping () -> Void,
+        @ViewBuilder accessory: () -> Accessory
+    ) {
+        self.mode = mode
+        self.onPreview = onPreview
+        self.onAgent = onAgent
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                KiteRightPaneTabs(
+                    mode: mode,
+                    onPreview: onPreview,
+                    onAgent: onAgent
+                )
+                Spacer(minLength: 4)
+                accessory
+            }
+            .padding(.horizontal, KiteTheme.rightPaneInset)
+            .frame(height: KiteTheme.rightPaneHeaderHeight)
+
+            Divider()
+        }
+    }
+}
+
 struct KiteRightPaneTabs: View {
     let mode: KiteRightPaneMode
     let onPreview: () -> Void
@@ -1608,8 +1645,8 @@ struct KiteRightPaneTabs: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
-                .padding(.horizontal, 9)
-                .frame(height: 23)
+                .frame(width: 43, height: 23)
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .background {
                     if active {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1651,11 +1688,9 @@ private struct KiteAgentPaneContent: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
             KiteAgentChatSurface(agent: agent, presentation: .inspector)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .onAppear {
             agent.selectFolderPath(model.currentPath)
         }
@@ -1664,13 +1699,11 @@ private struct KiteAgentPaneContent: View {
     }
 
     private var header: some View {
-        HStack(spacing: 5) {
-            KiteRightPaneTabs(
-                mode: .agent,
-                onPreview: onShowPreview,
-                onAgent: {}
-            )
-            Spacer(minLength: 2)
+        KiteRightPaneHeader(
+            mode: .agent,
+            onPreview: onShowPreview,
+            onAgent: {}
+        ) {
             KiteToolbarIconButton(systemName: "plus", title: "新建 Agent 会话") {
                 _ = agent.createSession()
             }
@@ -1709,8 +1742,10 @@ private struct KiteAgentPaneContent: View {
                     )
                 }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .semibold))
                     .frame(width: 22, height: 22)
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -1721,8 +1756,6 @@ private struct KiteAgentPaneContent: View {
             KiteToolbarIconButton(systemName: "xmark", title: "关闭 Agent", action: onClose)
                 .scaleEffect(0.9)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 38)
     }
 }
 

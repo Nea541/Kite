@@ -70,9 +70,7 @@ struct ContentView: View {
                     KiteWindowWorkspaceExpansionBridge(
                         model: v2.extensionWorkspace,
                         rightPaneExpansionWidth: showsPreview
-                            ? (rightPaneMode == .agent
-                                ? KiteTheme.agentWidth
-                                : KiteTheme.previewWidth)
+                            ? KiteTheme.rightPaneWidth
                             : 0
                     )
                 }

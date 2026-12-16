@@ -106,7 +106,7 @@ struct KitePreviewPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             header
 
             ScrollView {
@@ -119,10 +119,9 @@ struct KitePreviewPane: View {
                 .padding(.bottom, 4)
             }
             .scrollIndicators(.hidden)
+            .padding(KiteTheme.rightPaneInset)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .task(id: "\(entry.path):\(entry.modifiedUnixMs ?? 0)") {
             content.load(capability: model.capability, entry: entry)
         }
@@ -536,7 +535,7 @@ struct KiteMultiSelectionPreviewPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             header
 
             ScrollView {
@@ -548,10 +547,9 @@ struct KiteMultiSelectionPreviewPane: View {
                 .padding(.bottom, 4)
             }
             .scrollIndicators(.hidden)
+            .padding(KiteTheme.rightPaneInset)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
         .contextMenu {
             KiteContextMenuView(
                 model: model,
@@ -561,19 +559,11 @@ struct KiteMultiSelectionPreviewPane: View {
     }
 
     private var header: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "square.stack.3d.up.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            KiteRightPaneTabs(
-                mode: .preview,
-                onPreview: {},
-                onAgent: onShowAgent
-            )
-
-            Spacer(minLength: 4)
-
+        KiteRightPaneHeader(
+            mode: .preview,
+            onPreview: {},
+            onAgent: onShowAgent
+        ) {
             Menu {
                 KiteContextMenuView(
                     model: model,
@@ -598,7 +588,6 @@ struct KiteMultiSelectionPreviewPane: View {
             )
             .scaleEffect(0.9)
         }
-        .padding(.leading, 2)
     }
 
     private var summaryCard: some View {
@@ -787,10 +776,8 @@ struct KitePreviewEmptyPane: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             KitePreviewHeader(onShowAgent: onShowAgent, onClose: onClose)
-
-            Spacer(minLength: 0)
 
             VStack(spacing: 10) {
                 ZStack {
@@ -813,12 +800,9 @@ struct KitePreviewEmptyPane: View {
                     .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 20)
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .kiteGlass(.panel, cornerRadius: KiteTheme.panelRadius)
     }
 }
 
@@ -830,15 +814,11 @@ private struct KitePreviewHeader: View {
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 7) {
-            KiteRightPaneTabs(
-                mode: .preview,
-                onPreview: {},
-                onAgent: onShowAgent
-            )
-
-            Spacer()
-
+        KiteRightPaneHeader(
+            mode: .preview,
+            onPreview: {},
+            onAgent: onShowAgent
+        ) {
             if let onCopy {
                 KiteToolbarIconButton(
                     systemName: "doc.on.doc",
@@ -857,6 +837,7 @@ private struct KitePreviewHeader: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("更多预览选项")
                 .accessibilityLabel("更多预览选项")
@@ -869,7 +850,6 @@ private struct KitePreviewHeader: View {
             )
             .scaleEffect(0.9)
         }
-        .padding(.leading, 2)
     }
 }
 
