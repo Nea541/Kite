@@ -1166,6 +1166,15 @@ impl AppLaunchTarget {
     }
 }
 
+struct KiteAppInit {
+    home: PathBuf,
+    initial_file: Option<PathBuf>,
+    view_mode: ViewMode,
+    show_path_bar: bool,
+    clipboard: SharedClipboard,
+    activate_startup: bool,
+}
+
 pub struct KiteApp {
     current_dir: PathBuf,
     history: Vec<PathBuf>,
@@ -1347,14 +1356,16 @@ impl KiteApp {
             ViewMode::Columns
         };
         Self::new_at_with_state_and_startup(
-            path,
-            None,
-            view_mode,
-            state.show_path_bar,
-            clipboard,
+            KiteAppInit {
+                home: path,
+                initial_file: None,
+                view_mode,
+                show_path_bar: state.show_path_bar,
+                clipboard,
+                activate_startup: false,
+            },
             window,
             cx,
-            false,
         )
     }
 
@@ -1418,27 +1429,32 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_at_with_state_and_startup(
+            KiteAppInit {
+                home,
+                initial_file,
+                view_mode,
+                show_path_bar,
+                clipboard,
+                activate_startup: true,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn new_at_with_state_and_startup(
+        init: KiteAppInit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let KiteAppInit {
             home,
             initial_file,
             view_mode,
             show_path_bar,
             clipboard,
-            window,
-            cx,
-            true,
-        )
-    }
-
-    fn new_at_with_state_and_startup(
-        home: PathBuf,
-        initial_file: Option<PathBuf>,
-        view_mode: ViewMode,
-        show_path_bar: bool,
-        clipboard: SharedClipboard,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        activate_startup: bool,
-    ) -> Self {
+            activate_startup,
+        } = init;
         let quick_links = if activate_startup {
             build_quick_links()
         } else {
