@@ -4547,7 +4547,10 @@ pub fn run_git_menu_control(
 }
 
 pub fn device_snapshot() -> DeviceSnapshot {
+    #[cfg(target_os = "macos")]
     let mut snapshot = kite_core::devices::snapshot();
+    #[cfg(not(target_os = "macos"))]
+    let snapshot = kite_core::devices::snapshot();
     #[cfg(target_os = "macos")]
     {
         // APFS exposes the writable Data volume alongside `/` with identical
