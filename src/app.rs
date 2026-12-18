@@ -1682,6 +1682,10 @@ impl KiteApp {
         let main_app = cx.weak_entity();
         app.agent_panel
             .update(cx, |panel, _cx| panel.set_main_app(main_app));
+        let initial_folder = app.current_dir.clone();
+        app.agent_panel.update(cx, |panel, cx| {
+            panel.set_workspace_folder(initial_folder, cx)
+        });
         let agent_available = agent_profile_default(&app.agent_profiles).is_some();
         app.table.update(cx, |table, _| {
             table.delegate_mut().set_agent_available(agent_available)
@@ -1808,6 +1812,12 @@ impl KiteApp {
                 cx.notify();
             }
         }
+    }
+
+    fn sync_agent_workspace_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = self.current_dir.clone();
+        self.agent_panel
+            .update(cx, |panel, cx| panel.set_workspace_folder(folder, cx));
     }
 
     pub(crate) fn sync_agent_follow_selection(&mut self, cx: &mut Context<Self>) {
@@ -2462,6 +2472,7 @@ impl KiteApp {
                         let column_skipped = snapshot.skipped;
                         this.apply_history(snapshot.path.clone(), intent);
                         this.current_dir = snapshot.path.clone();
+                        this.sync_agent_workspace_folder(cx);
                         this.skipped = snapshot.skipped;
                         this.error = None;
                         this.address_editing = false;
@@ -2629,6 +2640,7 @@ impl KiteApp {
         self.apply_history(path.clone(), NavigationIntent::Push);
         let table_directory = path.clone();
         self.current_dir = path;
+        self.sync_agent_workspace_folder(cx);
 
         self.address_input.update(cx, |input, cx| {
             input.set_value(path_text(&self.current_dir), window, cx);
@@ -7915,9 +7927,15 @@ impl KiteApp {
     fn render_agent_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let border = crate::gpui_theme::glass_border(cx);
         let foreground = cx.theme().foreground;
+        let follow_app = cx.entity();
         let review_app = cx.entity();
         let settings_app = cx.entity();
         let popout_app = cx.entity();
+        let follow_label = if self.agent_panel.read(cx).follows_selection() {
+            "固定上下文"
+        } else {
+            "跟随当前选择"
+        };
         let more_menu = Button::new("agent-pane-more")
             .ghost()
             .compact()
@@ -7932,12 +7950,24 @@ impl KiteApp {
                     .text_color(foreground),
             )
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let follow_app = follow_app.clone();
                 let review_app = review_app.clone();
                 let settings_app = settings_app.clone();
                 let popout_app = popout_app.clone();
                 menu.min_w(px(220.))
                     .label("Agent")
                     .separator()
+                    .item(
+                        PopupMenuItem::new(follow_label)
+                            .icon(IconName::AtSign)
+                            .on_click(move |_, window, cx| {
+                                follow_app.update(cx, |this, cx| {
+                                    this.agent_panel.update(cx, |panel, cx| {
+                                        panel.toggle_follow_selection(window, cx);
+                                    });
+                                });
+                            }),
+                    )
                     .item(
                         PopupMenuItem::new("审阅结构化结果…")
                             .icon(IconName::FilePen)
