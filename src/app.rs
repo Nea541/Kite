@@ -1728,6 +1728,7 @@ impl KiteApp {
         } else {
             self.clear_column_preview();
         }
+        self.column_scroll_pending = true;
         cx.notify();
     }
 
@@ -7834,6 +7835,7 @@ impl KiteApp {
     fn close_right_pane(&mut self, cx: &mut Context<Self>) {
         self.show_preview = false;
         self.clear_column_preview();
+        self.column_scroll_pending = true;
         cx.notify();
     }
 
