@@ -455,12 +455,7 @@ pub(crate) fn column_icon_for(entry: &FileEntry) -> FileIconKind {
 }
 
 pub(crate) fn folder_icon_color(cx: &App) -> Hsla {
-    if cx.theme().mode.is_dark() {
-        rgb(0xf97316).into()
-    } else {
-        // Keep the icon distinctly orange with at least 3:1 contrast on the light column surface.
-        rgb(0xe8540a).into()
-    }
+    crate::gpui_theme::folder_icon_color(cx)
 }
 
 pub(crate) fn icon_for(entry: &FileEntry) -> IconName {

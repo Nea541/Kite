@@ -20,6 +20,8 @@ actions!(
         OpenGlobalSearch,
         OpenCapture,
         OpenGitClient,
+        OpenGitBranches,
+        OpenGitGraph,
         SetGlobalSearchScopeCurrentFolder,
         SetGlobalSearchScopeFavorites,
         SetGlobalSearchScopeLocalDisks,

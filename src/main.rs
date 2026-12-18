@@ -1,92 +1,103 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![recursion_limit = "8192"]
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod actions;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod agent_review_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_acceptance_trace;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_actions;
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_content_ui;
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod agent_panel;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod agent_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod app;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod archive_progress_window;
 #[cfg(windows)]
 mod capture_integration;
 #[cfg(windows)]
 mod capture_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod context_menu;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod diff_viewer_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod documents_workspace;
 #[cfg(windows)]
 mod explorer_integration;
+#[cfg(not(windows))]
+#[path = "explorer_integration_preview.rs"]
+mod explorer_integration;
 #[cfg(windows)]
 mod file_clipboard;
-#[cfg(windows)]
+#[cfg(not(windows))]
+#[path = "file_clipboard_preview.rs"]
+mod file_clipboard;
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod file_operation_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_branches_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_client_window;
-#[cfg(all(windows, test))]
+#[cfg(all(any(windows, feature = "gpui-preview"), test))]
 mod git_client_window_tests;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_commit_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_log_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_rebase_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_tools_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod git_workspace;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod global_search_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
+mod gpui_theme;
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_import_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod preview_window;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod settings_window;
 #[cfg(windows)]
 mod shell_fs;
-#[cfg(windows)]
+#[cfg(not(windows))]
+#[path = "shell_fs_preview.rs"]
+mod shell_fs;
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod table;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod tabs;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod windows_capability_ui;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod workspace_window;
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 pub use kite_core::mindmap_ui_model;
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 use app::KiteApp;
-#[cfg(windows)]
-use gpui_kit::component::{Theme, ThemeMode};
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
+use gpui_kit::component::{ThemeMode, TitleBar};
+#[cfg(any(windows, feature = "gpui-preview"))]
 use gpui_kit::*;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 use tabs::KiteWindow;
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 fn main() {
     kite_core::perf_trace::start();
     file_clipboard::trace_drag("Kite process started");
@@ -100,18 +111,18 @@ fn main() {
                 windows_capability_ui::AppearancePreference::Dark => ThemeMode::Dark,
                 windows_capability_ui::AppearancePreference::System => ThemeMode::Light,
             };
-            Theme::change(mode, None, cx);
+            gpui_theme::apply_theme(mode, None, cx);
             KiteApp::bind_keys(cx);
             KiteApp::install_menus(cx);
 
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Kite".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::centered(size(px(1240.), px(800.)), cx)),
-                ..Default::default()
-            };
+            let mut options = TitleBar::window_options();
+            options.titlebar = Some(TitlebarOptions {
+                title: Some("Kite".into()),
+                ..TitleBar::title_bar_options()
+            });
+            options.window_background = WindowBackgroundAppearance::Blurred;
+            options.window_bounds = Some(WindowBounds::centered(size(px(1320.), px(860.)), cx));
+            options.window_min_size = Some(size(px(1000.), px(660.)));
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| KiteWindow::new(window, cx))
@@ -121,7 +132,7 @@ fn main() {
         });
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 fn schedule_noncritical_startup(cx: &mut gpui_kit::App) {
     cx.spawn(async move |cx| {
         // Let the first directory listing and window composition reach the
@@ -130,19 +141,22 @@ fn schedule_noncritical_startup(cx: &mut gpui_kit::App) {
             .timer(std::time::Duration::ZERO)
             .await;
         cx.update(|cx| {
-            if let Err(error) = capture_integration::install(cx) {
-                eprintln!("Kite capture integration unavailable: {error}");
+            #[cfg(windows)]
+            {
+                if let Err(error) = capture_integration::install(cx) {
+                    eprintln!("Kite capture integration unavailable: {error}");
+                }
+                capture_window::restore_pinned_windows(cx);
+                open_capture_acceptance(cx);
+                open_mindmap_acceptance_window(cx);
             }
-            capture_window::restore_pinned_windows(cx);
-            open_capture_acceptance(cx);
-            open_mindmap_acceptance_window(cx);
             cx.activate(true);
         });
     })
     .detach();
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, feature = "gpui-preview")))]
 fn main() {}
 
 #[cfg(all(windows, feature = "mindmap-acceptance"))]
@@ -178,6 +192,3 @@ fn open_capture_acceptance(cx: &mut gpui_kit::App) {
         capture_window::open_capture_overlay(cx);
     }
 }
-
-#[cfg(not(windows))]
-fn open_capture_acceptance(_: &mut gpui_kit::App) {}

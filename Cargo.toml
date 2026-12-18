@@ -18,7 +18,7 @@ required-features = ["uniffi-bindgen"]
 [[bin]]
 name = "kite-explorer"
 path = "src/main.rs"
-required-features = ["windows-ui"]
+required-features = ["gpui-preview"]
 
 [[bin]]
 name = "kite-mindmap-acceptance"
@@ -47,9 +47,10 @@ required-features = ["performance"]
 
 [features]
 agent-fixture = []
+gpui-preview = ["dep:gpui-kit", "dep:futures-channel"]
 mindmap-acceptance = []
 windows-ui = [
-    "dep:gpui-kit",
+    "gpui-preview",
     "dep:raw-window-handle",
     "dep:global-hotkey",
     "dep:tray-icon",
@@ -96,16 +97,16 @@ url = "2"
 walkdir = "2"
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 fontdue = "0.9.3"
+futures-channel = { version = "0.3", optional = true }
+gpui-kit = { version = "0.8.0", optional = true, features = ["syntect"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-futures-channel = "0.3"
 global-hotkey = { version = "0.9", optional = true }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 libloading = "0.8.9"
-gpui-kit = { version = "0.8.0", optional = true, features = ["syntect"] }
 raw-window-handle = { version = "0.6.2", optional = true }
 tray-icon = { version = "0.27", optional = true }
 windows-capture = "1.5.0"

@@ -1,7 +1,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod agent;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 pub mod agent_permission_ui;
 pub mod agent_review;
 pub mod archive;
@@ -19,7 +19,7 @@ pub mod document_capability;
 pub mod favorites;
 pub mod ffi;
 pub mod file_operation;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "gpui-preview"))]
 pub mod file_watcher;
 pub mod files_capability;
 pub mod fs;

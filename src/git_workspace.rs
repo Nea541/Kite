@@ -5,7 +5,7 @@ use crate::git_log_window::{GitLogWindow, GitLogWindowEvent, scope_for_path};
 use crate::windows_capability_ui::GitClientWindowState as GitClientWindowSessionDto;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::*;
 use kite_core::git::GitService;
 
@@ -181,12 +181,14 @@ impl GitWorkspace {
     }
 
     fn render_workspace_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scope_label = self
-            .repository_root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.repository_root.display().to_string());
         let active = self.active_view;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let selected_bg: Hsla = if cx.theme().mode.is_dark() {
+            rgba(0xFFFFFF1F).into()
+        } else {
+            rgba(0xFFFFFFB8).into()
+        };
         let views = [
             GitWorkspaceView::Changes,
             GitWorkspaceView::Diff,
@@ -194,25 +196,36 @@ impl GitWorkspace {
             GitWorkspaceView::Graph,
         ];
         h_flex()
-            .h(px(38.))
+            .h(px(40.))
             .w_full()
             .flex_shrink_0()
-            .gap_1()
-            .px_2()
+            .px(px(12.))
+            .gap(px(8.))
             .items_center()
-            .bg(cx.theme().title_bar)
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .gap_0p5()
+                    .h(px(28.))
+                    .gap(px(1.))
+                    .p(px(2.))
                     .items_center()
+                    .rounded(px(8.))
+                    .bg(crate::gpui_theme::control_surface(cx))
                     .children(views.into_iter().map(|view| {
+                        let selected = active == view;
                         Button::new(view.as_str())
                             .ghost()
                             .compact()
                             .label(view.label())
-                            .selected(active == view)
+                            .selected(selected)
+                            .h(px(24.))
+                            .rounded(px(6.))
+                            .text_size(px(11.5))
+                            .text_color(if selected { primary } else { muted })
+                            .bg(if selected {
+                                selected_bg
+                            } else {
+                                transparent_black()
+                            })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.set_view(view, cx)
                             }))
@@ -220,20 +233,12 @@ impl GitWorkspace {
             )
             .child(div().flex_1())
             .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::GitBranch).size_3p5())
-                    .child(div().max_w(px(320.)).truncate().child(scope_label)),
-            )
-            .child(
                 Button::new("git-workspace-popout")
                     .ghost()
                     .compact()
                     .icon(IconName::Maximize2)
                     .label("弹出")
+                    .tooltip("在独立窗口中打开 Git 客户端")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if let Err(error) = this.popout(cx) {
                             eprintln!("无法打开 Git 弹出窗口：{error}");
@@ -264,10 +269,23 @@ impl Render for GitWorkspace {
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_hidden()
-            .bg(cx.theme().background)
+            .bg(transparent_black())
             .text_color(cx.theme().foreground)
             .child(bar)
-            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(
+                div().flex_1().min_h_0().w_full().p(px(12.)).child(
+                    v_flex()
+                        .size_full()
+                        .min_h_0()
+                        .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+                        .overflow_hidden()
+                        .bg(crate::gpui_theme::glass_surface(cx, true))
+                        .border_1()
+                        .border_color(crate::gpui_theme::glass_border(cx))
+                        .shadow_sm()
+                        .child(content),
+                ),
+            )
     }
 }
 

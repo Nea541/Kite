@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::actions::*;
 use crate::agent_panel::AgentPanel;
 use crate::archive_progress_window;
+#[cfg(windows)]
 use crate::capture_window;
 use crate::context_menu::{
     ContextMenuCapabilities, ContextMenuTarget, open_with, render_context_menu,
@@ -30,8 +31,8 @@ use crate::preview_window::{
 use crate::settings_window;
 use crate::shell_fs;
 use crate::table::{
-    FileIconKind, FileTableDelegate, column_icon_for, folder_icon_color, icon_color, icon_for,
-    vcs_icon_badge, vcs_status_color,
+    FileIconKind, FileTableDelegate, column_icon_for, icon_color, icon_for, vcs_icon_badge,
+    vcs_status_color,
 };
 use crate::windows_capability_ui;
 use crate::windows_capability_ui::{
@@ -59,7 +60,7 @@ use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarHandle, Sc
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, Theme, ThemeMode,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode,
     h_flex, v_flex,
 };
 use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
@@ -68,13 +69,12 @@ use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
 use serde_json::Value;
 
-const SIDEBAR_WIDTH: f32 = 208.;
-const TOOLBAR_CONTROL_HEIGHT: f32 = 36.;
-const TOOLBAR_VERTICAL_PADDING: f32 = 4.;
-const STORAGE_SIDEBAR_ROW_HEIGHT: f32 = 48.;
-const COLUMN_WIDTH: f32 = 252.;
-const COLUMN_STRIP_GAP: f32 = 4.;
-const COLUMN_STRIP_PADDING: f32 = 4.;
+const SIDEBAR_WIDTH: f32 = crate::gpui_theme::SIDEBAR_WIDTH;
+const TOOLBAR_CONTROL_HEIGHT: f32 = crate::gpui_theme::TOOLBAR_CONTROL_HEIGHT;
+const STORAGE_SIDEBAR_ROW_HEIGHT: f32 = 52.;
+const COLUMN_WIDTH: f32 = 274.;
+const COLUMN_STRIP_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
+const COLUMN_STRIP_PADDING: f32 = 0.;
 const COLUMN_HEADER_HEIGHT: f32 = 32.;
 const COLUMN_SEARCH_HEIGHT: f32 = 40.;
 const PREVIEW_WIDTH: f32 = 300.;
@@ -85,11 +85,11 @@ const PREVIEW_TEXT_CHAR_LIMIT: usize = 6_000;
 const PREVIEW_IMAGE_CACHE_CAPACITY: usize = 12;
 const COLUMN_PREVIEW_IMAGE_MAX_WIDTH: u32 = 640;
 const COLUMN_PREVIEW_IMAGE_MAX_HEIGHT: u32 = 960;
-const ISLAND_GAP: f32 = 4.;
-const COMPACT_ISLAND_PADDING: f32 = 6.;
-const STATUS_BAR_HEIGHT: f32 = 28.;
-const DETAILED_COLUMN_MIN_WIDTH: f32 = 250.;
-const DETAILED_COLUMN_MAX_WIDTH: f32 = 640.;
+const ISLAND_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
+const COMPACT_ISLAND_PADDING: f32 = 8.;
+const STATUS_BAR_HEIGHT: f32 = crate::gpui_theme::STATUS_BAR_HEIGHT;
+const DETAILED_COLUMN_MIN_WIDTH: f32 = 274.;
+const DETAILED_COLUMN_MAX_WIDTH: f32 = 560.;
 const DETAILED_COLUMN_NAME_OVERHEAD: f32 = 150.;
 const DETAILED_DATE_WIDTH: f32 = 84.;
 const DETAILED_KIND_WIDTH: f32 = 70.;
@@ -1478,7 +1478,7 @@ impl KiteApp {
         });
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("全局搜索当前文件夹")
+                .placeholder("搜索当前目录")
                 .clean_on_escape()
         });
         let column_search_input = cx.new(|cx| {
@@ -1717,10 +1717,6 @@ impl KiteApp {
 
     pub(crate) fn current_dir(&self) -> &Path {
         &self.current_dir
-    }
-
-    pub(crate) fn preview_visible(&self) -> bool {
-        self.show_preview
     }
 
     pub(crate) fn toggle_preview(&mut self, cx: &mut Context<Self>) {
@@ -3868,17 +3864,6 @@ impl KiteApp {
         .detach();
     }
 
-    fn convert_selected_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected_entry(cx) else {
-            self.notice = None;
-            self.error =
-                Some("请先选择一个 Markdown、DOCX、TXT、HTML、FreeMind 或 OPML 文件".into());
-            cx.notify();
-            return;
-        };
-        self.open_mindmap_import_path(entry.path, window, cx);
-    }
-
     fn open_mindmap_action(
         &mut self,
         _: &OpenMindmap,
@@ -4157,7 +4142,7 @@ impl KiteApp {
             self.open_workspace_editor_at_path(primary, window, cx);
             return;
         }
-        if let Err(error) = crate::context_menu::tool_registry_windows::launch(
+        if let Err(error) = crate::context_menu::launch_tool(
             tool_id,
             role,
             &action.paths,
@@ -5482,18 +5467,6 @@ impl KiteApp {
         cx.notify();
     }
 
-    fn copy_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_clipboard(ClipboardMode::Copy, cx);
-    }
-
-    fn cut_clicked(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_clipboard(ClipboardMode::Cut, cx);
-    }
-
-    fn paste_clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_clipboard(window, cx);
-    }
-
     fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.paste_clipboard_into(self.current_dir.clone(), window, cx);
     }
@@ -5755,9 +5728,17 @@ impl KiteApp {
             let Ok(owner) = this.update_in(cx, |this, window, cx| {
                 this.notice = Some(format!("正在拷贝到 {}…", destination_dir.display()).into());
                 cx.notify();
-                file_clipboard::window_hwnd(window)
-                    .ok()
-                    .map(|hwnd| hwnd.0 as isize)
+                #[cfg(windows)]
+                {
+                    file_clipboard::window_hwnd(window)
+                        .ok()
+                        .map(|hwnd| hwnd.0 as isize)
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = window;
+                    None
+                }
             }) else {
                 return;
             };
@@ -6641,21 +6622,19 @@ impl KiteApp {
         let has_clipboard = self.clipboard.borrow().is_some() || file_clipboard::has_files();
         let current_favorite = self.current_dir_is_favorite();
         let git_available = self.current_git_available(cx);
-        let git_head = self.git_head.clone();
         let loading = self.loading;
-        let search_expanded = self.search_visible
-            || self.active_search.is_some()
-            || !self.search_input.read(cx).value().is_empty();
-        let breadcrumbs =
-            (!self.address_editing && self.show_path_bar).then(|| self.render_path_bar(cx));
+        let preview_visible = self.show_preview;
+        let control_surface = crate::gpui_theme::control_surface(cx);
+        let hover_surface = crate::gpui_theme::hover_surface(cx);
+        let hairline = crate::gpui_theme::hairline(cx);
 
         let navigation_group = h_flex()
             .h(px(TOOLBAR_CONTROL_HEIGHT))
             .gap_0p5()
-            .px_1()
+            .px_0p5()
             .items_center()
-            .rounded_md()
-            .bg(cx.theme().background.opacity(0.42))
+            .rounded(px(9.))
+            .bg(control_surface)
             .child(
                 Button::new("nav-back")
                     .ghost()
@@ -6674,6 +6653,7 @@ impl KiteApp {
                     .disabled(!can_forward)
                     .on_click(cx.listener(Self::go_forward)),
             )
+            .child(div().w(px(0.5)).h(px(15.)).bg(hairline))
             .child(
                 Button::new("nav-up")
                     .ghost()
@@ -6692,20 +6672,67 @@ impl KiteApp {
                     .on_click(cx.listener(Self::refresh_clicked)),
             );
 
-        let navigation_slot = h_flex()
-            .w(px(SIDEBAR_WIDTH))
-            .h(px(TOOLBAR_CONTROL_HEIGHT))
-            .flex_shrink_0()
-            .items_center()
-            .child(navigation_group);
+        let open_menu = Button::new("toolbar-open")
+            .ghost()
+            .compact()
+            .icon(IconName::FolderOpen)
+            .label("打开")
+            .dropdown_caret(true)
+            .tooltip("打开文件、工具或 Agent")
+            .dropdown_menu(move |menu, _, _| {
+                menu.min_w(px(240.))
+                    .label("打开")
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("打开 Mindmap 或文档…")
+                            .icon(IconName::FilePen)
+                            .action(Box::new(OpenMindmap)),
+                    )
+                    .item(
+                        PopupMenuItem::new("在编辑器中打开")
+                            .icon(IconName::FileText)
+                            .action(Box::new(OpenWorkspaceEditor)),
+                    )
+                    .item(
+                        PopupMenuItem::new("打开全局搜索…")
+                            .icon(IconName::Search)
+                            .action(Box::new(OpenGlobalSearch)),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("打开 Git 客户端")
+                            .icon(IconName::GitBranch)
+                            .disabled(!git_available)
+                            .action(Box::new(OpenGitClient)),
+                    )
+                    .item(
+                        PopupMenuItem::new("分支与标签…")
+                            .icon(IconName::GitBranch)
+                            .disabled(!git_available)
+                            .action(Box::new(OpenGitBranches)),
+                    )
+                    .item(
+                        PopupMenuItem::new("Git Graph…")
+                            .icon(IconName::GitCommitHorizontal)
+                            .disabled(!git_available)
+                            .action(Box::new(OpenGitGraph)),
+                    )
+                    .item(
+                        PopupMenuItem::new("审阅 Agent 结果…")
+                            .icon(IconName::FilePen)
+                            .action(Box::new(OpenAgentReview)),
+                    )
+            });
 
-        let actions = h_flex()
+        let action_group = h_flex()
             .h(px(TOOLBAR_CONTROL_HEIGHT))
             .gap_0p5()
-            .px_1()
+            .px_0p5()
             .items_center()
-            .rounded_md()
-            .bg(cx.theme().background.opacity(0.42))
+            .rounded(px(9.))
+            .bg(control_surface)
+            .child(open_menu)
+            .child(div().w(px(0.5)).h(px(15.)).bg(hairline))
             .child(
                 Button::new("favorite-current-directory")
                     .ghost()
@@ -6725,217 +6752,186 @@ impl KiteApp {
                     })),
             )
             .child(
-                Button::new("open-mindmap")
+                Button::new("toggle-preview")
                     .ghost()
                     .compact()
-                    .icon(IconName::FilePen)
-                    .label("Mindmap")
-                    .tooltip("打开或新建 Mindmap (Ctrl+Shift+M)")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_mindmap_dialog(window, cx)
-                    })),
-            )
-            .child(
-                Button::new("convert-to-mindmap")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::FileText)
-                    .tooltip("将选中文档转换为 Mindmap")
-                    .disabled(!has_selection)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.convert_selected_document(window, cx)
-                    })),
-            )
-            .when_some(git_head, |this, head| {
-                let branch = head.branch.clone().unwrap_or_else(|| {
-                    head.short_hash
-                        .map(|hash| format!("HEAD {hash}"))
-                        .unwrap_or_else(|| "分离 HEAD".to_string())
-                });
-                let label = if head.ahead > 0 || head.behind > 0 {
-                    format!("{branch}  ↑{} ↓{}", head.ahead, head.behind)
-                } else {
-                    branch
-                };
-                this.child(
-                    Button::new("git-branches")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::GitBranch)
-                        .label(label)
-                        .tooltip("分支与标签")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_git_branches_window(window, cx)
-                        })),
-                )
-            })
-            .when(git_available, |this| {
-                this.child(
-                    Button::new("open-git-client")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::GitBranch)
-                        .tooltip("打开 Git 客户端 (Ctrl+Shift+G)")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_git_client_for_current(&OpenGitClient, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("open-git-graph")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::GitCommitHorizontal)
-                        .tooltip("打开根仓库 Git Graph")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            match git_log_window::open_git_log_window(this.current_dir.clone(), cx)
-                            {
-                                Ok(()) => {
-                                    this.error = None;
-                                    this.notice = Some("已打开 Git Graph".into());
-                                }
-                                Err(error) => {
-                                    this.notice = None;
-                                    this.error = Some(error.into());
-                                }
-                            }
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Button::new("open-workspace-editor")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::FilePen)
-                    .tooltip("打开工作区编辑器（目录树）")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_workspace_editor(window, cx)
-                    })),
-            )
-            .child(
-                Button::new("copy")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Copy)
-                    .tooltip(if selected_count > 1 {
-                        "复制所选项目 (Ctrl+C)"
+                    .icon(if preview_visible {
+                        IconName::PanelRightClose
                     } else {
-                        "复制 (Ctrl+C)"
+                        IconName::PanelRightOpen
                     })
-                    .disabled(!has_selection)
-                    .on_click(cx.listener(Self::copy_clicked)),
-            )
-            .child(
-                Button::new("cut")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Scissors)
-                    .tooltip("剪切 (Ctrl+X)")
-                    .disabled(!has_selection)
-                    .on_click(cx.listener(Self::cut_clicked)),
-            )
-            .child(
-                Button::new("paste")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::ClipboardPaste)
-                    .tooltip("粘贴 (Ctrl+V)")
-                    .disabled(!has_clipboard || !can_modify_current)
-                    .on_click(cx.listener(Self::paste_clicked)),
-            )
-            .child(
-                Button::new("new-folder")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::FolderPlus)
-                    .tooltip("新建文件夹 (Ctrl+Shift+N)")
-                    .disabled(loading || !can_modify_current)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.begin_new_folder(window, cx)
-                    })),
-            )
-            .when(!search_expanded, |this| {
-                this.child(
-                    Button::new("show-search")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::Search)
-                        .tooltip("搜索当前文件夹 (Ctrl+F)")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.focus_search(window, cx)
-                        })),
-                )
+                    .tooltip(if preview_visible {
+                        "隐藏检查器"
+                    } else {
+                        "显示检查器"
+                    })
+                    .selected(preview_visible)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _window, cx| this.toggle_preview(cx)),
+                    ),
+            );
+
+        let more_menu = Button::new("toolbar-more")
+            .ghost()
+            .compact()
+            .icon(IconName::Ellipsis)
+            .tooltip("更多文件操作")
+            .dropdown_menu(move |menu, _, _| {
+                menu.min_w(px(220.))
+                    .label("文件操作")
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("复制")
+                            .icon(IconName::Copy)
+                            .disabled(!has_selection)
+                            .action(Box::new(CopySelection)),
+                    )
+                    .item(
+                        PopupMenuItem::new("剪切")
+                            .icon(IconName::Scissors)
+                            .disabled(!has_selection)
+                            .action(Box::new(CutSelection)),
+                    )
+                    .item(
+                        PopupMenuItem::new("粘贴")
+                            .icon(IconName::ClipboardPaste)
+                            .disabled(!has_clipboard || !can_modify_current)
+                            .action(Box::new(PasteSelection)),
+                    )
+                    .item(
+                        PopupMenuItem::new("新建文件夹")
+                            .icon(IconName::FolderPlus)
+                            .disabled(loading || !can_modify_current)
+                            .action(Box::new(CreateFolder)),
+                    )
+                    .item(
+                        PopupMenuItem::new("转换为 Mindmap")
+                            .icon(IconName::FilePen)
+                            .disabled(!has_selection)
+                            .action(Box::new(ConvertDocumentToMindmap)),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("列表视图")
+                            .icon(IconName::List)
+                            .action(Box::new(ShowListView)),
+                    )
+                    .item(
+                        PopupMenuItem::new("分栏视图")
+                            .icon(IconName::Columns3)
+                            .action(Box::new(ShowColumnsView)),
+                    )
+                    .item(
+                        PopupMenuItem::new("显示/隐藏路径栏")
+                            .icon(IconName::Route)
+                            .action(Box::new(TogglePathBar)),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("设置…")
+                            .icon(IconName::Settings)
+                            .action(Box::new(OpenSettings)),
+                    )
             });
 
-        let address_control = if let Some(breadcrumbs) = breadcrumbs {
-            h_flex()
-                .flex_1()
-                .min_w(px(180.))
-                .h(px(TOOLBAR_CONTROL_HEIGHT))
-                .gap_1()
-                .px_1()
-                .items_center()
-                .rounded_md()
-                .bg(cx.theme().background.opacity(0.42))
-                .child(
-                    Icon::new(IconName::Folder)
-                        .size_4()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .child(div().flex_1().min_w_0().child(breadcrumbs))
-                .child(
-                    Button::new("edit-address")
-                        .ghost()
-                        .compact()
-                        .icon(IconName::Pencil)
-                        .tooltip("编辑路径 (Ctrl+L)")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.focus_address(window, cx)
-                        })),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .min_w(px(180.))
-                .child(
-                    Input::new(&self.address_input)
-                        .aria_label("地址")
-                        .prefix(Icon::new(IconName::Folder).size_4()),
-                )
-                .into_any_element()
-        };
+        let search_input = Input::new(&self.search_input)
+            .aria_label("搜索当前目录")
+            .prefix(Icon::new(IconName::Search).size(px(14.)))
+            .cleanable(true)
+            .small()
+            .w(px(240.))
+            .rounded(px(9.))
+            .bg(crate::gpui_theme::search_surface(cx))
+            .border_color(crate::gpui_theme::search_border(cx));
 
-        let search_input = search_expanded.then(|| {
-            Input::new(&self.search_input)
-                .aria_label("搜索")
-                .prefix(Icon::new(IconName::Search).size_4())
-                .cleanable(true)
-                .w(px(220.))
-                .into_any_element()
-        });
-
-        let toolbar = v_flex()
+        h_flex()
+            .h(px(crate::gpui_theme::TOOLBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .gap_1()
-            .py(px(TOOLBAR_VERTICAL_PADDING))
-            .rounded_lg()
-            .bg(cx.theme().title_bar)
-            .border_1()
-            .border_color(cx.theme().border)
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .bg(crate::gpui_theme::chrome_surface(cx))
+            .border_b_1()
+            .border_color(hairline)
+            .child(navigation_group)
+            .child(div().flex_1())
+            .child(action_group)
             .child(
                 h_flex()
                     .h(px(TOOLBAR_CONTROL_HEIGHT))
-                    .w_full()
-                    .gap(px(ISLAND_GAP))
                     .items_center()
-                    .child(navigation_slot)
-                    .child(address_control)
-                    .when_some(search_input, |this, input| this.child(input))
-                    .child(actions),
-            );
-        toolbar.into_any_element()
+                    .rounded(px(9.))
+                    .hover(move |style| style.bg(hover_surface))
+                    .child(more_menu),
+            )
+            .child(search_input)
+            .into_any_element()
+    }
+
+    fn render_address_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        if self.address_editing {
+            return h_flex()
+                .h(px(crate::gpui_theme::PATH_BAR_HEIGHT))
+                .w_full()
+                .flex_shrink_0()
+                .px(px(10.))
+                .gap(px(6.))
+                .items_center()
+                .bg(crate::gpui_theme::chrome_surface(cx))
+                .border_b_1()
+                .border_color(crate::gpui_theme::hairline(cx))
+                .child(Icon::new(IconName::Route).size(px(13.)).text_color(muted))
+                .child(
+                    Input::new(&self.address_input)
+                        .aria_label("地址")
+                        .prefix(Icon::new(IconName::Folder).size(px(13.)))
+                        .small()
+                        .flex_1()
+                        .rounded(px(7.))
+                        .bg(crate::gpui_theme::search_surface(cx))
+                        .border_color(crate::gpui_theme::search_border(cx)),
+                )
+                .into_any_element();
+        }
+
+        let breadcrumbs = if self.show_path_bar {
+            self.render_path_bar(cx)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child(path_text(&self.current_dir))
+                .into_any_element()
+        };
+
+        h_flex()
+            .h(px(crate::gpui_theme::PATH_BAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .bg(crate::gpui_theme::chrome_surface(cx))
+            .border_b_1()
+            .border_color(crate::gpui_theme::hairline(cx))
+            .child(Icon::new(IconName::Route).size(px(13.)).text_color(muted))
+            .child(div().flex_1().min_w_0().child(breadcrumbs))
+            .child(
+                Button::new("edit-address")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Pencil)
+                    .tooltip("编辑路径 (Ctrl+L)")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.focus_address(window, cx)
+                    })),
+            )
+            .into_any_element()
     }
 
     fn current_git_available(&self, cx: &App) -> bool {
@@ -6971,6 +6967,34 @@ impl KiteApp {
         self.error = None;
         self.notice = None;
         self.request_tab(TabRequest::OpenGit(path), cx);
+        cx.notify();
+    }
+
+    fn open_git_branches_action(
+        &mut self,
+        _: &OpenGitBranches,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_git_branches_window(window, cx);
+    }
+
+    fn open_git_graph_action(
+        &mut self,
+        _: &OpenGitGraph,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match git_log_window::open_git_log_window(self.current_dir.clone(), cx) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some("已打开 Git Graph".into());
+            }
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+            }
+        }
         cx.notify();
     }
 
@@ -7199,7 +7223,7 @@ impl KiteApp {
             self.notice = None;
             self.error = Some(error.into());
         }
-        Theme::change(mode, Some(window), cx);
+        crate::gpui_theme::apply_theme(mode, Some(window), cx);
         cx.notify();
     }
     fn sidebar_item(&self, item: SidebarItem, cx: &mut Context<Self>) -> AnyElement {
@@ -7215,10 +7239,10 @@ impl KiteApp {
             favorite,
             surface,
         } = item;
-        let accent = cx.theme().accent;
-        let active_fg = cx.theme().accent_foreground;
-        let fg = cx.theme().sidebar_foreground;
+        let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
+        let active_bg = crate::gpui_theme::sidebar_selection_bg(cx);
+        let hover_bg = crate::gpui_theme::hover_surface(cx);
         let row_id = id.clone();
         let navigation_path = path.clone();
         let context = self.focus_handle.clone();
@@ -7239,29 +7263,27 @@ impl KiteApp {
         .with_surface(surface)
         .with_favorite(favorite);
         let storage_row = storage.is_some();
+        let icon_color = if active { fg } else { muted };
 
         let main_content: AnyElement = if let Some(storage) = storage {
             let free_percent = storage.free_percent();
             let pressure = storage.pressure();
+            let normal_color: Hsla = if cx.theme().mode.is_dark() {
+                rgba(0xFFFFFF73).into()
+            } else {
+                rgba(0x0000004D).into()
+            };
             let progress_color = match pressure {
                 StoragePressure::Critical => cx.theme().danger,
                 StoragePressure::Low => cx.theme().warning,
-                StoragePressure::Normal if active => active_fg,
-                StoragePressure::Normal => cx.theme().primary,
+                StoragePressure::Normal => normal_color,
             };
             let detail_color = match pressure {
-                StoragePressure::Normal if active => active_fg.opacity(0.72),
                 StoragePressure::Normal => muted,
-                StoragePressure::Low | StoragePressure::Critical if active => active_fg,
                 StoragePressure::Low | StoragePressure::Critical => progress_color,
             };
-            let warning_foreground = if active { active_fg } else { progress_color };
-            let badge_background = if active {
-                active_fg.opacity(0.18)
-            } else {
-                muted.opacity(0.12)
-            };
-            let badge_foreground = if active { active_fg } else { fg };
+            let badge_background = muted.opacity(0.14);
+            let badge_foreground = if active { fg } else { muted };
             let progress_id = format!("{row_id}-capacity");
             let accessibility_label = free_percent
                 .map(|percent| format!("{label} 可用空间 {percent:.0}%"))
@@ -7270,7 +7292,7 @@ impl KiteApp {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .gap(px(2.))
                 .child(
                     h_flex()
                         .w_full()
@@ -7280,21 +7302,28 @@ impl KiteApp {
                         .when_some(storage.drive_letter, |this, drive_letter| {
                             this.child(
                                 div()
-                                    .h(px(18.))
+                                    .h(px(17.))
                                     .flex_shrink_0()
                                     .px_1()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_sm()
+                                    .rounded(px(4.))
                                     .bg(badge_background)
-                                    .text_xs()
+                                    .text_size(px(10.))
                                     .font_medium()
                                     .text_color(badge_foreground)
                                     .child(drive_letter),
                             )
                         })
-                        .child(div().flex_1().min_w_0().truncate().child(label)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(label),
+                        ),
                 )
                 .when_some(detail, |this, detail| {
                     this.child(
@@ -7306,8 +7335,8 @@ impl KiteApp {
                             .when(pressure != StoragePressure::Normal, |this| {
                                 this.child(
                                     Icon::new(IconName::TriangleAlert)
-                                        .size_3()
-                                        .text_color(warning_foreground),
+                                        .size(px(11.))
+                                        .text_color(progress_color),
                                 )
                             })
                             .child(
@@ -7315,7 +7344,7 @@ impl KiteApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(px(10.5))
                                     .text_color(detail_color)
                                     .child(detail),
                             ),
@@ -7342,40 +7371,34 @@ impl KiteApp {
                     this.child(
                         div()
                             .flex_shrink_0()
-                            .text_xs()
-                            .text_color(if active { active_fg } else { muted })
+                            .text_size(px(10.5))
+                            .text_color(muted)
                             .child(detail),
                     )
                 })
                 .into_any_element()
         };
 
-        let row = div()
+        div()
             .id(row_id)
             .h(px(if storage_row {
                 STORAGE_SIDEBAR_ROW_HEIGHT
             } else {
-                30.
+                32.
             }))
             .w_full()
             .flex()
             .items_center()
-            .gap_1()
-            .px_1()
-            .when(storage_row, |this| this.py_1().gap_2())
-            .rounded_md()
+            .gap(px(8.))
+            .px(px(8.))
+            .when(storage_row, |this| this.py(px(5.)))
+            .rounded(px(8.))
             .cursor_pointer()
-            .text_sm()
-            .text_color(if active { active_fg } else { fg })
-            .when(active, |this| this.bg(accent))
-            .when(!active, |this| {
-                this.hover(move |style| style.bg(muted.opacity(0.12)))
-            })
-            .child(
-                Icon::new(icon)
-                    .size_4()
-                    .text_color(if active { active_fg } else { muted }),
-            )
+            .text_size(px(13.))
+            .text_color(fg)
+            .when(active, |this| this.bg(active_bg))
+            .when(!active, |this| this.hover(move |style| style.bg(hover_bg)))
+            .child(Icon::new(icon).size(px(16.)).text_color(icon_color))
             .child(main_content)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if is_directory {
@@ -7387,9 +7410,8 @@ impl KiteApp {
             .context_menu(move |menu, window, cx| {
                 context.focus(window, cx);
                 render_context_menu(menu, &context_target, context.clone(), window, cx)
-            });
-
-        v_flex().w_full().gap_0p5().child(row).into_any_element()
+            })
+            .into_any_element()
     }
 
     fn favorite_item(
@@ -7422,7 +7444,8 @@ impl KiteApp {
 
     fn portable_device_item(&self, device: PortableDevice, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let hover_color = muted.opacity(0.12);
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let active_bg = crate::gpui_theme::sidebar_selection_bg(cx);
         let clicked = device.clone();
         let path = PathBuf::from(&device.shell_path);
         let context_target = ContextMenuTarget::entry(
@@ -7444,32 +7467,23 @@ impl KiteApp {
             .w_full()
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
-            .rounded_md()
+            .gap(px(8.))
+            .px(px(8.))
+            .rounded(px(8.))
             .cursor_pointer()
-            .hover(move |style| style.bg(hover_color))
-            .text_sm()
-            .text_color(if active {
-                cx.theme().accent_foreground
-            } else {
-                cx.theme().sidebar_foreground
-            })
-            .when(active, |this| this.bg(cx.theme().accent))
-            .child(Icon::new(IconName::Usb).size_4().text_color(if active {
-                cx.theme().accent_foreground
-            } else {
-                muted
-            }))
+            .text_size(px(13.))
+            .text_color(cx.theme().foreground)
+            .when(active, |this| this.bg(active_bg))
+            .when(!active, |this| this.hover(move |style| style.bg(hover)))
+            .child(Icon::new(IconName::Usb).size(px(16.)).text_color(muted))
             .child(div().flex_1().min_w_0().truncate().child(device.name))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(px(10.5))
                     .text_color(muted)
                     .child("MTP"),
             )
-            .child(Icon::new(IconName::ChevronRight).size_3())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_portable_device(clicked.clone(), window, cx);
             }))
@@ -7495,17 +7509,19 @@ impl KiteApp {
     }
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let section_color = cx.theme().muted_foreground;
-        let mut content = v_flex().gap_0p5();
-        content = content.child(
+        let section_header = |label: &'static str, first: bool| {
             div()
-                .px(px(COMPACT_ISLAND_PADDING))
-                .pt_1()
-                .pb_1()
-                .text_xs()
+                .px(px(8.))
+                .pt(px(if first { 4. } else { 14. }))
+                .pb(px(4.))
+                .text_size(px(11.))
                 .font_medium()
                 .text_color(section_color)
-                .child("快速访问"),
-        );
+                .child(label)
+        };
+        let mut content = v_flex().gap(px(1.));
+
+        content = content.child(section_header("位置", true));
         for link in self.quick_links.clone() {
             let active = same_path(&link.path, &self.current_dir);
             content = content.child(self.sidebar_item(
@@ -7524,24 +7540,16 @@ impl KiteApp {
                 cx,
             ));
         }
-        content = content.child(
-            div()
-                .px(px(COMPACT_ISLAND_PADDING))
-                .pt_3()
-                .pb_1()
-                .text_xs()
-                .font_medium()
-                .text_color(section_color)
-                .child("收藏"),
-        );
+
+        content = content.child(section_header("收藏", false));
         if self.favorites.is_empty() {
             content = content.child(
                 div()
-                    .px(px(COMPACT_ISLAND_PADDING))
-                    .pb_2()
-                    .text_xs()
-                    .text_color(section_color)
-                    .child("点击工具栏星标或右键菜单添加"),
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .text_size(px(11.))
+                    .text_color(section_color.opacity(0.72))
+                    .child("暂无收藏"),
             );
         } else {
             for favorite in self.favorites.clone() {
@@ -7550,49 +7558,21 @@ impl KiteApp {
                 content = content.child(self.favorite_item(favorite, active, cx));
             }
         }
-        if !self.connected_devices.is_empty() || !self.portable_devices.is_empty() {
+
+        content = content.child(section_header("磁盘", false));
+        if self.connected_devices.is_empty()
+            && self.portable_devices.is_empty()
+            && self.drives.is_empty()
+        {
             content = content.child(
                 div()
-                    .px(px(COMPACT_ISLAND_PADDING))
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(section_color)
-                    .child("设备"),
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .text_size(px(11.))
+                    .text_color(section_color.opacity(0.72))
+                    .child("未发现可用磁盘"),
             );
-            for device in self.connected_devices.clone() {
-                let active = same_path(&device.path, &self.current_dir);
-                content = content.child(self.sidebar_item(
-                    SidebarItem {
-                        id: SharedString::from(format!("device-{}", device.path.display())),
-                        label: device.label,
-                        path: device.path,
-                        icon: device.icon,
-                        detail: device.detail,
-                        storage: device.storage,
-                        active,
-                        is_directory: true,
-                        favorite: false,
-                        surface: kite_core::context_menu_model::ContextSurface::SidebarVolumes,
-                    },
-                    cx,
-                ));
-            }
-            for device in self.portable_devices.clone() {
-                content = content.child(self.portable_device_item(device, cx));
-            }
         }
-        content = content.child(
-            div()
-                .px(px(COMPACT_ISLAND_PADDING))
-                .pt_3()
-                .pb_1()
-                .text_xs()
-                .font_medium()
-                .text_color(section_color)
-                .child("此电脑"),
-        );
         for drive in self.drives.clone() {
             let active = same_path(&drive.path, &self.current_dir);
             content = content.child(self.sidebar_item(
@@ -7611,15 +7591,28 @@ impl KiteApp {
                 cx,
             ));
         }
+        for device in self.connected_devices.clone() {
+            let active = same_path(&device.path, &self.current_dir);
+            content = content.child(self.sidebar_item(
+                SidebarItem {
+                    id: SharedString::from(format!("device-{}", device.path.display())),
+                    label: device.label,
+                    path: device.path,
+                    icon: device.icon,
+                    detail: device.detail,
+                    storage: device.storage,
+                    active,
+                    is_directory: true,
+                    favorite: false,
+                    surface: kite_core::context_menu_model::ContextSurface::SidebarVolumes,
+                },
+                cx,
+            ));
+        }
+        for device in self.portable_devices.clone() {
+            content = content.child(self.portable_device_item(device, cx));
+        }
 
-        let settings = Button::new("sidebar-settings")
-            .ghost()
-            .compact()
-            .label("设置")
-            .tooltip("Kite 设置")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_settings_window(window, cx)
-            }));
         let theme_icon = if cx.theme().mode.is_dark() {
             IconName::Sun
         } else {
@@ -7635,29 +7628,59 @@ impl KiteApp {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .gap_1()
-            .p(px(COMPACT_ISLAND_PADDING))
-            .rounded_lg()
-            .bg(cx.theme().sidebar)
-            .border_1()
-            .border_color(cx.theme().border)
+            .bg(crate::gpui_theme::sidebar_surface(cx))
+            .border_r_1()
+            .border_color(crate::gpui_theme::hairline(cx))
+            .child(
+                h_flex()
+                    .h(px(crate::gpui_theme::WINDOW_TOP_BAR_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        Button::new("sidebar-collapse")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::PanelLeftClose)
+                            .tooltip("隐藏侧边栏")
+                            .accessibility_label("隐藏侧边栏")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_sidebar_visibility(window, cx)
+                            })),
+                    ),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
+                    .px(px(8.))
                     .child(content),
             )
             .child(
                 h_flex()
-                    .h(px(34.))
+                    .h(px(42.))
                     .w_full()
-                    .px_1()
-                    .gap_1()
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .gap(px(4.))
                     .items_center()
                     .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1().child(settings))
+                    .border_color(crate::gpui_theme::hairline(cx))
+                    .child(
+                        Button::new("sidebar-settings")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Settings)
+                            .label("设置")
+                            .tooltip("Kite 设置")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_settings_window(window, cx)
+                            })),
+                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new("sidebar-theme")
                             .ghost()
@@ -7669,38 +7692,56 @@ impl KiteApp {
             )
             .into_any_element()
     }
+
     fn render_path_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let segments = path_segments(&self.current_dir, false);
         let scroll_handle = self.path_bar_scroll.clone();
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let muted = cx.theme().muted_foreground;
         let mut bar = h_flex()
             .id("path-bar")
-            .h(px(30.))
+            .h(px(26.))
             .w_full()
-            .gap_1()
+            .min_w_0()
+            .gap(px(1.))
             .items_center()
             .overflow_x_scroll()
             .track_scroll(&scroll_handle);
         let count = segments.len();
         for (index, segment) in segments.into_iter().enumerate() {
             if segment.clickable {
+                let path = segment.path.clone();
                 bar = bar.child(
-                    Button::new(format!("path-segment-{index}"))
-                        .ghost()
-                        .compact()
-                        .label(segment.label)
-                        .tooltip(path_text(&segment.path))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.navigate_from_path_bar(segment.path.clone(), window, cx);
-                        })),
+                    div()
+                        .id(SharedString::from(format!("path-segment-{index}")))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.navigate_from_path_bar(path.clone(), window, cx);
+                        }))
+                        .child(segment.label),
                 );
             } else {
-                bar = bar.child(div().px_1().text_sm().font_medium().child(segment.label));
+                bar = bar.child(
+                    div()
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .text_size(px(11.5))
+                        .font_medium()
+                        .child(segment.label),
+                );
             }
             if index + 1 < count {
                 bar = bar.child(
                     Icon::new(IconName::ChevronRight)
-                        .size_3()
-                        .text_color(cx.theme().muted_foreground),
+                        .size(px(10.))
+                        .text_color(muted.opacity(0.6)),
                 );
             }
         }
@@ -7715,7 +7756,7 @@ impl KiteApp {
             .items_stretch()
             .gap(px(COLUMN_STRIP_GAP))
             .p(px(COLUMN_STRIP_PADDING))
-            .bg(cx.theme().background)
+            .bg(transparent_black())
             .overflow_hidden()
             .track_scroll(&scroll_handle);
         if self.column_panes.is_empty() {
@@ -7763,7 +7804,7 @@ impl KiteApp {
                 div().absolute().inset_0().child(
                     Scrollbar::horizontal(&scroll_handle)
                         .id("column-horizontal-scrollbar")
-                        .mode(ScrollbarMode::Always)
+                        .mode(ScrollbarMode::Scrolling)
                         .viewport_from_layout(),
                 ),
             )
@@ -7809,14 +7850,26 @@ impl KiteApp {
     }
 
     fn right_pane_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected_bg = crate::gpui_theme::active_tab_surface(cx);
         h_flex()
-            .gap_1()
+            .h(px(28.))
+            .gap(px(1.))
+            .p(px(2.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(crate::gpui_theme::control_surface(cx))
             .child(
                 Button::new("right-pane-preview-tab")
                     .ghost()
                     .compact()
                     .label("预览")
                     .selected(self.right_pane_mode == RightPaneMode::Preview)
+                    .h(px(24.))
+                    .rounded(px(6.))
+                    .text_size(px(11.5))
+                    .when(self.right_pane_mode == RightPaneMode::Preview, |this| {
+                        this.bg(selected_bg)
+                    })
                     .accessibility_label("显示预览")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_right_pane_mode(RightPaneMode::Preview, cx)
@@ -7829,6 +7882,12 @@ impl KiteApp {
                     .icon(IconName::Sparkles)
                     .label("Agent")
                     .selected(self.right_pane_mode == RightPaneMode::Agent)
+                    .h(px(24.))
+                    .rounded(px(6.))
+                    .text_size(px(11.5))
+                    .when(self.right_pane_mode == RightPaneMode::Agent, |this| {
+                        this.bg(selected_bg)
+                    })
                     .accessibility_label("显示 Agent")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_right_pane_mode(RightPaneMode::Agent, cx)
@@ -7838,26 +7897,27 @@ impl KiteApp {
     }
 
     fn render_agent_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let border = cx.theme().border;
+        let border = crate::gpui_theme::glass_border(cx);
         v_flex()
             .id("agent-pane")
             .w(px(AGENT_PANE_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .rounded_lg()
+            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
             .overflow_hidden()
-            .bg(cx.theme().title_bar)
+            .bg(crate::gpui_theme::glass_surface(cx, true))
             .border_1()
             .border_color(border)
+            .shadow_sm()
             .child(
                 h_flex()
-                    .h(px(COLUMN_HEADER_HEIGHT))
+                    .h(px(38.))
                     .w_full()
-                    .px_2()
-                    .gap_1()
+                    .px(px(10.))
+                    .gap(px(8.))
                     .items_center()
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(crate::gpui_theme::hairline(cx))
                     .child(self.right_pane_tabs(cx))
                     .child(div().flex_1())
                     .child(
@@ -7894,26 +7954,27 @@ impl KiteApp {
     }
 
     fn render_empty_preview(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let border = cx.theme().border;
+        let border = crate::gpui_theme::glass_border(cx);
         v_flex()
             .id("preview-empty-pane")
             .w(px(PREVIEW_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .rounded_lg()
+            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
             .overflow_hidden()
-            .bg(cx.theme().title_bar)
+            .bg(crate::gpui_theme::glass_surface(cx, true))
             .border_1()
             .border_color(border)
+            .shadow_sm()
             .child(
                 h_flex()
-                    .h(px(COLUMN_HEADER_HEIGHT))
+                    .h(px(38.))
                     .w_full()
-                    .px_2()
-                    .gap_1()
+                    .px(px(10.))
+                    .gap(px(8.))
                     .items_center()
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(crate::gpui_theme::hairline(cx))
                     .child(self.right_pane_tabs(cx))
                     .child(div().flex_1())
                     .child(
@@ -7964,7 +8025,7 @@ impl KiteApp {
     }
 
     fn render_column_preview(&mut self, entry: &FileEntry, cx: &mut Context<Self>) -> AnyElement {
-        let border = cx.theme().border;
+        let border = crate::gpui_theme::glass_border(cx);
         let muted = cx.theme().muted_foreground;
         let copy_text = preview_info_text(entry);
         let preview_window_entry = entry.clone();
@@ -8284,20 +8345,21 @@ impl KiteApp {
             .w(px(PREVIEW_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .rounded_lg()
+            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
             .overflow_hidden()
-            .bg(cx.theme().title_bar)
+            .bg(crate::gpui_theme::glass_surface(cx, true))
             .border_1()
             .border_color(border)
+            .shadow_sm()
             .child(
                 h_flex()
-                    .h(px(COLUMN_HEADER_HEIGHT))
+                    .h(px(38.))
                     .w_full()
-                    .px_2()
-                    .gap_1()
+                    .px(px(10.))
+                    .gap(px(8.))
                     .items_center()
                     .border_b_1()
-                    .border_color(border)
+                    .border_color(crate::gpui_theme::hairline(cx))
                     .child(self.right_pane_tabs(cx))
                     .child(div().flex_1())
                     .child(
@@ -8680,20 +8742,12 @@ impl KiteApp {
         let menu_path = path.clone();
         let search_path = path.clone();
         let close_search_path = path.clone();
-        let border = cx.theme().border;
+        let border = crate::gpui_theme::glass_border(cx);
+        let hairline = crate::gpui_theme::hairline(cx);
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().accent;
-        let light = !cx.theme().mode.is_dark();
-        let header_background = if active && !light {
-            accent.opacity(0.5)
-        } else {
-            cx.theme().title_bar
-        };
-        let surface_background = if light {
-            cx.theme().background
-        } else {
-            cx.theme().secondary.opacity(0.72)
-        };
+        let header_background = transparent_black();
+        let surface_background = crate::gpui_theme::glass_surface(cx, active);
         let empty_label = if search_query.is_some() {
             "无搜索结果"
         } else if rules.filter != ColumnFilter::All {
@@ -8736,11 +8790,11 @@ impl KiteApp {
         let mut header = h_flex()
             .h(px(COLUMN_HEADER_HEIGHT))
             .w_full()
-            .px_2()
-            .gap_2()
+            .px(px(12.))
+            .gap(px(8.))
             .items_center()
             .border_b_1()
-            .border_color(border)
+            .border_color(hairline)
             .bg(header_background)
             .child(
                 h_flex()
@@ -8750,16 +8804,16 @@ impl KiteApp {
                     .gap_1p5()
                     .child(
                         Icon::new(FileIconKind::Folder)
-                            .size_4()
-                            .text_color(folder_icon_color(cx)),
+                            .size(px(17.))
+                            .text_color(crate::gpui_theme::folder_icon_color(cx)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
-                            .font_medium()
+                            .text_size(px(13.))
+                            .font_semibold()
                             .text_color(if active { cx.theme().foreground } else { muted })
                             .child(title),
                     ),
@@ -8772,12 +8826,8 @@ impl KiteApp {
             })
             .child(
                 div()
-                    .px_1()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(muted.opacity(0.14))
-                    .text_xs()
-                    .text_color(muted)
+                    .text_size(px(11.))
+                    .text_color(muted.opacity(0.78))
                     .child(entry_count.to_string()),
             )
             .child(
@@ -9018,9 +9068,9 @@ impl KiteApp {
                 .px_2()
                 .py_1()
                 .items_center()
-                .bg(cx.theme().status_bar)
+                .bg(crate::gpui_theme::search_surface(cx))
                 .border_b_1()
-                .border_color(border)
+                .border_color(hairline)
                 .child(
                     Input::new(&self.column_search_input)
                         .aria_label("搜索当前分栏")
@@ -9061,7 +9111,7 @@ impl KiteApp {
             .w(px(column_width))
             .h_full()
             .flex_shrink_0()
-            .rounded_lg()
+            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
             .overflow_hidden()
             .bg(surface_background)
             .border_1()
@@ -9212,8 +9262,9 @@ impl KiteApp {
             .map(|entry| entry.path.clone())
             .collect::<Vec<_>>();
         let accent = cx.theme().accent;
-        let accent_foreground = cx.theme().accent_foreground;
-        let hover = cx.theme().muted;
+        let selected_bg = crate::gpui_theme::selected_row_bg(cx);
+        let selected_fg = crate::gpui_theme::selected_row_fg();
+        let hover = crate::gpui_theme::hover_surface(cx);
         let muted = cx.theme().muted_foreground;
         let action_context = self.focus_handle.clone();
         let mut rows = Vec::new();
@@ -9258,7 +9309,11 @@ impl KiteApp {
                 ColumnDisplayRow::Entry(entry) => entry.clone(),
             };
             let selected = pane.is_selected(&entry.path);
-            let metadata_color = if selected { accent_foreground } else { muted };
+            let metadata_color = if selected {
+                selected_fg.opacity(0.82)
+            } else {
+                muted
+            };
             let modified_label = column_modified_label(&entry);
             let kind_label = entry.type_label();
             let size_label = column_size_label(&entry);
@@ -9280,26 +9335,27 @@ impl KiteApp {
             };
             let mut row = h_flex()
                 .id(("column-row", column * 100_000 + row_ix))
-                .h(px(30.))
+                .h(px(32.))
                 .w_full()
-                .px_2()
-                .gap_1p5()
+                .px(px(10.))
+                .gap(px(7.))
                 .items_center()
                 .cursor_pointer()
-                .text_sm()
-                .when(selected, |this| this.bg(accent))
-                .when(!selected, |this| {
-                    this.hover(move |style| style.bg(hover.opacity(0.45)))
-                })
+                .text_size(px(13.))
+                .rounded(px(7.))
+                .when(selected, |this| this.bg(selected_bg))
+                .when(!selected, |this| this.hover(move |style| style.bg(hover)))
                 .child(
                     div()
                         .relative()
                         .size(px(18.))
-                        .child(
-                            Icon::new(column_icon_for(&entry))
-                                .size(px(18.))
-                                .text_color(icon_color(&entry, cx)),
-                        )
+                        .child(Icon::new(column_icon_for(&entry)).size(px(17.)).text_color(
+                            if entry.is_dir() {
+                                crate::gpui_theme::folder_icon_color(cx)
+                            } else {
+                                icon_color(&entry, cx)
+                            },
+                        ))
                         .when_some(icon_status, |this, status| {
                             this.child(vcs_icon_badge(status, icon_status_is_svn, cx))
                         }),
@@ -9311,9 +9367,9 @@ impl KiteApp {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
-                        .font_medium()
+                        .when(selected, |this| this.font_semibold())
                         .text_color(if selected {
-                            accent_foreground
+                            selected_fg
                         } else {
                             cx.theme().foreground
                         })
@@ -9441,9 +9497,15 @@ impl KiteApp {
                         kite_core::context_menu_model::ContextSurface::BrowserColumns
                     });
                     render_context_menu(menu, &target, row_action_context.clone(), window, cx)
-                })
-                .into_any_element();
-            rows.push(row);
+                });
+            rows.push(
+                div()
+                    .w_full()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .child(row)
+                    .into_any_element(),
+            );
         }
         rows
     }
@@ -12319,6 +12381,48 @@ impl EventEmitter<TabRequest> for KiteApp {}
 
 impl Render for KiteApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_workspace_shell(window, cx, true)
+    }
+}
+
+impl KiteApp {
+    pub(crate) fn sidebar_visible(&self) -> bool {
+        self.show_sidebar
+    }
+
+    pub(crate) fn toggle_sidebar_visibility(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_sidebar = !self.show_sidebar;
+        let mut preferences = ui_preferences::load_ui_preferences();
+        preferences.sidebar_visible = self.show_sidebar;
+        if let Err(error) = ui_preferences::save_ui_preferences(&mut preferences) {
+            self.notice = None;
+            self.error = Some(error.into());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_sidebar_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_sidebar(cx)
+    }
+
+    pub(crate) fn render_window_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_workspace_shell(window, cx, false)
+    }
+
+    fn render_workspace_shell(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        include_sidebar: bool,
+    ) -> AnyElement {
         if !self.loading {
             kite_core::perf_trace::mark_once("windows.first_content_render");
         }
@@ -12361,6 +12465,20 @@ impl Render for KiteApp {
         let active_search = self.active_search.clone();
         let search_truncated = self.search_truncated;
         let skipped = self.skipped;
+        let current_volume_free = self
+            .drives
+            .iter()
+            .chain(self.connected_devices.iter())
+            .filter_map(|link| {
+                link.storage
+                    .as_ref()
+                    .and_then(|storage| storage.free_bytes)
+                    .map(|free| (link.path.clone(), free))
+            })
+            .filter(|(path, _)| self.current_dir == *path || self.current_dir.starts_with(path))
+            .max_by_key(|(path, _)| path.as_os_str().len())
+            .map(|(_, free)| free);
+        let git_available = self.current_git_available(cx);
         if self.pending_git_refresh {
             self.pending_git_refresh = false;
             let app = cx.entity();
@@ -12408,6 +12526,12 @@ impl Render for KiteApp {
                     item_count, search.query
                 ))
             }
+        } else if let Some(free) = current_volume_free {
+            SharedString::from(format!(
+                "{} 个项目 · {} 可用",
+                item_count,
+                format_size_label(free)
+            ))
         } else {
             SharedString::from(format!("{} 个项目", item_count))
         };
@@ -12421,10 +12545,8 @@ impl Render for KiteApp {
             })
         } else if skipped > 0 {
             SharedString::from(format!("已跳过 {skipped} 个不可读取项目"))
-        } else if column_mode {
-            SharedString::from("Ctrl+1 列表 · Ctrl+2 分栏 · Alt+P 路径栏")
         } else {
-            SharedString::from("Alt+← 返回 · Alt+↑ 上一级 · Ctrl+L 地址栏")
+            SharedString::from("")
         };
 
         let search_banner = active_search.as_ref().map(|search| {
@@ -12461,7 +12583,7 @@ impl Render for KiteApp {
         let git_recovery_banner = self.render_git_recovery_banner(cx);
 
         let show_sidebar = self.show_sidebar;
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = (include_sidebar && show_sidebar).then(|| self.render_sidebar(cx));
         let main_view = if column_mode {
             self.render_columns(window, cx)
         } else {
@@ -12473,6 +12595,12 @@ impl Render for KiteApp {
             let action_context = self.focus_handle.clone();
             div()
                 .size_full()
+                .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+                .overflow_hidden()
+                .bg(crate::gpui_theme::glass_surface(cx, true))
+                .border_1()
+                .border_color(crate::gpui_theme::glass_border(cx))
+                .shadow_sm()
                 .context_menu(move |menu, window, cx| {
                     render_context_menu(menu, &menu_target, action_context.clone(), window, cx)
                 })
@@ -12519,15 +12647,17 @@ impl Render for KiteApp {
         } else {
             div().size_full().child(main_view).into_any_element()
         };
-        v_flex()
+        h_flex()
             .id("kite-root")
             .key_context("Kite")
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::handle_global_key))
             .relative()
             .size_full()
-            .gap(px(ISLAND_GAP))
-            .bg(cx.theme().background)
+            .items_stretch()
+            .when(include_sidebar, |this| {
+                this.bg(crate::gpui_theme::window_backdrop(cx))
+            })
             .text_color(cx.theme().foreground)
             .on_action(
                 cx.listener(|this, _: &NavigateBack, window, cx| this.navigate_back(window, cx)),
@@ -12567,14 +12697,24 @@ impl Render for KiteApp {
                 this.open_global_search(action, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenCapture, _window, cx| {
-                capture_window::open_capture_overlay(cx);
-                this.error = None;
-                this.notice = Some("正在准备截图…".into());
+                #[cfg(windows)]
+                {
+                    capture_window::open_capture_overlay(cx);
+                    this.error = None;
+                    this.notice = Some("正在准备截图…".into());
+                }
+                #[cfg(not(windows))]
+                {
+                    this.error = None;
+                    this.notice = Some("截图功能在 Windows 版中提供".into());
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, action: &OpenGitClient, window, cx| {
                 this.open_git_client_for_current(action, window, cx)
             }))
+            .on_action(cx.listener(Self::open_git_branches_action))
+            .on_action(cx.listener(Self::open_git_graph_action))
             .on_action(cx.listener(|this, action: &OpenMindmap, window, cx| {
                 this.open_mindmap_action(action, window, cx)
             }))
@@ -12649,94 +12789,125 @@ impl Render for KiteApp {
                 }
                 cx.stop_active_drag(window);
             })
-            .child(self.render_toolbar(cx))
+            .when_some(sidebar, |this, sidebar| this.child(sidebar))
             .child(
-                h_flex()
+                v_flex()
                     .flex_1()
+                    .h_full()
+                    .min_w_0()
                     .min_h_0()
-                    .w_full()
-                    .items_stretch()
-                    .gap(px(ISLAND_GAP))
-                    .when(show_sidebar, |this| this.child(sidebar))
+                    .child(self.render_toolbar(cx))
+                    .child(self.render_address_bar(cx))
                     .child(
                         v_flex()
+                            .relative()
                             .flex_1()
-                            .h_full()
-                            .min_w_0()
                             .min_h_0()
-                            .rounded_lg()
-                            .overflow_hidden()
-                            .bg(cx.theme().title_bar)
-                            .border_1()
-                            .border_color(cx.theme().border)
+                            .w_full()
                             .child(if loading {
                                 div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
                                     .h(px(2.))
-                                    .w_full()
                                     .bg(cx.theme().primary)
                                     .into_any_element()
                             } else {
-                                div()
-                                    .h(px(2.))
-                                    .w_full()
-                                    .bg(cx.theme().background)
-                                    .into_any_element()
+                                div().into_any_element()
                             })
                             .when_some(search_banner, |this, banner| this.child(banner))
                             .when_some(git_operation_banner, |this, banner| this.child(banner))
                             .when_some(clone_cleanup_banner, |this, banner| this.child(banner))
                             .when_some(git_recovery_banner, |this, banner| this.child(banner))
-                            .child(div().flex_1().min_h_0().w_full().child(content_view)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .h(px(STATUS_BAR_HEIGHT))
-                    .w_full()
-                    .flex_shrink_0()
-                    .px_2()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .rounded_lg()
-                    .bg(cx.theme().status_bar)
-                    .border_1()
-                    .border_color(cx.theme().status_bar_border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .when(error.is_some(), |this| this.text_color(cx.theme().danger))
-                            .child(footer_left),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .p(px(12.))
+                                    .child(content_view),
+                            ),
                     )
                     .child(
                         h_flex()
+                            .h(px(STATUS_BAR_HEIGHT))
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(px(12.))
                             .gap_2()
                             .items_center()
-                            .when_some(update_download_fraction, |this, fraction| {
-                                this.child(
-                                    div()
-                                        .w(px(64.))
-                                        .h(px(4.))
-                                        .rounded_md()
-                                        .overflow_hidden()
-                                        .bg(cx.theme().border)
-                                        .child(
+                            .justify_between()
+                            .border_t_1()
+                            .border_color(crate::gpui_theme::hairline(cx))
+                            .bg(crate::gpui_theme::chrome_surface(cx))
+                            .text_size(px(10.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .when(error.is_some(), |this| {
+                                        this.text_color(cx.theme().danger)
+                                    })
+                                    .child(div().size(px(6.)).rounded_full().bg(
+                                        if error.is_some() {
+                                            cx.theme().danger
+                                        } else {
+                                            rgba(0x34C759).into()
+                                        },
+                                    ))
+                                    .child(footer_left),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .when_some(update_download_fraction, |this, fraction| {
+                                        this.child(
                                             div()
-                                                .h_full()
-                                                .w(px((64. * fraction).max(2.)))
-                                                .rounded_md()
-                                                .bg(cx.theme().primary),
-                                        ),
-                                )
-                            })
-                            .child(div().max_w(px(500.)).truncate().child(footer_right)),
+                                                .w(px(64.))
+                                                .h(px(3.))
+                                                .rounded_full()
+                                                .overflow_hidden()
+                                                .bg(cx.theme().border)
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(px((64. * fraction).max(2.)))
+                                                        .rounded_full()
+                                                        .bg(cx.theme().primary),
+                                                ),
+                                        )
+                                    })
+                                    .child(div().max_w(px(500.)).truncate().child(footer_right))
+                                    .when(git_available, |this| {
+                                        this.child(
+                                            Button::new("status-git")
+                                                .ghost()
+                                                .compact()
+                                                .icon(IconName::GitBranch)
+                                                .label("Git")
+                                                .tooltip("打开 Git 客户端")
+                                                .h(px(20.))
+                                                .text_size(px(10.5))
+                                                .on_click(cx.listener(
+                                                    |this, _: &ClickEvent, window, cx| {
+                                                        this.open_git_client_for_current(
+                                                            &OpenGitClient,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    },
+                                                )),
+                                        )
+                                    }),
+                            ),
                     ),
             )
             .child(self.render_git_dialog(cx))
             .child(self.render_modal(cx))
+            .into_any_element()
     }
 }
 

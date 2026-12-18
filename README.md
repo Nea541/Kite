@@ -380,6 +380,14 @@ cargo run --features windows-ui -- "C:\Work\Project"
 - `dist\Kite-v<version>-windows-x64.zip`
 - `dist\SHA256SUMS.txt`
 
+在 macOS 上做 GPUI 界面本地预览（不依赖 Windows 虚拟机）：
+
+```bash
+cargo run --locked --features gpui-preview --bin kite-explorer
+```
+
+该预览复用 Windows GPUI 前端与 Core API，仅将 Windows Shell、系统原生菜单、截图和 Explorer 注册等宿主集成替换为兼容提示；正式 macOS 应用仍使用 SwiftUI/AppKit。
+
 ### macOS
 
 需要稳定版 Rust、Xcode 26 或更新版本和 Xcode Command Line Tools。
