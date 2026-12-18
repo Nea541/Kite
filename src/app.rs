@@ -75,7 +75,7 @@ const STORAGE_SIDEBAR_ROW_HEIGHT: f32 = 52.;
 const COLUMN_WIDTH: f32 = 274.;
 const COLUMN_STRIP_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
 const COLUMN_STRIP_PADDING: f32 = 0.;
-const COLUMN_HEADER_HEIGHT: f32 = 32.;
+const COLUMN_HEADER_HEIGHT: f32 = 39.;
 const COLUMN_SEARCH_HEIGHT: f32 = 40.;
 const PREVIEW_WIDTH: f32 = 300.;
 const AGENT_PANE_WIDTH: f32 = 360.;
@@ -770,11 +770,6 @@ impl ColumnPane {
             .collect();
         self.selected_path = self.selected_paths.first().cloned();
         self.selection_anchor_path = self.selected_paths.first().cloned();
-    }
-
-    fn toggle_sort_order(&mut self) {
-        self.sort.ascending = !self.sort.ascending;
-        self.refresh_view();
     }
 
     fn toggle_sort_for_header(&mut self, key: SortKey) {
@@ -1886,22 +1881,6 @@ impl KiteApp {
                 self.error = Some(error.into());
             }
         }
-        cx.notify();
-    }
-
-    fn toggle_column_sort_order(&mut self, index: usize, cx: &mut Context<Self>) {
-        let (path, rule) = {
-            let Some(pane) = self.column_panes.get_mut(index) else {
-                return;
-            };
-            pane.toggle_sort_order();
-            (pane.path.clone(), pane.view_rule())
-        };
-        if let Err(error) = ui_preferences::save_column_view_rule(&path, rule) {
-            self.notice = Some(error.into());
-        }
-        self.clear_hidden_column_selection();
-        self.column_scroll_pending = true;
         cx.notify();
     }
 
@@ -8701,7 +8680,6 @@ impl KiteApp {
             group: pane.group,
         };
         let search_query = pane.search_query.clone();
-        let search_truncated = pane.search_truncated;
         let vertical_scroll = self
             .column_vertical_scrolls
             .get(index)
@@ -8742,16 +8720,20 @@ impl KiteApp {
             .with_agent_available(self.agent_available());
         let action_context = self.focus_handle.clone();
         let menu_path = path.clone();
-        let search_path = path.clone();
         let close_search_path = path.clone();
         let border = crate::gpui_theme::glass_border(cx);
         let hairline = crate::gpui_theme::hairline(cx);
+        let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
         let accent = cx.theme().accent;
-        let header_background = transparent_black();
         let surface_background = crate::gpui_theme::glass_surface(cx, active);
         let empty_label = if search_query.is_some() {
-            "无搜索结果"
+            if search_loading {
+                "搜索中…"
+            } else {
+                "无搜索结果"
+            }
         } else if rules.filter != ColumnFilter::All {
             "筛选后无项目"
         } else {
@@ -8789,78 +8771,42 @@ impl KiteApp {
             .track_scroll(&vertical_scroll)
             .into_any_element()
         };
+        let folder_icon = if active {
+            Icon::new(FileIconKind::Folder)
+        } else {
+            Icon::new(IconName::Folder)
+        };
         let mut header = h_flex()
+            .relative()
             .h(px(COLUMN_HEADER_HEIGHT))
             .w_full()
-            .px(px(12.))
+            .pl(px(10.))
+            .pr(px(6.))
             .gap(px(8.))
             .items_center()
-            .border_b_1()
-            .border_color(hairline)
-            .bg(header_background)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        Icon::new(FileIconKind::Folder)
-                            .size(px(17.))
-                            .text_color(crate::gpui_theme::folder_icon_color(cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_semibold()
-                            .text_color(if active { cx.theme().foreground } else { muted })
-                            .child(title),
-                    ),
+                folder_icon
+                    .size(px(12.))
+                    .text_color(if active { primary } else { muted }),
             )
-            .when(search_loading, |this| {
-                this.child(div().text_xs().text_color(muted).child("搜索中…"))
-            })
-            .when(search_truncated, |this| {
-                this.child(div().text_xs().text_color(muted).child("1000+"))
-            })
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(muted.opacity(0.78))
-                    .child(entry_count.to_string()),
-            )
-            .child(
-                Button::new(("column-sort-order", index))
-                    .ghost()
-                    .compact()
-                    .icon(if rules.sort.ascending {
-                        IconName::SortAscending
-                    } else {
-                        IconName::SortDescending
-                    })
-                    .tooltip(if rules.sort.ascending {
-                        "当前升序，点击改为降序"
-                    } else {
-                        "当前降序，点击改为升序"
-                    })
-                    .accessibility_label(if rules.sort.ascending {
-                        "切换为降序排序"
-                    } else {
-                        "切换为升序排序"
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.toggle_column_sort_order(index, cx)
-                    })),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .text_color(foreground)
+                    .child(title),
             );
         if active {
             header = header.child(
                 Button::new(("toggle-column-details", index))
                     .ghost()
                     .compact()
-                    .icon(IconName::Grid2x2)
+                    .size(px(22.))
+                    .p_0()
+                    .rounded(px(6.))
                     .tooltip(if details_visible {
                         "隐藏详细信息"
                     } else {
@@ -8871,6 +8817,12 @@ impl KiteApp {
                     } else {
                         "显示详细信息"
                     })
+                    .toggled(details_visible)
+                    .child(
+                        Icon::new(IconName::Grid2x2)
+                            .size(px(11.))
+                            .text_color(if details_visible { primary } else { muted }),
+                    )
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_column_details(cx)),
                     ),
@@ -8878,27 +8830,43 @@ impl KiteApp {
         }
         header = header
             .child(
-                Button::new(("column-search", index))
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Search)
-                    .tooltip("搜索此分栏")
-                    .accessibility_label("搜索此分栏")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_column_search(search_path.clone(), window, cx)
-                    })),
-            )
-            .child(
                 Button::new(("column-more", index))
                     .ghost()
                     .compact()
-                    .icon(IconName::Ellipsis)
+                    .size(px(22.))
+                    .p_0()
+                    .rounded(px(7.))
                     .tooltip("分栏显示规则")
                     .accessibility_label("分栏显示规则")
+                    .child(
+                        Icon::new(IconName::SlidersHorizontal)
+                            .size(px(11.))
+                            .text_color(muted),
+                    )
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                         build_column_control_menu(menu, &menu_path, rules, layout, window, cx)
                     }),
-            );
+            )
+            .when(active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(-1.))
+                        .left(px(13.))
+                        .h(px(2.))
+                        .w(px(28.))
+                        .rounded_full()
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba(0xF05C2BFF), 0.),
+                            linear_color_stop(primary, 1.),
+                        )),
+                )
+            });
+        let header_divider = div()
+            .w_full()
+            .px(px(10.))
+            .child(div().h(px(0.5)).w_full().bg(foreground.opacity(0.06)));
 
         let details_header = details_visible.then(|| {
             let sort_key = rules.sort.key;
@@ -8906,14 +8874,14 @@ impl KiteApp {
             let mut header = h_flex()
                 .h(px(24.))
                 .w_full()
-                .px_2()
+                .px(px(6.))
                 .gap_2()
                 .items_center()
-                .border_b_1()
-                .border_color(border)
-                .bg(muted.opacity(0.08))
-                .text_xs()
-                .font_medium()
+                .border_b(px(0.5))
+                .border_color(foreground.opacity(0.045))
+                .bg(foreground.opacity(0.025))
+                .text_size(px(9.5))
+                .font_semibold()
                 .text_color(muted)
                 .child(
                     Button::new(("column-header-name", index))
@@ -8943,8 +8911,15 @@ impl KiteApp {
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .pl(px(24.))
+                                .pl(px(29.))
                                 .gap_1()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(if sort_key == SortKey::Name {
+                                    muted
+                                } else {
+                                    muted.opacity(0.68)
+                                })
                                 .child("名称")
                                 .when(sort_key == SortKey::Name, |this| {
                                     this.child(column_sort_header_icon(sort_ascending))
@@ -8980,6 +8955,13 @@ impl KiteApp {
                                 .w_full()
                                 .min_w_0()
                                 .gap_1()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(if sort_key == SortKey::Modified {
+                                    muted
+                                } else {
+                                    muted.opacity(0.68)
+                                })
                                 .child("日期")
                                 .when(sort_key == SortKey::Modified, |this| {
                                     this.child(column_sort_header_icon(sort_ascending))
@@ -9016,6 +8998,13 @@ impl KiteApp {
                                 .w_full()
                                 .min_w_0()
                                 .gap_1()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(if sort_key == SortKey::Kind {
+                                    muted
+                                } else {
+                                    muted.opacity(0.68)
+                                })
                                 .child("类型")
                                 .when(sort_key == SortKey::Kind, |this| {
                                     this.child(column_sort_header_icon(sort_ascending))
@@ -9053,6 +9042,13 @@ impl KiteApp {
                                 .min_w_0()
                                 .justify_end()
                                 .gap_1()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(if sort_key == SortKey::Size {
+                                    muted
+                                } else {
+                                    muted.opacity(0.68)
+                                })
                                 .child("大小")
                                 .when(sort_key == SortKey::Size, |this| {
                                     this.child(column_sort_header_icon(sort_ascending))
@@ -9119,7 +9115,8 @@ impl KiteApp {
             .border_1()
             .border_color(border)
             .shadow_sm()
-            .child(header);
+            .child(header)
+            .child(header_divider);
         if let Some(details_header) = details_header {
             column = column.child(details_header);
         }
@@ -11713,7 +11710,7 @@ fn column_sort_header_icon(ascending: bool) -> Icon {
     } else {
         IconName::SortDescending
     })
-    .size_3()
+    .size(px(8.))
 }
 
 fn column_modified_label(entry: &FileEntry) -> String {
@@ -13250,43 +13247,6 @@ mod path_bar_tests {
             row,
             ColumnDisplayRow::Entry(entry) if entry.name == "photo.png"
         )));
-    }
-
-    #[test]
-    fn column_sort_button_toggles_current_sort_direction() {
-        let root = PathBuf::from(r"C:\repo");
-        let mut column = ColumnPane::new(
-            root,
-            vec![
-                entry(r"C:\repo\zeta.txt", EntryKind::File),
-                entry(r"C:\repo\alpha.txt", EntryKind::File),
-            ],
-            0,
-            false,
-            false,
-            false,
-            ColumnViewRule {
-                sort: SortSpec {
-                    key: SortKey::Name,
-                    ascending: true,
-                },
-                ..ColumnViewRule::default()
-            },
-        );
-        assert_eq!(column.entries[0].name, "alpha.txt");
-        assert_eq!(column.entries[1].name, "zeta.txt");
-
-        column.toggle_sort_order();
-
-        assert_eq!(
-            column.sort,
-            SortSpec {
-                key: SortKey::Name,
-                ascending: false,
-            }
-        );
-        assert_eq!(column.entries[0].name, "zeta.txt");
-        assert_eq!(column.entries[1].name, "alpha.txt");
     }
 
     #[test]
