@@ -339,11 +339,19 @@ impl ContextMenuTarget {
             TargetKind::Directory
         });
         container.writable = self.supports_create;
-        let open_with = if paths.len() == 1 && !self.is_shell_namespace {
-            open_with_catalog(&paths[0])
-        } else {
-            OpenWithCatalog::default()
-        };
+        let open_with =
+            if cfg!(target_os = "windows") && paths.len() == 1 && !self.is_shell_namespace {
+                #[cfg(target_os = "windows")]
+                {
+                    open_with_windows::catalog(&paths[0])
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    unreachable!("Windows-only Open With catalog branch")
+                }
+            } else {
+                OpenWithCatalog::default()
+            };
         let tool_catalog = if self.is_shell_namespace {
             ToolCatalog::default()
         } else {
@@ -639,17 +647,6 @@ fn append_plan(
         }
     }
     menu
-}
-
-fn open_with_catalog(path: &Path) -> OpenWithCatalog {
-    #[cfg(target_os = "windows")]
-    {
-        open_with_windows::catalog(path)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        open_with::catalog(path)
-    }
 }
 
 fn tool_catalog(target: &ContextMenuTarget) -> ToolCatalog {

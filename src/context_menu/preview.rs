@@ -9,16 +9,11 @@ use std::path::{Path, PathBuf};
 
 use futures_channel::oneshot;
 use gpui_kit::Window;
-use kite_core::context_menu_model::OpenWithCatalog;
 
 use crate::windows_capability_ui::{ToolCatalog, ToolRole};
 
 pub(crate) mod open_with {
     use super::*;
-
-    pub(crate) fn catalog(_path: &Path) -> OpenWithCatalog {
-        OpenWithCatalog::default()
-    }
 
     pub(crate) fn launch(_path: &Path, _application_id: &str) -> Result<(), String> {
         Err("macOS 本地预览不提供 Windows 打开方式列表".to_string())
