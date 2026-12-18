@@ -56,7 +56,7 @@ jobs:
           - name: macOS
             os: macos-26
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
