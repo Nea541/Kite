@@ -16,7 +16,7 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Side, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -45,6 +45,43 @@ impl AgentInteractionMode {
             Self::Fast => "减少额外探索，优先执行并给出可执行结果。",
             Self::Plan => "先拆解步骤与风险，确认后再执行或修改文件。",
         }
+    }
+}
+
+/// Mirrors `KiteAgentHarnessKind` in the macOS SwiftUI app so both frontends
+/// classify a profile and render the same provider mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentHarnessKind {
+    ClaudeCode,
+    Codex,
+    Generic,
+}
+
+impl AgentHarnessKind {
+    fn from_profile(profile: Option<&AgentProfile>) -> Self {
+        profile.map_or(Self::Generic, |profile| {
+            Self::from_identity(&format!(
+                "{} {} {}",
+                profile.id,
+                profile.name,
+                profile.executable.as_deref().unwrap_or_default()
+            ))
+        })
+    }
+
+    fn from_identity(identity: &str) -> Self {
+        let identity = identity.to_lowercase();
+        if identity.contains("claude") {
+            Self::ClaudeCode
+        } else if identity.contains("codex") {
+            Self::Codex
+        } else {
+            Self::Generic
+        }
+    }
+
+    fn supports_fast_mode(self) -> bool {
+        self == Self::Codex
     }
 }
 
@@ -1870,6 +1907,7 @@ impl AgentPanel {
                     .unwrap_or("未配置")
             )
         };
+        let harness_icon = agent_harness_icon(self.profile.as_ref());
         Button::new("agent-model-menu")
             .ghost()
             .compact()
@@ -1882,7 +1920,11 @@ impl AgentPanel {
                 h_flex()
                     .gap(px(3.))
                     .items_center()
-                    .child(Icon::new(IconName::Bot).size(px(10.)).text_color(muted))
+                    .child(
+                        harness_icon
+                            .size(px(10.))
+                            .text_color(foreground.opacity(0.78)),
+                    )
                     .child(
                         div()
                             .max_w(px(108.))
@@ -1900,7 +1942,11 @@ impl AgentPanel {
             )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let active_id = active_id.clone();
-                let mut menu = menu.min_w(px(250.)).label("Harness 与模型").separator();
+                let mut menu = menu
+                    .check_side(Side::Right)
+                    .min_w(px(250.))
+                    .label("Harness 与模型")
+                    .separator();
                 let mut has_choice = false;
                 for profile in profiles
                     .profiles
@@ -1921,10 +1967,11 @@ impl AgentPanel {
                         format!("{} · {}", profile.name, model)
                     };
                     let selected = active_id.as_deref() == Some(profile.id.as_str());
+                    let harness_icon = agent_harness_icon(Some(profile));
                     let panel = panel.clone();
                     menu = menu.item(
                         PopupMenuItem::new(title)
-                            .icon(IconName::Bot)
+                            .icon(harness_icon)
                             .checked(selected)
                             .on_click(move |_, _, cx| {
                                 let profile_id = profile_id.clone();
@@ -2549,19 +2596,51 @@ where
         .on_click(on_click)
 }
 
+const CODEX_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/codex.svg");
+const CLAUDE_CODE_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/claude-code.svg");
+
+/// Matches `KiteAgentHarnessIcon` in the SwiftUI app: exact monochrome provider
+/// marks for Codex and Claude Code, with the SF Symbol-equivalent CPU glyph as
+/// the generic ACP fallback.
+fn agent_harness_icon(profile: Option<&AgentProfile>) -> Icon {
+    match AgentHarnessKind::from_profile(profile) {
+        AgentHarnessKind::Codex => Icon::default().data(CODEX_AGENT_ICON),
+        AgentHarnessKind::ClaudeCode => Icon::default().data(CLAUDE_CODE_AGENT_ICON),
+        AgentHarnessKind::Generic => Icon::new(IconName::Cpu),
+    }
+}
+
 fn profile_supports_fast_mode(profile: &AgentProfile) -> bool {
-    let identity = format!(
-        "{} {} {}",
-        profile.id,
-        profile.name,
-        profile.executable.as_deref().unwrap_or_default()
-    )
-    .to_lowercase();
-    identity.contains("codex") && !identity.contains("claude")
+    AgentHarnessKind::from_profile(Some(profile)).supports_fast_mode()
 }
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentHarnessKind;
+
+    #[test]
+    fn harness_identity_matches_swiftui_precedence() {
+        assert_eq!(
+            AgentHarnessKind::from_identity("Claude Code"),
+            AgentHarnessKind::ClaudeCode
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("codex-acp"),
+            AgentHarnessKind::Codex
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("claude-wrapper codex"),
+            AgentHarnessKind::ClaudeCode
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("custom-acp"),
+            AgentHarnessKind::Generic
+        );
+    }
 }

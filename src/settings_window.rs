@@ -1405,7 +1405,7 @@ impl SettingsWindow {
                             .items_center()
                             .justify_center()
                             .child(
-                                Icon::new(IconName::Bot)
+                                Icon::new(IconName::Cpu)
                                     .size_7()
                                     .text_color(SettingsPage::Agent.tint()),
                             ),
@@ -1741,7 +1741,7 @@ impl SettingsWindow {
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        Icon::new(IconName::Bot)
+                                        Icon::new(IconName::Cpu)
                                             .size_5()
                                             .text_color(SettingsPage::Agent.tint()),
                                     ),
