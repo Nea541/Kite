@@ -25,9 +25,9 @@ use gpui_kit::*;
 // test attribute in scope so #[test] and #[gpui_kit::test] expand once.
 #[cfg(test)]
 use std::prelude::v1::test;
-const DOCUMENT_TAB_BAR_HEIGHT: f32 = 34.;
+const DOCUMENT_TAB_BAR_HEIGHT: f32 = 36.;
 const DOCUMENT_TAB_HEIGHT: f32 = 26.;
-const DOCUMENT_TAB_WIDTH: f32 = 188.;
+const DOCUMENT_TAB_WIDTH: f32 = 154.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenDocumentOutcome {
@@ -1055,10 +1055,8 @@ impl DocumentsWorkspace {
     }
 
     fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let hover = cx.theme().muted_foreground.opacity(0.12);
-        let active_background = cx.theme().background;
-        let title_bar = cx.theme().title_bar;
-        let border = cx.theme().border;
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let active_background = crate::gpui_theme::active_tab_surface(cx);
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let primary = cx.theme().primary;
@@ -1082,12 +1080,11 @@ impl DocumentsWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap(px(7.))
                     .items_center()
-                    .pl_2()
-                    .pr_1()
+                    .pl(px(9.))
+                    .pr(px(2.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.activate_document(&document_id, window, cx);
                     }))
@@ -1097,14 +1094,15 @@ impl DocumentsWorkspace {
                         } else {
                             IconName::FileCode
                         })
-                        .size_3p5()
+                        .size(px(13.))
                         .text_color(if active { primary } else { muted }),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(px(11.5))
+                            .when(active, |this| this.font_semibold())
                             .text_color(if active { foreground } else { muted })
                             .child(title),
                     )
@@ -1117,10 +1115,13 @@ impl DocumentsWorkspace {
                     .h(px(DOCUMENT_TAB_HEIGHT))
                     .flex_shrink_0()
                     .items_center()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if active { border } else { title_bar })
-                    .bg(if active { active_background } else { title_bar })
+                    .rounded(px(8.))
+                    .bg(if active {
+                        active_background
+                    } else {
+                        transparent_black()
+                    })
+                    .when(!active, |this| this.hover(move |style| style.bg(hover)))
                     .child(select)
                     .child(
                         Button::new(("document-tab-close", index))
@@ -1128,6 +1129,8 @@ impl DocumentsWorkspace {
                             .compact()
                             .icon(IconName::X)
                             .tooltip("关闭文档")
+                            .size(px(18.))
+                            .rounded(px(5.))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.close_document(&close_id, window, cx);
                             })),
@@ -1140,17 +1143,19 @@ impl DocumentsWorkspace {
             .h(px(DOCUMENT_TAB_BAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .px_1()
-            .gap_1()
+            .px(px(8.))
+            .gap(px(6.))
             .items_center()
-            .bg(cx.theme().title_bar)
+            .bg(crate::gpui_theme::chrome_surface(cx))
             .border_b_1()
-            .border_color(border)
+            .border_color(crate::gpui_theme::hairline(cx))
             .child(
                 h_flex()
                     .id("documents-tab-scroll")
                     .flex_1()
                     .min_w_0()
+                    .gap(px(2.))
+                    .items_center()
                     .overflow_x_scroll()
                     .children(tabs),
             )
@@ -1347,7 +1352,7 @@ impl Render for DocumentsWorkspace {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(transparent_black())
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::on_new_document_action))
             .on_action(cx.listener(Self::on_open_document_action))
@@ -1367,7 +1372,25 @@ impl Render for DocumentsWorkspace {
                 )
             })
             .when_some(active, |this, active| {
-                this.child(div().flex_1().min_h_0().w_full().child(active))
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .p(px(12.))
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .min_h_0()
+                                .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+                                .overflow_hidden()
+                                .bg(crate::gpui_theme::glass_surface(cx, true))
+                                .border_1()
+                                .border_color(crate::gpui_theme::glass_border(cx))
+                                .shadow_sm()
+                                .child(active),
+                        ),
+                )
             })
             .when(self.entries.is_empty(), |this| {
                 this.child(

@@ -21,6 +21,8 @@ use crate::windows_capability_ui::{
 
 #[cfg(target_os = "windows")]
 pub(crate) mod open_with_windows;
+#[cfg(not(target_os = "windows"))]
+mod preview;
 #[cfg(target_os = "windows")]
 pub(crate) mod tool_registry_windows;
 #[cfg(target_os = "windows")]
@@ -28,6 +30,10 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub(crate) use open_with_windows as open_with;
+#[cfg(not(target_os = "windows"))]
+pub(crate) use preview::open_with;
+#[cfg(not(target_os = "windows"))]
+pub(crate) use preview::{request_open_with_dialog, request_system_menu, show_properties};
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{request_open_with_dialog, request_system_menu, show_properties};
 
@@ -333,15 +339,23 @@ impl ContextMenuTarget {
             TargetKind::Directory
         });
         container.writable = self.supports_create;
-        let open_with = if paths.len() == 1 && !self.is_shell_namespace {
-            open_with_windows::catalog(&paths[0])
-        } else {
-            OpenWithCatalog::default()
-        };
+        let open_with =
+            if cfg!(target_os = "windows") && paths.len() == 1 && !self.is_shell_namespace {
+                #[cfg(target_os = "windows")]
+                {
+                    open_with_windows::catalog(&paths[0])
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    unreachable!("Windows-only Open With catalog branch")
+                }
+            } else {
+                OpenWithCatalog::default()
+            };
         let tool_catalog = if self.is_shell_namespace {
             ToolCatalog::default()
         } else {
-            tool_registry_windows::catalog(self)
+            tool_catalog(self)
         };
         let vcs_menu = if self.is_shell_namespace {
             VcsMenuSnapshot::default()
@@ -362,10 +376,15 @@ impl ContextMenuTarget {
             && !self.is_shell_namespace
             && !self.is_dir
             && is_supported_mindmap_import_path(primary_path);
+        let (platform, snapshot_prefix) = if cfg!(target_os = "windows") {
+            (ContextPlatform::Windows, "windows")
+        } else {
+            (ContextPlatform::MacOs, "macos")
+        };
         ContextSnapshot {
             schema_version: kite_core::context_menu_model::CONTEXT_MENU_SCHEMA_VERSION,
-            snapshot_id: format!("windows-context-menu:{}", self.path.display()),
-            platform: ContextPlatform::Windows,
+            snapshot_id: format!("{snapshot_prefix}-context-menu:{}", self.path.display()),
+            platform,
             surface: self.surface,
             target_set,
             container,
@@ -394,7 +413,7 @@ impl ContextMenuTarget {
             },
             open_with,
             tool_catalog,
-            tool_policy: tool_registry_windows::policy(),
+            tool_policy: tool_policy(),
             vcs_menu,
             policy: policy.core_policy(),
         }
@@ -628,6 +647,51 @@ fn append_plan(
         }
     }
     menu
+}
+
+fn tool_catalog(target: &ContextMenuTarget) -> ToolCatalog {
+    #[cfg(target_os = "windows")]
+    {
+        tool_registry_windows::catalog(target)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        preview::tool_registry::catalog(target)
+    }
+}
+
+fn tool_policy() -> ui_preferences::ToolPolicy {
+    #[cfg(target_os = "windows")]
+    {
+        tool_registry_windows::policy()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        preview::tool_registry::policy()
+    }
+}
+
+pub(crate) fn refresh_tool_catalog() {
+    #[cfg(target_os = "windows")]
+    tool_registry_windows::refresh();
+    #[cfg(not(target_os = "windows"))]
+    preview::tool_registry::refresh();
+}
+
+pub(crate) fn launch_tool(
+    tool_id: &str,
+    role: ui_preferences::ToolRole,
+    paths: &[PathBuf],
+    working_directory: &Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        tool_registry_windows::launch(tool_id, role, paths, working_directory)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        preview::tool_registry::launch(tool_id, role, paths, working_directory)
+    }
 }
 
 pub(crate) fn render_context_menu(

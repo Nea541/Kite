@@ -21,18 +21,14 @@ use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, StyledExt as _, Theme, ThemeMode, h_flex, v_flex,
+    ActiveTheme as _, Icon, StyledExt as _, ThemeMode, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-const WINDOW_SHELL_PADDING: f32 = 4.;
-const WINDOW_SHELL_GAP: f32 = 4.;
-const MODE_BAR_HEIGHT: f32 = 36.;
-const TAB_BAR_HEIGHT: f32 = 34.;
+const TAB_BAR_HEIGHT: f32 = crate::gpui_theme::WINDOW_TOP_BAR_HEIGHT;
 const TAB_HEIGHT: f32 = 26.;
-const TAB_WIDTH: f32 = 168.;
-const CONTEXT_BAR_HEIGHT: f32 = 28.;
+const TAB_WIDTH: f32 = 154.;
 
 struct FilesTabEntry {
     view: Entity<KiteApp>,
@@ -65,7 +61,7 @@ impl KiteWindow {
         let launch_target = KiteApp::launch_target_override();
         let preferences = session::load_ui_preferences();
         if preferences.appearance == session::AppearancePreference::System {
-            Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
+            crate::gpui_theme::apply_theme(ThemeMode::from(window.appearance()), Some(window), cx);
         }
         let restored_session = if launch_target.is_none() && preferences.restore_session {
             session::restore_session_with_diagnostics(KiteApp::default_directory())
@@ -229,6 +225,7 @@ impl KiteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        view.update(cx, |view, _| view.set_embedded_in_window_shell(true));
         let subscription = self.subscribe_files_tab(&view, window, cx);
         let tab_subscription = self.subscribe_files_requests(&view, window, cx);
         let entry = FilesTabEntry {
@@ -429,31 +426,24 @@ impl KiteWindow {
     }
 
     fn update_window_title(&self, window: &mut Window, cx: &App) {
-        let project = self
+        let project_path = self
             .active_files_view()
-            .map(|view| view.read(cx).current_dir().display().to_string())
-            .unwrap_or_else(|| "Kite".to_string());
+            .map(|view| view.read(cx).current_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("Kite"));
+        let project = tab_label(&project_path);
         let title = match self.active_mode {
-            WorkbenchTabKind::Files => format!("Kite — {project}"),
-            WorkbenchTabKind::Git => {
-                let repository = self
-                    .active_git_workspace()
-                    .map(|workspace| workspace.read(cx).repository_root().display().to_string())
-                    .unwrap_or_else(|| "未找到 Git 仓库".to_string());
-                format!("Kite — {project} — Git — {repository}")
-            }
+            WorkbenchTabKind::Files | WorkbenchTabKind::Git => format!("Kite — {project}"),
             WorkbenchTabKind::Documents => {
-                let name = self
-                    .documents
-                    .read(cx)
-                    .active_document_name()
-                    .unwrap_or("Documents");
-                let marker = if self.documents.read(cx).active_is_dirty(cx) {
-                    "●"
+                if let Some(name) = self.documents.read(cx).active_document_name() {
+                    let marker = if self.documents.read(cx).active_is_dirty(cx) {
+                        " ●"
+                    } else {
+                        ""
+                    };
+                    format!("Kite — {name}{marker}")
                 } else {
-                    ""
-                };
-                format!("Kite — {project} — {name}{marker}")
+                    format!("Kite — {project} · Documents")
+                }
             }
         };
         window.set_window_title(&title);
@@ -690,90 +680,102 @@ impl KiteWindow {
         self.on_new_tab(&NewTab, window, cx);
     }
 
-    fn toggle_preview_clicked(
-        &mut self,
-        _: &ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(view) = self.active_files_view() else {
-            return;
-        };
-        view.update(cx, |view, cx| view.toggle_preview(cx));
-        cx.notify();
-    }
-
-    fn render_mode_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let foreground = cx.theme().foreground;
+    fn render_mode_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let primary = cx.theme().primary;
+        let dark = cx.theme().mode.is_dark();
+        let selected_bg = if dark {
+            rgba(0xFFFFFF1F)
+        } else {
+            rgba(0xFFFFFFB8)
+        };
         let modes = [
-            (WorkbenchTabKind::Files, "Files", IconName::Folder),
+            (WorkbenchTabKind::Files, "文件", IconName::Folder),
             (WorkbenchTabKind::Git, "Git", IconName::GitBranch),
-            (WorkbenchTabKind::Documents, "Documents", IconName::FileText),
+            (WorkbenchTabKind::Documents, "文档", IconName::FileText),
         ];
         h_flex()
-            .h(px(MODE_BAR_HEIGHT))
-            .w_full()
+            .h(px(28.))
             .flex_shrink_0()
-            .gap_1()
-            .px_1()
+            .gap(px(1.))
+            .p(px(2.))
             .items_center()
-            .rounded_lg()
-            .bg(cx.theme().title_bar)
-            .border_1()
-            .border_color(cx.theme().border)
+            .rounded(px(8.))
+            .bg(crate::gpui_theme::control_surface(cx))
             .children(modes.into_iter().map(|(mode, label, icon)| {
                 let active = self.active_mode == mode;
-                h_flex()
-                    .id(label)
-                    .h(px(28.))
-                    .px_3()
-                    .gap_1p5()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if active {
-                        cx.theme().background
-                    } else {
-                        cx.theme().title_bar
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        cx.theme().border
-                    } else {
-                        cx.theme().title_bar
-                    })
+                Button::new(SharedString::from(format!("mode-switch-{label}")))
+                    .ghost()
+                    .compact()
+                    .icon(icon)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .h(px(24.))
+                    .w(px(28.))
+                    .px_0()
+                    .rounded(px(6.))
+                    .text_color(if active { primary } else { muted })
+                    .when(active, |this| this.bg(selected_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_mode(mode, window, cx)
                     }))
-                    .child(Icon::new(icon).size_3p5().text_color(if active {
-                        primary
-                    } else {
-                        muted
-                    }))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(if active { foreground } else { muted })
-                            .child(label),
-                    )
                     .into_any_element()
             }))
+            .child(
+                div().w(px(0.)).h(px(0.)).child(
+                    div()
+                        .w(px(0.))
+                        .h(px(0.))
+                        .child(Icon::new(IconName::Folder).size(px(0.)).text_color(primary))
+                        .child(Icon::new(IconName::Files).size(px(0.)).text_color(muted)),
+                ),
+            )
             .into_any_element()
     }
 
-    fn render_files_tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_workspace_title(
+        &self,
+        icon: IconName,
+        label: impl Into<SharedString>,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .h(px(26.))
+            .px(px(10.))
+            .gap(px(7.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(crate::gpui_theme::control_surface(cx))
+            .child(Icon::new(icon).size(px(13.)).text_color(muted))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_semibold()
+                    .child(label.into()),
+            )
+            .when_some(detail, |this, detail| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(300.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .child(detail),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_files_tabs_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tab_count = self.files_tabs.len();
         let active_index = self.active_files_index;
-        let preview_visible = self
-            .active_files_view()
-            .is_some_and(|view| view.read(cx).preview_visible());
-        let hover_color = cx.theme().muted_foreground.opacity(0.12);
-        let active_background = cx.theme().background;
-        let inactive_foreground = cx.theme().muted_foreground;
-        let active_foreground = cx.theme().foreground;
+        let hover_surface = crate::gpui_theme::hover_surface(cx);
+        let active_surface = crate::gpui_theme::active_tab_surface(cx);
+        let muted = cx.theme().muted_foreground;
+        let foreground = cx.theme().foreground;
         let primary = cx.theme().primary;
 
         let tabs = self
@@ -790,30 +792,26 @@ impl KiteWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap(px(7.))
                     .items_center()
-                    .pl_2()
-                    .pr(if can_close { px(2.) } else { px(10.) })
+                    .pl(px(9.))
+                    .pr(if can_close { px(1.) } else { px(9.) })
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover_color))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.activate_files_tab(index, window, cx);
                     }))
                     .child(
                         Icon::new(IconName::Folder)
-                            .size_3p5()
-                            .text_color(if active { primary } else { inactive_foreground }),
+                            .size(px(13.))
+                            .text_color(if active { primary } else { muted }),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
-                            .text_color(if active {
-                                active_foreground
-                            } else {
-                                inactive_foreground
-                            })
+                            .text_size(px(11.5))
+                            .when(active, |this| this.font_semibold())
+                            .text_color(if active { foreground } else { muted })
                             .child(label),
                     );
                 let close = div()
@@ -821,16 +819,15 @@ impl KiteWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(22.))
-                    .h(px(22.))
-                    .mr_1()
-                    .rounded_md()
+                    .size(px(18.))
+                    .mr(px(4.))
+                    .rounded(px(5.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover_color))
+                    .hover(move |style| style.bg(hover_surface))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.close_file_tab(index, window, cx);
                     }))
-                    .child(Icon::new(IconName::X).size_3());
+                    .child(Icon::new(IconName::X).size(px(10.)).text_color(muted));
                 h_flex()
                     .id(format!("kite-tab-{index}"))
                     .relative()
@@ -838,17 +835,14 @@ impl KiteWindow {
                     .h(px(TAB_HEIGHT))
                     .flex_shrink_0()
                     .items_center()
-                    .rounded_lg()
+                    .rounded(px(8.))
                     .bg(if active {
-                        active_background
+                        active_surface
                     } else {
-                        cx.theme().title_bar
+                        transparent_black()
                     })
-                    .border_1()
-                    .border_color(if active {
-                        cx.theme().border
-                    } else {
-                        cx.theme().title_bar
+                    .when(!active, |this| {
+                        this.hover(move |style| style.bg(hover_surface))
                     })
                     .child(select)
                     .when(can_close, |this| this.child(close))
@@ -857,22 +851,18 @@ impl KiteWindow {
             .collect::<Vec<_>>();
 
         h_flex()
-            .h(px(TAB_BAR_HEIGHT))
-            .w_full()
-            .flex_shrink_0()
-            .px_1()
-            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(6.))
             .items_center()
-            .bg(cx.theme().title_bar)
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .id("kite-tab-scroll")
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(0.))
                     .h_full()
-                    .gap_1()
+                    .gap(px(2.))
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&self.files_tab_scroll)
@@ -884,97 +874,142 @@ impl KiteWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.))
-                    .rounded_md()
+                    .size(px(25.))
+                    .flex_shrink_0()
+                    .rounded(px(7.))
+                    .bg(crate::gpui_theme::control_surface(cx))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover_color))
+                    .hover(move |style| style.bg(hover_surface))
                     .on_click(cx.listener(Self::new_file_tab_clicked))
-                    .child(Icon::new(IconName::Plus).size_4()),
+                    .child(Icon::new(IconName::Plus).size(px(12.)).text_color(muted)),
             )
-            .child(div().h(px(16.)).w(px(0.5)).bg(cx.theme().border))
-            .child(
-                Button::new("toggle-preview")
+            .into_any_element()
+    }
+
+    fn render_window_top_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar_visible = self
+            .active_files_view()
+            .is_some_and(|view| view.read(cx).sidebar_visible());
+        let leading_inset = if sidebar_visible || !cfg!(target_os = "macos") {
+            8.
+        } else {
+            crate::gpui_theme::TRAFFIC_LIGHT_INSET
+        };
+        let status = self
+            .status_message
+            .clone()
+            .or_else(|| self.restore_warning.clone());
+        let restore_warning =
+            status.is_some() && self.status_message.is_none() && self.restore_warning.is_some();
+
+        let mut leading = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(6.))
+            .items_center();
+        if !sidebar_visible {
+            leading = leading.child(
+                Button::new("sidebar-reveal")
                     .ghost()
                     .compact()
-                    .icon(if preview_visible {
-                        IconName::PanelRightClose
-                    } else {
-                        IconName::PanelRightOpen
-                    })
-                    .tooltip(if preview_visible {
-                        "隐藏预览"
-                    } else {
-                        "显示预览"
-                    })
-                    .on_click(cx.listener(Self::toggle_preview_clicked)),
-            )
-            .into_any_element()
-    }
-
-    fn render_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (label, detail) = match self.active_mode {
-            WorkbenchTabKind::Files => (
-                "Files",
-                self.active_files_path(cx)
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-            ),
-            WorkbenchTabKind::Git => (
-                "Git",
-                self.active_git_workspace()
-                    .map(|workspace| workspace.read(cx).repository_root().display().to_string())
-                    .unwrap_or_else(|| "当前目录不在 Git 仓库中".to_string()),
-            ),
-            WorkbenchTabKind::Documents => (
-                "Documents",
-                self.documents
-                    .read(cx)
-                    .active_document_name()
-                    .unwrap_or("尚未打开文档")
-                    .to_string(),
-            ),
-        };
-        let status_message = self.status_message.clone();
-        let showing_restore_warning = status_message.is_none() && self.restore_warning.is_some();
-        let detail = status_message
-            .or_else(|| self.restore_warning.clone())
-            .unwrap_or_else(|| detail.into());
-        let detail_color = if showing_restore_warning {
-            cx.theme().danger
-        } else {
-            cx.theme().muted_foreground
-        };
-        h_flex()
-            .h(px(CONTEXT_BAR_HEIGHT))
-            .w_full()
-            .flex_shrink_0()
-            .gap_2()
-            .px_2()
-            .items_center()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().font_semibold().child(label))
-            .child(
+                    .icon(IconName::PanelLeftOpen)
+                    .tooltip("显示侧边栏")
+                    .accessibility_label("显示侧边栏")
+                    .on_click(cx.listener(Self::reveal_sidebar_clicked)),
+            );
+        }
+        leading =
+            match self.active_mode {
+                WorkbenchTabKind::Files => leading.child(self.render_files_tabs_strip(cx)),
+                WorkbenchTabKind::Git => leading.child(self.render_workspace_title(
+                    IconName::GitBranch,
+                    "Git",
+                    self.active_git_workspace().map(|workspace| {
+                        workspace.read(cx).repository_root().display().to_string()
+                    }),
+                    cx,
+                )),
+                WorkbenchTabKind::Documents => leading.child(
+                    self.render_workspace_title(
+                        IconName::FileText,
+                        "Documents",
+                        self.documents
+                            .read(cx)
+                            .active_document_name()
+                            .map(ToOwned::to_owned),
+                        cx,
+                    ),
+                ),
+            };
+        if let Some(status) = status {
+            leading = leading.child(
                 div()
                     .min_w_0()
+                    .max_w(px(180.))
                     .truncate()
-                    .text_color(detail_color)
-                    .child(detail),
+                    .text_size(px(11.))
+                    .text_color(if restore_warning {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(status),
+            );
+        }
+
+        TitleBar::new()
+            .w_full()
+            .h(px(TAB_BAR_HEIGHT))
+            .pl(px(leading_inset))
+            .bg(crate::gpui_theme::chrome_surface(cx))
+            .border_b_1()
+            .border_color(crate::gpui_theme::hairline(cx))
+            .child(leading)
+            .child(
+                h_flex()
+                    .mr(px(8.))
+                    .items_center()
+                    .child(self.render_mode_switcher(cx)),
             )
             .into_any_element()
     }
 
-    fn render_files_workspace(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tab_bar = self.render_files_tab_bar(cx);
-        let active_view = self.active_files_view();
-        v_flex()
+    fn reveal_sidebar_clicked(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.active_files_view() else {
+            return;
+        };
+        view.update(cx, |view, cx| {
+            view.toggle_sidebar_visibility(window, cx);
+        });
+    }
+
+    fn render_sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.active_files_view()?.clone();
+        if !view.read(cx).sidebar_visible() {
+            return None;
+        }
+        Some(view.update(cx, |view, cx| view.render_sidebar_panel(cx)))
+    }
+
+    fn render_files_workspace(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(view) = self.active_files_view() else {
+            return div().into_any_element();
+        };
+        div()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(tab_bar)
-            .when_some(active_view, |this, view| {
-                this.child(div().flex_1().min_h_0().w_full().child(view))
-            })
+            .child(view)
             .into_any_element()
     }
 
@@ -1096,12 +1131,12 @@ impl Focusable for KiteWindow {
 }
 
 impl Render for KiteWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         kite_core::perf_trace::mark_once("windows.first_window_render");
-        let mode_tabs = self.render_mode_tabs(cx);
-        let context_bar = self.render_context_bar(cx);
+        let top_bar = self.render_window_top_bar(cx);
+        let sidebar = self.render_sidebar_element(cx);
         let content = match self.active_mode {
-            WorkbenchTabKind::Files => self.render_files_workspace(cx),
+            WorkbenchTabKind::Files => self.render_files_workspace(window, cx),
             WorkbenchTabKind::Git => self.render_git_workspace(cx),
             WorkbenchTabKind::Documents => div()
                 .flex_1()
@@ -1110,15 +1145,14 @@ impl Render for KiteWindow {
                 .child(self.documents.clone())
                 .into_any_element(),
         };
-        v_flex()
+        h_flex()
             .id("kite-window-root")
             .key_context("Kite")
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .p(px(WINDOW_SHELL_PADDING))
-            .gap(px(WINDOW_SHELL_GAP))
-            .bg(cx.theme().background)
+            .items_stretch()
+            .bg(crate::gpui_theme::window_backdrop(cx))
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
@@ -1127,9 +1161,16 @@ impl Render for KiteWindow {
             .on_action(cx.listener(Self::on_show_files))
             .on_action(cx.listener(Self::on_show_git))
             .on_action(cx.listener(Self::on_show_documents))
-            .child(mode_tabs)
-            .child(context_bar)
-            .child(content)
+            .when_some(sidebar, |this, sidebar| this.child(sidebar))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .child(top_bar)
+                    .child(content),
+            )
     }
 }
 

@@ -47,9 +47,9 @@ pub use kite_core::git::remote::{
 };
 use kite_core::mindmap::MindmapDocument;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
-pub use kite_core::tool_registry::{
-    DiscoveredTool, ToolAvailability, ToolCatalog, ToolCatalogStatus, ToolPolicy, ToolRole,
-};
+#[cfg(windows)]
+pub use kite_core::tool_registry::{DiscoveredTool, ToolAvailability, ToolCatalogStatus};
+pub use kite_core::tool_registry::{ToolCatalog, ToolPolicy, ToolRole};
 pub use kite_core::workbench::{
     DocumentTab, WORKBENCH_TAB_DOCUMENTS, WORKBENCH_TAB_FILES, WORKBENCH_TAB_GIT, WorkbenchTab,
     WorkbenchTabKind, document_paths_equal, plan_restored_files_tabs,
@@ -89,6 +89,7 @@ pub use kite_core::ui_preferences::{AppearancePreference, ColumnGroupPreference,
 pub use kite_core::update_notes;
 pub use kite_core::vcs_menu::{VcsMenuSnapshot, VcsMenuTool, VcsOperationControl};
 
+#[cfg(windows)]
 pub mod capture_window_ui {
     pub use kite_core::capture::{
         AnnotationColor, AnnotationDocument, AnnotationOperation, AnnotationOperationKind,
@@ -632,6 +633,7 @@ pub fn tool_definitions() -> Result<Vec<ToolDefinitionView>, String> {
         .ok_or_else(|| "tool_definitions 返回了无效工具".to_string())
 }
 
+#[cfg(windows)]
 pub fn tool_catalog(
     role: ToolRole,
     paths: &[PathBuf],
@@ -696,6 +698,7 @@ pub fn tool_catalog(
     })
 }
 
+#[cfg(windows)]
 pub fn tool_catalog_union(
     paths: &[PathBuf],
     working_directory: &Path,
@@ -722,6 +725,7 @@ pub fn tool_catalog_union(
     })
 }
 
+#[cfg(windows)]
 fn tool_catalog_value(catalog: &ToolCatalog) -> Value {
     json!({
         "status": match catalog.status {
@@ -738,6 +742,7 @@ fn tool_catalog_value(catalog: &ToolCatalog) -> Value {
     })
 }
 
+#[cfg(windows)]
 pub fn invoke_tool(
     tool_id: &str,
     role: ToolRole,
@@ -1008,10 +1013,12 @@ pub fn remove_favorite(path: &Path) -> Result<bool, String> {
     })
 }
 
+#[cfg(windows)]
 pub fn load_open_with_recent_application_ids() -> Vec<String> {
     load_ui_preferences().open_with_recent_application_ids
 }
 
+#[cfg(windows)]
 pub fn record_open_with_recent_application(application_id: &str) -> Result<(), String> {
     let mut preferences = load_ui_preferences();
     preferences
@@ -1024,6 +1031,7 @@ pub fn record_open_with_recent_application(application_id: &str) -> Result<(), S
     save_ui_preferences(&mut preferences)
 }
 
+#[cfg(windows)]
 pub fn save_open_with_recent_application_ids(application_ids: &[String]) -> Result<(), String> {
     let mut preferences = load_ui_preferences();
     preferences.open_with_recent_application_ids =
@@ -4539,13 +4547,37 @@ pub fn run_git_menu_control(
 }
 
 pub fn device_snapshot() -> DeviceSnapshot {
-    kite_core::devices::snapshot()
+    #[cfg(target_os = "macos")]
+    let mut snapshot = kite_core::devices::snapshot();
+    #[cfg(not(target_os = "macos"))]
+    let snapshot = kite_core::devices::snapshot();
+    #[cfg(target_os = "macos")]
+    {
+        // APFS exposes the writable Data volume alongside `/` with identical
+        // branding and capacity. Keep the root volume so the preview does not
+        // show the same Macintosh HD row twice.
+        if let Some(root) = snapshot
+            .volumes
+            .iter()
+            .find(|volume| volume.path == Path::new("/"))
+            .cloned()
+        {
+            snapshot.volumes.retain(|volume| {
+                let is_apfs_data_volume = volume.path.starts_with("/System/Volumes/");
+                !(is_apfs_data_volume
+                    && volume.volume_name == root.volume_name
+                    && volume.total_bytes == root.total_bytes)
+            });
+        }
+    }
+    snapshot
 }
 
 pub fn device_is_network_path(path: &Path) -> bool {
     kite_core::devices::is_network_path(path)
 }
 
+#[cfg(windows)]
 pub fn unique_destination(parent: &Path, name: &std::ffi::OsStr) -> PathBuf {
     kite_core::fs::unique_destination(parent, name)
 }

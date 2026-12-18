@@ -15,7 +15,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, Theme, ThemeMode,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode,
     WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -595,7 +595,7 @@ impl SettingsWindow {
             AppearancePreference::Light => ThemeMode::Light,
             AppearancePreference::Dark => ThemeMode::Dark,
         };
-        Theme::change(mode, Some(window), cx);
+        crate::gpui_theme::apply_theme(mode, Some(window), cx);
         cx.notify();
     }
 
@@ -2941,7 +2941,7 @@ impl SettingsWindow {
                     .outline()
                     .label("重新发现")
                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        crate::context_menu::tool_registry_windows::refresh();
+                        crate::context_menu::refresh_tool_catalog();
                         this.status = Some("工具发现缓存已清除".into());
                         cx.notify();
                     })),

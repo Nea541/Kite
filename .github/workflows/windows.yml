@@ -81,6 +81,10 @@ jobs:
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Keep compilation artifacts for targeted reruns if a late visual or
+          # drag-E2E step fails after the long Rust build.
+          cache-on-failure: true
 
       - name: Test Mindmap performance acceptance contract
         run: python tests/mindmap_ui_perf_contract_test.py
