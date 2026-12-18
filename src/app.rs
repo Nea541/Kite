@@ -1220,6 +1220,7 @@ pub struct KiteApp {
     view_mode: ViewMode,
     show_path_bar: bool,
     show_sidebar: bool,
+    embedded_in_window_shell: bool,
     address_editing: bool,
     search_visible: bool,
     show_preview: bool,
@@ -1631,6 +1632,7 @@ impl KiteApp {
             view_mode,
             show_path_bar,
             show_sidebar: ui_preferences.sidebar_visible,
+            embedded_in_window_shell: false,
             address_editing: false,
             search_visible: false,
             show_preview: ui_preferences.preview_visible,
@@ -12381,7 +12383,8 @@ impl EventEmitter<TabRequest> for KiteApp {}
 
 impl Render for KiteApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_workspace_shell(window, cx, true)
+        let include_sidebar = !self.embedded_in_window_shell;
+        self.render_workspace_shell(window, cx, include_sidebar)
     }
 }
 
@@ -12405,16 +12408,12 @@ impl KiteApp {
         cx.notify();
     }
 
-    pub(crate) fn render_sidebar_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_sidebar(cx)
+    pub(crate) fn set_embedded_in_window_shell(&mut self, embedded: bool) {
+        self.embedded_in_window_shell = embedded;
     }
 
-    pub(crate) fn render_window_workspace(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.render_workspace_shell(window, cx, false)
+    pub(crate) fn render_sidebar_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_sidebar(cx)
     }
 
     fn render_workspace_shell(

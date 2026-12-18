@@ -225,6 +225,7 @@ impl KiteWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        view.update(cx, |view, _| view.set_embedded_in_window_shell(true));
         let subscription = self.subscribe_files_tab(&view, window, cx);
         let tab_subscription = self.subscribe_files_requests(&view, window, cx);
         let entry = FilesTabEntry {
@@ -945,7 +946,7 @@ impl KiteWindow {
             leading = leading.child(
                 div()
                     .min_w_0()
-                    .max_w(px(260.))
+                    .max_w(px(180.))
                     .truncate()
                     .text_size(px(11.))
                     .text_color(if restore_warning {
@@ -958,6 +959,7 @@ impl KiteWindow {
         }
 
         TitleBar::new()
+            .w_full()
             .h(px(TAB_BAR_HEIGHT))
             .pl(px(leading_inset))
             .bg(crate::gpui_theme::chrome_surface(cx))
@@ -997,8 +999,8 @@ impl KiteWindow {
 
     fn render_files_workspace(
         &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(view) = self.active_files_view() else {
             return div().into_any_element();
@@ -1007,7 +1009,7 @@ impl KiteWindow {
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(view.update(cx, |view, cx| view.render_window_workspace(window, cx)))
+            .child(view)
             .into_any_element()
     }
 
