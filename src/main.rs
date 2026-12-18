@@ -122,7 +122,7 @@ fn main() {
             });
             options.window_background = WindowBackgroundAppearance::Blurred;
             options.window_bounds = Some(WindowBounds::centered(size(px(1320.), px(860.)), cx));
-            options.window_min_size = Some(size(px(1000.), px(660.)));
+            options.window_min_size = Some(size(px(800.), px(600.)));
 
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| KiteWindow::new(window, cx))
