@@ -47,6 +47,38 @@ pub(crate) struct AgentPanel {
     _prompt_subscription: Subscription,
 }
 
+/// Renders the shared [`AgentPanel`] as the main window's inspector surface.
+///
+/// The standalone Agent window renders [`AgentPanel`] directly and keeps its
+/// own title/action header. The inspector already owns the unified right-pane
+/// header, so this wrapper strips the duplicate header and exposes the compact
+/// inspector presentation used by macOS SwiftUI.
+pub(crate) struct AgentInspectorPanel {
+    panel: Entity<AgentPanel>,
+    _subscription: Subscription,
+}
+
+impl AgentInspectorPanel {
+    pub(crate) fn new(
+        panel: Entity<AgentPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.observe_in(&panel, window, |_, _, _, cx| cx.notify());
+        Self {
+            panel,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for AgentInspectorPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel
+            .update(cx, |panel, cx| panel.render_inspector(window, cx))
+    }
+}
+
 impl AgentPanel {
     pub(crate) fn new(
         window: &mut Window,
@@ -319,6 +351,39 @@ impl AgentPanel {
 
     pub(crate) fn follows_selection(&self) -> bool {
         self.mode == AgentContextMode::FollowSelection
+    }
+
+    pub(crate) fn create_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_runtime();
+        self.profile = ui_preferences::load_default_agent_profile();
+        if self.profile.is_none() {
+            self.phase = AgentSessionPhase::Unconfigured;
+            self.notice = Some("请先配置 Agent".into());
+            cx.notify();
+            return;
+        }
+        self.conversation_id = ui_preferences::new_agent_conversation_id();
+        self.history.clear();
+        self.turn_id = 0;
+        self.sent_prompt.clear();
+        self.snapshot = AgentRuntimeSnapshot::default();
+        self.saved_terminal_snapshot = false;
+        self.auto_follow_output = true;
+        self.notice = Some("已创建新会话".into());
+        self.phase = if self
+            .context
+            .as_ref()
+            .is_some_and(|context| !context.has_resolved_working_directory())
+        {
+            AgentSessionPhase::Error
+        } else {
+            AgentSessionPhase::Ended
+        };
+        self.prompt_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.set_output("", cx);
+        cx.notify();
     }
 
     pub(crate) fn replace_followed_selection(
@@ -944,7 +1009,7 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn render_status(&self, cx: &App) -> AnyElement {
+    fn render_status(&self, cx: &App, inspector: bool) -> AnyElement {
         let (status_color, status_label) = if self.session_id.is_some() {
             match self.snapshot.state {
                 AgentRuntimeState::Starting => (cx.theme().primary, "启动中"),
@@ -992,9 +1057,9 @@ impl AgentPanel {
         h_flex()
             .id("agent-status")
             .w_full()
-            .gap_2()
             .items_center()
-            .text_xs()
+            .when(inspector, |this| this.gap_1p5().text_size(px(9.5)))
+            .when(!inspector, |this| this.gap_2().text_xs())
             .child(div().size(px(6.)).rounded_full().bg(status_color))
             .child(div().font_medium().child(profile_name))
             .child(div().text_color(cx.theme().muted_foreground).child("·"))
@@ -1005,23 +1070,25 @@ impl AgentPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(permission),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .max_w(px(240.))
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(working_directory),
-            )
-            .child(div().text_color(status_color).child(status_label))
-            .when_some(self.notice.clone(), |this, notice| {
-                this.child(
-                    div()
-                        .max_w(px(180.))
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(notice),
-                )
+            .when(!inspector, |this| {
+                this.child(div().flex_1())
+                    .child(
+                        div()
+                            .max_w(px(240.))
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(working_directory),
+                    )
+                    .child(div().text_color(status_color).child(status_label))
+                    .when_some(self.notice.clone(), |this, notice| {
+                        this.child(
+                            div()
+                                .max_w(px(180.))
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(notice),
+                        )
+                    })
             })
             .into_any_element()
     }
@@ -1299,6 +1366,26 @@ impl AgentPanel {
         }
     }
 
+    fn workspace_folder_name(&self) -> String {
+        self.context
+            .as_ref()
+            .and_then(|context| {
+                let path = if context.working_directory.as_os_str().is_empty() {
+                    &context.primary_path
+                } else {
+                    &context.working_directory
+                };
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| {
+                        let display = path.display().to_string();
+                        (!display.is_empty()).then_some(display)
+                    })
+            })
+            .unwrap_or_else(|| "当前目录".to_string())
+    }
+
     fn render_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let current_output = self.snapshot.output.trim();
         let last_assistant = self
@@ -1322,30 +1409,33 @@ impl AgentPanel {
             ));
         }
         if messages.is_empty() {
+            let folder_name = self.workspace_folder_name();
             messages.push(
                 v_flex()
                     .w_full()
                     .items_center()
                     .justify_center()
-                    .gap_2()
-                    .py_12()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .py(px(34.))
                     .child(
                         Icon::new(IconName::Sparkles)
-                            .size_6()
+                            .size(px(21.))
                             .text_color(cx.theme().primary),
                     )
-                    .child(div().text_sm().font_medium().child(
+                    .child(div().text_size(px(12.)).font_semibold().child(
                         if self.phase == AgentSessionPhase::Running {
                             "Agent 正在处理…"
                         } else {
-                            "开始一段新的 Agent 对话"
+                            "向当前目录提问"
                         },
                     ))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(10.))
                             .text_color(cx.theme().muted_foreground)
-                            .child("输入任务，或使用 @ 引用文件和 / 命令。"),
+                            .text_center()
+                            .child(format!("会话、附件与模型配置会绑定到 {folder_name}。")),
                     )
                     .into_any_element(),
             );
@@ -1522,7 +1612,12 @@ impl AgentPanel {
         v_flex().w_full().gap_2().children(cards).into_any_element()
     }
 
-    fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        inspector: bool,
+    ) -> AnyElement {
         let active =
             self.phase == AgentSessionPhase::Loading || self.phase == AgentSessionPhase::Running;
         let configured = self.profile.is_some();
@@ -1535,10 +1630,12 @@ impl AgentPanel {
             .id("agent-prompt")
             .w_full()
             .gap_2()
-            .p_3()
+            .when(inspector, |this| this.px(px(10.)).pt(px(8.)).pb(px(7.)))
+            .when(!inspector, |this| {
+                this.p(px(12.)).bg(cx.theme().title_bar.opacity(0.96))
+            })
             .border_t_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar.opacity(0.96))
             .child(self.render_context_section(window, cx))
             .child(
                 v_flex()
@@ -1560,7 +1657,7 @@ impl AgentPanel {
                             }))
                             .child(
                                 Textarea::new(&self.prompt_input)
-                                    .h(px(88.))
+                                    .h(px(if inspector { 58. } else { 88. }))
                                     .w_full()
                                     .appearance(false)
                                     .bordered(false)
@@ -1641,7 +1738,7 @@ impl AgentPanel {
                             ),
                     ),
             )
-            .child(self.render_status(cx))
+            .child(self.render_status(cx, inspector))
             .into_any_element()
     }
 
@@ -1650,109 +1747,167 @@ impl AgentPanel {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_3()
-            .px_6()
+            .gap(px(8.))
+            .px(px(20.))
+            .py(px(34.))
             .child(
-                div()
-                    .size(px(52.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(cx.theme().primary.opacity(0.10))
-                    .child(
-                        Icon::new(IconName::Sparkles)
-                            .size_6()
-                            .text_color(cx.theme().primary),
-                    ),
+                Icon::new(IconName::Sparkles)
+                    .size(px(21.))
+                    .text_color(cx.theme().primary),
             )
-            .child(div().text_sm().font_semibold().child("从文件或文件夹开始"))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .child("选择文件夹开始"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
                     .text_color(cx.theme().muted_foreground)
                     .text_center()
-                    .child(
-                        "在任意项目上右键并选择“使用 Agent”。Kite 会先展示上下文，不会自动发送。",
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("agent-empty-review")
-                            .small()
-                            .outline()
-                            .icon(IconName::FilePen)
-                            .label("审阅已有结果")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.import_result(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("agent-empty-settings")
-                            .small()
-                            .outline()
-                            .icon(IconName::Settings)
-                            .label("打开 Agent 设置")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
-                    ),
+                    .child("Agent 会根据所选文件夹建立独立会话。"),
             )
             .into_any_element()
     }
-}
 
-impl Render for AgentPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_chat_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        inspector: bool,
+    ) -> AnyElement {
         let transcript = if self.context.is_none() {
             self.render_empty(cx)
         } else {
             self.render_output(cx)
         };
         let permissions = self.render_permissions(cx);
-        let composer = self.render_composer(window, cx);
+        let composer = self.render_composer(window, cx, inspector);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .id("agent-transcript-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.output_scroll)
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.y.as_f32() > 0.0 {
+                            this.auto_follow_output = false;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .when(inspector, |this| this.px(px(10.)).py(px(12.)))
+                    .when(!inspector, |this| this.p(px(16.)))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_4()
+                            .child(transcript)
+                            .child(permissions),
+                    ),
+            )
+            .child(composer)
+            .into_any_element()
+    }
+
+    fn render_inspector_scope_strip(&self, cx: &App) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let folder_name: SharedString = if self.context.is_some() {
+            self.workspace_folder_name().into()
+        } else {
+            "选择目录开始".into()
+        };
+        let running = matches!(
+            self.phase,
+            AgentSessionPhase::Loading | AgentSessionPhase::Running
+        );
+        let live_messages = if running {
+            usize::from(!self.sent_prompt.trim().is_empty())
+                + usize::from(!self.snapshot.output.trim().is_empty())
+        } else {
+            0
+        };
+        let message_count = self.history.len() + live_messages;
+        let status_color = match self.phase {
+            AgentSessionPhase::Empty => muted.opacity(0.45),
+            AgentSessionPhase::Unconfigured => muted,
+            AgentSessionPhase::Loading => primary,
+            AgentSessionPhase::Running | AgentSessionPhase::Ended => cx.theme().success,
+            AgentSessionPhase::Error => cx.theme().danger,
+        };
+        h_flex()
+            .h(px(29.))
+            .w_full()
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .child(
+                Icon::new(crate::table::FileIconKind::Folder)
+                    .size(px(10.))
+                    .text_color(primary),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .font_semibold()
+                    .text_color(foreground)
+                    .child(folder_name),
+            )
+            .child(div().flex_1())
+            .when(self.context.is_some(), |this| {
+                this.child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_medium()
+                        .text_color(muted.opacity(0.68))
+                        .child(format!("{message_count} 条")),
+                )
+            })
+            .child(div().size(px(5.)).rounded_full().bg(status_color))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_inspector(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope_strip = self.render_inspector_scope_strip(cx);
+        let divider = div().h(px(0.5)).w_full().bg(cx.theme().border);
+        let body = self.render_chat_body(window, cx, true);
+        v_flex()
+            .id("agent-panel-inspector")
+            .size_full()
+            .overflow_hidden()
+            .child(scope_strip)
+            .child(divider)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for AgentPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_chat_body(window, cx, false);
         v_flex()
             .id("agent-panel")
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().title_bar)
             .child(self.render_header(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        div()
-                            .id("agent-transcript-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.output_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                |this, event: &ScrollWheelEvent, window, cx| {
-                                    let delta = event.delta.pixel_delta(window.line_height());
-                                    if delta.y.as_f32() > 0.0 {
-                                        this.auto_follow_output = false;
-                                        cx.notify();
-                                    }
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .p_4()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_4()
-                                    .child(transcript)
-                                    .child(permissions),
-                            ),
-                    )
-                    .child(composer),
-            )
+            .child(body)
     }
 }
 

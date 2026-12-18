@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::*;
-use crate::agent_panel::AgentPanel;
+use crate::agent_panel::{AgentInspectorPanel, AgentPanel};
 use crate::archive_progress_window;
 #[cfg(windows)]
 use crate::capture_window;
@@ -77,8 +77,7 @@ const COLUMN_STRIP_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
 const COLUMN_STRIP_PADDING: f32 = 0.;
 const COLUMN_HEADER_HEIGHT: f32 = 39.;
 const COLUMN_SEARCH_HEIGHT: f32 = 40.;
-const PREVIEW_WIDTH: f32 = 300.;
-const AGENT_PANE_WIDTH: f32 = 360.;
+const INSPECTOR_WIDTH: f32 = 360.;
 const RIGHT_PANE_OVERLAY_BREAKPOINT: f32 = 980.;
 const PREVIEW_LOAD_DEBOUNCE: Duration = Duration::from_millis(45);
 const PREVIEW_TEXT_CHAR_LIMIT: usize = 6_000;
@@ -86,7 +85,6 @@ const PREVIEW_IMAGE_CACHE_CAPACITY: usize = 12;
 const COLUMN_PREVIEW_IMAGE_MAX_WIDTH: u32 = 640;
 const COLUMN_PREVIEW_IMAGE_MAX_HEIGHT: u32 = 960;
 const ISLAND_GAP: f32 = crate::gpui_theme::CONTENT_GAP;
-const COMPACT_ISLAND_PADDING: f32 = 8.;
 const STATUS_BAR_HEIGHT: f32 = crate::gpui_theme::STATUS_BAR_HEIGHT;
 const DETAILED_COLUMN_MIN_WIDTH: f32 = 274.;
 const DETAILED_COLUMN_MAX_WIDTH: f32 = 560.;
@@ -1253,6 +1251,7 @@ pub struct KiteApp {
     clone_cleanup_prompt: Option<CloneCleanupPrompt>,
     git_recovery_prompt: Option<GitRecoveryPrompt>,
     agent_panel: Entity<AgentPanel>,
+    agent_inspector_panel: Entity<AgentInspectorPanel>,
     agent_window: Option<AnyWindowHandle>,
     agent_profiles: AgentProfileSnapshot,
     startup_deferred: bool,
@@ -1518,6 +1517,8 @@ impl KiteApp {
             }
         };
         let agent_panel = cx.new(|cx| AgentPanel::new(window, cx, agent_profiles.clone()));
+        let agent_inspector_panel =
+            cx.new(|cx| AgentInspectorPanel::new(agent_panel.clone(), window, cx));
 
         let address_subscription = cx.subscribe_in(
             &address_input,
@@ -1665,6 +1666,7 @@ impl KiteApp {
             clone_cleanup_prompt: None,
             git_recovery_prompt: None,
             agent_panel,
+            agent_inspector_panel,
             agent_window: None,
             agent_profiles,
             startup_deferred: !activate_startup,
@@ -1910,13 +1912,18 @@ impl KiteApp {
     }
 
     fn save_layout_preferences(&self) -> Result<(), String> {
-        let mut preferences = ui_preferences::load_ui_preferences();
-        preferences.column_details_visible = self.show_column_details;
-        preferences.date_column_visible = self.show_date_column;
-        preferences.kind_column_visible = self.show_kind_column;
-        preferences.size_column_visible = self.show_size_column;
-        preferences.column_width = self.preferred_column_width;
-        ui_preferences::save_ui_preferences(&mut preferences)
+        let column_details_visible = self.show_column_details;
+        let date_column_visible = self.show_date_column;
+        let kind_column_visible = self.show_kind_column;
+        let size_column_visible = self.show_size_column;
+        let column_width = self.preferred_column_width;
+        ui_preferences::update_ui_preferences(move |preferences| {
+            preferences.column_details_visible = column_details_visible;
+            preferences.date_column_visible = date_column_visible;
+            preferences.kind_column_visible = kind_column_visible;
+            preferences.size_column_visible = size_column_visible;
+            preferences.column_width = column_width;
+        })
     }
 
     fn start_device_watcher(&mut self, cx: &mut Context<Self>) {
@@ -7198,9 +7205,9 @@ impl KiteApp {
         } else {
             AppearancePreference::Light
         };
-        let mut preferences = ui_preferences::load_ui_preferences();
-        preferences.appearance = appearance;
-        if let Err(error) = ui_preferences::save_ui_preferences(&mut preferences) {
+        if let Err(error) = ui_preferences::update_ui_preferences(move |preferences| {
+            preferences.appearance = appearance;
+        }) {
             self.notice = None;
             self.error = Some(error.into());
         }
@@ -7831,27 +7838,36 @@ impl KiteApp {
     }
 
     fn right_pane_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected_bg = crate::gpui_theme::active_tab_surface(cx);
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let preview_active = self.right_pane_mode == RightPaneMode::Preview;
+        let agent_active = self.right_pane_mode == RightPaneMode::Agent;
         h_flex()
-            .h(px(28.))
-            .gap(px(1.))
+            .h(px(27.))
+            .gap(px(3.))
             .p(px(2.))
             .items_center()
             .rounded(px(8.))
-            .bg(crate::gpui_theme::control_surface(cx))
+            .bg(foreground.opacity(0.045))
             .child(
                 Button::new("right-pane-preview-tab")
                     .ghost()
                     .compact()
-                    .label("预览")
-                    .selected(self.right_pane_mode == RightPaneMode::Preview)
-                    .h(px(24.))
+                    .w(px(43.))
+                    .h(px(23.))
+                    .p_0()
                     .rounded(px(6.))
-                    .text_size(px(11.5))
-                    .when(self.right_pane_mode == RightPaneMode::Preview, |this| {
-                        this.bg(selected_bg)
-                    })
-                    .accessibility_label("显示预览")
+                    .toggled(preview_active)
+                    .when(preview_active, |this| this.bg(primary.opacity(0.14)))
+                    .accessibility_label("预览")
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_semibold()
+                            .text_color(if preview_active { primary } else { muted })
+                            .child("预览"),
+                    )
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_right_pane_mode(RightPaneMode::Preview, cx)
                     })),
@@ -7860,16 +7876,20 @@ impl KiteApp {
                 Button::new("right-pane-agent-tab")
                     .ghost()
                     .compact()
-                    .icon(IconName::Sparkles)
-                    .label("Agent")
-                    .selected(self.right_pane_mode == RightPaneMode::Agent)
-                    .h(px(24.))
+                    .w(px(43.))
+                    .h(px(23.))
+                    .p_0()
                     .rounded(px(6.))
-                    .text_size(px(11.5))
-                    .when(self.right_pane_mode == RightPaneMode::Agent, |this| {
-                        this.bg(selected_bg)
-                    })
-                    .accessibility_label("显示 Agent")
+                    .toggled(agent_active)
+                    .when(agent_active, |this| this.bg(primary.opacity(0.14)))
+                    .accessibility_label("Agent")
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_semibold()
+                            .text_color(if agent_active { primary } else { muted })
+                            .child("Agent"),
+                    )
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.set_right_pane_mode(RightPaneMode::Agent, cx)
                     })),
@@ -7877,11 +7897,114 @@ impl KiteApp {
             .into_any_element()
     }
 
+    fn inspector_header_base(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .h(px(38.))
+            .w_full()
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .border_b(px(0.5))
+            .border_color(crate::gpui_theme::hairline(cx))
+            .child(self.right_pane_tabs(cx))
+            .child(div().flex_1())
+    }
+
     fn render_agent_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let border = crate::gpui_theme::glass_border(cx);
+        let foreground = cx.theme().foreground;
+        let review_app = cx.entity();
+        let settings_app = cx.entity();
+        let popout_app = cx.entity();
+        let more_menu = Button::new("agent-pane-more")
+            .ghost()
+            .compact()
+            .size(px(22.))
+            .p_0()
+            .rounded(px(6.))
+            .tooltip("更多 Agent 操作")
+            .accessibility_label("更多 Agent 操作")
+            .child(
+                Icon::new(IconName::Ellipsis)
+                    .size(px(11.))
+                    .text_color(foreground),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let review_app = review_app.clone();
+                let settings_app = settings_app.clone();
+                let popout_app = popout_app.clone();
+                menu.min_w(px(220.))
+                    .label("Agent")
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("审阅结构化结果…")
+                            .icon(IconName::FilePen)
+                            .on_click(move |_, window, cx| {
+                                review_app.update(cx, |this, cx| {
+                                    this.open_agent_review_file(window, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Agent 设置")
+                            .icon(IconName::Settings)
+                            .on_click(move |_, window, cx| {
+                                settings_app.update(cx, |this, cx| {
+                                    this.open_agent_settings(window, cx);
+                                });
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("在独立窗口中打开")
+                            .icon(IconName::Maximize2)
+                            .on_click(move |_, _, cx| {
+                                popout_app.update(cx, |this, cx| {
+                                    let window_size = this.agent_panel.read(cx).window_size();
+                                    this.open_agent_window(cx, window_size);
+                                });
+                            }),
+                    )
+            });
+        let header = self
+            .inspector_header_base(cx)
+            .child(
+                Button::new("agent-pane-new-session")
+                    .ghost()
+                    .compact()
+                    .size(px(30.))
+                    .p_0()
+                    .rounded(px(7.))
+                    .tooltip("新建 Agent 会话")
+                    .accessibility_label("新建 Agent 会话")
+                    .child(
+                        Icon::new(IconName::Plus)
+                            .size(px(13.))
+                            .text_color(foreground),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.agent_panel.update(cx, |panel, cx| {
+                            panel.create_session(window, cx);
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(more_menu)
+            .child(
+                Button::new("agent-pane-close")
+                    .ghost()
+                    .compact()
+                    .size(px(27.))
+                    .p_0()
+                    .rounded(px(7.))
+                    .tooltip("关闭 Agent")
+                    .accessibility_label("关闭 Agent")
+                    .child(Icon::new(IconName::X).size(px(12.)).text_color(foreground))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_right_pane(cx))),
+            );
         v_flex()
             .id("agent-pane")
-            .w(px(AGENT_PANE_WIDTH))
+            .w(px(INSPECTOR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .rounded(px(crate::gpui_theme::PANEL_RADIUS))
@@ -7890,55 +8013,36 @@ impl KiteApp {
             .border_1()
             .border_color(border)
             .shadow_sm()
-            .child(
-                h_flex()
-                    .h(px(38.))
-                    .w_full()
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(crate::gpui_theme::hairline(cx))
-                    .child(self.right_pane_tabs(cx))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("agent-pane-popout")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::Maximize2)
-                            .tooltip("在独立窗口中打开")
-                            .accessibility_label("在独立窗口中打开 Agent")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let window_size = this.agent_panel.read(cx).window_size();
-                                this.open_agent_window(cx, window_size)
-                            })),
-                    )
-                    .child(
-                        Button::new("agent-pane-close")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::X)
-                            .tooltip("关闭 Agent")
-                            .accessibility_label("关闭 Agent")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_right_pane(cx))),
-                    ),
-            )
+            .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p(px(COMPACT_ISLAND_PADDING))
-                    .child(self.agent_panel.clone()),
+                    .child(self.agent_inspector_panel.clone()),
             )
             .into_any_element()
     }
 
     fn render_empty_preview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let border = crate::gpui_theme::glass_border(cx);
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let header = self.inspector_header_base(cx).child(
+            Button::new("preview-empty-close")
+                .ghost()
+                .compact()
+                .size(px(27.))
+                .p_0()
+                .rounded(px(7.))
+                .tooltip("关闭预览")
+                .accessibility_label("关闭预览")
+                .child(Icon::new(IconName::X).size(px(12.)).text_color(foreground))
+                .on_click(cx.listener(|this, _, _, cx| this.close_right_pane(cx))),
+        );
         v_flex()
             .id("preview-empty-pane")
-            .w(px(PREVIEW_WIDTH))
+            .w(px(INSPECTOR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .rounded(px(crate::gpui_theme::PANEL_RADIUS))
@@ -7947,45 +8051,40 @@ impl KiteApp {
             .border_1()
             .border_color(border)
             .shadow_sm()
-            .child(
-                h_flex()
-                    .h(px(38.))
-                    .w_full()
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(crate::gpui_theme::hairline(cx))
-                    .child(self.right_pane_tabs(cx))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("preview-empty-close")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::X)
-                            .tooltip("关闭预览")
-                            .accessibility_label("关闭预览")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_right_pane(cx))),
-                    ),
-            )
+            .child(header)
             .child(
                 v_flex()
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .gap_2()
-                    .px_6()
-                    .child(
-                        Icon::new(IconName::FileSearch)
-                            .size_8()
-                            .text_color(cx.theme().muted_foreground.opacity(0.7)),
-                    )
-                    .child(div().text_sm().font_medium().child("选择一个项目"))
+                    .gap(px(10.))
+                    .px(px(20.))
                     .child(
                         div()
-                            .text_xs()
+                            .size(px(58.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(cx.theme().foreground.opacity(0.045))
+                            .child(
+                                Icon::new(IconName::FileSearch)
+                                    .size(px(23.))
+                                    .text_color(muted.opacity(0.62)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_semibold()
+                            .text_color(muted)
+                            .child("选择一个项目"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
                             .text_center()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(muted.opacity(0.72))
                             .child("在最后一栏选择文件后，这里会显示预览。"),
                     ),
             )
@@ -8007,9 +8106,11 @@ impl KiteApp {
 
     fn render_column_preview(&mut self, entry: &FileEntry, cx: &mut Context<Self>) -> AnyElement {
         let border = crate::gpui_theme::glass_border(cx);
+        let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let copy_text = preview_info_text(entry);
         let preview_window_entry = entry.clone();
+        let preview_window_app = cx.entity();
         let preview_menu_target = ContextMenuTarget::entry(
             entry.path.clone(),
             entry.name.clone(),
@@ -8323,7 +8424,7 @@ impl KiteApp {
             .map(|preview| self.render_column_git_section(preview, cx));
 
         v_flex()
-            .w(px(PREVIEW_WIDTH))
+            .w(px(INSPECTOR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .rounded(px(crate::gpui_theme::PANEL_RADIUS))
@@ -8333,38 +8434,11 @@ impl KiteApp {
             .border_color(border)
             .shadow_sm()
             .child(
-                h_flex()
-                    .h(px(38.))
-                    .w_full()
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(crate::gpui_theme::hairline(cx))
-                    .child(self.right_pane_tabs(cx))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new(format!("preview-enlarge-{}", entry.path.display()))
-                            .ghost()
-                            .compact()
-                            .icon(if editor_preview {
-                                IconName::FilePen
-                            } else {
-                                IconName::Maximize2
-                            })
-                            .tooltip(open_label)
-                            .accessibility_label(open_label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_independent_preview_window(
-                                    preview_window_entry.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
+                self.inspector_header_base(cx)
                     .child(
                         Clipboard::new(format!("copy-preview-info-{}", entry.path.display()))
                             .value(copy_text)
+                            .with_size(Size::Small)
                             .tooltip("复制预览信息")
                             .accessibility_label("复制预览信息"),
                     )
@@ -8372,18 +8446,44 @@ impl KiteApp {
                         Button::new(format!("preview-more-{}", entry.path.display()))
                             .ghost()
                             .compact()
-                            .icon(IconName::Ellipsis)
+                            .size(px(22.))
+                            .p_0()
+                            .rounded(px(6.))
                             .tooltip("更多预览选项")
                             .accessibility_label("更多预览选项")
+                            .child(
+                                Icon::new(IconName::Ellipsis)
+                                    .size(px(11.))
+                                    .text_color(foreground),
+                            )
                             .dropdown_menu_with_anchor(
                                 Anchor::TopRight,
                                 move |menu, window, cx| {
+                                    let preview_window_app = preview_window_app.clone();
+                                    let preview_window_entry = preview_window_entry.clone();
                                     render_context_menu(
                                         menu,
                                         &preview_menu_target,
                                         preview_menu_context.clone(),
                                         window,
                                         cx,
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(open_label)
+                                            .icon(if editor_preview {
+                                                IconName::FilePen
+                                            } else {
+                                                IconName::Maximize2
+                                            })
+                                            .on_click(move |_, window, cx| {
+                                                let entry = preview_window_entry.clone();
+                                                preview_window_app.update(cx, |this, cx| {
+                                                    this.open_independent_preview_window(
+                                                        entry, window, cx,
+                                                    );
+                                                });
+                                            }),
                                     )
                                 },
                             ),
@@ -8392,9 +8492,12 @@ impl KiteApp {
                         Button::new("preview-close")
                             .ghost()
                             .compact()
-                            .icon(IconName::X)
+                            .size(px(27.))
+                            .p_0()
+                            .rounded(px(7.))
                             .tooltip("关闭预览")
                             .accessibility_label("关闭预览")
+                            .child(Icon::new(IconName::X).size(px(12.)).text_color(foreground))
                             .on_click(cx.listener(|this, _, _, cx| this.close_right_pane(cx))),
                     ),
             )
@@ -8405,7 +8508,7 @@ impl KiteApp {
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .p(px(COMPACT_ISLAND_PADDING))
+                    .p(px(10.))
                     .gap_2()
                     .child(preview_area)
                     .when_some(git_section, |this, section| this.child(section))
@@ -12396,9 +12499,10 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) {
         self.show_sidebar = !self.show_sidebar;
-        let mut preferences = ui_preferences::load_ui_preferences();
-        preferences.sidebar_visible = self.show_sidebar;
-        if let Err(error) = ui_preferences::save_ui_preferences(&mut preferences) {
+        let sidebar_visible = self.show_sidebar;
+        if let Err(error) = ui_preferences::update_ui_preferences(move |preferences| {
+            preferences.sidebar_visible = sidebar_visible;
+        }) {
             self.notice = None;
             self.error = Some(error.into());
         }
@@ -12611,10 +12715,7 @@ impl KiteApp {
                 .into_any_element()
         };
         let overlay_right_pane = window.viewport_size().width < px(RIGHT_PANE_OVERLAY_BREAKPOINT);
-        let right_pane_width = match self.right_pane_mode {
-            RightPaneMode::Preview => PREVIEW_WIDTH,
-            RightPaneMode::Agent => AGENT_PANE_WIDTH,
-        };
+        let right_pane_width = INSPECTOR_WIDTH;
         let content_view = if self.show_preview {
             let right_pane = self.render_right_pane(cx);
             if overlay_right_pane {
