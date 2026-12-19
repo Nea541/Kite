@@ -8,9 +8,10 @@ use crate::actions::{
 };
 use crate::app::{AppLaunchTarget, KiteApp, SharedClipboard, TabRequest};
 use crate::documents_workspace::{
-    DocumentsWorkspace, DocumentsWorkspaceEvent, OpenDocumentOutcome,
+    DocumentsWorkspace, DocumentsWorkspaceEvent, is_documents_workspace_path, open_documents_window,
 };
 use crate::git_workspace::GitWorkspace;
+use crate::mindmap_window::{is_xmind_path, open_mindmap_window};
 use crate::windows_capability_ui::{
     self as session, GitClientWindowState as GitClientWindowSessionDto,
     SessionState as SessionStateDto, SessionTab as SessionTabDto, WORKBENCH_TAB_DOCUMENTS,
@@ -527,16 +528,18 @@ impl KiteWindow {
     }
 
     fn open_document_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self
-            .documents
-            .update(cx, |documents, cx| documents.open_path(&path, window, cx));
+        let result: Result<Option<&'static str>, String> = if is_xmind_path(&path) {
+            open_mindmap_window(path, cx).map(|()| None)
+        } else if is_documents_workspace_path(&path) {
+            open_documents_window(vec![path], cx).map(|()| None)
+        } else {
+            open::that(&path)
+                .map(|()| Some("该格式由系统默认程序打开。"))
+                .map_err(|error| format!("无法使用系统默认程序打开文件：{error}"))
+        };
         match result {
-            Ok(OpenDocumentOutcome::Opened) => {
-                self.active_mode = WorkbenchTabKind::Documents;
-                self.status_message = None;
-            }
-            Ok(OpenDocumentOutcome::External) => {
-                self.status_message = Some("该格式由系统默认程序打开。".into());
+            Ok(message) => {
+                self.status_message = message.map(Into::into);
             }
             Err(error) => {
                 self.status_message = Some(error.into());

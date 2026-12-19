@@ -2154,6 +2154,10 @@ impl KiteApp {
             KeyBinding::new("secondary-3", ShowDocumentsMode, Some("Kite")),
             KeyBinding::new("secondary-n", NewDocument, Some("KiteDocuments")),
             KeyBinding::new("secondary-o", OpenWorkbenchDocument, Some("KiteDocuments")),
+            KeyBinding::new("secondary-w", CloseTab, Some("KiteDocuments")),
+            KeyBinding::new("secondary-tab", NextTab, Some("KiteDocuments")),
+            KeyBinding::new("secondary-shift-tab", PreviousTab, Some("KiteDocuments")),
+            KeyBinding::new("secondary-o", OpenWorkbenchDocument, Some("Kite")),
             KeyBinding::new("alt-p", TogglePathBar, Some("Kite")),
             KeyBinding::new("secondary-shift-n", CreateFolder, Some("Kite")),
             KeyBinding::new("secondary-c", CopySelection, Some("Kite")),
@@ -2341,7 +2345,8 @@ impl KiteApp {
                 MenuItem::action("关闭页签", CloseTab),
                 MenuItem::action("另存为…", SaveEditorAs),
                 MenuItem::separator(),
-                MenuItem::action("打开 Mindmap…", OpenMindmap),
+                MenuItem::action("打开 Documents 窗口…", OpenWorkbenchDocument),
+                MenuItem::action("打开 Mindmap 编辑器…", OpenMindmap),
                 MenuItem::action("转换文档为 Mindmap…", ConvertDocumentToMindmap),
                 MenuItem::separator(),
                 MenuItem::action("截图…", OpenCapture),
@@ -2356,7 +2361,7 @@ impl KiteApp {
             ]),
             Menu::new("Git").items([MenuItem::action("打开 Git 客户端…", OpenGitClient)]),
             Menu::new("Mindmap").items([
-                MenuItem::action("打开 XMind…", OpenMindmap),
+                MenuItem::action("打开 Mindmap 编辑器…", OpenMindmap),
                 MenuItem::action("转换文档为 Mindmap…", ConvertDocumentToMindmap),
             ]),
             Menu::new("Agent").items([MenuItem::action("审阅结构化结果…", OpenAgentReview)]),
@@ -3673,6 +3678,11 @@ impl KiteApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if is_editor_preview_entry(&entry) {
+            self.request_tab(TabRequest::OpenDocument(entry.path), cx);
+            cx.notify();
+            return;
+        }
         match open_preview_window_host(entry, cx) {
             Ok(()) => {
                 self.error = None;
@@ -3812,9 +3822,86 @@ impl KiteApp {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        self.notice = Some("Mindmap 已在 Documents 中打开".into());
+        self.notice = Some("Mindmap 已在独立编辑器中打开".into());
         self.request_tab(TabRequest::OpenDocument(path), cx);
         cx.notify();
+    }
+
+    fn open_documents_window_action(
+        &mut self,
+        _: &OpenWorkbenchDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("打开文档".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => paths,
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.notice = None;
+                        this.error = Some(format!("无法打开文档选择器：{error}").into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = this.update_in(cx, |this, _, cx| {
+                let mut mindmaps = Vec::new();
+                let mut documents = Vec::new();
+                let mut external = Vec::new();
+                for path in paths {
+                    if crate::mindmap_window::is_xmind_path(&path) {
+                        mindmaps.push(path);
+                    } else if crate::documents_workspace::is_documents_workspace_path(&path) {
+                        documents.push(path);
+                    } else {
+                        external.push(path);
+                    }
+                }
+                let has_documents = !documents.is_empty();
+                let has_mindmaps = !mindmaps.is_empty();
+                let mut failures = Vec::new();
+                for path in mindmaps {
+                    if let Err(error) = crate::mindmap_window::open_mindmap_window(path, cx) {
+                        failures.push(error);
+                    }
+                }
+                if !documents.is_empty()
+                    && let Err(error) =
+                        crate::documents_workspace::open_documents_window(documents, cx)
+                {
+                    failures.push(error);
+                }
+                for path in external {
+                    if let Err(error) = open::that(&path) {
+                        failures.push(format!("无法使用系统程序打开 {}：{error}", path.display()));
+                    }
+                }
+                if failures.is_empty() {
+                    this.error = None;
+                    this.notice = Some(
+                        match (has_documents, has_mindmaps) {
+                            (true, _) => "Documents 窗口已打开",
+                            (false, true) => "Mindmap 编辑器已打开",
+                            (false, false) => "选中的文件已打开",
+                        }
+                        .into(),
+                    );
+                } else {
+                    this.notice = None;
+                    this.error = Some(failures.join("；").into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_mindmap_import_path(
@@ -3850,10 +3937,7 @@ impl KiteApp {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let is_xmind = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case("xmind"));
+            let is_xmind = crate::mindmap_window::is_xmind_path(&path);
             let _ = this.update_in(cx, |this, window, cx| {
                 if is_xmind {
                     this.open_mindmap_path(path, window, cx)
@@ -6685,7 +6769,12 @@ impl KiteApp {
                     .label("打开")
                     .separator()
                     .item(
-                        PopupMenuItem::new("打开 Mindmap 或文档…")
+                        PopupMenuItem::new("打开 Documents 窗口…")
+                            .icon(IconName::FileText)
+                            .action(Box::new(OpenWorkbenchDocument)),
+                    )
+                    .item(
+                        PopupMenuItem::new("打开 Mindmap 编辑器…")
                             .icon(IconName::FilePen)
                             .action(Box::new(OpenMindmap)),
                     )
@@ -12847,6 +12936,11 @@ impl KiteApp {
             .on_action(cx.listener(|this, action: &OpenMindmap, window, cx| {
                 this.open_mindmap_action(action, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, action: &OpenWorkbenchDocument, window, cx| {
+                    this.open_documents_window_action(action, window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, action: &ConvertDocumentToMindmap, window, cx| {
                     this.convert_document_action(action, window, cx)
