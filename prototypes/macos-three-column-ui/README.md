@@ -63,6 +63,25 @@ GitHub Pages 由 `.github/workflows/pages.yml` 发布。
 - Mindmap：文件树导航、文档标签、工具条、画布、大纲/格式/语义检查器；
 - Directory Properties：布局切换、图例、Treemap/类型列、缩放、选择检查器、Worth a Look、动作区。
 
+## 关键比例
+
+以下尺寸直接对应当前生产实现，避免 Demo 因等比例缩放而失真：
+
+| 区域 | 当前实现 |
+| --- | --- |
+| Sidebar | 218pt 固定宽度，行高 36pt |
+| Extension Workspace | 176–232pt，理想宽度 204pt |
+| 文件标签栏 / 工具栏 / 路径栏 / 状态栏 | 36 / 40 / 30 / 24pt |
+| 常规分栏 | 274pt |
+| 活动列详细信息 | 默认关闭；展开时标准宽度约 416pt，范围 250–640pt |
+| Preview / Agent Right Pane | 240–360pt |
+| Preview 预览表面 | 208pt 高 |
+| Editor Navigator | 默认理想宽度 300pt；Agent 窗口 220pt |
+| Agent 独立窗口 | 工作区列 208pt、会话列 236pt、Chat 最小 520pt |
+| Git Changes | 变更列 300–460pt（理想 360pt），提交 Dock 330×132pt，Log 侧栏理想 224pt |
+| Document Inspector | 292pt |
+| Directory Properties Inspector | 252–310pt（理想 276pt） |
+
 ## 查询参数
 
 - `?annotate=1`：显示 Slot 边界标注

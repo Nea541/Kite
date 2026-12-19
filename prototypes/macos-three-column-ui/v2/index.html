@@ -77,31 +77,31 @@
       grid-template-columns: minmax(230px, 1fr) minmax(320px, 1.35fr) auto;
       gap: 10px 18px;
       align-items: center;
-      padding: 12px clamp(12px, 2vw, 24px);
+      padding: 8px clamp(12px, 1.6vw, 20px);
       background: var(--wire-paper);
       border-bottom: 1px solid var(--wire-line);
     }
-    .demo-identity { display: grid; gap: 2px; }
+    .demo-identity { display: grid; gap: 1px; min-width: 0; }
     .demo-identity strong { font-size: 15px; }
-    .demo-identity span { color: var(--wire-muted); font-size: 12px; }
-    .ownership { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--wire-muted); font-size: 12px; }
+    .demo-identity span { color: var(--wire-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ownership { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--wire-muted); font-size: 11px; }
     .ownership strong { color: var(--wire-ink); }
     .demo-controls { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
     .demo-controls label { display: inline-flex; align-items: center; gap: 4px; color: var(--wire-muted); font-size: 12px; }
     #boundaryReadout {
       grid-column: 1 / -1;
-      min-height: 18px;
-      padding-top: 8px;
+      min-height: 16px;
+      padding-top: 5px;
       border-top: 1px dotted var(--wire-soft-line);
       color: var(--wire-muted);
-      font-size: 12px;
+      font-size: 11px;
     }
 
     /* ---------- Stage and main app shell ---------- */
-    #desktop { width: min(1660px, calc(100% - 24px)); margin: 14px auto 24px; }
+    #desktop { width: min(1800px, calc(100% - 16px)); margin: 10px auto 16px; }
     .app-window {
-      height: min(900px, calc(100vh - 160px));
-      min-height: 680px;
+      height: min(940px, calc(100vh - 124px));
+      min-height: 660px;
       overflow: hidden;
       border: 1px solid var(--wire-line);
       background: var(--wire-paper);
@@ -147,12 +147,12 @@
     .sidebar-section { display: grid; gap: 4px; margin-bottom: 14px; }
     .sidebar-section:last-child { margin-bottom: 0; }
     .section-caption { color: var(--wire-muted); font-size: 11px; font-weight: 700; padding: 0 4px; }
-    .sidebar-row { text-align: left; }
+    .sidebar-row { min-height: 36px; text-align: left; padding: 7px 10px; }
     .sidebar-row[data-on="true"] { font-weight: 700; }
     .muted { color: var(--wire-muted); }
     .faint { color: var(--wire-faint); }
     .small { font-size: 11px; }
-    .volume-row { display: grid; gap: 2px; padding: 5px 6px; border: 1px solid var(--wire-soft-line); }
+    .volume-row { display: grid; gap: 3px; min-height: 56px; padding: 6px 8px; border: 1px solid var(--wire-soft-line); }
     .volume-row + .volume-row { margin-top: 4px; }
     .volume-row header { display: flex; justify-content: space-between; gap: 8px; }
     #sidebarSettings { padding: 8px; border-top: 1px solid var(--wire-line); display: grid; gap: 4px; }
@@ -222,11 +222,12 @@
       overflow: hidden;
     }
     #mainToolbar {
+      height: 40px;
       min-height: 40px;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 5px 8px;
+      padding: 0 8px;
       border-bottom: 1px solid var(--wire-line);
       background: var(--wire-paper);
       min-width: 0;
@@ -236,16 +237,18 @@
     #toolbarSearch { margin-left: auto; display: flex; align-items: center; gap: 5px; }
     #toolbarSearch input { width: 210px; }
     #pathBar {
+      height: 30px;
       min-height: 30px;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 8px;
+      padding: 0 8px;
       border-bottom: 1px solid var(--wire-line);
       background: var(--wire-wash);
       overflow-x: auto;
     }
     #pathCrumbs { display: flex; align-items: center; gap: 3px; min-width: max-content; }
+    #pathCrumbs button { padding: 1px 5px; }
     #browserRow {
       position: relative;
       display: grid;
@@ -269,17 +272,18 @@
     .browser-column {
       display: flex;
       flex-direction: column;
-      flex: 0 0 190px;
-      min-width: 176px;
+      flex: 0 0 274px;
+      min-width: 274px;
       min-height: 0;
       border: 1px solid var(--wire-line);
       background: var(--wire-paper);
       overflow: hidden;
     }
-    #columnActive { flex: 0 0 282px; min-width: 282px; }
-    #fusedColumnPair > #columnActive { flex: 0 0 282px; min-width: 282px; }
-    #fusedColumnPair { display: flex; gap: 4px; flex: 0 0 476px; min-height: 0; }
-    #fusedColumnPair > .browser-column { flex: 1 1 0; min-width: 180px; }
+    #columnActive { flex: 0 0 274px; min-width: 274px; }
+    #fusedColumnPair > #columnActive { flex: 0 0 274px; min-width: 274px; }
+    #appShell[data-column-details="expanded"] #fusedColumnPair > #columnActive { flex: 0 0 416px; min-width: 416px; }
+    #fusedColumnPair { display: flex; gap: 4px; flex: 0 0 auto; min-height: 0; }
+    #fusedColumnPair > .browser-column { flex: 0 0 274px; min-width: 274px; }
     .column-header {
       min-height: 38px;
       display: flex;
@@ -292,12 +296,12 @@
     .column-header .section-title { flex: 1; min-width: 0; font-weight: 700; }
     .column-details-header {
       display: grid;
-      grid-template-columns: minmax(90px, 1.6fr) 62px 52px 46px;
-      gap: 4px;
+      grid-template-columns: minmax(110px, 1fr) 84px 70px 64px;
+      gap: 8px;
       padding: 4px 6px;
       border-bottom: 1px solid var(--wire-soft-line);
       color: var(--wire-muted);
-      font-size: 11px;
+      font-size: 9.5px;
       background: var(--wire-paper);
     }
     #appShell[data-column-details="collapsed"] [data-slot="canvas.column.details"] { display: none; }
@@ -342,6 +346,7 @@
     #appShell[data-selection="multi"] [data-preview-variant]:not([data-preview-variant="multi"]) { display: none; }
     .mount-box { min-height: 80px; padding: 8px; display: grid; place-items: center; text-align: center; border: 1px dashed var(--wire-faint); color: var(--wire-muted); }
     .mount-box.tall { min-height: 140px; }
+    .preview-surface { height: 208px; min-height: 208px; }
     .preview-identity { display: grid; gap: 3px; padding: 6px; border: 1px solid var(--wire-soft-line); }
     .preview-actions { display: flex; flex-wrap: wrap; gap: 4px; }
     .metadata-grid { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 4px 8px; }
@@ -362,6 +367,7 @@
     .agent-composer { flex: 0 0 auto; display: grid; gap: 5px; padding-top: 6px; border-top: 1px solid var(--wire-line); }
     .agent-queue, .agent-context { padding: 4px 5px; border: 1px dashed var(--wire-soft-line); color: var(--wire-muted); font-size: 11px; }
     .agent-input textarea { width: 100%; min-height: 58px; resize: vertical; }
+    [data-agent-chat-host][data-presentation="window"] .agent-input textarea { min-height: 76px; }
     .agent-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
     .agent-controls button { padding: 2px 5px; }
     .agent-send { margin-left: auto; }
@@ -442,8 +448,9 @@
     }
     #independentWindowContext { color: var(--wire-muted); font-size: 12px; }
     #independentWindowBody { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
-    .window-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); height: 100%; min-height: 0; }
-    .window-layout.mindmap-layout { grid-template-columns: minmax(210px, 250px) minmax(0, 1fr); }
+    .window-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: 100%; min-height: 0; }
+    .window-layout.agent-window-layout { grid-template-columns: 220px minmax(0, 1fr); }
+    .window-layout.mindmap-layout { grid-template-columns: 300px minmax(0, 1fr); }
 
     /* Shared EditorNavigator */
     .editor-navigator { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--wire-line); background: var(--wire-paper); overflow: hidden; }
@@ -455,6 +462,9 @@
     .navigator-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px; display: grid; gap: 4px; align-content: start; }
     .navigator-status { min-height: 28px; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-top: 1px solid var(--wire-line); color: var(--wire-muted); font-size: 11px; }
     .navigator-toolbar-row { min-height: 36px; display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
+    [data-slot="editor.navigator.document-chrome"], [data-slot="editor.navigator.file-tree-toolbar"] { min-height: 38px; }
+    [data-slot="editor.navigator.file-tree-actions"] { min-height: 32px; }
+    [data-slot="editor.navigator.vcs-summary"] { min-height: 30px; }
     .navigator-toolbar-row input { flex: 1; }
     .navigator-vcs-row { display: flex; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--wire-soft-line); font-size: 11px; color: var(--wire-muted); }
     .navigator-tree-row { display: flex; gap: 4px; text-align: left; }
@@ -467,18 +477,19 @@
     .git-section-picker { padding: 6px 10px; border-bottom: 1px solid var(--wire-line); display: flex; gap: 5px; background: var(--wire-wash); }
     [data-git-section="changes"] [data-git-panel="log"],
     [data-git-section="log"] [data-git-panel="changes"] { display: none; }
-    .git-changes-root { display: grid; grid-template-rows: auto minmax(0, 1fr) 112px 32px; height: 100%; min-height: 0; }
+    .git-changes-root { display: grid; grid-template-rows: auto minmax(0, 1fr) 132px 32px; height: 100%; min-height: 0; }
     .git-changes-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
-    .git-changes-split { display: grid; grid-template-columns: minmax(190px, 0.8fr) minmax(280px, 1.2fr); min-height: 0; }
+    .git-changes-split { display: grid; grid-template-columns: minmax(300px, 360px) minmax(280px, 1fr); min-height: 0; }
     .git-changes-split > * { min-width: 0; min-height: 0; overflow: auto; padding: 6px; }
     .git-changes-split > * + * { border-left: 1px solid var(--wire-line); }
-    .git-commit-dock { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--wire-line); }
+    .git-commit-dock { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--wire-line); }
     .git-commit-dock > * { padding: 6px; overflow: auto; }
     .git-commit-dock > * + * { border-left: 1px solid var(--wire-line); }
+    .git-commit-dock textarea { width: 100%; margin: 4px 0; }
     .git-console { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-top: 1px solid var(--wire-line); background: var(--wire-wash); font-size: 11px; }
     .git-log-root { display: grid; grid-template-rows: auto minmax(0, 1fr) 24px; height: 100%; min-height: 0; }
     .git-log-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 5px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
-    .git-log-split { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; }
+    .git-log-split { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 0; }
     .git-log-sidebar { min-height: 0; overflow: auto; padding: 6px; border-right: 1px solid var(--wire-line); }
     .git-log-main { display: grid; grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr); min-height: 0; }
     .git-log-main > * { min-height: 0; overflow: auto; padding: 6px; }
@@ -512,7 +523,7 @@
     /* Agent window */
     .agent-window-root { display: grid; grid-template-rows: 38px 30px minmax(0, 1fr); height: 100%; min-height: 0; }
     .agent-window-topbar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
-    .agent-window-body { display: grid; grid-template-columns: 190px 220px minmax(0, 1fr); min-height: 0; min-width: 0; }
+    .agent-window-body { display: grid; grid-template-columns: 208px 236px minmax(0, 1fr); min-height: 0; min-width: 0; }
     .agent-rail { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--wire-line); background: var(--wire-paper); }
     .agent-rail-header { min-height: 38px; display: flex; align-items: center; gap: 5px; padding: 5px 7px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
     .agent-rail-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px; display: grid; gap: 4px; align-content: start; }
@@ -539,7 +550,7 @@
     .property-toolbar { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-paper); }
     .property-toolbar .spacer { flex: 1; }
     .property-legend { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); color: var(--wire-muted); font-size: 11px; overflow-x: auto; white-space: nowrap; }
-    .property-split { display: grid; grid-template-columns: minmax(0, 1fr) 280px; min-height: 0; }
+    .property-split { display: grid; grid-template-columns: minmax(0, 1fr) 276px; min-height: 0; }
     .property-canvas { position: relative; min-width: 0; min-height: 0; padding: 8px; overflow: auto; border-right: 1px solid var(--wire-line); }
     .property-zoom { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--wire-line); background: var(--wire-paper); }
     .property-inspector { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -613,7 +624,7 @@
         border-left: 1px solid var(--wire-line);
       }
       #appShell[data-inspector="closed"] #inspector { display: none; }
-      #mainToolbar { flex-wrap: wrap; }
+      #mainToolbar { height: auto; min-height: 40px; padding: 5px 8px; flex-wrap: wrap; }
       #toolbarSearch { margin-left: 0; }
     }
     @media (max-width: 900px) {
@@ -753,7 +764,7 @@
 <main id="desktop" data-slot="desktop" data-component="DesktopStage" data-mount="layout" data-region="demo" data-collapsible="false" data-hideable="false">
   <!-- SLOT app.window | COMPONENT MainWindow | OWNER Demo structure -->
   <article id="mainWindow" class="app-window" data-slot="app.window" data-component="MainWindow" data-mount="layout" data-region="app-window" data-collapsible="false" data-hideable="false" data-size-min="1000px" data-size-max="none" data-annotate>
-    <div id="appShell" data-slot="app.shell" data-component="MainWindowShell" data-mount="layout" data-region="app-window" data-sidebar="expanded" data-extension="expanded" data-inspector="open" data-inspector-mode="preview" data-selection="single" data-column-details="expanded" data-curtain="closed" data-open-menu="closed" data-more-menu="closed" data-column-rules="closed">
+    <div id="appShell" data-slot="app.shell" data-component="MainWindowShell" data-mount="layout" data-region="app-window" data-sidebar="expanded" data-extension="expanded" data-inspector="open" data-inspector-mode="preview" data-selection="single" data-column-details="collapsed" data-curtain="closed" data-open-menu="closed" data-more-menu="closed" data-column-rules="closed">
 
       <!-- SLOT sidebar | COMPONENT KiteSidebarColumn | OWNER Demo column + Coding sidebar -->
       <aside id="sidebarColumn" data-slot="sidebar" data-component="KiteSidebarColumn" data-mount="layout" data-region="sidebar" data-collapsible="true" data-hideable="true" data-size-min="218px" data-size-max="218px" data-annotate>
@@ -1042,7 +1053,7 @@
                     <!-- STATE MATRIX preview.single | initial / loading / empty / error / no-permission / partial-data -->
                     <div class="preview-variant" data-preview-variant="single" data-slot="preview.single" data-component="KitePreviewPane" data-mount="replace" data-region="inspector" data-required-states="initial,loading,empty,error,no-permission,partial-data" data-annotate>
                       <!-- SLOT preview.surface | COMPONENT KitePreviewSurface | OWNER Coding component -->
-                      <div class="mount-box tall" data-slot="preview.surface" data-component="KitePreviewSurface" data-mount="replace" data-region="inspector" data-required-states="initial,loading,error,partial-data">Quick Look / 文本 / 图片预览挂载区</div>
+                      <div class="mount-box tall preview-surface" data-slot="preview.surface" data-component="KitePreviewSurface" data-mount="replace" data-region="inspector" data-required-states="initial,loading,error,partial-data">Quick Look / 文本 / 图片预览挂载区</div>
                       <!-- SLOT preview.identity | COMPONENT KitePreviewIdentity | OWNER Coding component -->
                       <div class="preview-identity" data-slot="preview.identity" data-component="KitePreviewIdentity" data-mount="replace" data-region="inspector">
                         <strong>README.md</strong>
@@ -1515,7 +1526,7 @@
 
 <!-- SLOT agent.window | COMPONENT KiteAgentWindowWorkspace | OWNER Demo IA placeholder -->
 <template data-window-template="agentWindow" data-window-title="Agent 独立窗口" data-window-context="EditorNavigatorShell · 工作区 / 会话 / Chat 三栏" data-window-min-width="1180" data-window-min-height="640">
-  <div class="window-layout" data-window-root data-region="agent-window">
+  <div class="window-layout agent-window-layout" data-window-root data-region="agent-window">
     <div data-nav-template="document"></div>
 
     <section class="agent-window-root" data-slot="agent.window" data-component="KiteAgentWindowWorkspace" data-mount="layout" data-region="agent-window" data-annotate>
@@ -1733,7 +1744,7 @@
     inspectorTab: validInspectorTabs.includes(savedInspectorTab) ? savedInspectorTab : "preview",
     selection: validSelections.includes(params.get("selection")) ? params.get("selection") : "single",
     selectedName: "README.md",
-    columnDetails: params.get("columnDetails") !== "collapsed",
+    columnDetails: params.has("columnDetails") ? params.get("columnDetails") !== "collapsed" : false,
     curtain: params.get("curtain") === "open",
     activeTab: validTabs.includes(params.get("tab")) ? params.get("tab") : "design-system",
     openMenu: false,
@@ -1899,7 +1910,7 @@
       inspectorTab: "preview",
       selection: "single",
       selectedName: "README.md",
-      columnDetails: true,
+      columnDetails: false,
       curtain: false,
       activeTab: "design-system",
       openMenu: false,

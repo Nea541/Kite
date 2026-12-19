@@ -91,7 +91,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `?inspector=open|closed`
 - `?inspectorTab=preview|agent`
 - `?selection=empty|single|multi`
-- `?columnDetails=expanded|collapsed`
+- `?columnDetails=expanded|collapsed`（默认 `collapsed`，与当前 `columnDetailsVisible` 默认值一致）
 - `?curtain=open|closed`
 - `?tab=design-system|kite`
 - `?window=gitWindow|documentWindow|mindmapWindow|agentWindow|propertyWindow`
