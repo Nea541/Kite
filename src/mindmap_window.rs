@@ -11,6 +11,7 @@ use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -385,6 +386,7 @@ struct MindmapViewportCacheKey {
 pub struct MindmapWindow {
     path: PathBuf,
     embedded: bool,
+    allow_close: bool,
     document: MindmapDocumentDto,
     core_document: MindmapCoreDocumentDto,
     sheet_index: usize,
@@ -467,7 +469,52 @@ pub(crate) enum MindmapDocumentEvent {
     SavedAs(Result<PathBuf, String>),
 }
 
+thread_local! {
+    static OPEN_MINDMAP_WINDOWS: RefCell<Vec<(PathBuf, AnyWindowHandle)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn mindmap_window_paths_match(first: &Path, second: &Path) -> bool {
+    same_file_path(first, second).unwrap_or_else(|_| {
+        let first = first.to_string_lossy();
+        let second = second.to_string_lossy();
+        if cfg!(windows) {
+            first.eq_ignore_ascii_case(&second)
+        } else {
+            first == second
+        }
+    })
+}
+
+fn forget_open_mindmap_window(path: &Path, window_id: gpui_kit::WindowId) {
+    OPEN_MINDMAP_WINDOWS.with(|windows| {
+        windows.borrow_mut().retain(|(registered_path, handle)| {
+            handle.window_id() != window_id || !mindmap_window_paths_match(registered_path, path)
+        });
+    });
+}
+
 pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), String> {
+    let existing = OPEN_MINDMAP_WINDOWS.with(|windows| {
+        windows
+            .borrow()
+            .iter()
+            .find(|(registered_path, _)| mindmap_window_paths_match(registered_path, &path))
+            .map(|(_, handle)| *handle)
+    });
+    if let Some(handle) = existing {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return Ok(());
+        }
+        OPEN_MINDMAP_WINDOWS.with(|windows| {
+            windows
+                .borrow_mut()
+                .retain(|(_, registered)| registered.window_id() != handle.window_id());
+        });
+    }
+
     let title = path
         .file_name()
         .map(|name| format!("Kite Mindmap · {}", name.to_string_lossy()))
@@ -481,10 +528,14 @@ pub(crate) fn open_mindmap_window(path: PathBuf, cx: &mut App) -> Result<(), Str
         window_min_size: Some(size(px(860.), px(600.))),
         ..Default::default()
     };
+    let path_for_window = path.clone();
     let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| MindmapWindow::new(path.clone(), window, cx))
+        cx.new(|cx| MindmapWindow::new(path_for_window, window, cx))
     })
     .map_err(|error| format!("无法打开 Mindmap 编辑器：{error}"))?;
+    OPEN_MINDMAP_WINDOWS.with(|windows| {
+        windows.borrow_mut().push((path, handle));
+    });
     let _ = handle.update(cx, |_, window, _| window.activate_window());
     Ok(())
 }
@@ -671,6 +722,7 @@ impl MindmapWindow {
         let mut this = Self {
             path: path.clone(),
             embedded,
+            allow_close: false,
             document: MindmapDocumentDto {
                 path: path.display().to_string(),
                 content_json: "[]".to_string(),
@@ -765,6 +817,9 @@ impl MindmapWindow {
         this.reload(cx);
         this.sync_advanced_inputs(window, cx);
         this.sync_content_inputs(window, cx);
+        if !embedded {
+            this.install_close_guard(window, cx);
+        }
         cx.defer_in(window, move |this, window, cx| {
             this.fit_canvas(cx);
             if !embedded {
@@ -774,6 +829,115 @@ impl MindmapWindow {
             cx.notify();
         });
         this
+    }
+
+    fn install_close_guard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let window_id = window.window_handle().window_id();
+        window.on_window_should_close(cx, move |window, app| {
+            let Some(entity) = weak.upgrade() else {
+                return true;
+            };
+            let (allow_close, dirty, path) = entity.read_with(app, |this, _| {
+                (this.allow_close, this.is_dirty(), this.path.clone())
+            });
+            if allow_close || !dirty {
+                forget_open_mindmap_window(&path, window_id);
+                return true;
+            }
+            if window.has_active_dialog(app) {
+                return false;
+            }
+            let dialog_entity = entity.downgrade();
+            let path_for_discard = path.clone();
+            let path_for_save = path;
+            window.open_dialog(app, move |_dialog, _, cx| {
+                let discard = dialog_entity.clone();
+                let save = dialog_entity.clone();
+                let path_for_discard = path_for_discard.clone();
+                let path_for_save = path_for_save.clone();
+                Dialog::new(cx)
+                    .title("有未保存的更改")
+                    .content(|content, _, _| {
+                        content.child("这个 Mindmap 尚未保存。关闭前要保存吗？")
+                    })
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                Button::new("mindmap-close-cancel")
+                                    .label("取消")
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                Button::new("mindmap-close-discard")
+                                    .danger()
+                                    .label("不保存")
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let discarded = discard
+                                            .update(cx, |this, cx| {
+                                                if !this.is_dirty() {
+                                                    this.allow_close = true;
+                                                    return true;
+                                                }
+                                                let Some(session) = this.session.clone() else {
+                                                    this.fail("Mindmap capability session 不可用");
+                                                    cx.notify();
+                                                    return false;
+                                                };
+                                                match capability::mindmap_recovery_discard(
+                                                    &this.recovery_path,
+                                                    session.content.content_json.clone(),
+                                                ) {
+                                                    Ok(()) => {
+                                                        this.allow_close = true;
+                                                        true
+                                                    }
+                                                    Err(error) => {
+                                                        this.fail(format!(
+                                                            "无法丢弃未保存改动：{error}"
+                                                        ));
+                                                        cx.notify();
+                                                        false
+                                                    }
+                                                }
+                                            })
+                                            .unwrap_or(false);
+                                        if discarded {
+                                            forget_open_mindmap_window(
+                                                &path_for_discard,
+                                                window_id,
+                                            );
+                                            window.remove_window();
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("mindmap-close-save")
+                                    .primary()
+                                    .label("保存并关闭")
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let saved = save
+                                            .update(cx, |this, cx| {
+                                                if this.flush_dirty(cx) {
+                                                    this.allow_close = true;
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            })
+                                            .unwrap_or(false);
+                                        if saved {
+                                            forget_open_mindmap_window(&path_for_save, window_id);
+                                            window.remove_window();
+                                        }
+                                    }),
+                            ),
+                    )
+            });
+            false
+        });
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -7135,6 +7299,13 @@ mod save_as_and_viewport_tests {
     }
 
     #[test]
+    fn xmind_path_detection_is_case_insensitive() {
+        assert!(is_xmind_path(Path::new("map.xmind")));
+        assert!(is_xmind_path(Path::new("MAP.XMIND")));
+        assert!(!is_xmind_path(Path::new("map.md")));
+    }
+
+    #[test]
     fn save_as_writer_refuses_an_existing_target_without_confirmation() {
         let directory = temporary_directory("overwrite");
         let path = directory.join("report.xmind");
@@ -7272,6 +7443,12 @@ mod save_as_and_viewport_tests {
         let screen_right = 2000.0 + 50.0 + delta_x;
         assert!(screen_right <= 800.0 - 36.0 + 0.01);
     }
+}
+
+pub(crate) fn is_xmind_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xmind"))
 }
 
 #[cfg(all(test, target_os = "windows"))]

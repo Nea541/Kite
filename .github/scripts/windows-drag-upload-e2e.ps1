@@ -246,7 +246,7 @@ function Find-ColumnHeaderBottom {
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
         $ProcessId
     )
-    $headerNames = @("搜索此分栏", "分栏显示规则")
+    $headerNames = @("分栏显示规则")
     $bottoms = @()
     foreach ($element in $rootElement.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
@@ -448,7 +448,7 @@ function Test-BrowserUpload {
             # rightmost column of the three-column layout.
             $fromX = [int]($rect.Left + ($rect.Width * 0.75))
             if ($null -ne $columnHeaderBottom) {
-                # The first file row follows the 32 px column header and 30 px row.
+                # The first file row follows the 39 px column header and 30 px row.
                 $fromY = [int]($columnHeaderBottom + 15)
             } else {
                 $fromY = [int]($rect.Top + 178)

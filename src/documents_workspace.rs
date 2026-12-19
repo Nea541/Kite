@@ -1,13 +1,18 @@
+use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
-use crate::actions::{NewDocument, OpenWorkbenchDocument, SaveEditorAs};
+use crate::actions::{
+    CloseTab, NewDocument, NextTab, OpenWorkbenchDocument, PreviousTab, SaveEditorAs,
+};
 use crate::mindmap_window::{
     MindmapDocumentEvent, MindmapWindow, create_new_mindmap_file, ensure_xmind_extension,
 };
 use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
 use crate::windows_capability_ui as session;
-use crate::windows_capability_ui::{DocumentTab, WorkbenchTab, document_paths_equal};
+use crate::windows_capability_ui::{
+    DocumentTab, WorkbenchTab, WorkbenchTabKind, document_paths_equal,
+};
 use crate::windows_capability_ui::{
     EditorRegistry, EntryKind, FileEntry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT,
     PROVIDER_XMIND,
@@ -33,6 +38,13 @@ const DOCUMENT_TAB_WIDTH: f32 = 154.;
 pub(crate) enum OpenDocumentOutcome {
     Opened,
     External,
+}
+
+pub(crate) fn is_documents_workspace_path(path: &Path) -> bool {
+    session::resolve_workbench_document(path, None).is_ok_and(|resolution| {
+        !resolution.external_required
+            && matches!(resolution.descriptor.view_kind.as_str(), "text" | "image")
+    })
 }
 
 struct ClosePrompt {
@@ -138,6 +150,7 @@ pub(crate) struct DocumentsWorkspace {
     tab: WorkbenchTab,
     registry: EditorRegistry,
     entries: Vec<DocumentEntry>,
+    standalone: bool,
     close_prompt: Option<ClosePrompt>,
     conflict_prompt: Option<ConflictPrompt>,
     error: Option<SharedString>,
@@ -147,6 +160,24 @@ pub(crate) struct DocumentsWorkspace {
 
 impl DocumentsWorkspace {
     pub(crate) fn new(tab: WorkbenchTab, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(tab, false, window, cx)
+    }
+
+    fn new_standalone(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_mode(
+            WorkbenchTab::new(WorkbenchTabKind::Documents),
+            true,
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_mode(
+        tab: WorkbenchTab,
+        standalone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let registry = EditorRegistry::builtin();
         let requested_active_path = tab
             .active_document_tab
@@ -217,6 +248,7 @@ impl DocumentsWorkspace {
             tab,
             registry,
             entries,
+            standalone,
             close_prompt: None,
             conflict_prompt: None,
             error: None,
@@ -1012,7 +1044,7 @@ impl DocumentsWorkspace {
         self.tab.close_document(document_id);
         self.entries
             .retain(|entry| entry.document.document_id != document_id);
-        if self.close_window_when_clean {
+        if self.close_window_when_clean || (self.standalone && self.entries.is_empty()) {
             if self.has_dirty_documents(cx) {
                 self.close_first_dirty(window, cx);
             } else {
@@ -1158,6 +1190,21 @@ impl DocumentsWorkspace {
                     .items_center()
                     .overflow_x_scroll()
                     .children(tabs),
+            )
+            .child(
+                Button::new("documents-open-tab")
+                    .ghost()
+                    .compact()
+                    .size(px(24.))
+                    .p_0()
+                    .rounded(px(6.))
+                    .flex_shrink_0()
+                    .icon(IconName::Plus)
+                    .tooltip("打开文档…")
+                    .accessibility_label("打开文档")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.on_open_document_action(&OpenWorkbenchDocument, window, cx)
+                    })),
             )
             .into_any_element()
     }
@@ -1373,23 +1420,18 @@ impl Render for DocumentsWorkspace {
             })
             .when_some(active, |this, active| {
                 this.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .p(px(12.))
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .min_h_0()
-                                .rounded(px(crate::gpui_theme::PANEL_RADIUS))
-                                .overflow_hidden()
-                                .bg(crate::gpui_theme::glass_surface(cx, true))
-                                .border_1()
-                                .border_color(crate::gpui_theme::glass_border(cx))
-                                .shadow_sm()
-                                .child(active),
-                        ),
+                    div().flex_1().min_h_0().w_full().p(px(12.)).child(
+                        v_flex()
+                            .size_full()
+                            .min_h_0()
+                            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+                            .overflow_hidden()
+                            .bg(crate::gpui_theme::glass_surface(cx, true))
+                            .border_1()
+                            .border_color(crate::gpui_theme::glass_border(cx))
+                            .shadow_sm()
+                            .child(active),
+                    ),
                 )
             })
             .when(self.entries.is_empty(), |this| {
@@ -1412,7 +1454,38 @@ impl Render for DocumentsWorkspace {
                                 .text_xs()
                                 .text_center()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("在 Files 中双击文本、Markdown 或 XMind 文件，即可在这里打开文档页签。"),
+                                .child("打开 Markdown、文本或图片文档，或新建一个 Markdown 文件。"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("documents-empty-open")
+                                        .primary()
+                                        .label("打开文档…")
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.on_open_document_action(
+                                                    &OpenWorkbenchDocument,
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    Button::new("documents-empty-new")
+                                        .label("新建文档…")
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.on_new_document_action(
+                                                    &NewDocument,
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )),
+                                ),
                         ),
                 )
             })
@@ -1421,6 +1494,171 @@ impl Render for DocumentsWorkspace {
                 this.child(conflict_prompt)
             })
     }
+}
+
+#[derive(Clone)]
+struct DocumentsWindowRegistration {
+    window: AnyWindowHandle,
+    host: WeakEntity<DocumentsWindow>,
+}
+
+thread_local! {
+    static DOCUMENTS_WINDOW: RefCell<Option<DocumentsWindowRegistration>> = const { RefCell::new(None) };
+}
+
+fn clear_documents_window_registration(window_id: gpui_kit::WindowId) {
+    DOCUMENTS_WINDOW.with(|registration| {
+        let mut registration = registration.borrow_mut();
+        if registration
+            .as_ref()
+            .is_some_and(|registered| registered.window.window_id() == window_id)
+        {
+            *registration = None;
+        }
+    });
+}
+
+pub(crate) struct DocumentsWindow {
+    workspace: Entity<DocumentsWorkspace>,
+    _workspace_subscription: Subscription,
+}
+
+impl DocumentsWindow {
+    fn new(initial_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let workspace = cx.new(|cx| {
+            let mut workspace = DocumentsWorkspace::new_standalone(window, cx);
+            let mut failures = Vec::new();
+            for path in initial_paths {
+                if let Err(error) = workspace.open_path(&path, window, cx) {
+                    failures.push(format!("{}：{error}", path.display()));
+                }
+            }
+            workspace.error = (!failures.is_empty()).then(|| failures.join("；").into());
+            workspace
+        });
+        let workspace_subscription = cx.subscribe_in(
+            &workspace,
+            window,
+            |_, _, event: &DocumentsWorkspaceEvent, window, _| {
+                if *event == DocumentsWorkspaceEvent::ReadyToCloseWindow {
+                    clear_documents_window_registration(window.window_handle().window_id());
+                    window.remove_window();
+                }
+            },
+        );
+        let workspace_for_close = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, app| {
+            let Some(workspace) = workspace_for_close.upgrade() else {
+                return true;
+            };
+            if workspace.read(app).has_dirty_documents(app) {
+                workspace.update(app, |workspace, cx| {
+                    workspace.begin_window_close(window, cx);
+                });
+                false
+            } else {
+                clear_documents_window_registration(window.window_handle().window_id());
+                true
+            }
+        });
+        Self {
+            workspace,
+            _workspace_subscription: workspace_subscription,
+        }
+    }
+
+    fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |workspace, cx| {
+            let mut failures = Vec::new();
+            for path in paths {
+                if let Err(error) = workspace.open_path(path, window, cx) {
+                    failures.push(format!("{}：{error}", path.display()));
+                }
+            }
+            workspace.error = (!failures.is_empty()).then(|| failures.join("；").into());
+            workspace.focus_active(window, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
+impl Render for DocumentsWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("documents-window")
+            .size_full()
+            .bg(crate::gpui_theme::window_backdrop(cx))
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.close_active(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.next_tab(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.previous_tab(window, cx));
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.workspace.clone()),
+            )
+    }
+}
+
+pub(crate) fn open_documents_window(paths: Vec<PathBuf>, cx: &mut App) -> Result<(), String> {
+    let existing = DOCUMENTS_WINDOW.with(|registration| registration.borrow().clone());
+    if let Some(existing) = existing {
+        if let Some(host) = existing.host.upgrade() {
+            let paths_for_update = paths.clone();
+            if cx
+                .update_window(existing.window, move |_, window, cx| {
+                    host.update(cx, |host, cx| {
+                        host.open_paths(&paths_for_update, window, cx);
+                    });
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        clear_documents_window_registration(existing.window.window_id());
+    }
+
+    let title = paths
+        .first()
+        .and_then(|path| path.file_name())
+        .map(|name| format!("Documents — {}", name.to_string_lossy()))
+        .unwrap_or_else(|| "Kite Documents".to_string());
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        window_background: WindowBackgroundAppearance::Blurred,
+        window_bounds: Some(WindowBounds::centered(size(px(1_180.), px(800.)), cx)),
+        window_min_size: Some(size(px(900.), px(600.))),
+        ..Default::default()
+    };
+    let (window_handle, host) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| DocumentsWindow::new(paths, window, cx))
+    })
+    .map_err(|error| format!("无法打开 Documents 窗口：{error}"))?;
+    DOCUMENTS_WINDOW.with(|registration| {
+        *registration.borrow_mut() = Some(DocumentsWindowRegistration {
+            window: window_handle,
+            host: host.downgrade(),
+        });
+    });
+    let _ = window_handle.update(cx, |_, window, _| window.activate_window());
+    Ok(())
 }
 
 fn normalize_save_as_path(original: &Path, selected: PathBuf, provider_id: &str) -> PathBuf {

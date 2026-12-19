@@ -1055,13 +1055,24 @@ final class KiteModel: ObservableObject {
     }
 
     private func updatePreferences(_ update: (inout KiteSettingsSnapshot) -> Void) {
-        var next = preferences
-        update(&next)
-        do {
-            preferences = try capability.settingsUpdate(next)
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        for attempt in 0..<3 {
+            var next = preferences
+            update(&next)
+            do {
+                preferences = try capability.settingsUpdate(next)
+                errorMessage = nil
+                return
+            } catch {
+                let message = error.localizedDescription
+                if attempt < 2,
+                   message.contains("settings_revision_conflict"),
+                   let refreshed = try? capability.settingsGet() {
+                    preferences = refreshed
+                    continue
+                }
+                errorMessage = message
+                return
+            }
         }
     }
 
@@ -1516,8 +1527,8 @@ final class KiteModel: ObservableObject {
             PerformanceTrace.mark("macos.directory_navigation_end")
             if cached.totalEntries > UInt64(cached.entries.count) {
                 PerformanceTrace.mark("macos.directory_navigation_partial")
-                schedulePostNavigationRefresh()
             }
+            schedulePostNavigationRefresh()
             directoryNavigationTask = nil
             syncColumnDirectoryWatchers()
             return
@@ -1594,8 +1605,8 @@ final class KiteModel: ObservableObject {
                 PerformanceTrace.mark("macos.directory_navigation_end")
                 if listing.totalEntries > UInt64(listing.entries.count) {
                     PerformanceTrace.mark("macos.directory_navigation_partial")
-                    self.schedulePostNavigationRefresh()
                 }
+                self.schedulePostNavigationRefresh()
             case .failure(let error):
                 self.tabs[currentTabIndex].columns[columnIndex].isLoading = false
                 self.tabs[currentTabIndex].columns[columnIndex].loadError = error.localizedDescription
@@ -4242,7 +4253,10 @@ final class KiteModel: ObservableObject {
 
     private func loadAncestorColumns(tabID: UUID, path: String, generation: UInt64) {
         let ancestors = ancestorPaths(for: path).dropLast()
-        guard !ancestors.isEmpty else { return }
+        guard !ancestors.isEmpty else {
+            schedulePostNavigationRefresh()
+            return
+        }
         let capability = self.capability
         Task { [weak self] in
             let listings = await Task.detached(priority: .utility) {
@@ -4273,6 +4287,7 @@ final class KiteModel: ObservableObject {
             self.tabs[currentIndex].columns = columns
             self.firstContentGeneration &+= 1
             self.syncColumnDirectoryWatchers()
+            self.schedulePostNavigationRefresh()
             PerformanceTrace.mark("macos.ancestor_columns_loaded")
         }
     }
@@ -4377,16 +4392,39 @@ final class KiteModel: ObservableObject {
         }
         let column = tabs[tabIndex].columns[index]
         let rule = column.storedRule
-        storedColumnViewRules.rules[normalizedRulePath(column.path)] = rule
-        storedColumnViewRules.defaultRule = rule.withoutCollapsedGroups
+        let pathKey = normalizedRulePath(column.path)
+        let defaultRule = rule.withoutCollapsedGroups
+        storedColumnViewRules.rules[pathKey] = rule
+        storedColumnViewRules.defaultRule = defaultRule
         pruneStoredColumnViewRules()
-        var next = preferences
-        next.defaultColumnRule = storedColumnViewRules.defaultRule
-        next.columnRules = storedColumnViewRules.rules
-        do {
-            preferences = try capability.settingsUpdate(next)
-        } catch {
-            errorMessage = error.localizedDescription
+        for attempt in 0..<3 {
+            var next = preferences
+            next.defaultColumnRule = defaultRule
+            next.columnRules = storedColumnViewRules.rules
+            do {
+                preferences = try capability.settingsUpdate(next)
+                errorMessage = nil
+                return
+            } catch {
+                let message = error.localizedDescription
+                if attempt < 2,
+                   message.contains("settings_revision_conflict"),
+                   let refreshed = try? capability.settingsGet() {
+                    preferences = refreshed
+                    var mergedRules = refreshed.columnRules
+                    for (key, storedRule) in storedColumnViewRules.rules {
+                        mergedRules[key] = storedRule
+                    }
+                    storedColumnViewRules = StoredColumnViewRules(
+                        defaultRule: defaultRule,
+                        rules: mergedRules
+                    )
+                    pruneStoredColumnViewRules()
+                    continue
+                }
+                errorMessage = message
+                return
+            }
         }
     }
 

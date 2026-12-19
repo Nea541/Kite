@@ -7,26 +7,95 @@ use crate::windows_capability_ui::{
     self as ui_preferences, AgentContext, AgentContextMode, AgentConversation, AgentLaunchRequest,
     AgentMessage, AgentMessageRole, AgentPath, AgentPermissionDecision, AgentProfile,
     AgentProfileSnapshot, AgentRuntimeSnapshot, AgentRuntimeState, AgentSessionPhase,
-    AgentWorkingDirectoryStatus, WorkingDirectoryPolicy,
+    AgentWorkingDirectoryStatus, PermissionPolicy, WorkingDirectoryPolicy,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Side, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kite_core::agent_permission_ui::{permission_action_enabled, permission_action_label};
 use kite_core::core_api::{CoreClient, CoreRequest};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentInteractionMode {
+    Standard,
+    Fast,
+    Plan,
+}
+
+impl AgentInteractionMode {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Standard => "标准",
+            Self::Fast => "快速",
+            Self::Plan => "计划",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Standard => "遵循所选 Harness 的默认执行策略。",
+            Self::Fast => "减少额外探索，优先执行并给出可执行结果。",
+            Self::Plan => "先拆解步骤与风险，确认后再执行或修改文件。",
+        }
+    }
+}
+
+/// Mirrors `KiteAgentHarnessKind` in the macOS SwiftUI app so both frontends
+/// classify a profile and render the same provider mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentHarnessKind {
+    ClaudeCode,
+    Codex,
+    Generic,
+}
+
+impl AgentHarnessKind {
+    fn from_profile(profile: Option<&AgentProfile>) -> Self {
+        profile.map_or(Self::Generic, |profile| {
+            Self::from_identity(&format!(
+                "{} {} {}",
+                profile.id,
+                profile.name,
+                profile.executable.as_deref().unwrap_or_default()
+            ))
+        })
+    }
+
+    fn from_identity(identity: &str) -> Self {
+        let identity = identity.to_lowercase();
+        if identity.contains("claude") {
+            Self::ClaudeCode
+        } else if identity.contains("codex") {
+            Self::Codex
+        } else {
+            Self::Generic
+        }
+    }
+
+    fn supports_fast_mode(self) -> bool {
+        self == Self::Codex
+    }
+}
+
 pub(crate) struct AgentPanel {
     context: Option<AgentContext>,
+    workspace_folder: Option<PathBuf>,
     mode: AgentContextMode,
     phase: AgentSessionPhase,
     profile: Option<AgentProfile>,
+    profiles: AgentProfileSnapshot,
+    thinking_enabled: bool,
+    search_enabled: bool,
+    interaction_mode: AgentInteractionMode,
     core_client: CoreClient,
     session_id: Option<String>,
     snapshot: AgentRuntimeSnapshot,
@@ -47,6 +116,38 @@ pub(crate) struct AgentPanel {
     _prompt_subscription: Subscription,
 }
 
+/// Renders the shared [`AgentPanel`] as the main window's inspector surface.
+///
+/// The standalone Agent window renders [`AgentPanel`] directly and keeps its
+/// own title/action header. The inspector already owns the unified right-pane
+/// header, so this wrapper strips the duplicate header and exposes the compact
+/// inspector presentation used by macOS SwiftUI.
+pub(crate) struct AgentInspectorPanel {
+    panel: Entity<AgentPanel>,
+    _subscription: Subscription,
+}
+
+impl AgentInspectorPanel {
+    pub(crate) fn new(
+        panel: Entity<AgentPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.observe_in(&panel, window, |_, _, _, cx| cx.notify());
+        Self {
+            panel,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for AgentInspectorPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel
+            .update(cx, |panel, cx| panel.render_inspector(window, cx))
+    }
+}
+
 impl AgentPanel {
     pub(crate) fn new(
         window: &mut Window,
@@ -54,8 +155,13 @@ impl AgentPanel {
         agent_profiles: AgentProfileSnapshot,
     ) -> Self {
         let prompt_input = cx.new(|cx| {
+            let placeholder = if cfg!(target_os = "macos") {
+                "向 Agent 询问当前目录，⌘↩ 发送"
+            } else {
+                "向 Agent 询问当前目录，Ctrl+Enter 发送"
+            };
             TextareaState::new(window, cx)
-                .placeholder("让 Agent 修改代码，使用 @ 引用文件，或输入 / 命令")
+                .placeholder(placeholder)
                 .auto_grow(2, 6)
                 .submit_on_enter(true)
                 .clean_on_escape()
@@ -78,9 +184,14 @@ impl AgentPanel {
         };
         let mut panel = Self {
             context: None,
+            workspace_folder: None,
             mode: AgentContextMode::Fixed,
             phase,
             profile,
+            profiles: agent_profiles,
+            thinking_enabled: false,
+            search_enabled: false,
+            interaction_mode: AgentInteractionMode::Standard,
             core_client: CoreClient::new(),
             session_id: None,
             snapshot: AgentRuntimeSnapshot::default(),
@@ -211,7 +322,17 @@ impl AgentPanel {
         agent_profiles: AgentProfileSnapshot,
         cx: &mut Context<Self>,
     ) {
-        self.profile = agent_profiles.default_profile().cloned();
+        self.profiles = agent_profiles.clone();
+        let selected_profile_id = self.profile.as_ref().map(|profile| profile.id.clone());
+        self.profile = selected_profile_id
+            .and_then(|id| {
+                agent_profiles
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == id)
+                    .cloned()
+            })
+            .or_else(|| agent_profiles.default_profile().cloned());
         let selected_working_directory = self.working_directory_selection.clone();
         if let (Some(profile), Some(context)) = (self.profile.as_ref(), self.context.as_mut())
             && let Ok(resolved) = ui_preferences::resolve_agent_context(
@@ -319,6 +440,220 @@ impl AgentPanel {
 
     pub(crate) fn follows_selection(&self) -> bool {
         self.mode == AgentContextMode::FollowSelection
+    }
+
+    pub(crate) fn set_workspace_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if self.workspace_folder.as_deref() == Some(folder.as_path()) {
+            return;
+        }
+        let had_workspace = self.workspace_folder.is_some();
+        self.workspace_folder = Some(folder);
+        if self.context.is_none() && !self.is_running() {
+            if had_workspace {
+                self.conversation_id = ui_preferences::new_agent_conversation_id();
+                self.history.clear();
+                self.turn_id = 0;
+                self.sent_prompt.clear();
+                self.snapshot = AgentRuntimeSnapshot::default();
+                self.saved_terminal_snapshot = false;
+                self.set_output("", cx);
+            }
+            self.phase = if self.profile.is_some() {
+                AgentSessionPhase::Ended
+            } else {
+                AgentSessionPhase::Unconfigured
+            };
+        }
+        cx.notify();
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(
+            self.phase,
+            AgentSessionPhase::Loading | AgentSessionPhase::Running
+        )
+    }
+
+    pub(crate) fn create_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_runtime();
+        self.profile = ui_preferences::load_default_agent_profile();
+        if self.profile.is_none() {
+            self.phase = AgentSessionPhase::Unconfigured;
+            self.notice = Some("请先配置 Agent".into());
+            cx.notify();
+            return;
+        }
+        self.context = None;
+        self.working_directory_selection = None;
+        self.conversation_id = ui_preferences::new_agent_conversation_id();
+        self.history.clear();
+        self.turn_id = 0;
+        self.sent_prompt.clear();
+        self.snapshot = AgentRuntimeSnapshot::default();
+        self.saved_terminal_snapshot = false;
+        self.auto_follow_output = true;
+        self.notice = Some("已创建新会话".into());
+        self.phase = AgentSessionPhase::Ended;
+        self.prompt_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.set_output("", cx);
+        cx.notify();
+    }
+
+    fn current_profile_supports_fast_mode(&self) -> bool {
+        self.profile
+            .as_ref()
+            .is_some_and(profile_supports_fast_mode)
+    }
+
+    fn selected_model_label(&self) -> String {
+        let Some(profile) = self.profile.as_ref() else {
+            return "选择模型".to_string();
+        };
+        let model = profile
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty());
+        model
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                let name = profile.name.trim();
+                (!name.is_empty()).then(|| name.to_string())
+            })
+            .unwrap_or_else(|| "选择模型".to_string())
+    }
+
+    fn select_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        if self.is_running() {
+            self.notice = Some("运行中的会话不能切换 Harness 或模型".into());
+            cx.notify();
+            return;
+        }
+        match ui_preferences::set_default_agent_profile(profile_id) {
+            Ok(snapshot) => {
+                let label = snapshot
+                    .default_profile()
+                    .map(|profile| {
+                        profile
+                            .model
+                            .clone()
+                            .unwrap_or_else(|| profile.name.clone())
+                    })
+                    .unwrap_or_else(|| "模型".to_string());
+                self.profiles = snapshot;
+                self.profile = self.profiles.default_profile().cloned();
+                if !self.current_profile_supports_fast_mode()
+                    && self.interaction_mode == AgentInteractionMode::Fast
+                {
+                    self.interaction_mode = AgentInteractionMode::Standard;
+                }
+                self.notice = Some(format!("已切换到 {label}").into());
+                self.phase = if self.profile.is_some() {
+                    AgentSessionPhase::Ended
+                } else {
+                    AgentSessionPhase::Unconfigured
+                };
+            }
+            Err(error) => {
+                self.phase = AgentSessionPhase::Error;
+                self.notice = Some(error.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_permission_policy(&mut self, policy: PermissionPolicy, cx: &mut Context<Self>) {
+        if self.is_running() {
+            self.notice = Some("运行中的会话不能切换访问权限".into());
+            cx.notify();
+            return;
+        }
+        let Some(mut profile) = self.profile.clone() else {
+            self.phase = AgentSessionPhase::Unconfigured;
+            self.notice = Some("请先配置 Agent".into());
+            cx.notify();
+            return;
+        };
+        if profile.permission == policy {
+            return;
+        }
+        profile.permission = policy;
+        let profile_id = profile.id.clone();
+        match ui_preferences::save_agent_profile(profile.clone(), None, false) {
+            Ok(snapshot) => {
+                self.profiles = snapshot.clone();
+                self.profile = snapshot
+                    .profiles
+                    .iter()
+                    .find(|candidate| candidate.id == profile_id)
+                    .cloned()
+                    .or(Some(profile));
+                self.notice = Some(format!("访问权限已切换为{}", policy.label()).into());
+            }
+            Err(error) => {
+                self.phase = AgentSessionPhase::Error;
+                self.notice = Some(error.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_thinking_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.thinking_enabled == enabled {
+            return;
+        }
+        self.thinking_enabled = enabled;
+        cx.notify();
+    }
+
+    fn set_search_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.search_enabled == enabled {
+            return;
+        }
+        self.search_enabled = enabled;
+        cx.notify();
+    }
+
+    fn toggle_interaction_mode(&mut self, mode: AgentInteractionMode, cx: &mut Context<Self>) {
+        if mode == AgentInteractionMode::Fast && !self.current_profile_supports_fast_mode() {
+            return;
+        }
+        self.interaction_mode = if self.interaction_mode == mode {
+            AgentInteractionMode::Standard
+        } else {
+            mode
+        };
+        cx.notify();
+    }
+
+    fn transport_prompt(&self, text: &str) -> String {
+        let mut directives = Vec::new();
+        match self.interaction_mode {
+            AgentInteractionMode::Fast if self.current_profile_supports_fast_mode() => {
+                directives.push(
+                    "优先快速完成当前请求，减少不必要的探索；先给出可执行结果，再补充必要说明。",
+                );
+            }
+            AgentInteractionMode::Plan => {
+                directives.push(
+                    "先制定清晰、可执行的计划并说明风险；未获得明确确认前不要修改文件或执行命令。",
+                );
+            }
+            AgentInteractionMode::Standard | AgentInteractionMode::Fast => {}
+        }
+        if self.thinking_enabled {
+            directives.push("先进行充分分析，再给出结论。");
+        }
+        if self.search_enabled {
+            directives.push("在需要时使用你可用的检索能力，并标注来源。");
+        }
+        if directives.is_empty() {
+            text.to_string()
+        } else {
+            format!("{}\n\n{text}", directives.join("\n"))
+        }
     }
 
     pub(crate) fn replace_followed_selection(
@@ -481,7 +816,7 @@ impl AgentPanel {
         main_app.update(cx, |app, cx| app.reveal_agent_path(path, window, cx));
     }
 
-    fn toggle_follow_selection(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_follow_selection(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.mode = match self.mode {
             AgentContextMode::Fixed => AgentContextMode::FollowSelection,
             AgentContextMode::FollowSelection => AgentContextMode::Fixed,
@@ -628,8 +963,14 @@ impl AgentPanel {
             cx.notify();
             return;
         }
-        self.refresh_context_working_directory();
-        let Some(context) = self.context.clone() else {
+        if self.context.is_some() {
+            self.refresh_context_working_directory();
+        }
+        let Some(context) = (if self.context.is_some() {
+            self.context.clone()
+        } else {
+            self.effective_context(&profile)
+        }) else {
             self.notice = Some("请先选择文件或文件夹作为上下文".into());
             cx.notify();
             return;
@@ -639,6 +980,7 @@ impl AgentPanel {
             AgentWorkingDirectoryStatus::NeedsSelection
                 if matches!(&profile.working_directory, WorkingDirectoryPolicy::Ask) =>
             {
+                self.context = Some(context);
                 self.choose_working_directory(Some(prompt), window, cx);
                 return;
             }
@@ -679,7 +1021,8 @@ impl AgentPanel {
                     cx.notify();
                     return;
                 };
-                self.sent_prompt = prompt.clone();
+                let request_prompt = self.transport_prompt(&prompt);
+                self.sent_prompt = prompt;
                 self.auto_follow_output = true;
                 self.saved_terminal_snapshot = false;
                 self.snapshot = self
@@ -689,7 +1032,7 @@ impl AgentPanel {
                 self.session_id = Some(session_id.clone());
                 self.phase = AgentSessionPhase::Loading;
                 self.notice = Some("Agent 已启动".into());
-                self.poll_session(session_id, prompt, prompt_context_paths, cx);
+                self.poll_session(session_id, request_prompt, prompt_context_paths, cx);
             }
             Err(error) => {
                 self.phase = AgentSessionPhase::Error;
@@ -830,10 +1173,10 @@ impl AgentPanel {
     }
 
     fn persist_conversation(&mut self, draft: String) {
-        let Some(profile) = self.profile.as_ref() else {
+        let Some(profile) = self.profile.clone() else {
             return;
         };
-        let Some(context) = self.context.as_ref() else {
+        let Some(context) = self.effective_context(&profile) else {
             return;
         };
         if !context.has_resolved_working_directory() {
@@ -944,7 +1287,7 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn render_status(&self, cx: &App) -> AnyElement {
+    fn render_status(&self, cx: &App, inspector: bool) -> AnyElement {
         let (status_color, status_label) = if self.session_id.is_some() {
             match self.snapshot.state {
                 AgentRuntimeState::Starting => (cx.theme().primary, "启动中"),
@@ -992,9 +1335,9 @@ impl AgentPanel {
         h_flex()
             .id("agent-status")
             .w_full()
-            .gap_2()
             .items_center()
-            .text_xs()
+            .when(inspector, |this| this.gap_1p5().text_size(px(9.5)))
+            .when(!inspector, |this| this.gap_2().text_xs())
             .child(div().size(px(6.)).rounded_full().bg(status_color))
             .child(div().font_medium().child(profile_name))
             .child(div().text_color(cx.theme().muted_foreground).child("·"))
@@ -1005,23 +1348,25 @@ impl AgentPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(permission),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .max_w(px(240.))
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(working_directory),
-            )
-            .child(div().text_color(status_color).child(status_label))
-            .when_some(self.notice.clone(), |this, notice| {
-                this.child(
-                    div()
-                        .max_w(px(180.))
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(notice),
-                )
+            .when(!inspector, |this| {
+                this.child(div().flex_1())
+                    .child(
+                        div()
+                            .max_w(px(240.))
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(working_directory),
+                    )
+                    .child(div().text_color(status_color).child(status_label))
+                    .when_some(self.notice.clone(), |this, notice| {
+                        this.child(
+                            div()
+                                .max_w(px(180.))
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(notice),
+                        )
+                    })
             })
             .into_any_element()
     }
@@ -1030,53 +1375,55 @@ impl AgentPanel {
         let Some(context) = self.context.as_ref() else {
             return div().into_any_element();
         };
-        let mut chips = Vec::new();
-        for (index, path) in context.paths.iter().enumerate() {
-            let path_for_reveal = path.path.clone();
-            let path_for_remove = path.path.clone();
-            let is_primary = path.path == context.primary_path;
-            chips.push(
+        if context.paths.len() == 1
+            && self
+                .workspace_folder
+                .as_ref()
+                .is_some_and(|folder| folder == &context.paths[0].path)
+        {
+            return div().into_any_element();
+        }
+        let muted = cx.theme().muted_foreground;
+        let chips = context
+            .paths
+            .iter()
+            .map(|path| {
+                let path_for_reveal = path.path.clone();
+                let path_for_remove = path.path.clone();
+                let icon = if path.is_dir {
+                    Icon::new(crate::table::FileIconKind::Folder)
+                } else {
+                    Icon::new(IconName::File)
+                };
                 h_flex()
-                    .max_w(px(230.))
-                    .h(px(28.))
-                    .gap_1()
-                    .pl_1()
-                    .pr_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if is_primary {
-                        cx.theme().primary.opacity(0.42)
-                    } else {
-                        cx.theme().border
-                    })
-                    .bg(if is_primary {
-                        cx.theme().primary.opacity(0.10)
-                    } else {
-                        cx.theme().muted.opacity(0.42)
-                    })
-                    .child(
-                        div()
-                            .size(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .bg(if is_primary {
-                                cx.theme().primary.opacity(0.18)
-                            } else {
-                                cx.theme().muted
-                            })
-                            .text_xs()
-                            .font_semibold()
-                            .child((index + 1).to_string()),
-                    )
+                    .h(px(21.))
+                    .max_w(px(180.))
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .gap(px(4.))
+                    .pl(px(6.))
+                    .pr(px(3.))
+                    .items_center()
+                    .rounded_full()
+                    .bg(cx.theme().foreground.opacity(0.055))
+                    .child(icon.size(px(9.)).text_color(muted))
                     .child(
                         Button::new(format!("agent-context-{}", path.path.display()))
                             .ghost()
                             .compact()
-                            .label(path.display_name())
+                            .h(px(18.))
+                            .p_0()
                             .tooltip(path.path.display().to_string())
                             .accessibility_label(format!("定位 {}", path.path.display()))
+                            .child(
+                                div()
+                                    .max_w(px(130.))
+                                    .truncate()
+                                    .text_size(px(9.))
+                                    .font_medium()
+                                    .text_color(cx.theme().foreground)
+                                    .child(path.display_name()),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.reveal_path(path_for_reveal.clone(), window, cx);
                             })),
@@ -1085,48 +1432,26 @@ impl AgentPanel {
                         Button::new(format!("agent-context-remove-{}", path.path.display()))
                             .ghost()
                             .compact()
-                            .icon(IconName::X)
-                            .tooltip("从上下文移除")
-                            .accessibility_label(format!("从上下文移除 {}", path.path.display()))
+                            .size(px(14.))
+                            .p_0()
+                            .child(Icon::new(IconName::X).size(px(7.)).text_color(muted))
+                            .tooltip("移除上下文")
+                            .accessibility_label(format!("移除 {}", path.path.display()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_path(&path_for_remove, cx);
                             })),
                     )
-                    .into_any_element(),
-            );
-        }
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         h_flex()
             .id("agent-context")
+            .h(px(21.))
             .w_full()
-            .gap_1p5()
-            .flex_wrap()
+            .gap(px(4.))
             .items_center()
+            .overflow_hidden()
             .children(chips)
-            .child(
-                Button::new("agent-append-context")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Plus)
-                    .label("添加上下文")
-                    .tooltip("添加上下文路径")
-                    .accessibility_label("添加上下文路径")
-                    .on_click(cx.listener(|this, _, window, cx| this.append_context(window, cx))),
-            )
-            .child(
-                Button::new("agent-follow-selection")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::AtSign)
-                    .label(if self.follows_selection() {
-                        "跟随选择"
-                    } else {
-                        "固定上下文"
-                    })
-                    .tooltip("切换上下文跟随方式")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_follow_selection(window, cx)),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -1299,6 +1624,44 @@ impl AgentPanel {
         }
     }
 
+    fn effective_context(&self, profile: &AgentProfile) -> Option<AgentContext> {
+        if let Some(context) = self.context.as_ref() {
+            return Some(context.clone());
+        }
+        let folder = self.workspace_folder.as_ref()?.clone();
+        let primary = ui_preferences::agent_path(folder.clone(), true);
+        ui_preferences::resolve_agent_context(
+            &profile.id,
+            folder,
+            vec![primary],
+            self.working_directory_selection.as_deref(),
+        )
+        .ok()
+    }
+
+    fn workspace_folder_name(&self) -> Option<String> {
+        let path = self.workspace_folder.as_deref().or_else(|| {
+            self.context.as_ref().map(|context| {
+                if context.working_directory.as_os_str().is_empty() {
+                    context.primary_path.as_path()
+                } else {
+                    context.working_directory.as_path()
+                }
+            })
+        })?;
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let display = path.display().to_string();
+                (!display.is_empty()).then_some(display)
+            })
+    }
+
+    fn has_workspace_context(&self) -> bool {
+        self.workspace_folder.is_some() || self.context.is_some()
+    }
+
     fn render_output(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let current_output = self.snapshot.output.trim();
         let last_assistant = self
@@ -1322,30 +1685,35 @@ impl AgentPanel {
             ));
         }
         if messages.is_empty() {
+            let folder_name = self
+                .workspace_folder_name()
+                .unwrap_or_else(|| "当前目录".to_string());
             messages.push(
                 v_flex()
                     .w_full()
                     .items_center()
                     .justify_center()
-                    .gap_2()
-                    .py_12()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .py(px(34.))
                     .child(
                         Icon::new(IconName::Sparkles)
-                            .size_6()
+                            .size(px(21.))
                             .text_color(cx.theme().primary),
                     )
-                    .child(div().text_sm().font_medium().child(
+                    .child(div().text_size(px(12.)).font_semibold().child(
                         if self.phase == AgentSessionPhase::Running {
                             "Agent 正在处理…"
                         } else {
-                            "开始一段新的 Agent 对话"
+                            "向当前目录提问"
                         },
                     ))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(10.))
                             .text_color(cx.theme().muted_foreground)
-                            .child("输入任务，或使用 @ 引用文件和 / 命令。"),
+                            .text_center()
+                            .child(format!("会话、附件与模型配置会绑定到 {folder_name}。")),
                     )
                     .into_any_element(),
             );
@@ -1522,126 +1890,524 @@ impl AgentPanel {
         v_flex().w_full().gap_2().children(cards).into_any_element()
     }
 
-    fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let active =
-            self.phase == AgentSessionPhase::Loading || self.phase == AgentSessionPhase::Running;
-        let configured = self.profile.is_some();
+    fn render_model_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let label = self.selected_model_label();
+        let active_id = self.profile.as_ref().map(|profile| profile.id.clone());
+        let profiles = self.profiles.clone();
+        let panel = cx.entity();
+        let tooltip = if self.is_running() {
+            "停止当前生成后可切换 Harness 或模型".to_string()
+        } else {
+            format!(
+                "切换 Harness 与模型 · {}",
+                self.profile
+                    .as_ref()
+                    .map(|profile| profile.name.as_str())
+                    .unwrap_or("未配置")
+            )
+        };
+        let harness_icon = agent_harness_icon(self.profile.as_ref());
+        agent_hover_tooltip(
+            "agent-model-menu-tooltip",
+            Anchor::BottomLeft,
+            Button::new("agent-model-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .min_w(px(64.))
+                .flex_shrink_1()
+                .px(px(4.))
+                .rounded(px(6.))
+                .accessibility_label("选择 Harness 与模型")
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(
+                            harness_icon
+                                .size(px(10.))
+                                .flex_shrink_0()
+                                .text_color(foreground.opacity(0.78)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .max_w(px(if compact { 72. } else { 108. }))
+                                .truncate()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(foreground.opacity(0.86))
+                                .child(label),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .flex_shrink_0()
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let active_id = active_id.clone();
+                    let mut menu = menu
+                        .check_side(Side::Right)
+                        .min_w(px(250.))
+                        .label("Harness 与模型")
+                        .separator();
+                    let mut has_choice = false;
+                    for profile in profiles
+                        .profiles
+                        .iter()
+                        .filter(|profile| profile.supports_session())
+                    {
+                        has_choice = true;
+                        let profile_id = profile.id.clone();
+                        let model = profile
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|model| !model.is_empty())
+                            .unwrap_or(profile.name.as_str());
+                        let title = if profile.name.trim().is_empty() || profile.name == model {
+                            model.to_string()
+                        } else {
+                            format!("{} · {}", profile.name, model)
+                        };
+                        let selected = active_id.as_deref() == Some(profile.id.as_str());
+                        let harness_icon = agent_harness_icon(Some(profile));
+                        let panel = panel.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .icon(harness_icon)
+                                .checked(selected)
+                                .on_click(move |_, _, cx| {
+                                    let profile_id = profile_id.clone();
+                                    panel.update(cx, |this, cx| {
+                                        this.select_profile(profile_id, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    if !has_choice {
+                        menu = menu.item(PopupMenuItem::new("未配置模型").disabled(true));
+                    }
+                    menu
+                }),
+            tooltip,
+        )
+    }
+
+    fn render_reasoning_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let deep = self.thinking_enabled;
+        let panel = cx.entity();
+        let tooltip = if deep {
+            "推理强度：深入 · 先充分分析，再给出结论"
+        } else {
+            "推理强度：标准 · 更快响应，适合明确的执行任务"
+        };
+        agent_hover_tooltip(
+            "agent-reasoning-menu-tooltip",
+            Anchor::BottomCenter,
+            Button::new("agent-reasoning-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .px(px(if compact { 3. } else { 4. }))
+                .rounded(px(6.))
+                .accessibility_label("推理强度")
+                .child(
+                    h_flex()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::Brain)
+                                .size(px(9.5))
+                                .text_color(if deep {
+                                    foreground.opacity(0.82)
+                                } else {
+                                    muted
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .font_semibold()
+                                .text_color(if deep {
+                                    foreground.opacity(0.82)
+                                } else {
+                                    muted
+                                })
+                                .child(if deep { "深入" } else { "标准" }),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let standard_panel = panel.clone();
+                    let deep_panel = panel.clone();
+                    menu.min_w(px(190.))
+                        .label("推理强度")
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("标准")
+                                .icon(IconName::Brain)
+                                .checked(!deep)
+                                .on_click(move |_, _, cx| {
+                                    standard_panel.update(cx, |this, cx| {
+                                        this.set_thinking_enabled(false, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("深入")
+                                .icon(IconName::Brain)
+                                .checked(deep)
+                                .on_click(move |_, _, cx| {
+                                    deep_panel.update(cx, |this, cx| {
+                                        this.set_thinking_enabled(true, cx);
+                                    });
+                                }),
+                        )
+                }),
+            tooltip,
+        )
+    }
+
+    fn render_access_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let policy = self
+            .profile
+            .as_ref()
+            .map(|profile| profile.permission)
+            .unwrap_or(PermissionPolicy::ReadOnly);
+        let (compact_title, icon) = match policy {
+            PermissionPolicy::ReadOnly => ("只读", IconName::Lock),
+            PermissionPolicy::ConfirmWrites => ("确认", IconName::Shield),
+            PermissionPolicy::AgentManaged => ("完全", IconName::ShieldCheck),
+        };
+        let panel = cx.entity();
+        let tooltip = format!("访问权限：{} · {}", policy.label(), policy.summary());
+        agent_hover_tooltip(
+            "agent-access-menu-tooltip",
+            Anchor::BottomRight,
+            Button::new("agent-access-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .px(px(if compact { 4. } else { 6. }))
+                .rounded_full()
+                .bg(foreground.opacity(0.08))
+                .border_1()
+                .border_color(foreground.opacity(0.10))
+                .accessibility_label("访问权限")
+                .child(
+                    h_flex()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(Icon::new(icon).size(px(9.)).text_color(
+                            if policy == PermissionPolicy::ReadOnly {
+                                muted
+                            } else {
+                                foreground.opacity(0.82)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .font_semibold()
+                                .text_color(if policy == PermissionPolicy::ReadOnly {
+                                    muted
+                                } else {
+                                    foreground.opacity(0.82)
+                                })
+                                .child(compact_title),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let mut menu = menu.min_w(px(240.)).label("访问权限").separator();
+                    for (candidate, title, icon) in [
+                        (PermissionPolicy::ReadOnly, "只读", IconName::Lock),
+                        (
+                            PermissionPolicy::ConfirmWrites,
+                            "写入前确认",
+                            IconName::Shield,
+                        ),
+                        (
+                            PermissionPolicy::AgentManaged,
+                            "完全访问",
+                            IconName::ShieldCheck,
+                        ),
+                    ] {
+                        let panel = panel.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .icon(icon)
+                                .checked(policy == candidate)
+                                .on_click(move |_, _, cx| {
+                                    panel.update(cx, |this, cx| {
+                                        this.select_permission_policy(candidate, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu.separator()
+                        .label("由当前 Harness 与 Kite 安全策略共同决定")
+                }),
+            tooltip,
+        )
+    }
+
+    fn render_composer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        inspector: bool,
+    ) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let primary_foreground = cx.theme().primary_foreground;
+        let danger = cx.theme().danger;
+        let warning = cx.theme().warning;
+        let active = self.is_running();
+        let configured = self
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.supports_session());
         let ask_needs_selection = self.profile.as_ref().is_some_and(|profile| {
             matches!(&profile.working_directory, WorkingDirectoryPolicy::Ask)
         }) && self.context.as_ref().is_some_and(|context| {
             context.working_directory_status == AgentWorkingDirectoryStatus::NeedsSelection
         });
+        let has_prompt = !self.prompt_input.read(cx).value().trim().is_empty();
+        let can_send = configured && self.has_workspace_context() && !active && has_prompt;
+        let can_retry = self.can_retry_prompt();
+        let has_context_strip = self.context.as_ref().is_some_and(|context| {
+            !(context.paths.len() == 1
+                && self
+                    .workspace_folder
+                    .as_ref()
+                    .is_some_and(|folder| folder == &context.paths[0].path))
+        });
+        let context_strip = has_context_strip.then(|| self.render_context_section(window, cx));
+        let plus_button = composer_icon_button(
+            "agent-append-context",
+            IconName::Plus,
+            "添加文件或文件夹到上下文",
+            "添加文件或文件夹到上下文",
+            None,
+            muted,
+            cx.listener(|this, _, window, cx| this.append_context(window, cx)),
+        )
+        .into_any_element();
+        let model_menu = self.render_model_menu(cx, inspector);
+        let reasoning_menu = self.render_reasoning_menu(cx, inspector);
+        let access_menu = self.render_access_menu(cx, inspector);
+        let mut toolbar = vec![plus_button, model_menu, reasoning_menu, access_menu];
+        if self.current_profile_supports_fast_mode() {
+            let fast_active = self.interaction_mode == AgentInteractionMode::Fast;
+            toolbar.push(
+                composer_icon_button(
+                    "agent-mode-fast",
+                    IconName::Bolt,
+                    AgentInteractionMode::Fast.summary(),
+                    AgentInteractionMode::Fast.title(),
+                    fast_active.then_some(warning),
+                    muted,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_interaction_mode(AgentInteractionMode::Fast, cx);
+                    }),
+                )
+                .into_any_element(),
+            );
+        }
+        let plan_active = self.interaction_mode == AgentInteractionMode::Plan;
+        toolbar.push(
+            composer_icon_button(
+                "agent-mode-plan",
+                IconName::ListChecks,
+                AgentInteractionMode::Plan.summary(),
+                AgentInteractionMode::Plan.title(),
+                plan_active.then_some(primary),
+                muted,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_interaction_mode(AgentInteractionMode::Plan, cx);
+                }),
+            )
+            .into_any_element(),
+        );
+        toolbar.push(
+            composer_icon_button(
+                "agent-search-toggle",
+                IconName::Search,
+                if self.search_enabled {
+                    "关闭搜索能力"
+                } else {
+                    "开启搜索能力"
+                },
+                "搜索能力",
+                self.search_enabled.then_some(primary),
+                muted,
+                cx.listener(|this, _, _, cx| {
+                    let enabled = !this.search_enabled;
+                    this.set_search_enabled(enabled, cx);
+                }),
+            )
+            .into_any_element(),
+        );
+        if ask_needs_selection {
+            toolbar.push(
+                Button::new("agent-choose-working-directory")
+                    .ghost()
+                    .compact()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(7.))
+                    .gap(px(3.))
+                    .tooltip("选择 Agent 工作目录")
+                    .accessibility_label("选择目录")
+                    .child(
+                        h_flex()
+                            .gap(px(3.))
+                            .items_center()
+                            .child(Icon::new(IconName::Folder).size(px(10.)).text_color(muted))
+                            .child(div().text_size(px(9.)).font_semibold().child("选择目录")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_working_directory(None, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if can_retry {
+            toolbar.push(
+                composer_icon_button(
+                    "agent-retry",
+                    IconName::RotateCcw,
+                    "重试上一条提示",
+                    "重试",
+                    None,
+                    muted,
+                    cx.listener(|this, _, window, cx| this.retry_prompt(window, cx)),
+                )
+                .into_any_element(),
+            );
+        }
+        let send_control = if active {
+            Button::new("agent-stop")
+                .ghost()
+                .compact()
+                .size(px(24.))
+                .min_w(px(24.))
+                .p_0()
+                .rounded_full()
+                .bg(danger.opacity(0.12))
+                .tooltip("停止生成")
+                .accessibility_label("停止生成")
+                .child(
+                    Icon::new(IconName::CircleStop)
+                        .size(px(11.))
+                        .text_color(danger),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                .into_any_element()
+        } else {
+            Button::new("agent-send")
+                .ghost()
+                .compact()
+                .size(px(24.))
+                .min_w(px(24.))
+                .p_0()
+                .rounded_full()
+                .bg(if can_send {
+                    primary
+                } else {
+                    foreground.opacity(0.07)
+                })
+                .tooltip("发送")
+                .accessibility_label("发送")
+                .disabled(!can_send)
+                .child(
+                    Icon::new(IconName::ArrowUp)
+                        .size(px(11.))
+                        .text_color(if can_send { primary_foreground } else { muted }),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.send_prompt(window, cx)))
+                .into_any_element()
+        };
+        let composer_card = v_flex()
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(foreground.opacity(0.075))
+            .bg(foreground.opacity(0.035))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(3.))
+                    .pt(px(2.))
+                    .pb(px(2.))
+                    .key_context("AgentPrompt")
+                    .on_action(cx.listener(|_, _: &AgentPromptFocusNext, window, cx| {
+                        window.focus_next(cx);
+                    }))
+                    .on_action(cx.listener(|_, _: &AgentPromptFocusPrev, window, cx| {
+                        window.focus_prev(cx);
+                    }))
+                    .child(
+                        Textarea::new(&self.prompt_input)
+                            .xsmall()
+                            .h(px(if inspector { 58. } else { 76. }))
+                            .w_full()
+                            .appearance(false)
+                            .bordered(false)
+                            .accessibility_id("agent-prompt-input")
+                            .aria_label("Agent 问题或指令"),
+                    ),
+            )
+            .child(div().h(px(0.5)).w_full().bg(foreground.opacity(0.055)))
+            .child(
+                h_flex()
+                    .h(px(31.))
+                    .w_full()
+                    .px(px(3.))
+                    .gap(px(if inspector { 1. } else { 1.5 }))
+                    .items_center()
+                    .children(toolbar)
+                    .child(div().flex_1())
+                    .child(send_control),
+            );
         v_flex()
             .id("agent-prompt")
             .w_full()
-            .gap_2()
-            .p_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar.opacity(0.96))
-            .child(self.render_context_section(window, cx))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().muted.opacity(0.16))
-                    .p_2()
-                    .child(
-                        div()
-                            .key_context("AgentPrompt")
-                            .on_action(cx.listener(|_, _: &AgentPromptFocusNext, window, cx| {
-                                window.focus_next(cx);
-                            }))
-                            .on_action(cx.listener(|_, _: &AgentPromptFocusPrev, window, cx| {
-                                window.focus_prev(cx);
-                            }))
-                            .child(
-                                Textarea::new(&self.prompt_input)
-                                    .h(px(88.))
-                                    .w_full()
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .accessibility_id("agent-prompt-input")
-                                    .aria_label("Agent 问题或指令"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                Button::new("agent-import-result")
-                                    .ghost()
-                                    .compact()
-                                    .icon(IconName::FilePen)
-                                    .tooltip("审阅结构化 Agent 结果并确认写入")
-                                    .accessibility_label("审阅结果")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.import_result(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("agent-open-settings")
-                                    .ghost()
-                                    .compact()
-                                    .icon(IconName::Settings)
-                                    .tooltip("Agent 设置")
-                                    .accessibility_label("Agent 设置")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    })),
-                            )
-                            .child(div().flex_1())
-                            .when(active, |this| {
-                                this.child(
-                                    Button::new("agent-stop")
-                                        .small()
-                                        .outline()
-                                        .label("停止")
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                                )
-                            })
-                            .when(self.can_retry_prompt(), |this| {
-                                this.child(
-                                    Button::new("agent-retry")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::RotateCcw)
-                                        .label("重试")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.retry_prompt(window, cx)
-                                        })),
-                                )
-                            })
-                            .when(ask_needs_selection, |this| {
-                                this.child(
-                                    Button::new("agent-choose-working-directory")
-                                        .small()
-                                        .outline()
-                                        .icon(IconName::Folder)
-                                        .label("选择目录")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.choose_working_directory(None, window, cx)
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("agent-send")
-                                    .small()
-                                    .primary()
-                                    .label("发送")
-                                    .disabled(!configured || self.context.is_none() || active)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_prompt(window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .child(self.render_status(cx))
+            .gap(px(6.))
+            .when(inspector, |this| this.px(px(10.)).pt(px(8.)).pb(px(7.)))
+            .when(!inspector, |this| {
+                this.px(px(24.))
+                    .pt(px(8.))
+                    .pb(px(9.))
+                    .bg(cx.theme().title_bar.opacity(0.96))
+            })
+            .border_t(px(0.5))
+            .border_color(foreground.opacity(0.07))
+            .when_some(context_strip, |this, strip| this.child(strip))
+            .child(composer_card)
+            .when(!inspector, |this| this.child(self.render_status(cx, false)))
             .into_any_element()
     }
 
@@ -1650,114 +2416,291 @@ impl AgentPanel {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_3()
-            .px_6()
+            .gap(px(8.))
+            .px(px(20.))
+            .py(px(34.))
             .child(
-                div()
-                    .size(px(52.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(cx.theme().primary.opacity(0.10))
-                    .child(
-                        Icon::new(IconName::Sparkles)
-                            .size_6()
-                            .text_color(cx.theme().primary),
-                    ),
+                Icon::new(IconName::Sparkles)
+                    .size(px(21.))
+                    .text_color(cx.theme().primary),
             )
-            .child(div().text_sm().font_semibold().child("从文件或文件夹开始"))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(12.))
+                    .font_semibold()
+                    .child("选择文件夹开始"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
                     .text_color(cx.theme().muted_foreground)
                     .text_center()
+                    .child("Agent 会根据所选文件夹建立独立会话。"),
+            )
+            .into_any_element()
+    }
+
+    fn render_chat_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        inspector: bool,
+    ) -> AnyElement {
+        let transcript = if self.has_workspace_context() {
+            self.render_output(cx)
+        } else {
+            self.render_empty(cx)
+        };
+        let permissions = self.render_permissions(cx);
+        let composer = self.render_composer(window, cx, inspector);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                div()
+                    .id("agent-transcript-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.output_scroll)
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        if delta.y.as_f32() > 0.0 {
+                            this.auto_follow_output = false;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .when(inspector, |this| this.px(px(10.)).py(px(12.)))
+                    .when(!inspector, |this| this.p(px(16.)))
                     .child(
-                        "在任意项目上右键并选择“使用 Agent”。Kite 会先展示上下文，不会自动发送。",
+                        v_flex()
+                            .w_full()
+                            .gap_4()
+                            .child(transcript)
+                            .child(permissions),
                     ),
+            )
+            .child(composer)
+            .into_any_element()
+    }
+
+    fn render_inspector_scope_strip(&self, cx: &App) -> AnyElement {
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let has_workspace = self.has_workspace_context();
+        let folder_name: SharedString = self
+            .workspace_folder_name()
+            .unwrap_or_else(|| "选择目录开始".to_string())
+            .into();
+        let running = matches!(
+            self.phase,
+            AgentSessionPhase::Loading | AgentSessionPhase::Running
+        );
+        let live_messages = if running {
+            usize::from(!self.sent_prompt.trim().is_empty())
+                + usize::from(!self.snapshot.output.trim().is_empty())
+        } else {
+            0
+        };
+        let message_count = self.history.len() + live_messages;
+        let status_color = if self.phase == AgentSessionPhase::Error {
+            cx.theme().danger
+        } else if matches!(
+            self.phase,
+            AgentSessionPhase::Loading | AgentSessionPhase::Running
+        ) {
+            primary
+        } else {
+            muted.opacity(0.55)
+        };
+        h_flex()
+            .h(px(29.))
+            .w_full()
+            .px(px(10.))
+            .gap(px(6.))
+            .items_center()
+            .child(
+                Icon::new(crate::table::FileIconKind::Folder)
+                    .size(px(10.))
+                    .text_color(primary),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("agent-empty-review")
-                            .small()
-                            .outline()
-                            .icon(IconName::FilePen)
-                            .label("审阅已有结果")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.import_result(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("agent-empty-settings")
-                            .small()
-                            .outline()
-                            .icon(IconName::Settings)
-                            .label("打开 Agent 设置")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
-                    ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .font_semibold()
+                    .text_color(foreground)
+                    .child(folder_name),
             )
+            .when(has_workspace && message_count > 0, |this| {
+                this.child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_medium()
+                        .text_color(muted.opacity(0.68))
+                        .child(format!("{message_count} 条")),
+                )
+            })
+            .child(div().size(px(5.)).rounded_full().bg(status_color))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_inspector(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope_strip = self.render_inspector_scope_strip(cx);
+        let divider = div().h(px(0.5)).w_full().bg(cx.theme().border);
+        let body = self.render_chat_body(window, cx, true);
+        v_flex()
+            .id("agent-panel-inspector")
+            .size_full()
+            .overflow_hidden()
+            .child(scope_strip)
+            .child(divider)
+            .child(body)
             .into_any_element()
     }
 }
 
 impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let transcript = if self.context.is_none() {
-            self.render_empty(cx)
-        } else {
-            self.render_output(cx)
-        };
-        let permissions = self.render_permissions(cx);
-        let composer = self.render_composer(window, cx);
+        let body = self.render_chat_body(window, cx, false);
         v_flex()
             .id("agent-panel")
             .size_full()
             .overflow_hidden()
             .bg(cx.theme().title_bar)
             .child(self.render_header(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        div()
-                            .id("agent-transcript-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.output_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                |this, event: &ScrollWheelEvent, window, cx| {
-                                    let delta = event.delta.pixel_delta(window.line_height());
-                                    if delta.y.as_f32() > 0.0 {
-                                        this.auto_follow_output = false;
-                                        cx.notify();
-                                    }
-                                    cx.stop_propagation();
-                                },
-                            ))
-                            .p_4()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap_4()
-                                    .child(transcript)
-                                    .child(permissions),
-                            ),
-                    )
-                    .child(composer),
-            )
+            .child(body)
     }
+}
+
+fn composer_icon_button<F>(
+    id: &'static str,
+    icon: IconName,
+    tooltip: &'static str,
+    accessibility_label: &'static str,
+    active_color: Option<Hsla>,
+    muted: Hsla,
+    on_click: F,
+) -> AnyElement
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let active = active_color.is_some();
+    let tooltip_anchor = if id == "agent-append-context" {
+        Anchor::BottomLeft
+    } else {
+        Anchor::BottomRight
+    };
+    let button = Button::new(id)
+        .ghost()
+        .compact()
+        .size(px(22.))
+        .min_w(px(22.))
+        .p_0()
+        .rounded(px(7.))
+        .when_some(active_color, |this, color| this.bg(color.opacity(0.14)))
+        .accessibility_label(accessibility_label)
+        .toggled(active)
+        .child(
+            Icon::new(icon)
+                .size(px(11.))
+                .text_color(active_color.unwrap_or(muted)),
+        )
+        .on_click(on_click);
+    agent_hover_tooltip(
+        SharedString::from(format!("{id}-tooltip")),
+        tooltip_anchor,
+        button,
+        tooltip,
+    )
+}
+
+/// Compact, anchored help text using the shared popover material and wrapping
+/// so long Agent explanations stay inside the composer/inspector frame.
+fn agent_hover_tooltip<E>(
+    id: impl Into<ElementId>,
+    anchor: Anchor,
+    content: E,
+    text: impl Into<SharedString>,
+) -> AnyElement
+where
+    E: IntoElement + 'static,
+{
+    let text = text.into();
+    HoverCard::new(id)
+        .anchor(anchor)
+        .open_delay(Duration::from_millis(500))
+        .close_delay(Duration::from_millis(200))
+        .trigger(content)
+        .content(move |_, _, _| {
+            div()
+                .max_w(px(204.))
+                .whitespace_normal()
+                .line_height(relative(1.35))
+                .child(text.clone())
+        })
+        .max_w(px(220.))
+        .px(px(8.))
+        .py(px(4.))
+        .text_sm()
+        .into_any_element()
+}
+
+const CODEX_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/codex.svg");
+const CLAUDE_CODE_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/claude-code.svg");
+
+/// Matches `KiteAgentHarnessIcon` in the SwiftUI app: exact monochrome provider
+/// marks for Codex and Claude Code, with the SF Symbol-equivalent CPU glyph as
+/// the generic ACP fallback.
+fn agent_harness_icon(profile: Option<&AgentProfile>) -> Icon {
+    match AgentHarnessKind::from_profile(profile) {
+        AgentHarnessKind::Codex => Icon::default().data(CODEX_AGENT_ICON),
+        AgentHarnessKind::ClaudeCode => Icon::default().data(CLAUDE_CODE_AGENT_ICON),
+        AgentHarnessKind::Generic => Icon::new(IconName::Cpu),
+    }
+}
+
+fn profile_supports_fast_mode(profile: &AgentProfile) -> bool {
+    AgentHarnessKind::from_profile(Some(profile)).supports_fast_mode()
 }
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentHarnessKind;
+
+    #[test]
+    fn harness_identity_matches_swiftui_precedence() {
+        assert_eq!(
+            AgentHarnessKind::from_identity("Claude Code"),
+            AgentHarnessKind::ClaudeCode
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("codex-acp"),
+            AgentHarnessKind::Codex
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("claude-wrapper codex"),
+            AgentHarnessKind::ClaudeCode
+        );
+        assert_eq!(
+            AgentHarnessKind::from_identity("custom-acp"),
+            AgentHarnessKind::Generic
+        );
+    }
 }

@@ -22,7 +22,7 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
             windowTitle: title
         )
         navigator.onOpenEntry = { [weak workspace] entry in
-            guard let workspace else { return }
+            guard let workspace, !entry.isDirectory else { return }
             let root = URL(fileURLWithPath: workspace.repositoryRoot).standardizedFileURL.path
             let file = URL(fileURLWithPath: entry.path).standardizedFileURL.path
             let prefix = root == "/" ? "/" : root + "/"
@@ -32,8 +32,25 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
                 workspace.selectedPath = change.path
                 workspace.selectedGroup = change.group
                 workspace.selectedIsDirectory = false
-            } else {
-                _ = KiteInteractionV2Integration.shared.openDocument(path: entry.path)
+                return
+            }
+
+            switch KiteInspectorRouting.openRoute(path: entry.path, isDirectory: false) {
+            case .browseDirectory:
+                break
+            case .document:
+                if KiteInteractionV2Integration.shared.openDocument(path: entry.path) {
+                    workspace.model.errorMessage = nil
+                }
+            case .mindmap:
+                KiteMindmapWindowController.open(path: entry.path)
+                workspace.model.errorMessage = nil
+            case .systemDefault:
+                if NSWorkspace.shared.open(URL(fileURLWithPath: entry.path)) {
+                    workspace.model.errorMessage = nil
+                } else {
+                    workspace.model.errorMessage = "无法使用默认应用打开“\(entry.name)”。"
+                }
             }
         }
         let hosting = NSHostingController(
@@ -44,6 +61,7 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
                         embedsInWorkbench: true
                     )
                 }
+                .ignoresSafeArea(.container, edges: .top)
             )
         )
         let gitWindow = NSWindow(
@@ -54,6 +72,8 @@ final class KiteGitClientWindowController: NSWindowController, NSWindowDelegate 
         )
         gitWindow.title = title
         gitWindow.titlebarAppearsTransparent = true
+        gitWindow.titleVisibility = .hidden
+        gitWindow.isMovableByWindowBackground = true
         gitWindow.minSize = NSSize(width: 900, height: 620)
         gitWindow.isReleasedWhenClosed = false
         gitWindow.contentViewController = hosting

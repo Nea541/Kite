@@ -1020,23 +1020,24 @@ pub fn load_open_with_recent_application_ids() -> Vec<String> {
 
 #[cfg(windows)]
 pub fn record_open_with_recent_application(application_id: &str) -> Result<(), String> {
-    let mut preferences = load_ui_preferences();
-    preferences
-        .open_with_recent_application_ids
-        .retain(|existing| existing != application_id);
-    preferences
-        .open_with_recent_application_ids
-        .insert(0, application_id.to_string());
-    preferences.open_with_recent_application_ids.truncate(5);
-    save_ui_preferences(&mut preferences)
+    let application_id = application_id.to_string();
+    update_ui_preferences(move |preferences| {
+        preferences
+            .open_with_recent_application_ids
+            .retain(|existing| existing != &application_id);
+        preferences
+            .open_with_recent_application_ids
+            .insert(0, application_id.clone());
+        preferences.open_with_recent_application_ids.truncate(5);
+    })
 }
 
 #[cfg(windows)]
 pub fn save_open_with_recent_application_ids(application_ids: &[String]) -> Result<(), String> {
-    let mut preferences = load_ui_preferences();
-    preferences.open_with_recent_application_ids =
-        application_ids.iter().take(5).cloned().collect();
-    save_ui_preferences(&mut preferences)
+    let application_ids = application_ids.iter().take(5).cloned().collect::<Vec<_>>();
+    update_ui_preferences(move |preferences| {
+        preferences.open_with_recent_application_ids = application_ids.clone();
+    })
 }
 
 pub fn rebuild_search_index(roots: Vec<PathBuf>) -> Result<(), String> {
@@ -2959,6 +2960,24 @@ pub fn save_ui_preferences(preferences: &mut UiPreferences) -> Result<(), String
     }
     Ok(())
 }
+
+/// Applies a mutation against the latest settings document and retries once
+/// another Kite process advances the revision between the read and write.
+pub fn update_ui_preferences<F>(mut update: F) -> Result<(), String>
+where
+    F: FnMut(&mut UiPreferences),
+{
+    for attempt in 0..3 {
+        let mut preferences = load_ui_preferences();
+        update(&mut preferences);
+        match save_ui_preferences(&mut preferences) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < 2 && error.contains("settings_revision_conflict") => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err("settings revision changed repeatedly; please retry".to_string())
+}
 fn preference_path_key(path: &Path) -> String {
     let key = path.to_string_lossy().into_owned();
     if cfg!(windows) {
@@ -2968,19 +2987,18 @@ fn preference_path_key(path: &Path) -> String {
     }
 }
 pub fn save_column_view_rule(path: &Path, rule: ColumnViewRule) -> Result<(), String> {
-    let mut preferences = load_ui_preferences();
+    let key = preference_path_key(path);
     let mut default_rule = rule.clone();
     default_rule.collapsed_groups.clear();
-    preferences.default_column_rule = default_rule;
-    preferences
-        .column_rules
-        .insert(preference_path_key(path), rule);
-    save_ui_preferences(&mut preferences)
+    update_ui_preferences(move |preferences| {
+        preferences.default_column_rule = default_rule.clone();
+        preferences.column_rules.insert(key.clone(), rule.clone());
+    })
 }
 pub fn save_default_column_sort(sort: SortSpec) -> Result<(), String> {
-    let mut preferences = load_ui_preferences();
-    preferences.default_column_rule.sort = sort;
-    save_ui_preferences(&mut preferences)
+    update_ui_preferences(move |preferences| {
+        preferences.default_column_rule.sort = sort;
+    })
 }
 #[derive(Clone, Debug, Default)]
 pub struct GitRepositoryPreferences {
@@ -3008,21 +3026,22 @@ pub fn save_git_branch_favorite(
     name: &str,
     favorite: bool,
 ) -> Result<(), String> {
-    let mut preferences = load_ui_preferences();
     let key = canonical_preference_key(repository_root);
-    if favorite {
-        preferences
-            .git_branch_favorites
-            .entry(key)
-            .or_default()
-            .insert(name.to_string());
-    } else if let Some(favorites) = preferences.git_branch_favorites.get_mut(&key) {
-        favorites.remove(name);
-        if favorites.is_empty() {
-            preferences.git_branch_favorites.remove(&key);
+    let name = name.to_string();
+    update_ui_preferences(move |preferences| {
+        if favorite {
+            preferences
+                .git_branch_favorites
+                .entry(key.clone())
+                .or_default()
+                .insert(name.clone());
+        } else if let Some(favorites) = preferences.git_branch_favorites.get_mut(&key) {
+            favorites.remove(&name);
+            if favorites.is_empty() {
+                preferences.git_branch_favorites.remove(&key);
+            }
         }
-    }
-    save_ui_preferences(&mut preferences)
+    })
 }
 pub fn save_git_protected_pattern(
     repository_root: &Path,
@@ -3033,21 +3052,22 @@ pub fn save_git_protected_pattern(
     if pattern.is_empty() {
         return Err("受保护分支规则不能为空".to_string());
     }
-    let mut preferences = load_ui_preferences();
     let key = canonical_preference_key(repository_root);
-    if protected {
-        preferences
-            .git_protected_patterns
-            .entry(key)
-            .or_default()
-            .insert(pattern.to_string());
-    } else if let Some(patterns) = preferences.git_protected_patterns.get_mut(&key) {
-        patterns.remove(pattern);
-        if patterns.is_empty() {
-            preferences.git_protected_patterns.remove(&key);
+    let pattern = pattern.to_string();
+    update_ui_preferences(move |preferences| {
+        if protected {
+            preferences
+                .git_protected_patterns
+                .entry(key.clone())
+                .or_default()
+                .insert(pattern.clone());
+        } else if let Some(patterns) = preferences.git_protected_patterns.get_mut(&key) {
+            patterns.remove(&pattern);
+            if patterns.is_empty() {
+                preferences.git_protected_patterns.remove(&key);
+            }
         }
-    }
-    save_ui_preferences(&mut preferences)
+    })
 }
 fn canonical_preference_key(path: &Path) -> String {
     dunce::canonicalize(path)
