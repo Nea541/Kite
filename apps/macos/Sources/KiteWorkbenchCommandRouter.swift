@@ -296,7 +296,7 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
     }
 
     var isDocumentsActive: Bool {
-        currentHost?.shellModel?.mode == .documents
+        currentHost?.documentsWorkspace != nil
     }
 
     /// Unified document-open entry point for platform open actions.

@@ -383,7 +383,6 @@ impl KiteWindow {
                     TabRequest::OpenDocument(path) => {
                         this.open_document_path(path.clone(), window, cx)
                     }
-                    TabRequest::OpenGit(path) => this.open_git_path(path.clone(), window, cx),
                 }
             },
         )
@@ -477,8 +476,7 @@ impl KiteWindow {
     fn set_mode(&mut self, mode: WorkbenchTabKind, window: &mut Window, cx: &mut Context<Self>) {
         if mode == WorkbenchTabKind::Git
             && let Some(path) = self.active_files_path(cx)
-            && let Err(error) =
-                self.ensure_git_workspace(path, GitScopeUpdate::Preserve, window, cx)
+            && let Err(error) = self.ensure_git_workspace(path, GitScopeUpdate::Apply, window, cx)
         {
             self.status_message = Some(error.into());
             cx.notify();
@@ -548,22 +546,6 @@ impl KiteWindow {
         self.focus_active(window, cx);
         self.update_window_title(window, cx);
         self.persist_session(cx);
-        cx.notify();
-    }
-
-    fn open_git_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match self.ensure_git_workspace(path, GitScopeUpdate::Apply, window, cx) {
-            Ok(()) => {
-                self.active_mode = WorkbenchTabKind::Git;
-                self.status_message = None;
-                self.focus_active(window, cx);
-                self.update_window_title(window, cx);
-                self.persist_session(cx);
-            }
-            Err(error) => {
-                self.status_message = Some(error.into());
-            }
-        }
         cx.notify();
     }
 

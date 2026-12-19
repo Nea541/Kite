@@ -495,7 +495,6 @@ pub(crate) enum TabRequest {
     Next,
     Previous,
     OpenDocument(PathBuf),
-    OpenGit(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3904,6 +3903,35 @@ impl KiteApp {
         .detach();
     }
 
+    fn open_documents_window_from_toolbar(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::documents_workspace::open_documents_window(Vec::new(), cx) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = None;
+            }
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_agent_window_from_toolbar(
+        &mut self,
+        _: &ClickEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_size = self.agent_panel.read(cx).window_size();
+        self.open_agent_window(cx, window_size);
+    }
+
     pub(crate) fn open_mindmap_import_path(
         &mut self,
         path: PathBuf,
@@ -6814,6 +6842,45 @@ impl KiteApp {
                     )
             });
 
+        let tools_group = h_flex()
+            .h(px(TOOLBAR_CONTROL_HEIGHT))
+            .gap_0p5()
+            .px_0p5()
+            .items_center()
+            .rounded(px(9.))
+            .bg(control_surface)
+            .child(
+                Button::new("toolbar-git-client")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::GitBranch)
+                    .tooltip("Git 客户端")
+                    .accessibility_label("Git 客户端")
+                    .disabled(!git_available)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let path = this.current_dir.clone();
+                        this.open_git_client_at_path(path, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("toolbar-documents-window")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::FileText)
+                    .tooltip("Documents")
+                    .accessibility_label("Documents")
+                    .on_click(cx.listener(Self::open_documents_window_from_toolbar)),
+            )
+            .child(
+                Button::new("toolbar-agent-window")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Sparkles)
+                    .tooltip("Agent")
+                    .accessibility_label("Agent")
+                    .on_click(cx.listener(Self::open_agent_window_from_toolbar)),
+            );
+
         let action_group = h_flex()
             .h(px(TOOLBAR_CONTROL_HEIGHT))
             .gap_0p5()
@@ -6946,6 +7013,7 @@ impl KiteApp {
             .border_color(hairline)
             .child(navigation_group)
             .child(div().flex_1())
+            .child(tools_group)
             .child(action_group)
             .child(
                 h_flex()
@@ -7051,12 +7119,21 @@ impl KiteApp {
     fn open_git_client_at_path(
         &mut self,
         path: PathBuf,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
         self.notice = None;
-        self.request_tab(TabRequest::OpenGit(path), cx);
+        let result = crate::git_workspace::GitWorkspace::repository_root_for(&path)
+            .and_then(|root| crate::git_client_window::open_git_client_window(root, window, cx));
+        match result {
+            Ok(()) => {
+                self.notice = Some("Git 客户端窗口已打开".into());
+            }
+            Err(error) => {
+                self.error = Some(format!("无法打开 Git 客户端窗口：{error}").into());
+            }
+        }
         cx.notify();
     }
 

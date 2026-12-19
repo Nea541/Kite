@@ -654,9 +654,11 @@ struct KiteDocumentsWorkspace: View {
     @ObservedObject private var model: KiteModel
     @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     @StateObject private var workspace: KiteDocumentsWorkspaceModel
+    private let reservesTrafficLightSpace: Bool
 
-    init(model: KiteModel) {
+    init(model: KiteModel, reservesTrafficLightSpace: Bool = false) {
         self.model = model
+        self.reservesTrafficLightSpace = reservesTrafficLightSpace
         _workspace = StateObject(wrappedValue: KiteDocumentsWorkspaceModel(model: model))
     }
 
@@ -712,6 +714,24 @@ struct KiteDocumentsWorkspace: View {
 
     private var tabStrip: some View {
         HStack(spacing: 2) {
+            if reservesTrafficLightSpace {
+                Color.clear
+                    .frame(width: 62, height: 1)
+                    .allowsHitTesting(false)
+
+                Image(systemName: "doc.text")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                Text("Documents")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+
+                Divider()
+                    .frame(height: 14)
+                    .padding(.horizontal, 4)
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(workspace.tabs) { tab in
@@ -731,9 +751,9 @@ struct KiteDocumentsWorkspace: View {
                 Image(systemName: "plus")
             }
             .buttonStyle(.borderless)
-            .help("Open document")
+            .help("打开文档")
             .accessibilityIdentifier("workbench.documents.open")
-            .accessibilityLabel("Open document")
+            .accessibilityLabel("打开文档")
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
@@ -770,16 +790,96 @@ struct KiteDocumentsWorkspace: View {
             Image(systemName: "doc.text")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(.secondary)
-            Text("No documents open")
+            Text("尚未打开文档")
                 .font(.headline)
-            Text("Markdown and XMind open in tabs. Other formats open externally.")
+            Text("Markdown 和 XMind 可在页签中打开，其他格式将使用系统默认应用。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("Open Document…") {
+            Button("打开文档…") {
                 workspace.chooseDocument()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+@MainActor
+final class KiteDocumentsWindowController: NSWindowController, NSWindowDelegate {
+    private static var hub: KiteDocumentsWindowController?
+
+    private let hostContext: KiteWorkbenchHostContext
+
+    @discardableResult
+    static func show(model: KiteModel) -> Bool {
+        if let hub {
+            hub.focus()
+            return true
+        }
+        let controller = KiteDocumentsWindowController(model: model)
+        hub = controller
+        controller.showWindow(nil)
+        controller.focus()
+        return true
+    }
+
+    private init(model: KiteModel) {
+        let hostContext = KiteWorkbenchHostContext()
+        self.hostContext = hostContext
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1_180, height: 760),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Documents"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 900, height: 600)
+
+        hostContext.model = model
+        hostContext.window = window
+        hostContext.windowTitle = "Documents"
+
+        window.contentViewController = NSHostingController(
+            rootView: AnyView(
+                KiteDocumentsWorkspace(
+                    model: model,
+                    reservesTrafficLightSpace: true
+                )
+                .environmentObject(hostContext)
+                .ignoresSafeArea(.container, edges: .top)
+            )
+        )
+
+        super.init(window: window)
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("KiteDocumentsWorkspaceWindow")
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("KiteDocumentsWindowController is created in code")
+    }
+
+    private func focus() {
+        if window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+        }
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        KiteWorkbenchCommandRouter.shared.shouldCloseMainWindow(sender)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        KiteWorkbenchCommandRouter.shared.unregister(hostContext)
+        Self.hub = nil
     }
 }
 

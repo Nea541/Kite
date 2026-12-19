@@ -309,6 +309,7 @@ struct ContentView: View {
 
             Spacer(minLength: 16)
 
+            toolbarToolsIsland
             toolbarActionIsland
             toolbarMoreMenu
 
@@ -402,6 +403,48 @@ struct ContentView: View {
         )
     }
 
+    private var toolbarToolsIsland: some View {
+        let gitAvailable = model.columns.last?.gitAvailable == true
+        return HStack(spacing: 1) {
+            KiteToolbarIconButton(
+                systemName: "arrow.triangle.branch",
+                title: gitAvailable ? "Git 客户端" : "Git 客户端（当前目录不是 Git 仓库）",
+                isEnabled: gitAvailable
+            ) {
+                guard gitAvailable else { return }
+                KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
+            }
+            .accessibilityIdentifier("toolbar.tools.git")
+
+            KiteToolbarIconButton(
+                systemName: "doc.text",
+                title: "Documents"
+            ) {
+                _ = KiteDocumentsWindowController.show(model: model)
+            }
+            .accessibilityIdentifier("toolbar.tools.documents")
+
+            KiteToolbarIconButton(
+                systemName: "sparkles",
+                title: "Agent"
+            ) {
+                _ = KiteAgentWindowController.show(
+                    model: model,
+                    agent: agent,
+                    folderPath: model.currentPath,
+                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
+                )
+            }
+            .accessibilityIdentifier("toolbar.tools.agent")
+        }
+        .padding(.horizontal, 2)
+        .frame(height: 34)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
     private var toolbarOpenMenu: some View {
         let selectedEntries = model.selectedColumnEntries
         return Menu {
@@ -421,22 +464,8 @@ struct ContentView: View {
 
             Divider()
 
-            Button("打开 Git 客户端") {
-                KiteGitClientWindowController.show(model: model, repositoryPath: model.currentPath)
-            }
-            .disabled(model.columns.last?.gitAvailable != true)
-
             Button("打开 Mindmap 或文档…") {
                 KiteMindmapWindowController.chooseAndOpen()
-            }
-
-            Button("在 Agent 中询问当前目录") {
-                _ = KiteAgentWindowController.show(
-                    model: model,
-                    agent: agent,
-                    folderPath: model.currentPath,
-                    navigatorDataSource: KiteEditorNavigatorDataSource(model: model)
-                )
             }
         } label: {
             HStack(spacing: 5) {
@@ -455,7 +484,7 @@ struct ContentView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("打开文件、工具或 Agent")
+        .help("打开文件或 Mindmap")
     }
 
     private var toolbarMoreMenu: some View {
