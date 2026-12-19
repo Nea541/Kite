@@ -12,6 +12,7 @@ use crate::windows_capability_ui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState};
@@ -1889,7 +1890,7 @@ impl AgentPanel {
         v_flex().w_full().gap_2().children(cards).into_any_element()
     }
 
-    fn render_model_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_model_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let label = self.selected_model_label();
@@ -1908,165 +1909,180 @@ impl AgentPanel {
             )
         };
         let harness_icon = agent_harness_icon(self.profile.as_ref());
-        Button::new("agent-model-menu")
-            .ghost()
-            .compact()
-            .h(px(22.))
-            .px(px(4.))
-            .rounded(px(6.))
-            .tooltip(tooltip)
-            .accessibility_label("选择 Harness 与模型")
-            .child(
-                h_flex()
-                    .gap(px(3.))
-                    .items_center()
-                    .child(
-                        harness_icon
-                            .size(px(10.))
-                            .text_color(foreground.opacity(0.78)),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(108.))
-                            .truncate()
-                            .text_size(px(9.5))
-                            .font_semibold()
-                            .text_color(foreground.opacity(0.86))
-                            .child(label),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(px(8.))
-                            .text_color(muted.opacity(0.72)),
-                    ),
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let active_id = active_id.clone();
-                let mut menu = menu
-                    .check_side(Side::Right)
-                    .min_w(px(250.))
-                    .label("Harness 与模型")
-                    .separator();
-                let mut has_choice = false;
-                for profile in profiles
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.supports_session())
-                {
-                    has_choice = true;
-                    let profile_id = profile.id.clone();
-                    let model = profile
-                        .model
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|model| !model.is_empty())
-                        .unwrap_or(profile.name.as_str());
-                    let title = if profile.name.trim().is_empty() || profile.name == model {
-                        model.to_string()
-                    } else {
-                        format!("{} · {}", profile.name, model)
-                    };
-                    let selected = active_id.as_deref() == Some(profile.id.as_str());
-                    let harness_icon = agent_harness_icon(Some(profile));
-                    let panel = panel.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(title)
-                            .icon(harness_icon)
-                            .checked(selected)
-                            .on_click(move |_, _, cx| {
-                                let profile_id = profile_id.clone();
-                                panel.update(cx, |this, cx| {
-                                    this.select_profile(profile_id, cx);
-                                });
-                            }),
-                    );
-                }
-                if !has_choice {
-                    menu = menu.item(PopupMenuItem::new("未配置模型").disabled(true));
-                }
-                menu
-            })
-            .into_any_element()
+        agent_hover_tooltip(
+            "agent-model-menu-tooltip",
+            Anchor::BottomLeft,
+            Button::new("agent-model-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .min_w(px(64.))
+                .flex_shrink_1()
+                .px(px(4.))
+                .rounded(px(6.))
+                .accessibility_label("选择 Harness 与模型")
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(
+                            harness_icon
+                                .size(px(10.))
+                                .flex_shrink_0()
+                                .text_color(foreground.opacity(0.78)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .max_w(px(if compact { 72. } else { 108. }))
+                                .truncate()
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(foreground.opacity(0.86))
+                                .child(label),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .flex_shrink_0()
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let active_id = active_id.clone();
+                    let mut menu = menu
+                        .check_side(Side::Right)
+                        .min_w(px(250.))
+                        .label("Harness 与模型")
+                        .separator();
+                    let mut has_choice = false;
+                    for profile in profiles
+                        .profiles
+                        .iter()
+                        .filter(|profile| profile.supports_session())
+                    {
+                        has_choice = true;
+                        let profile_id = profile.id.clone();
+                        let model = profile
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|model| !model.is_empty())
+                            .unwrap_or(profile.name.as_str());
+                        let title = if profile.name.trim().is_empty() || profile.name == model {
+                            model.to_string()
+                        } else {
+                            format!("{} · {}", profile.name, model)
+                        };
+                        let selected = active_id.as_deref() == Some(profile.id.as_str());
+                        let harness_icon = agent_harness_icon(Some(profile));
+                        let panel = panel.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .icon(harness_icon)
+                                .checked(selected)
+                                .on_click(move |_, _, cx| {
+                                    let profile_id = profile_id.clone();
+                                    panel.update(cx, |this, cx| {
+                                        this.select_profile(profile_id, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    if !has_choice {
+                        menu = menu.item(PopupMenuItem::new("未配置模型").disabled(true));
+                    }
+                    menu
+                }),
+            tooltip,
+        )
     }
 
-    fn render_reasoning_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_reasoning_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let deep = self.thinking_enabled;
         let panel = cx.entity();
-        Button::new("agent-reasoning-menu")
-            .ghost()
-            .compact()
-            .h(px(22.))
-            .px(px(4.))
-            .rounded(px(6.))
-            .tooltip(if deep {
-                "推理强度：深入 · 先充分分析，再给出结论"
-            } else {
-                "推理强度：标准 · 更快响应，适合明确的执行任务"
-            })
-            .accessibility_label("推理强度")
-            .child(
-                h_flex()
-                    .gap(px(3.))
-                    .items_center()
-                    .child(
-                        Icon::new(IconName::Brain)
-                            .size(px(9.5))
-                            .text_color(if deep {
-                                foreground.opacity(0.82)
-                            } else {
-                                muted
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.))
-                            .font_semibold()
-                            .text_color(if deep {
-                                foreground.opacity(0.82)
-                            } else {
-                                muted
-                            })
-                            .child(if deep { "深入" } else { "标准" }),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(px(8.))
-                            .text_color(muted.opacity(0.72)),
-                    ),
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let standard_panel = panel.clone();
-                let deep_panel = panel.clone();
-                menu.min_w(px(190.))
-                    .label("推理强度")
-                    .separator()
-                    .item(
-                        PopupMenuItem::new("标准")
-                            .icon(IconName::Brain)
-                            .checked(!deep)
-                            .on_click(move |_, _, cx| {
-                                standard_panel.update(cx, |this, cx| {
-                                    this.set_thinking_enabled(false, cx);
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new("深入")
-                            .icon(IconName::Brain)
-                            .checked(deep)
-                            .on_click(move |_, _, cx| {
-                                deep_panel.update(cx, |this, cx| {
-                                    this.set_thinking_enabled(true, cx);
-                                });
-                            }),
-                    )
-            })
-            .into_any_element()
+        let tooltip = if deep {
+            "推理强度：深入 · 先充分分析，再给出结论"
+        } else {
+            "推理强度：标准 · 更快响应，适合明确的执行任务"
+        };
+        agent_hover_tooltip(
+            "agent-reasoning-menu-tooltip",
+            Anchor::BottomCenter,
+            Button::new("agent-reasoning-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .px(px(if compact { 3. } else { 4. }))
+                .rounded(px(6.))
+                .accessibility_label("推理强度")
+                .child(
+                    h_flex()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::Brain)
+                                .size(px(9.5))
+                                .text_color(if deep {
+                                    foreground.opacity(0.82)
+                                } else {
+                                    muted
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .font_semibold()
+                                .text_color(if deep {
+                                    foreground.opacity(0.82)
+                                } else {
+                                    muted
+                                })
+                                .child(if deep { "深入" } else { "标准" }),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let standard_panel = panel.clone();
+                    let deep_panel = panel.clone();
+                    menu.min_w(px(190.))
+                        .label("推理强度")
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("标准")
+                                .icon(IconName::Brain)
+                                .checked(!deep)
+                                .on_click(move |_, _, cx| {
+                                    standard_panel.update(cx, |this, cx| {
+                                        this.set_thinking_enabled(false, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("深入")
+                                .icon(IconName::Brain)
+                                .checked(deep)
+                                .on_click(move |_, _, cx| {
+                                    deep_panel.update(cx, |this, cx| {
+                                        this.set_thinking_enabled(true, cx);
+                                    });
+                                }),
+                        )
+                }),
+            tooltip,
+        )
     }
 
-    fn render_access_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_access_menu(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let policy = self
@@ -2080,80 +2096,80 @@ impl AgentPanel {
             PermissionPolicy::AgentManaged => ("完全", IconName::ShieldCheck),
         };
         let panel = cx.entity();
-        Button::new("agent-access-menu")
-            .ghost()
-            .compact()
-            .h(px(22.))
-            .px(px(6.))
-            .rounded_full()
-            .bg(foreground.opacity(0.08))
-            .border_1()
-            .border_color(foreground.opacity(0.10))
-            .tooltip(format!(
-                "访问权限：{} · {}",
-                policy.label(),
-                policy.summary()
-            ))
-            .accessibility_label("访问权限")
-            .child(
-                h_flex()
-                    .gap(px(3.))
-                    .items_center()
-                    .child(Icon::new(icon).size(px(9.)).text_color(
-                        if policy == PermissionPolicy::ReadOnly {
-                            muted
-                        } else {
-                            foreground.opacity(0.82)
-                        },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(9.))
-                            .font_semibold()
-                            .text_color(if policy == PermissionPolicy::ReadOnly {
+        let tooltip = format!("访问权限：{} · {}", policy.label(), policy.summary());
+        agent_hover_tooltip(
+            "agent-access-menu-tooltip",
+            Anchor::BottomRight,
+            Button::new("agent-access-menu")
+                .ghost()
+                .compact()
+                .h(px(22.))
+                .px(px(if compact { 4. } else { 6. }))
+                .rounded_full()
+                .bg(foreground.opacity(0.08))
+                .border_1()
+                .border_color(foreground.opacity(0.10))
+                .accessibility_label("访问权限")
+                .child(
+                    h_flex()
+                        .gap(px(3.))
+                        .items_center()
+                        .child(Icon::new(icon).size(px(9.)).text_color(
+                            if policy == PermissionPolicy::ReadOnly {
                                 muted
                             } else {
                                 foreground.opacity(0.82)
-                            })
-                            .child(compact_title),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(px(8.))
-                            .text_color(muted.opacity(0.72)),
-                    ),
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu.min_w(px(240.)).label("访问权限").separator();
-                for (candidate, title, icon) in [
-                    (PermissionPolicy::ReadOnly, "只读", IconName::Lock),
-                    (
-                        PermissionPolicy::ConfirmWrites,
-                        "写入前确认",
-                        IconName::Shield,
-                    ),
-                    (
-                        PermissionPolicy::AgentManaged,
-                        "完全访问",
-                        IconName::ShieldCheck,
-                    ),
-                ] {
-                    let panel = panel.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(title)
-                            .icon(icon)
-                            .checked(policy == candidate)
-                            .on_click(move |_, _, cx| {
-                                panel.update(cx, |this, cx| {
-                                    this.select_permission_policy(candidate, cx);
-                                });
-                            }),
-                    );
-                }
-                menu.separator()
-                    .label("由当前 Harness 与 Kite 安全策略共同决定")
-            })
-            .into_any_element()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .font_semibold()
+                                .text_color(if policy == PermissionPolicy::ReadOnly {
+                                    muted
+                                } else {
+                                    foreground.opacity(0.82)
+                                })
+                                .child(compact_title),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(8.))
+                                .text_color(muted.opacity(0.72)),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let mut menu = menu.min_w(px(240.)).label("访问权限").separator();
+                    for (candidate, title, icon) in [
+                        (PermissionPolicy::ReadOnly, "只读", IconName::Lock),
+                        (
+                            PermissionPolicy::ConfirmWrites,
+                            "写入前确认",
+                            IconName::Shield,
+                        ),
+                        (
+                            PermissionPolicy::AgentManaged,
+                            "完全访问",
+                            IconName::ShieldCheck,
+                        ),
+                    ] {
+                        let panel = panel.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .icon(icon)
+                                .checked(policy == candidate)
+                                .on_click(move |_, _, cx| {
+                                    panel.update(cx, |this, cx| {
+                                        this.select_permission_policy(candidate, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu.separator()
+                        .label("由当前 Harness 与 Kite 安全策略共同决定")
+                }),
+            tooltip,
+        )
     }
 
     fn render_composer(
@@ -2199,9 +2215,9 @@ impl AgentPanel {
             cx.listener(|this, _, window, cx| this.append_context(window, cx)),
         )
         .into_any_element();
-        let model_menu = self.render_model_menu(cx);
-        let reasoning_menu = self.render_reasoning_menu(cx);
-        let access_menu = self.render_access_menu(cx);
+        let model_menu = self.render_model_menu(cx, inspector);
+        let reasoning_menu = self.render_reasoning_menu(cx, inspector);
+        let access_menu = self.render_access_menu(cx, inspector);
         let mut toolbar = vec![plus_button, model_menu, reasoning_menu, access_menu];
         if self.current_profile_supports_fast_mode() {
             let fast_active = self.interaction_mode == AgentInteractionMode::Fast;
@@ -2297,6 +2313,7 @@ impl AgentPanel {
                 .ghost()
                 .compact()
                 .size(px(24.))
+                .min_w(px(24.))
                 .p_0()
                 .rounded_full()
                 .bg(danger.opacity(0.12))
@@ -2314,6 +2331,7 @@ impl AgentPanel {
                 .ghost()
                 .compact()
                 .size(px(24.))
+                .min_w(px(24.))
                 .p_0()
                 .rounded_full()
                 .bg(if can_send {
@@ -2368,7 +2386,7 @@ impl AgentPanel {
                     .h(px(31.))
                     .w_full()
                     .px(px(3.))
-                    .gap(px(1.5))
+                    .gap(px(if inspector { 1. } else { 1.5 }))
                     .items_center()
                     .children(toolbar)
                     .child(div().flex_1())
@@ -2573,19 +2591,24 @@ fn composer_icon_button<F>(
     active_color: Option<Hsla>,
     muted: Hsla,
     on_click: F,
-) -> Button
+) -> AnyElement
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let active = active_color.is_some();
-    Button::new(id)
+    let tooltip_anchor = if id == "agent-append-context" {
+        Anchor::BottomLeft
+    } else {
+        Anchor::BottomRight
+    };
+    let button = Button::new(id)
         .ghost()
         .compact()
         .size(px(22.))
+        .min_w(px(22.))
         .p_0()
         .rounded(px(7.))
         .when_some(active_color, |this, color| this.bg(color.opacity(0.14)))
-        .tooltip(tooltip)
         .accessibility_label(accessibility_label)
         .toggled(active)
         .child(
@@ -2593,7 +2616,44 @@ where
                 .size(px(11.))
                 .text_color(active_color.unwrap_or(muted)),
         )
-        .on_click(on_click)
+        .on_click(on_click);
+    agent_hover_tooltip(
+        SharedString::from(format!("{id}-tooltip")),
+        tooltip_anchor,
+        button,
+        tooltip,
+    )
+}
+
+/// Compact, anchored help text using the shared popover material and wrapping
+/// so long Agent explanations stay inside the composer/inspector frame.
+fn agent_hover_tooltip<E>(
+    id: impl Into<ElementId>,
+    anchor: Anchor,
+    content: E,
+    text: impl Into<SharedString>,
+) -> AnyElement
+where
+    E: IntoElement + 'static,
+{
+    let text = text.into();
+    HoverCard::new(id)
+        .anchor(anchor)
+        .open_delay(Duration::from_millis(500))
+        .close_delay(Duration::from_millis(200))
+        .trigger(content)
+        .content(move |_, _, _| {
+            div()
+                .max_w(px(204.))
+                .whitespace_normal()
+                .line_height(relative(1.35))
+                .child(text.clone())
+        })
+        .max_w(px(220.))
+        .px(px(8.))
+        .py(px(4.))
+        .text_sm()
+        .into_any_element()
 }
 
 const CODEX_AGENT_ICON: &[u8] = include_bytes!("../assets/agent-icons/codex.svg");
