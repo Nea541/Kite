@@ -55,13 +55,16 @@ GitHub Pages 由 `.github/workflows/pages.yml` 发布。
 - Agent Inspector 包含目录作用域、Transcript、运行活动、权限请求、错误横幅、发送队列、上下文附件、Prompt、模型/推理/权限/模式/搜索/发送控件；
 - 状态栏包含项目数、选择数、容量、更新/Git 进度与 VCS 徽标。
 
-独立窗口对齐 `EditorNavigatorShell` 与当前生产工作区：
+编辑器与独立窗口对齐当前生产实现：
 
-- Git：Changes & Diff / Git Log；
-- Document：文档标签、路径、工具条、源码/实时/分栏/预览、检查器/Agent；
-- Agent：工作区 / 会话 / Chat 三栏；
-- Mindmap：文件树导航、文档标签、工具条、画布、大纲/格式/语义检查器；
-- Directory Properties：布局切换、图例、Treemap/类型列、缩放、选择检查器、Worth a Look、动作区。
+- **Documents 工作区**：Files / Git / Documents 模式；Documents 内包含 Markdown 与 XMind 文档标签，Markdown 支持源码/实时预览，XMind 进入 Mindmap 编辑画布与检查器；
+- **XMind / Mindmap**：独立窗口支持 XMind 画布、文档标签、工具栏、大纲/格式/语义检查器；
+- **Preview / 编辑器**：图片、文本/代码、Markdown 多标签，含保存/撤销/查找、并排预览与图片缩放；
+- **Mindmap 转换**：源文件检查、转换选项、主题预览、警告与生成 `.xmind`；
+- **Git**：Changes & Diff / Git Log；
+- **Document**：文档标签、路径、工具条、源码/实时/分栏/预览、检查器/Agent；
+- **Agent**：工作区 / 会话 / Chat 三栏；
+- **Directory Properties**：布局切换、图例、Treemap/类型列、缩放、选择检查器、Worth a Look、动作区。
 
 ## 关键比例
 
@@ -94,7 +97,7 @@ GitHub Pages 由 `.github/workflows/pages.yml` 发布。
 - `?columnDetails=expanded|collapsed`
 - `?curtain=open|closed`
 - `?tab=design-system|kite`
-- `?window=gitWindow|documentWindow|mindmapWindow|agentWindow|propertyWindow`
+- `?window=documentsWindow|xmindWindow|documentWindow|previewWindow|mindmapImportWindow|gitWindow|agentWindow|propertyWindow`
 
 窗口内还支持对应粗状态切换，例如 Document 模式、Document Inspector 的检查器/Agent、Git Changes/Log、Directory Properties 块状堆叠/类型列、Mindmap 大纲/格式/语义。
 

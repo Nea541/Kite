@@ -35,8 +35,12 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `KiteAgentPane + KiteAgentChatSurface`：含目录作用域条、Transcript、空会话/消息/运行活动/权限请求/错误横幅、发送队列、上下文 Chips、Prompt 编辑器，以及模型、推理、访问权限、快速/计划、搜索、发送/停止控件；
 - `ContentView.statusBar`：主状态、项目数、选择数、容量、更新/Git 进度、Git/SVN 徽标。
 
-### 独立窗口
+### 编辑器与独立窗口
 
+- **Documents**：`KiteWorkbenchShell` / `KiteDocumentsWorkspace`，可在 Files / Git / Documents 模式间切换；Documents 内同时承载 Markdown 文档与 XMind 标签；
+- **XMind / Mindmap**：独立 `KiteMindmapStandaloneWindowView`，包含文件树导航、文档标签、工具栏、画布、大纲/格式/语义检查器；`?window=xmindWindow` 与 `?window=mindmapWindow` 均可打开；
+- **Preview / 编辑器**：`KitePreviewWindowView`，支持图片、文本/代码、Markdown 多标签与预览/编辑工具条；
+- **Mindmap 转换**：`KiteMindmapImportWindow`，检查源文件、转换选项、主题预览、警告并生成 `.xmind`；
 - **Git**：`EditorNavigatorShell` + `Changes & Diff / Git Log` 分段；Changes 包含变更列表、Diff、提交 Dock、控制台；Git Log 包含筛选工具条、Refs 侧栏、Graph、Commit 详情；
 - **Document**：`EditorNavigatorShell` + 文档标签、路径头、工具条、源码/实时/分栏/预览、检查器/Agent 切换、状态栏；
 - **Agent**：`EditorNavigatorShell` + 工作区、会话、Chat 三栏；
@@ -94,7 +98,7 @@ python3 -m http.server 8777 --bind 127.0.0.1
 - `?columnDetails=expanded|collapsed`（默认 `collapsed`，与当前 `columnDetailsVisible` 默认值一致）
 - `?curtain=open|closed`
 - `?tab=design-system|kite`
-- `?window=gitWindow|documentWindow|mindmapWindow|agentWindow|propertyWindow`
+- `?window=documentsWindow|xmindWindow|documentWindow|previewWindow|mindmapImportWindow|gitWindow|agentWindow|propertyWindow`
 
 窗口内还提供对应的粗状态切换：Document 模式与 Inspector、Git Changes/Log、Property 布局、Mindmap 大纲/格式/语义检查器。
 
