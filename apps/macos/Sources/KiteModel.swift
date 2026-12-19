@@ -1527,8 +1527,8 @@ final class KiteModel: ObservableObject {
             PerformanceTrace.mark("macos.directory_navigation_end")
             if cached.totalEntries > UInt64(cached.entries.count) {
                 PerformanceTrace.mark("macos.directory_navigation_partial")
-                schedulePostNavigationRefresh()
             }
+            schedulePostNavigationRefresh()
             directoryNavigationTask = nil
             syncColumnDirectoryWatchers()
             return
@@ -1605,8 +1605,8 @@ final class KiteModel: ObservableObject {
                 PerformanceTrace.mark("macos.directory_navigation_end")
                 if listing.totalEntries > UInt64(listing.entries.count) {
                     PerformanceTrace.mark("macos.directory_navigation_partial")
-                    self.schedulePostNavigationRefresh()
                 }
+                self.schedulePostNavigationRefresh()
             case .failure(let error):
                 self.tabs[currentTabIndex].columns[columnIndex].isLoading = false
                 self.tabs[currentTabIndex].columns[columnIndex].loadError = error.localizedDescription
@@ -4253,7 +4253,10 @@ final class KiteModel: ObservableObject {
 
     private func loadAncestorColumns(tabID: UUID, path: String, generation: UInt64) {
         let ancestors = ancestorPaths(for: path).dropLast()
-        guard !ancestors.isEmpty else { return }
+        guard !ancestors.isEmpty else {
+            schedulePostNavigationRefresh()
+            return
+        }
         let capability = self.capability
         Task { [weak self] in
             let listings = await Task.detached(priority: .utility) {
@@ -4284,6 +4287,7 @@ final class KiteModel: ObservableObject {
             self.tabs[currentIndex].columns = columns
             self.firstContentGeneration &+= 1
             self.syncColumnDirectoryWatchers()
+            self.schedulePostNavigationRefresh()
             PerformanceTrace.mark("macos.ancestor_columns_loaded")
         }
     }
