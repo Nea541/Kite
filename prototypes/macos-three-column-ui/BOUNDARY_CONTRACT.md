@@ -152,24 +152,32 @@ HTML Demo 是信息架构与交互骨架的载体。
 ## 7. 当前 Demo 的契约入口
 
 - 页面入口：`v2/index.html`
+- 生产对齐基线：当前 `apps/macos/Sources` 实现
 - 契约弹窗：顶栏“交接契约”或 `?contract=1`
-- 只读契约对象：`window.KiteDemoContract`（当前 `boundary-v2`）
+- 只读契约对象：`window.KiteDemoContract`（当前 `boundary-v4`）
 - 槽位标注：`?annotate=1` 或顶栏“Slot 标注”
 - 粗状态查询参数：
   - `?sidebar=expanded|collapsed`
   - `?extension=expanded|collapsed`
-  - `?drawer=open|closed`
-  - `?view=list|columns|grid`
-  - `?drawerTab=preview|details|agent`
+  - `?inspector=open|closed`
+  - `?inspectorTab=preview|agent`
+  - `?selection=empty|single|multi`
+  - `?columnDetails=expanded|collapsed`
+  - `?curtain=open|closed`
+  - `?tab=design-system|kite`
   - `?window=gitWindow|documentWindow|mindmapWindow|agentWindow|propertyWindow`
+
+窗口内的粗状态由对应模板负责：Document 模式 / Inspector、Git Changes & Diff / Git Log、Directory Properties 块状堆叠 / 类型列、Mindmap 大纲 / 格式 / 语义。
 
 ## 8. 最小评审走查链路
 
-1. Sidebar 选择目录；
-2. Main 切换文件会话标签；
-3. Toolbar 开合 Extension / Drawer；
-4. Canvas 切换详细信息 / 分栏 / 大图标；
-5. Drawer 切换 Preview / Details / Agent；
-6. 打开独立窗口并切换粗粒度布局模式。
+1. Sidebar 检查位置 / 收藏 / 磁盘与设置；
+2. 文件会话标签与 Recent Directory Curtain；
+3. Extension 暂存列的添加、收起、空态/列表与批量动作；
+4. Toolbar 导航岛、Open 菜单、检查器开关、Extension 开关、更多菜单与搜索；
+5. 独立 Path Bar 与 KiteColumnBrowser 的活动列详细信息、规则菜单；
+6. Inspector 只有预览 / Agent 两态；预览检查空 / 单选 / 多选；
+7. Inspector Agent 检查目录作用域、Transcript、权限/运行活动、队列、上下文、输入与控制条；
+8. Git / Document / Agent / Mindmap / Directory Properties 五个独立窗口。
 
 Demo 中出现的灰阶、线框、等宽信息仅用于诊断结构，不构成产品色板、排版规范或最终组件样式。
