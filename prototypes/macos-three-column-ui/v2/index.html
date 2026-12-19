@@ -96,7 +96,6 @@
       color: var(--wire-muted);
       font-size: 11px;
     }
-    .demo-editor-menu { position: relative; display: inline-flex; }
 
     /* ---------- Stage and main app shell ---------- */
     #desktop { width: min(1800px, calc(100% - 16px)); margin: 10px auto 16px; }
@@ -562,47 +561,6 @@
     .property-root[data-property-mode="squarified"] [data-property-visual="type-columns"],
     .property-root[data-property-mode="type-columns"] [data-property-visual="squarified"] { display: none; }
 
-    /* ---------- Documents workbench / Preview / Mindmap conversion windows ---------- */
-    .documents-window-root { display: grid; grid-template-rows: 44px minmax(0, 1fr); height: 100%; min-height: 0; }
-    .workbench-mode-bar { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); }
-    .workbench-mode-bar .traffic-space { width: 72px; flex: 0 0 72px; }
-    .workbench-mode-bar button { flex: 1 1 0; min-height: 30px; }
-    .workbench-placeholder { display: grid; place-items: center; padding: 24px; color: var(--wire-muted); }
-    .documents-window-root[data-workbench-mode="files"] [data-workbench-panel]:not([data-workbench-panel="files"]),
-    .documents-window-root[data-workbench-mode="git"] [data-workbench-panel]:not([data-workbench-panel="git"]),
-    .documents-window-root[data-workbench-mode="documents"] [data-workbench-panel]:not([data-workbench-panel="documents"]) { display: none; }
-    .documents-workspace { display: grid; grid-template-rows: 36px auto minmax(0, 1fr) 24px; height: 100%; min-height: 0; }
-    .documents-tab-bar { display: flex; align-items: center; gap: 5px; padding: 4px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); overflow-x: auto; }
-    .documents-workspace[data-active-document="markdown"] [data-document-view]:not([data-document-view="markdown"]),
-    .documents-workspace[data-active-document="xmind"] [data-document-view]:not([data-document-view="xmind"]) { display: none; }
-    .documents-markdown-view { display: grid; grid-template-rows: auto minmax(0, 1fr) 24px; min-height: 0; }
-    .documents-markdown-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
-    .documents-markdown-body > * { min-width: 0; min-height: 0; overflow: auto; padding: 8px; }
-    .documents-markdown-body > * + * { border-left: 1px solid var(--wire-line); }
-    .documents-xmind-view { display: grid; grid-template-rows: auto auto minmax(0, 1fr) 30px; min-height: 0; }
-    .documents-xmind-view[data-doc-xmind-inspector="outline"] [data-doc-xmind-panel]:not([data-doc-xmind-panel="outline"]),
-    .documents-xmind-view[data-doc-xmind-inspector="format"] [data-doc-xmind-panel]:not([data-doc-xmind-panel="format"]),
-    .documents-xmind-view[data-doc-xmind-inspector="semantics"] [data-doc-xmind-panel]:not([data-doc-xmind-panel="semantics"]) { display: none; }
-    .documents-window-status { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-top: 1px solid var(--wire-line); background: var(--wire-wash); color: var(--wire-muted); font-size: 11px; white-space: nowrap; overflow-x: auto; }
-
-    .preview-window-root { display: grid; grid-template-rows: 40px minmax(0, 1fr); height: 100%; min-height: 0; }
-    .preview-tab-strip { display: flex; align-items: center; gap: 5px; padding: 5px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-wash); overflow-x: auto; }
-    .preview-editor-root { display: grid; grid-template-rows: 36px auto minmax(0, 1fr) 24px; min-height: 0; }
-    .preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--wire-line); background: var(--wire-paper); }
-    .preview-content { min-height: 0; overflow: auto; padding: 8px; }
-    .preview-window-root[data-active-document="markdown"] [data-preview-document]:not([data-preview-document="markdown"]),
-    .preview-window-root[data-active-document="image"] [data-preview-document]:not([data-preview-document="image"]),
-    .preview-window-root[data-active-document="code"] [data-preview-document]:not([data-preview-document="code"]) { display: none; }
-    .preview-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; min-height: 100%; }
-    .preview-status { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-top: 1px solid var(--wire-line); background: var(--wire-wash); color: var(--wire-muted); font-size: 11px; white-space: nowrap; overflow-x: auto; }
-
-    .mindmap-import-root { display: grid; grid-template-rows: minmax(0, 1fr) 28px; height: 100%; min-height: 0; }
-    .mindmap-import-body { display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 0; }
-    .mindmap-import-sidebar { min-height: 0; overflow: auto; padding: 8px; border-right: 1px solid var(--wire-line); display: grid; gap: 8px; align-content: start; }
-    .mindmap-import-preview { min-height: 0; overflow: auto; padding: 8px; display: grid; gap: 8px; align-content: start; }
-    .mindmap-import-actions { display: flex; gap: 5px; }
-    .mindmap-import-status { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-top: 1px solid var(--wire-line); background: var(--wire-wash); color: var(--wire-muted); font-size: 11px; }
-
     /* ---------- Contract dialog (demo-only) ---------- */
     #contractDialog {
       width: min(1420px, calc(100vw - 24px));
@@ -631,8 +589,6 @@
     .contract-state-yes { font-weight: 700; }
     .contract-state-no { color: var(--wire-faint); }
     #contractMetrics { color: var(--wire-muted); font-size: 12px; }
-    .contract-editor-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
-    .contract-editor-links strong { margin-right: 3px; color: var(--wire-muted); font-size: 11px; }
 
     /* ---------- Slot annotations (diagnostic only) ---------- */
     [data-annotate] { position: relative; }
@@ -711,10 +667,6 @@
       #documentInspector { flex: 0 0 auto; min-height: 220px; border-left: 0; border-top: 1px solid var(--wire-line); }
       .mindmap-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 180px; }
       .mindmap-canvas { border-right: 0; border-bottom: 1px solid var(--wire-line); }
-    }
-    @media (max-width: 900px) {
-      .documents-markdown-body, .preview-split, .mindmap-import-body { grid-template-columns: 1fr; }
-      .documents-markdown-body > * + *, .mindmap-import-sidebar { border-left: 0; border-right: 0; border-top: 1px solid var(--wire-line); }
     }
     @media (max-width: 760px) {
       #contractDialog { width: calc(100vw - 12px); height: calc(100vh - 12px); }
@@ -795,20 +747,7 @@
     <button type="button" data-action="toggle-sidebar" data-on="true">Sidebar</button>
     <button type="button" data-action="toggle-extension" data-on="true">Extension</button>
     <button type="button" data-action="toggle-inspector" data-on="true">Inspector</button>
-    <div class="demo-editor-menu">
-      <button type="button" data-action="toggle-editor-menu">编辑器 ▾</button>
-      <div id="editorMenuPopover" class="menu-popover" role="menu" aria-label="Demo 编辑器窗口入口" hidden>
-        <button type="button" data-open-window="documentsWindow">Documents 工作区</button>
-        <button type="button" data-open-window="xmindWindow">XMind / Mindmap</button>
-        <button type="button" data-open-window="documentWindow">Document 编辑器</button>
-        <button type="button" data-open-window="previewWindow">Preview / 编辑器</button>
-        <button type="button" data-open-window="mindmapImportWindow">Mindmap 转换</button>
-        <div class="menu-separator"></div>
-        <button type="button" data-open-window="gitWindow">Git 客户端</button>
-        <button type="button" data-open-window="agentWindow">Agent 工作区</button>
-        <button type="button" data-open-window="propertyWindow">目录属性</button>
-      </div>
-    </div>
+    <button type="button" data-action="toggle-curtain" data-on="false">Curtain</button>
     <label>选择
       <select id="selectionControl" aria-label="Inspector 预览选择状态">
         <option value="empty">空</option>
@@ -952,7 +891,7 @@
                     <button type="button" data-placeholder-action="快速查看">快速查看</button>
                     <div class="menu-separator"></div>
                     <button type="button" data-open-window="gitWindow">打开 Git 客户端</button>
-                    <button type="button" data-open-window="documentsWindow">打开 Mindmap 或文档…</button>
+                    <button type="button" data-open-window="documentWindow">打开 Mindmap 或文档…</button>
                     <button type="button" data-open-window="agentWindow">在 Agent 中询问当前目录</button>
                   </div>
                 </div>
@@ -1274,17 +1213,6 @@
       <h2>5. 最小评审走查链路</h2>
       <p>仅用于验证信息架构、布局分区与粗粒度交互能否走通，不代表生产级业务逻辑。</p>
       <ol id="reviewWalkthrough"></ol>
-      <nav class="contract-editor-links" aria-label="编辑器快速入口">
-        <strong>编辑器快速入口</strong>
-        <button type="button" data-open-window="documentsWindow">Documents</button>
-        <button type="button" data-open-window="xmindWindow">XMind</button>
-        <button type="button" data-open-window="documentWindow">Document</button>
-        <button type="button" data-open-window="previewWindow">Preview</button>
-        <button type="button" data-open-window="mindmapImportWindow">Mindmap 转换</button>
-        <button type="button" data-open-window="gitWindow">Git</button>
-        <button type="button" data-open-window="agentWindow">Agent</button>
-        <button type="button" data-open-window="propertyWindow">目录属性</button>
-      </nav>
     </section>
 
     <section class="contract-section" data-contract-section="governance">
@@ -1652,7 +1580,7 @@
 </template>
 
 <!-- SLOT mindmap.window | COMPONENT KiteMindmapStandaloneWindowView | OWNER Demo IA placeholder -->
-<template data-window-template="mindmapWindow" data-window-title="XMind / Mindmap 独立窗口" data-window-context="XMind · 文件树导航 / 文档标签 / 工具栏 / 画布 / 大纲-格式-语义检查器" data-window-min-width="1000" data-window-min-height="700">
+<template data-window-template="mindmapWindow" data-window-title="Mindmap 独立窗口" data-window-context="文件树导航 · 文档标签 / 工具栏 / 路径 / 画布 / 大纲-格式-语义检查器" data-window-min-width="1000" data-window-min-height="700">
   <div class="window-layout mindmap-layout" data-window-root data-region="mindmap-window">
     <div data-nav-template="document"></div>
 
@@ -1786,215 +1714,6 @@
     </section>
   </div>
 </template>
-<!-- SLOT documents.window | COMPONENT KiteWorkbenchShell + KiteDocumentsWorkspace | OWNER Demo IA placeholder -->
-<template data-window-template="documentsWindow" data-window-title="Documents 工作区" data-window-context="Workbench · Files / Git / Documents · Markdown + XMind 文档标签" data-window-min-width="1080" data-window-min-height="680">
-  <section class="documents-window-root" data-window-root data-slot="documents.window" data-component="KiteWorkbenchShell" data-mount="layout" data-region="documents-window" data-workbench-mode="documents" data-required-states="initial,loading,error,partial-data" data-annotate>
-    <header class="workbench-mode-bar" data-slot="documents.mode-bar" data-component="KiteWorkbenchModeBar" data-mount="replace" data-region="documents-window">
-      <span class="traffic-space">交通灯安全区</span>
-      <button type="button" data-workbench-mode-button="files" data-on="false">Files</button>
-      <button type="button" data-workbench-mode-button="git" data-on="false">Git</button>
-      <button type="button" data-workbench-mode-button="documents" data-on="true">Documents</button>
-      <span class="spacer"></span>
-      <span class="faint small">Workbench</span>
-    </header>
-
-    <div class="workbench-placeholder" data-workbench-panel="files" data-slot="documents.files-mode" data-component="KiteFilesWorkspaceHost" data-mount="replace" data-region="documents-window">
-      Files 工作区挂载区：对应主窗口文件工作台。
-    </div>
-    <div class="workbench-placeholder" data-workbench-panel="git" data-slot="documents.git-mode" data-component="KiteGitWorkspaceHostView" data-mount="replace" data-region="documents-window">
-      Git 工作区挂载区：对应 Changes &amp; Diff / Git Log。
-    </div>
-
-    <section class="documents-workspace" data-workbench-panel="documents" data-slot="documents.workspace" data-component="KiteDocumentsWorkspace" data-mount="layout" data-region="documents-window" data-active-document="markdown" data-required-states="initial,empty,error,partial-data" data-annotate>
-      <header class="documents-tab-bar" data-slot="documents.tabs" data-component="KiteWorkbenchDocumentTabBar" data-mount="replace" data-region="documents-window">
-        <button class="file-tab" type="button" data-document-tab="markdown" data-on="true">workbench-notes.md</button>
-        <button class="file-tab" type="button" data-document-tab="xmind" data-on="false">workbench-sample.xmind</button>
-        <button type="button" data-placeholder-action="打开文档并加入 Documents">＋</button>
-      </header>
-
-      <!-- STATE PLACEHOLDER documents.banner | document open/save failure banner -->
-      <div class="document-banner" data-slot="documents.banner" data-component="DocumentFailureBanner" data-mount="replace" data-region="documents-window">
-        文档打开 / 保存失败横幅挂载区（默认无错误）
-      </div>
-
-      <section class="documents-active-view" data-slot="documents.content" data-component="KiteWorkbenchDocumentView" data-mount="layout" data-region="documents-window">
-        <!-- SLOT documents.markdown | COMPONENT KiteWorkbenchMarkdownDocument | OWNER Coding component -->
-        <section class="documents-markdown-view" data-document-view="markdown" data-slot="documents.markdown.view" data-component="KiteWorkbenchMarkdownDocument" data-mount="layout" data-region="documents-window" data-required-states="initial,loading,error,no-permission,partial-data" data-annotate>
-          <header class="document-toolbar" data-slot="documents.markdown.toolbar" data-component="KitePreviewToolbar" data-mount="replace" data-region="documents-window">
-            <button type="button" data-placeholder-action="保存">保存</button>
-            <button type="button" data-placeholder-action="撤销">撤销</button>
-            <button type="button" data-placeholder-action="重做">重做</button>
-            <span class="toolbar-divider"></span>
-            <button type="button" data-placeholder-action="查找">查找</button>
-            <button type="button" data-placeholder-action="替换">替换</button>
-            <span class="spacer"></span>
-            <button type="button" data-placeholder-action="Markdown 源码模式" data-on="false">源码</button>
-            <button type="button" data-placeholder-action="Markdown 分栏模式" data-on="true">实时预览</button>
-            <span class="faint small">Markdown · UTF-8 · LF</span>
-          </header>
-          <div class="documents-markdown-body">
-            <section data-slot="documents.markdown.source" data-component="KitePreviewMarkdownSource" data-mount="replace" data-region="documents-window" data-required-states="initial,loading,error,no-permission,partial-data">
-              <h3>Markdown 源码</h3>
-              <div class="document-pane-mount">Markdown 源码编辑挂载区</div>
-            </section>
-            <section data-slot="documents.markdown.preview" data-component="KitePreviewMarkdownPreview" data-mount="replace" data-region="documents-window" data-required-states="initial,loading,error,no-permission,partial-data">
-              <h3>实时预览</h3>
-              <div class="document-pane-mount">Markdown 实时预览挂载区</div>
-            </section>
-          </div>
-          <footer class="document-status-bar" data-slot="documents.markdown.status" data-component="KitePreviewStatusBar" data-mount="replace" data-region="documents-window">
-            <span>● 已保存 / 未保存</span><span>第 1 行，第 1 列</span><span>13 行</span><span class="spacer"></span><span>Markdown · UTF-8 · LF</span>
-          </footer>
-        </section>
-
-        <!-- SLOT documents.xmind | COMPONENT KiteWorkbenchXMindDocument | OWNER Coding component -->
-        <section class="documents-xmind-view" data-document-view="xmind" data-slot="documents.xmind.view" data-component="KiteWorkbenchXMindDocument" data-mount="layout" data-region="documents-window" data-doc-xmind-inspector="outline" data-required-states="initial,loading,empty,error,no-permission,partial-data" data-annotate>
-          <header class="mindmap-toolbar" data-slot="documents.xmind.toolbar" data-component="MindmapToolbar" data-mount="replace" data-region="documents-window">
-            <strong>workbench-sample.xmind</strong>
-            <span class="faint small">XMind · Rust Core · 自动保存</span>
-            <span class="spacer"></span>
-            <button type="button" data-placeholder-action="撤销">↶</button>
-            <button type="button" data-placeholder-action="重做">↷</button>
-            <span class="toolbar-divider"></span>
-            <button type="button" data-placeholder-action="打开 XMind 或文档">打开</button>
-            <button type="button" data-placeholder-action="重新载入 XMind">↻</button>
-            <span class="toolbar-divider"></span>
-            <button type="button" data-placeholder-action="缩小">－</button>
-            <button type="button" data-placeholder-action="放大">＋</button>
-            <button type="button" data-placeholder-action="适应画布">适应</button>
-            <button type="button" data-placeholder-action="导出 XMind">↥</button>
-            <button type="button" data-placeholder-action="更多 XMind 操作">⋯</button>
-          </header>
-
-          <!-- STATE PLACEHOLDER documents.xmind.banner | external-change protection banner -->
-          <div class="document-banner" data-slot="documents.xmind.banner" data-component="MindmapExternalChangeBanner" data-mount="replace" data-region="documents-window">
-            外部修改保护横幅挂载区（默认无横幅）
-          </div>
-
-          <div class="mindmap-body">
-            <section class="mindmap-canvas" data-slot="documents.xmind.canvas" data-component="KiteMindmapEditorCanvas" data-mount="replace" data-region="documents-window" data-required-states="initial,loading,empty,error,no-permission,partial-data" data-annotate>
-              <div class="mount-box tall">XMind 画布、节点、连接线、缩放与内联编辑挂载区</div>
-            </section>
-            <aside class="mindmap-inspector" data-slot="documents.xmind.inspector" data-component="MindmapInspectorSidebar" data-mount="layout" data-region="documents-window" data-annotate>
-              <nav class="mindmap-inspector-tabs" data-slot="documents.xmind.inspector.tabs" data-component="MindmapInspectorTabPicker" data-mount="replace" data-region="documents-window">
-                <button type="button" data-doc-xmind-inspector-button="outline" data-on="true">大纲</button>
-                <button type="button" data-doc-xmind-inspector-button="format" data-on="false">格式</button>
-                <button type="button" data-doc-xmind-inspector-button="semantics" data-on="false">语义</button>
-              </nav>
-              <div class="mindmap-inspector-body" data-slot="documents.xmind.inspector.content" data-component="MindmapInspectorContent" data-mount="layout" data-region="documents-window">
-                <div data-doc-xmind-panel="outline"><div class="column-mount">XMind 大纲与主题搜索挂载区</div></div>
-                <div data-doc-xmind-panel="format"><div class="column-mount">结构与连接线 / 主题格式挂载区</div></div>
-                <div data-doc-xmind-panel="semantics"><div class="column-mount">备注 / 标签 / 关系 / 边界 / 摘要挂载区</div></div>
-              </div>
-            </aside>
-          </div>
-
-          <footer class="mindmap-status" data-slot="documents.xmind.status" data-component="MindmapStatusBar" data-mount="replace" data-region="documents-window">
-            <span>● Rust Core 已读取</span><span>Tab / Enter / Space</span><span class="spacer"></span><span>4 visible</span><span>已保存</span>
-          </footer>
-        </section>
-      </section>
-
-      <footer class="documents-window-status" data-slot="documents.window-status" data-component="KiteDocumentsWindowStatusBar" data-mount="replace" data-region="documents-window">
-        <strong>Documents</strong><span class="muted">~/Kite/workbench-acceptance</span><span class="spacer"></span><span>Workbench V2</span>
-      </footer>
-    </section>
-  </section>
-</template>
-
-<!-- SLOT preview.window | COMPONENT KitePreviewWindowView | OWNER Demo IA placeholder -->
-<template data-window-template="previewWindow" data-window-title="Preview / 编辑器窗口" data-window-context="图片 / 文本 / 代码 / Markdown 标签 + 预览/编辑工具条" data-window-min-width="760" data-window-min-height="540">
-  <section class="preview-window-root" data-window-root data-slot="preview.window" data-component="KitePreviewWindowView" data-mount="layout" data-region="preview-window" data-active-document="markdown" data-required-states="initial,loading,empty,error,no-permission,partial-data" data-annotate>
-    <header class="preview-tab-strip" data-slot="preview.tabs" data-component="KitePreviewTabStrip" data-mount="replace" data-region="preview-window">
-      <button class="file-tab" type="button" data-preview-tab="markdown" data-on="true">README.md</button>
-      <button class="file-tab" type="button" data-preview-tab="image" data-on="false">Cover.png</button>
-      <button class="file-tab" type="button" data-preview-tab="code" data-on="false">main.swift</button>
-    </header>
-    <section class="preview-editor-root" data-slot="preview.editor" data-component="KitePreviewDocumentView" data-mount="layout" data-region="preview-window" data-required-states="initial,loading,error,no-permission,partial-data" data-annotate>
-      <header class="preview-toolbar" data-slot="preview.toolbar" data-component="KitePreviewToolbar" data-mount="replace" data-region="preview-window">
-        <button type="button" data-placeholder-action="保存">保存</button>
-        <button type="button" data-placeholder-action="撤销">撤销</button>
-        <button type="button" data-placeholder-action="重做">重做</button>
-        <span class="toolbar-divider"></span>
-        <button type="button" data-placeholder-action="查找">查找</button>
-        <button type="button" data-placeholder-action="替换">替换</button>
-        <span class="toolbar-divider"></span>
-        <button type="button" data-placeholder-action="Markdown 源码">源码</button>
-        <button type="button" data-placeholder-action="Markdown 预览">预览</button>
-        <button type="button" data-placeholder-action="Markdown 并排">并排</button>
-        <span class="toolbar-divider"></span>
-        <button type="button" data-placeholder-action="缩小图片">－</button>
-        <span class="faint small">100%</span>
-        <button type="button" data-placeholder-action="放大图片">＋</button>
-        <span class="spacer"></span>
-        <span class="faint small">Markdown · UTF-8 · 8 KB</span>
-      </header>
-
-      <!-- STATE PLACEHOLDER preview.banner | external conflict banner -->
-      <div class="document-banner" data-slot="preview.banner" data-component="KitePreviewConflictBanner" data-mount="replace" data-region="preview-window">
-        外部修改冲突横幅挂载区（默认无冲突）
-      </div>
-
-      <div class="preview-content" data-slot="preview.content" data-component="KitePreviewContent" data-mount="layout" data-region="preview-window">
-        <section class="preview-split" data-preview-document="markdown" data-slot="preview.markdown" data-component="KitePreviewMarkdownPane" data-mount="layout" data-region="preview-window">
-          <div class="document-pane-mount" data-slot="preview.markdown.source" data-component="KitePreviewMarkdownSource" data-mount="replace" data-region="preview-window">Markdown 源码编辑挂载区</div>
-          <div class="document-pane-mount" data-slot="preview.markdown.preview" data-component="KitePreviewMarkdownPreview" data-mount="replace" data-region="preview-window">Markdown 渲染预览挂载区</div>
-        </section>
-        <section data-preview-document="image" data-slot="preview.image" data-component="KitePreviewImageCanvas" data-mount="replace" data-region="preview-window" data-required-states="initial,loading,error,no-permission,partial-data">
-          <div class="mount-box tall">图片预览与缩放画布挂载区</div>
-        </section>
-        <section data-preview-document="code" data-slot="preview.code" data-component="KitePreviewCodeEditor" data-mount="replace" data-region="preview-window" data-required-states="initial,loading,error,no-permission,partial-data">
-          <div class="mount-box tall">代码 / 纯文本编辑器挂载区（行号、查找替换、选区）</div>
-        </section>
-      </div>
-
-      <footer class="preview-status" data-slot="preview.status" data-component="KitePreviewStatusBar" data-mount="replace" data-region="preview-window">
-        <span>● 已保存 / 未保存</span><span>第 1 行，第 1 列</span><span>13 行</span><span class="spacer"></span><span>UTF-8 · LF</span>
-      </footer>
-    </section>
-  </section>
-</template>
-
-<!-- SLOT mindmapImport.window | COMPONENT KiteMindmapImportWindow | OWNER Demo IA placeholder -->
-<template data-window-template="mindmapImportWindow" data-window-title="Mindmap / XMind 转换窗口" data-window-context="源文件检查 / 转换选项 / 预览 / 警告 / 生成 .xmind" data-window-min-width="860" data-window-min-height="600">
-  <section class="mindmap-import-root" data-window-root data-slot="mindmapImport.window" data-component="KiteMindmapImportWindow" data-mount="layout" data-region="mindmap-import-window" data-required-states="initial,loading,empty,error,no-permission,partial-data" data-annotate>
-    <div class="mindmap-import-body">
-      <aside class="mindmap-import-sidebar">
-        <section data-slot="mindmapImport.source" data-component="KiteMindmapImportSource" data-mount="replace" data-region="mindmap-import-window" data-required-states="initial,loading,error,no-permission,partial-data">
-          <h3>源文件</h3>
-          <p class="muted small">workbench-notes.md · Markdown → XMind · 源文件只读，输出新 .xmind</p>
-          <div class="column-mount">源格式、路径与输出路径挂载区</div>
-        </section>
-        <section data-slot="mindmapImport.options" data-component="KiteMindmapImportOptions" data-mount="replace" data-region="mindmap-import-window" data-required-states="initial,error,partial-data">
-          <h3>转换选项</h3>
-          <p class="muted small">预设 / 标题层级 / 表格策略 / 段落处理 / 主题结构选项占位</p>
-          <div class="slot-list">
-            <button type="button" data-placeholder-action="选择转换预设">预设：默认文档结构</button>
-            <button type="button" data-placeholder-action="切换表格策略">表格：逐行主题</button>
-          </div>
-        </section>
-        <footer class="mindmap-import-actions" data-slot="mindmapImport.actions" data-component="KiteMindmapImportActions" data-mount="replace" data-region="mindmap-import-window">
-          <button type="button" data-placeholder-action="取消转换">取消</button>
-          <button type="button" data-placeholder-action="生成并打开 XMind">生成 .xmind</button>
-        </footer>
-      </aside>
-      <section class="mindmap-import-preview">
-        <section data-slot="mindmapImport.preview" data-component="KiteMindmapImportPreview" data-mount="replace" data-region="mindmap-import-window" data-required-states="initial,loading,empty,error,partial-data">
-          <h3>转换预览</h3>
-          <div class="mount-box tall">主题树、节点数量与结构预览挂载区</div>
-        </section>
-        <section data-slot="mindmapImport.warnings" data-component="KiteMindmapImportWarnings" data-mount="replace" data-region="mindmap-import-window" data-required-states="empty,error,partial-data">
-          <h3>警告</h3>
-          <p class="muted small">无警告；或显示 warning code / severity / message 列表。</p>
-        </section>
-      </section>
-    </div>
-    <footer class="mindmap-import-status" data-slot="mindmapImport.status" data-component="KiteMindmapImportStatusBar" data-mount="replace" data-region="mindmap-import-window">
-      <span>状态：转换预览已就绪 · 0 个主题</span><span class="spacer"></span><span class="faint">0%</span>
-    </footer>
-  </section>
-</template>
-
 <script>
 (() => {
   "use strict";
@@ -2031,8 +1750,7 @@
     openMenu: false,
     moreMenu: false,
     columnRules: false,
-    agentMore: false,
-    editorMenu: false
+    agentMore: false
   };
 
   const state = { ...defaults };
@@ -2051,7 +1769,6 @@
     state.moreMenu = false;
     state.columnRules = false;
     state.agentMore = false;
-    state.editorMenu = false;
   }
 
   function sync() {
@@ -2119,8 +1836,6 @@
     if (columnRulesPopover) columnRulesPopover.hidden = !state.columnRules;
     const agentMorePopover = byId("agentMorePopover");
     if (agentMorePopover) agentMorePopover.hidden = !state.agentMore;
-    const editorMenuPopover = byId("editorMenuPopover");
-    if (editorMenuPopover) editorMenuPopover.hidden = !state.editorMenu;
   }
 
   function scrollActiveColumnIntoView() {
@@ -2201,8 +1916,7 @@
       openMenu: false,
       moreMenu: false,
       columnRules: false,
-      agentMore: false,
-      editorMenu: false
+      agentMore: false
     });
     if (dialog?.open) dialog.close();
     if (contractDialog?.open) contractDialog.close();
@@ -2215,9 +1929,6 @@
     say("粗状态：已重置为当前生产结构默认占位。");
   }
 
-  const WINDOW_TEMPLATE_ALIASES = Object.freeze({
-    xmindWindow: "mindmapWindow"
-  });
   const templates = all('template[data-window-template]');
   const dialog = byId("independentWindow");
   const contractDialog = byId("contractDialog");
@@ -2248,22 +1959,16 @@
   }
 
   function openWindow(name) {
-    const templateName = WINDOW_TEMPLATE_ALIASES[name] || name;
-    const template = templates.find((item) => item.dataset.windowTemplate === templateName);
+    const template = templates.find((item) => item.dataset.windowTemplate === name);
     if (!template) {
       say(`未找到窗口模板：${name}`);
       return;
     }
     closeMenus();
-    if (contractDialog && contractDialog.open) contractDialog.close();
     if (dialog.open) dialog.close();
     dialog.dataset.window = name;
-    byId("independentWindowTitle").textContent = name === "xmindWindow"
-      ? "XMind 独立窗口"
-      : (template.dataset.windowTitle || name);
-    byId("independentWindowContext").textContent = name === "xmindWindow"
-      ? "XMind · Rust Core · 文件树导航 / 文档标签 / 画布 / 大纲-格式-语义检查器"
-      : (template.dataset.windowContext || "");
+    byId("independentWindowTitle").textContent = template.dataset.windowTitle || name;
+    byId("independentWindowContext").textContent = template.dataset.windowContext || "";
     const body = byId("independentWindowBody");
     body.replaceChildren(template.content.cloneNode(true));
     hydrateWindowContent(body);
@@ -2334,42 +2039,6 @@
     say(`粗状态：Mindmap Inspector = ${tab}。`);
   }
 
-  function setWorkbenchMode(button) {
-    const root = button.closest(".documents-window-root");
-    if (!root) return;
-    const mode = button.dataset.workbenchModeButton;
-    root.dataset.workbenchMode = mode;
-    all("[data-workbench-mode-button]", root).forEach((item) => setOn(item, item === button));
-    say(`粗状态：Workbench = ${mode}。`);
-  }
-
-  function setDocumentsTab(button) {
-    const root = button.closest(".documents-workspace");
-    if (!root) return;
-    const tab = button.dataset.documentTab;
-    root.dataset.activeDocument = tab;
-    all("[data-document-tab]", root).forEach((item) => setOn(item, item === button));
-    say(`粗状态：Documents 活动文档 = ${tab}。`);
-  }
-
-  function setDocumentXMindInspector(button) {
-    const root = button.closest(".documents-xmind-view");
-    if (!root) return;
-    const tab = button.dataset.docXmindInspectorButton;
-    root.dataset.docXmindInspector = tab;
-    all("[data-doc-xmind-inspector-button]", root).forEach((item) => setOn(item, item === button));
-    say(`粗状态：Documents · XMind Inspector = ${tab}。`);
-  }
-
-  function setPreviewTab(button) {
-    const root = button.closest(".preview-window-root");
-    if (!root) return;
-    const tab = button.dataset.previewTab;
-    root.dataset.activeDocument = tab;
-    all("[data-preview-tab]", root).forEach((item) => setOn(item, item === button));
-    say(`粗状态：Preview / Editor 文档 = ${tab}。`);
-  }
-
   document.addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]");
     if (action) {
@@ -2410,9 +2079,6 @@
         case "toggle-agent-more":
           toggleMenu("agentMore");
           break;
-        case "toggle-editor-menu":
-          toggleMenu("editorMenu");
-          break;
         case "open-contract":
           openContract();
           break;
@@ -2437,30 +2103,6 @@
     const windowButton = event.target.closest("[data-open-window]");
     if (windowButton) {
       openWindow(windowButton.dataset.openWindow);
-      return;
-    }
-
-    const workbenchModeButton = event.target.closest("[data-workbench-mode-button]");
-    if (workbenchModeButton) {
-      setWorkbenchMode(workbenchModeButton);
-      return;
-    }
-
-    const documentTabButton = event.target.closest("[data-document-tab]");
-    if (documentTabButton) {
-      setDocumentsTab(documentTabButton);
-      return;
-    }
-
-    const documentXMindInspectorButton = event.target.closest("[data-doc-xmind-inspector-button]");
-    if (documentXMindInspectorButton) {
-      setDocumentXMindInspector(documentXMindInspectorButton);
-      return;
-    }
-
-    const previewTabButton = event.target.closest("[data-preview-tab]");
-    if (previewTabButton) {
-      setPreviewTab(previewTabButton);
       return;
     }
 
@@ -2990,36 +2632,6 @@
       ["KiteDirectoryPropertiesView", "PropertyToolbar", "PropertyLegend", "PropertyTreemapWorkspace", "PropertyZoomControls", "PropertyInspector", "PropertySelectionSection", "PropertyWorthLookingSection", "PropertyActionSection", "PropertyStatusBar"],
       "KiteDirectoryPropertiesView",
       "目录属性窗口：布局切换、图例、Treemap/类型列、选择检查器、Worth a Look、动作与状态栏"
-    ],
-    [
-      ["KiteWorkbenchShell", "KiteWorkbenchModeBar"],
-      "KiteWorkbenchShell",
-      "Workbench Files / Git / Documents 顶层模式切换"
-    ],
-    [
-      ["KiteDocumentsWorkspace", "KiteWorkbenchDocumentTabBar", "KiteWorkbenchDocumentView", "DocumentFailureBanner", "KiteDocumentsWindowStatusBar", "KiteFilesWorkspaceHost"],
-      "KiteDocumentsWorkspace",
-      "Documents 工作区：文档标签、失败横幅、活动文档宿主与 Workbench 状态"
-    ],
-    [
-      ["KiteWorkbenchMarkdownDocument", "KiteWorkbenchXMindDocument"],
-      "KiteWorkbenchDocumentView",
-      "Documents 标签内容：Markdown/预览文档或 XMind 编辑器"
-    ],
-    [
-      ["KitePreviewWindowView", "KitePreviewTabStrip"],
-      "KitePreviewWindowView",
-      "独立 Preview/Edit 窗口的文档标签容器"
-    ],
-    [
-      ["KitePreviewDocumentView", "KitePreviewToolbar", "KitePreviewConflictBanner", "KitePreviewContent", "KitePreviewMarkdownPane", "KitePreviewMarkdownSource", "KitePreviewMarkdownPreview", "KitePreviewImageCanvas", "KitePreviewCodeEditor", "KitePreviewStatusBar"],
-      "KitePreviewDocumentView",
-      "图片 / 文本 / 代码 / Markdown 预览编辑：工具条、冲突横幅、内容与状态栏"
-    ],
-    [
-      ["KiteMindmapImportWindow", "KiteMindmapImportSource", "KiteMindmapImportOptions", "KiteMindmapImportActions", "KiteMindmapImportPreview", "KiteMindmapImportWarnings", "KiteMindmapImportStatusBar"],
-      "KiteMindmapImportView",
-      "文档转 XMind 窗口：源文件、转换选项、预览树、警告、生成动作与状态"
     ]
   ];
 
@@ -3203,10 +2815,7 @@
     "KiteColumnBrowser：切换活动列详细信息、打开分栏规则菜单，确认无列表/网格视图切换。",
     "Inspector：确认只有预览 / Agent 两态；分别检查空选择、单选、多选 Preview 变体。",
     "Agent Inspector：检查目录作用域、Transcript、权限/运行活动、队列、上下文、输入与模型/推理/权限/模式/搜索/发送控件。",
-    "编辑器入口：使用顶部“编辑器”选择器打开 Documents、XMind、Document、Preview、Mindmap 转换、Git、Agent 与目录属性。",
-    "Documents 工作区：检查 Files / Git / Documents 模式、Markdown / XMind 文档标签与活动编辑器切换。",
-    "XMind / Mindmap：检查独立窗口与 Documents 内嵌 XMind 编辑器、大纲/格式/语义检查器。",
-    "其他编辑器：检查 Preview/Edit、Mindmap 转换、Git、Agent 与目录属性窗口结构。"
+    "独立窗口：依次核对 Git、Document、Mindmap、Agent 与目录属性的导航、工作区和状态栏结构。"
   ]);
 
   const governance = Object.freeze([
@@ -3228,11 +2837,6 @@
     gitSection: Object.freeze(["changes", "log"]),
     propertyMode: Object.freeze(["squarified", "type-columns"]),
     mindmapInspector: Object.freeze(["outline", "format", "semantics"]),
-    workbenchMode: Object.freeze(["files", "git", "documents"]),
-    documentsDocument: Object.freeze(["markdown", "xmind"]),
-    previewDocument: Object.freeze(["markdown", "image", "code"]),
-    docXmindInspector: Object.freeze(["outline", "format", "semantics"]),
-    window: Object.freeze(["documentsWindow", "xmindWindow", "documentWindow", "previewWindow", "mindmapImportWindow", "gitWindow", "agentWindow", "propertyWindow"]),
     boundaryStates
   });
 

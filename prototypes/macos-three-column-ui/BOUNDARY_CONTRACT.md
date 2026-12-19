@@ -165,8 +165,7 @@ HTML Demo 是信息架构与交互骨架的载体。
   - `?columnDetails=expanded|collapsed`
   - `?curtain=open|closed`
   - `?tab=design-system|kite`
-  - `?window=documentsWindow|xmindWindow|documentWindow|previewWindow|mindmapImportWindow|gitWindow|agentWindow|propertyWindow`
-  - 顶部“编辑器”菜单可打开 Documents、XMind/Mindmap、Document、Preview、Mindmap 转换、Git、Agent、目录属性
+  - `?window=gitWindow|documentWindow|mindmapWindow|agentWindow|propertyWindow`
 
 窗口内的粗状态由对应模板负责：Document 模式 / Inspector、Git Changes & Diff / Git Log、Directory Properties 块状堆叠 / 类型列、Mindmap 大纲 / 格式 / 语义。
 
@@ -179,6 +178,6 @@ HTML Demo 是信息架构与交互骨架的载体。
 5. 独立 Path Bar 与 KiteColumnBrowser 的活动列详细信息、规则菜单；
 6. Inspector 只有预览 / Agent 两态；预览检查空 / 单选 / 多选；
 7. Inspector Agent 检查目录作用域、Transcript、权限/运行活动、队列、上下文、输入与控制条；
-8. Documents / XMind / Document / Preview / Mindmap 转换 / Git / Agent / Directory Properties 编辑器与窗口。
+8. Git / Document / Agent / Mindmap / Directory Properties 五个独立窗口。
 
 Demo 中出现的灰阶、线框、等宽信息仅用于诊断结构，不构成产品色板、排版规范或最终组件样式。
