@@ -6,23 +6,28 @@ use std::time::Duration;
 
 use crate::actions::{CloseTab, SaveEditor};
 use crate::app::KiteApp;
+use crate::windows_capability_ui::preview_window_ui::PreviewCapabilities;
 use crate::windows_capability_ui::preview_window_ui::{
     DocumentReadResult, LoadedPreview, MAX_PREVIEW_WINDOW_TABS, PreviewClient, PreviewClientError,
     PreviewDocument, PreviewImageData, PreviewKind, PreviewTabSessionDto, PreviewWindowBoundsDto,
     PreviewWindowSessionDto, SaveDocumentAsRequest, clear_preview_window_state,
     load_preview_window_state, save_preview_window_state,
 };
-use crate::windows_capability_ui::{self, EntryKind, FileEntry, PreviewUiImage, text_editor};
+use crate::windows_capability_ui::{
+    self, CoreErrorKind, DocumentUiSession, EntryKind, FileEntry, PreviewUiImage, text_editor,
+};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, Redo, Undo};
+use gpui_kit::component::input::{
+    Editor, EditorState, InputEvent, Redo, TextDecoration, TextDecorationCollection, Undo,
+};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -78,6 +83,7 @@ pub(crate) enum PreviewDocumentEvent {
     DirtyChanged,
     SaveFinished(Result<(), String>),
     SaveConflict(String),
+    CloseRequested,
     SaveAsRequested,
     SavedAs(Result<PathBuf, String>),
 }
@@ -126,6 +132,108 @@ fn is_markdown_atx_heading(line: &str) -> bool {
             .chars()
             .nth(hashes)
             .is_some_and(|character| character == ' ' || character == '\t')
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarkdownLiveHeading {
+    level: usize,
+    prefix_len: usize,
+}
+
+fn markdown_live_heading(source: &str) -> Option<MarkdownLiveHeading> {
+    let line = source.trim_end_matches(['\r', '\n']);
+    if line.contains('\r') || line.contains('\n') {
+        return None;
+    }
+    let leading_spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+    if leading_spaces > 3 {
+        return None;
+    }
+    let hashes = line[leading_spaces..]
+        .bytes()
+        .take_while(|byte| *byte == b'#')
+        .count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let separator = leading_spaces + hashes;
+    let boundary = *line.as_bytes().get(separator)?;
+    if boundary != b' ' && boundary != b'\t' {
+        return None;
+    }
+    Some(MarkdownLiveHeading {
+        level: hashes,
+        prefix_len: separator + 1,
+    })
+}
+
+fn markdown_live_inline_heading(source: &str, theme_font_size: f32) -> Option<MarkdownLiveHeading> {
+    let heading = markdown_live_heading(source)?;
+    let content = &source[heading.prefix_len..];
+    if content.chars().any(|character| {
+        matches!(
+            character,
+            '*' | '_' | '~' | '`' | '[' | ']' | '\\' | '<' | '>' | '&'
+        )
+    }) {
+        return None;
+    }
+    let (scale, _) = markdown_heading_metrics(heading.level);
+    let font_size = theme_font_size * 0.875 * scale;
+    (markdown_visual_rows(content, font_size, 0.56) == 1).then_some(heading)
+}
+
+fn markdown_heading_metrics(level: usize) -> (f32, f32) {
+    match level {
+        1 => (1.8, 1.25),
+        2 => (4.0 / 3.0, 1.35),
+        3 => (17.0 / 15.0, 1.35),
+        4 => (1.0, 1.35),
+        5 => (14.0 / 15.0, 1.35),
+        _ => (13.0 / 15.0, 1.35),
+    }
+}
+
+fn markdown_live_heading_decorations(
+    heading: Option<MarkdownLiveHeading>,
+    source_len: usize,
+    foreground: Hsla,
+) -> Vec<TextDecoration> {
+    heading.map_or_else(Vec::new, |heading| {
+        let mut decorations = vec![TextDecoration::new(
+            0..heading.prefix_len,
+            HighlightStyle {
+                fade_out: Some(1.0),
+                ..Default::default()
+            },
+        )];
+        if heading.prefix_len < source_len {
+            decorations.push(TextDecoration::new(
+                heading.prefix_len..source_len,
+                HighlightStyle {
+                    color: Some(foreground),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            ));
+        }
+        decorations
+    })
+}
+
+fn markdown_visual_rows(source: &str, font_size: f32, ascii_em: f32) -> usize {
+    const WRAP_WIDTH: f32 = 760.0;
+    source
+        .split('\n')
+        .map(|line| {
+            let width_em = line
+                .chars()
+                .map(|character| if character.is_ascii() { ascii_em } else { 1.0 })
+                .sum::<f32>();
+            ((width_em * font_size) / WRAP_WIDTH).ceil().max(1.0) as usize
+        })
+        .sum::<usize>()
+        .max(1)
 }
 
 fn push_markdown_live_block(
@@ -291,6 +399,7 @@ struct PreviewTab {
     path_label: SharedString,
     preview: Option<PreviewDocument>,
     document: Option<DocumentReadResult>,
+    untitled_session: Option<DocumentUiSession>,
     loading: bool,
     loaded: bool,
     saving: bool,
@@ -307,6 +416,7 @@ struct PreviewTab {
     live_blocks: Vec<MarkdownLiveBlock>,
     live_active_block: Option<usize>,
     live_editor: Option<Entity<EditorState>>,
+    live_decorations: Option<TextDecorationCollection>,
     live_revision: u64,
     image: Option<Arc<RenderImage>>,
     image_size: (u32, u32),
@@ -338,6 +448,7 @@ impl PreviewTab {
             path_label: entry.path.display().to_string().into(),
             preview: None,
             document: None,
+            untitled_session: None,
             loading: false,
             loaded: false,
             saving: false,
@@ -356,6 +467,7 @@ impl PreviewTab {
             live_blocks: Vec::new(),
             live_active_block: None,
             live_editor: None,
+            live_decorations: None,
             live_revision: 0,
             image: None,
             image_size: (0, 0),
@@ -391,6 +503,109 @@ impl PreviewTab {
             Some(tab),
             id,
         )
+    }
+
+    fn new_untitled(session: DocumentUiSession, id: u64) -> Self {
+        let descriptor = session.descriptor.clone();
+        let content = session.content.as_ref();
+        let text = content.map_or_else(String::new, |content| content.text.clone());
+        let is_markdown = descriptor.content_class == "markdown"
+            || descriptor.provider_id == crate::windows_capability_ui::PROVIDER_MARKDOWN;
+        let kind = if is_markdown {
+            PreviewKind::Markdown
+        } else {
+            PreviewKind::Text
+        };
+        let can_edit = descriptor.can_edit && !session.state.read_only;
+        let content_sha256 = session
+            .state
+            .working_copy_sha256
+            .clone()
+            .or_else(|| content.map(|content| content.logical_sha256.clone()))
+            .unwrap_or_else(|| session.state.baseline_logical_sha256.clone());
+        let preview = PreviewDocument {
+            path: String::new(),
+            display_name: descriptor.display_name.clone(),
+            kind,
+            mime_type: if is_markdown {
+                "text/markdown".to_string()
+            } else {
+                "text/plain".to_string()
+            },
+            byte_len: text.len() as u64,
+            modified_unix_ms: None,
+            content_sha256: None,
+            image_width: None,
+            image_height: None,
+            language: Some(descriptor.language.clone()),
+            capabilities: PreviewCapabilities {
+                preview: true,
+                edit: can_edit,
+                zoom: false,
+                line_numbers: !is_markdown,
+                markdown_preview: is_markdown,
+                external_open: false,
+            },
+            read_only_reason: None,
+        };
+        let document = DocumentReadResult {
+            path: String::new(),
+            text: text.clone(),
+            language: descriptor.language.clone(),
+            line_ending: content
+                .map(|content| content.line_ending.clone())
+                .unwrap_or_else(|| "lf".to_string()),
+            has_bom: content.is_some_and(|content| content.has_bom),
+            content_sha256,
+            byte_len: text.len() as u64,
+            truncated: content.is_some_and(|content| content.truncated),
+        };
+        Self {
+            id,
+            path: PathBuf::new(),
+            name: descriptor.display_name.into(),
+            path_label: "尚未保存".into(),
+            preview: Some(preview),
+            document: Some(document),
+            untitled_session: Some(session),
+            loading: false,
+            loaded: true,
+            saving: false,
+            dirty: false,
+            can_edit,
+            editing: true,
+            editing_explicit: true,
+            markdown_layout: if is_markdown {
+                MarkdownLayout::Live
+            } else {
+                MarkdownLayout::Source
+            },
+            word_wrap: true,
+            line_numbers: !is_markdown,
+            show_whitespace: false,
+            editor: None,
+            markdown_view: None,
+            live_blocks: Vec::new(),
+            live_active_block: None,
+            live_editor: None,
+            live_decorations: None,
+            live_revision: 0,
+            image: None,
+            image_size: (0, 0),
+            image_view: ImageViewState::default(),
+            transparent_background: true,
+            message: None,
+            error: None,
+            close_after_save: false,
+            subscriptions: Vec::new(),
+            _load_task: Task::ready(()),
+            _save_task: Task::ready(()),
+            _markdown_task: Task::ready(()),
+        }
+    }
+
+    fn is_untitled(&self) -> bool {
+        self.untitled_session.is_some()
     }
 
     fn kind(&self) -> PreviewKind {
@@ -471,6 +686,38 @@ impl PreviewWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_session(target.into().into_file_entry(), None, false, window, cx)
+    }
+
+    pub(crate) fn new_untitled_embedded(
+        session: DocumentUiSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            client: PreviewClient::new(),
+            tabs: Vec::new(),
+            active_id: None,
+            next_id: 1,
+            standalone: false,
+            allow_close: false,
+            notice: None,
+            _bounds_subscription: None,
+            _persist_task: Task::ready(()),
+        };
+        let id = this.allocate_id();
+        let is_markdown = session.descriptor.content_class == "markdown"
+            || session.descriptor.provider_id == crate::windows_capability_ui::PROVIDER_MARKDOWN;
+        this.tabs.push(PreviewTab::new_untitled(session, id));
+        this.active_id = Some(id);
+        this.ensure_editor(id, window, cx);
+        if is_markdown {
+            this.refresh_live_blocks(id, cx);
+            this.begin_live_block_edit(id, 0, window, cx);
+        } else {
+            this.focus_editor(id, window, cx);
+        }
+        this.update_title(window);
+        this
     }
     fn new_with_session(
         entry: FileEntry,
@@ -578,6 +825,9 @@ impl PreviewWindow {
     }
 
     fn start_load(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            decorations.clear(cx);
+        }
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
@@ -610,6 +860,9 @@ impl PreviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            decorations.clear(cx);
+        }
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
@@ -714,10 +967,15 @@ impl PreviewWindow {
             editor.update(cx, |editor, cx| {
                 editor.set_soft_wrap(true, window, cx);
                 editor.set_line_number(false, window, cx);
+                editor.set_folding(false, window, cx);
                 editor.set_show_whitespaces(false, window, cx);
+            });
+            let decorations = editor.update(cx, |editor, cx| {
+                editor.create_decorations_collection(Vec::new(), cx)
             });
             if let Some(tab) = self.tab_mut(id) {
                 tab.live_editor = Some(editor);
+                tab.live_decorations = Some(decorations);
                 tab.subscriptions.push(subscription);
             }
         }
@@ -804,6 +1062,9 @@ impl PreviewWindow {
     }
 
     fn refresh_live_blocks(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            decorations.clear(cx);
+        }
         let source = self
             .tab(id)
             .and_then(|tab| tab.editor.as_ref())
@@ -840,6 +1101,14 @@ impl PreviewWindow {
         };
 
         let new_text = live_editor.read(cx).value().to_string();
+        let decorations = markdown_live_heading_decorations(
+            markdown_live_inline_heading(&new_text, cx.theme().font_size.as_f32()),
+            new_text.len(),
+            cx.theme().foreground,
+        );
+        if let Some(collection) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            collection.set(decorations, cx);
+        }
         let mut source = main_editor.read(cx).value().to_string();
         if block_range.end > source.len()
             || !source.is_char_boundary(block_range.start)
@@ -866,6 +1135,7 @@ impl PreviewWindow {
                 block.range.end = (block.range.end as isize + delta) as usize;
             }
             tab.refresh_dirty(&source);
+            tab.live_revision = tab.live_revision.wrapping_add(1);
             if was_dirty != tab.dirty {
                 cx.emit(PreviewDocumentEvent::DirtyChanged);
             }
@@ -883,12 +1153,17 @@ impl PreviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((editor, source)) = self.tab(id).and_then(|tab| {
+        let Some((editor, source, decorations)) = self.tab(id).and_then(|tab| {
             if tab.markdown_layout != MarkdownLayout::Live || tab.readonly() {
                 return None;
             }
             let block = tab.live_blocks.get(index)?;
-            Some((tab.live_editor.clone()?, block.source.clone()))
+            let decorations = markdown_live_heading_decorations(
+                markdown_live_inline_heading(&block.source, cx.theme().font_size.as_f32()),
+                block.source.len(),
+                cx.theme().foreground,
+            );
+            Some((tab.live_editor.clone()?, block.source.clone(), decorations))
         }) else {
             return;
         };
@@ -899,6 +1174,9 @@ impl PreviewWindow {
             editor.set_soft_wrap(true, window, cx);
             editor.set_line_number(false, window, cx);
         });
+        if let Some(collection) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            collection.set(decorations, cx);
+        }
         if let Some(tab) = self.tab_mut(id) {
             tab.live_active_block = Some(index);
             tab.live_revision = tab.live_revision.wrapping_add(1);
@@ -909,13 +1187,13 @@ impl PreviewWindow {
     }
 
     fn finish_live_block_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab_mut(id) else {
-            return;
-        };
-        if tab.live_active_block.take().is_none() {
+        let finished = self
+            .tab_mut(id)
+            .is_some_and(|tab| tab.live_active_block.take().is_some());
+        if !finished {
             return;
         }
-        tab.live_revision = tab.live_revision.wrapping_add(1);
+        self.refresh_live_blocks(id, cx);
         self.schedule_markdown(id, cx);
         self.schedule_persist(window, cx);
         cx.notify();
@@ -931,7 +1209,20 @@ impl PreviewWindow {
         let Some(tab) = self.tab(id) else {
             return;
         };
-        if tab.loading || tab.saving || !tab.dirty || !tab.can_edit {
+        if tab.loading || tab.saving || !tab.can_edit {
+            return;
+        }
+        if tab.is_untitled() {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.close_after_save = close_after;
+                tab.error = None;
+                tab.message = Some("请选择保存位置…".into());
+            }
+            cx.emit(PreviewDocumentEvent::SaveAsRequested);
+            cx.notify();
+            return;
+        }
+        if !tab.dirty {
             return;
         }
         let Some(document) = tab.document.clone() else {
@@ -1056,6 +1347,43 @@ impl PreviewWindow {
             )));
             return;
         };
+        let text = editor.read(cx).value().to_string();
+        if let Some(untitled) = tab.untitled_session.clone() {
+            let client = self.client.clone();
+            if let Some(tab) = self.tab_mut(id) {
+                tab.saving = true;
+                tab.error = None;
+                tab.message = Some("正在通过 Core 另存为…".into());
+            }
+            cx.notify();
+            let task = cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        let saved = windows_capability_ui::save_document_as(
+                            &untitled,
+                            &text,
+                            &target,
+                            overwrite_confirmed,
+                        )
+                        .map_err(preview_capability_error)?;
+                        let saved_path = saved
+                            .descriptor
+                            .path
+                            .clone()
+                            .unwrap_or_else(|| target.clone());
+                        let _ = windows_capability_ui::close_document(&saved, false);
+                        client.read_document(&saved_path)
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.finish_save_as(id, result, window, cx)
+                });
+            });
+            if let Some(tab) = self.tab_mut(id) {
+                tab._save_task = task;
+            }
+            return;
+        }
         let Some(document) = tab.document.clone() else {
             cx.emit(PreviewDocumentEvent::SavedAs(Err(
                 "当前文档缺少可校验的磁盘指纹，请重新加载后再保存".to_string(),
@@ -1066,7 +1394,6 @@ impl PreviewWindow {
         let expected_source_sha256 = document.content_sha256.clone();
         let line_ending = Some(document.line_ending);
         let has_bom = Some(document.has_bom);
-        let text = editor.read(cx).value().to_string();
         let client = self.client.clone();
         if let Some(tab) = self.tab_mut(id) {
             tab.saving = true;
@@ -1128,6 +1455,7 @@ impl PreviewWindow {
                     preview.modified_unix_ms = None;
                 }
                 tab.document = Some(document);
+                tab.untitled_session = None;
                 let text = tab
                     .editor
                     .as_ref()
@@ -1472,6 +1800,9 @@ impl PreviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
+            decorations.clear(cx);
+        }
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
@@ -1686,6 +2017,14 @@ impl PreviewWindow {
                 "{dirty_count} document tab(s) have unsaved changes"
             ));
         }
+        for session in self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.untitled_session.as_ref())
+        {
+            windows_capability_ui::close_document(session, discard_dirty)
+                .map_err(|error| error.to_string())?;
+        }
         self.tabs.clear();
         self.active_id = None;
         self.notice = None;
@@ -1736,12 +2075,21 @@ impl PreviewWindow {
         }
     }
     fn snapshot(&self, window: &Window) -> Option<PreviewWindowSessionDto> {
-        if self.tabs.is_empty() {
+        let tabs = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.is_untitled())
+            .collect::<Vec<_>>();
+        if tabs.is_empty() {
             return None;
         }
         let bounds = window.window_bounds();
         let maximized = matches!(bounds, WindowBounds::Maximized(_));
         let bounds = bounds.get_bounds();
+        let active_tab = tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.active_id)
+            .unwrap_or(0) as u32;
         Some(PreviewWindowSessionDto {
             bounds: PreviewWindowBoundsDto {
                 x: bounds.origin.x.as_f32().round() as i32,
@@ -1750,8 +2098,8 @@ impl PreviewWindow {
                 height: bounds.size.height.as_f32().round().max(480.0) as u32,
                 maximized,
             },
-            active_tab: self.active_index().unwrap_or(0) as u32,
-            tabs: self.tabs.iter().map(PreviewTab::session_dto).collect(),
+            active_tab,
+            tabs: tabs.into_iter().map(PreviewTab::session_dto).collect(),
         })
     }
 
@@ -1932,7 +2280,7 @@ impl PreviewWindow {
                         .compact()
                         .icon(IconName::Save)
                         .label("保存")
-                        .disabled(tab.saving || !tab.dirty || !tab.can_edit)
+                        .disabled(tab.saving || !tab.can_edit || (!tab.dirty && !tab.is_untitled()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.save_tab(id, false, window, cx)
                         })),
@@ -2069,6 +2417,18 @@ impl PreviewWindow {
                             this.set_layout(id, MarkdownLayout::Preview, window, cx)
                         })),
                 );
+            if tab.markdown_layout == MarkdownLayout::Live && tab.live_active_block.is_some() {
+                bar = bar.child(
+                    Button::new(format!("preview-md-live-done-{id}"))
+                        .ghost()
+                        .compact()
+                        .icon(IconName::Check)
+                        .label("完成编辑")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.finish_live_block_edit(id, window, cx)
+                        })),
+                );
+            }
         }
         if tab.kind() == PreviewKind::Image {
             bar = bar
@@ -2257,54 +2617,69 @@ impl PreviewWindow {
                 if tab.live_active_block == Some(index)
                     && let Some(editor) = tab.live_editor.as_ref()
                 {
-                    return v_flex()
+                    let source = block.source.clone();
+                    let heading =
+                        markdown_live_inline_heading(&source, cx.theme().font_size.as_f32());
+                    let live_preview =
+                        (!source.trim().is_empty() && heading.is_none()).then(|| {
+                            render_live_markdown_preview(
+                                id,
+                                index,
+                                tab.live_revision,
+                                source.clone(),
+                            )
+                        });
+                    let mut editor_element = Editor::new(editor)
+                        .appearance(false)
+                        .bordered(false)
+                        .w_full()
+                        .aria_label(format!("{} Markdown 块编辑器", tab.name));
+                    if let Some(heading) = heading {
+                        let (scale, line_height) = markdown_heading_metrics(heading.level);
+                        let font_size = cx.theme().font_size * 0.875 * scale;
+                        let prefix_em = heading.level as f32 * 0.56
+                            + (heading.prefix_len - heading.level) as f32 * 0.28;
+                        let editor_inset = px(12.0 + font_size.as_f32() * prefix_em);
+                        let line_pixels = font_size * line_height;
+                        editor_element = editor_element
+                            .font_family(cx.theme().font_family.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(font_size)
+                            .line_height(relative(line_height))
+                            .h(px(line_pixels.as_f32() + 16.0))
+                            .ml(-editor_inset)
+                            .mt(px(-8.0))
+                            .mb(px(-8.0));
+                    } else {
+                        let font_size = cx.theme().mono_font_size.as_f32();
+                        let rows = markdown_visual_rows(&source, font_size, 0.6).clamp(2, 24);
+                        let line_pixels = font_size * 1.5;
+                        editor_element = editor_element.h(px(rows as f32 * line_pixels + 16.0));
+                    }
+                    let container = v_flex()
                         .id(SharedString::from(format!(
                             "preview-md-live-editor-{id}-{index}"
                         )))
                         .w_full()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(cx.theme().primary.opacity(0.42))
-                        .bg(cx.theme().muted.opacity(0.18))
-                        .p_2()
-                        .gap_1()
+                        .px_2()
+                        .py_1();
+                    if heading.is_some() {
+                        return container
+                            .child(div().w_full().child(editor_element))
+                            .into_any_element();
+                    }
+                    return container
+                        .gap_2()
+                        .when_some(live_preview, |this, preview| {
+                            this.child(div().w_full().child(preview))
+                        })
                         .child(
-                            h_flex()
+                            div()
                                 .w_full()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    Icon::new(IconName::Pencil)
-                                        .size(px(12.))
-                                        .text_color(cx.theme().primary),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(cx.theme().primary)
-                                        .child("实时编辑"),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    Button::new(format!("preview-md-live-done-{id}-{index}"))
-                                        .ghost()
-                                        .compact()
-                                        .icon(IconName::Check)
-                                        .label("完成")
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, window, cx| {
-                                                this.finish_live_block_edit(id, window, cx)
-                                            },
-                                        )),
-                                ),
-                        )
-                        .child(
-                            Editor::new(editor)
-                                .appearance(false)
-                                .bordered(false)
-                                .w_full()
-                                .aria_label(format!("{} Markdown 块编辑器", tab.name)),
+                                .pl_3()
+                                .border_l_2()
+                                .border_color(cx.theme().primary.opacity(0.38))
+                                .child(editor_element),
                         )
                         .into_any_element();
                 }
@@ -2318,24 +2693,7 @@ impl PreviewWindow {
                         .child("点击开始编辑 Markdown…")
                         .into_any_element()
                 } else {
-                    gpui_kit::base::TextView::markdown(
-                        SharedString::from(format!(
-                            "preview-md-live-block-{id}-{}-{index}",
-                            tab.live_revision
-                        )),
-                        source,
-                    )
-                    .w_full()
-                    .text_sm()
-                    .selectable(true)
-                    .scrollable(false)
-                    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-                    .on_link_click(|url, _, _, cx| {
-                        if url.starts_with("https://") || url.starts_with("http://") {
-                            cx.open_url(url);
-                        }
-                    })
-                    .into_any_element()
+                    render_live_markdown_preview(id, index, tab.live_revision, source)
                 };
                 let mut element = div()
                     .id(SharedString::from(format!(
@@ -2607,11 +2965,20 @@ impl PreviewWindow {
             .text_color(cx.theme().muted_foreground)
             .child(if tab.dirty {
                 "● 未保存"
+            } else if tab.is_untitled() {
+                "新文档"
             } else if tab.can_edit {
                 "已保存"
             } else {
                 "只读"
-            });
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(420.))
+                    .truncate()
+                    .child(tab.path_label.clone()),
+            );
         if tab.is_text() {
             status = status
                 .child(format!("{lines} 行"))
@@ -2671,56 +3038,18 @@ impl Render for PreviewWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if let Some(id) = this.active_id {
-                    this.request_close(id, window, cx);
+                if this.standalone {
+                    if let Some(id) = this.active_id {
+                        this.request_close(id, window, cx);
+                    }
+                } else {
+                    cx.emit(PreviewDocumentEvent::CloseRequested);
                 }
             }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(tab_bar)
-            .child(
-                h_flex()
-                    .h(px(44.))
-                    .w_full()
-                    .flex_shrink_0()
-                    .px_4()
-                    .gap_3()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Icon::new(icon_for_kind(tab.kind()))
-                            .size_5()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_medium()
-                            .child(tab.name.clone()),
-                    )
-                    .when(tab.dirty, |this| this.child(div().text_xs().child("●")))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tab.path_label.clone()),
-                    )
-                    .when(tab.loading, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("正在加载…"),
-                        )
-                    }),
-            )
             .child(toolbar)
             .child(body)
             .child(status)
@@ -2927,13 +3256,59 @@ fn centered(message: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn render_live_markdown_preview(
+    id: u64,
+    index: usize,
+    revision: u64,
+    source: String,
+) -> AnyElement {
+    gpui_kit::base::TextView::markdown(
+        SharedString::from(format!("preview-md-live-block-{id}-{revision}-{index}")),
+        source,
+    )
+    .w_full()
+    .text_sm()
+    .selectable(true)
+    .scrollable(false)
+    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+    .on_link_click(|url, _, _, cx| {
+        if url.starts_with("https://") || url.starts_with("http://") {
+            cx.open_url(url);
+        }
+    })
+    .into_any_element()
+}
+
+fn preview_capability_error(
+    error: crate::windows_capability_ui::UiCapabilityError,
+) -> PreviewClientError {
+    let kind = if error.code == "document_conflict"
+        || error.code.ends_with("_exists")
+        || error.code.contains("target_changed")
+    {
+        CoreErrorKind::Conflict
+    } else if error.code.contains("read_only") {
+        CoreErrorKind::Forbidden
+    } else {
+        CoreErrorKind::Internal
+    };
+    PreviewClientError {
+        kind,
+        code: error.code,
+        message: error.message,
+        retryable: false,
+        recovery: error.recovery,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language,
-        should_open_in_preview_window, split_markdown_live_blocks,
+        ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language, markdown_live_heading,
+        markdown_live_inline_heading, markdown_visual_rows, should_open_in_preview_window,
+        split_markdown_live_blocks,
     };
     use crate::windows_capability_ui::{EntryKind, FileEntry};
 
@@ -2989,6 +3364,43 @@ mod tests {
         for block in blocks {
             assert_eq!(&source[block.range.clone()], block.source);
         }
+    }
+
+    #[test]
+    fn live_atx_headings_keep_their_level_and_hidden_prefix() {
+        for (source, level, prefix_len) in [
+            ("# 标题", 1, 2),
+            ("## 标题", 2, 3),
+            ("   ### 标题\r\n", 3, 7),
+        ] {
+            let heading = markdown_live_heading(source).expect("heading");
+            assert_eq!(heading.level, level);
+            assert_eq!(heading.prefix_len, prefix_len);
+        }
+
+        for source in [
+            "",
+            "#标题",
+            "####### 标题",
+            "    # 代码",
+            "# 标题\n正文",
+            "正文",
+        ] {
+            assert!(markdown_live_heading(source).is_none(), "{source:?}");
+        }
+
+        assert!(markdown_live_inline_heading("# 普通标题", 16.0).is_some());
+        assert!(markdown_live_inline_heading("# **强调**标题", 16.0).is_none());
+        assert!(markdown_live_inline_heading("# `代码`标题", 16.0).is_none());
+        assert!(markdown_live_inline_heading(&format!("# {}", "长".repeat(80)), 16.0).is_none());
+    }
+
+    #[test]
+    fn live_visual_rows_estimate_wrapping() {
+        assert_eq!(markdown_visual_rows("", 13.0, 0.6), 1);
+        assert_eq!(markdown_visual_rows("第一行\n第二行\n第三行", 13.0, 0.6), 3);
+        assert_eq!(markdown_visual_rows(&"a".repeat(1000), 13.0, 0.6), 11);
+        assert!(markdown_visual_rows(&"a\n".repeat(40), 13.0, 0.6) >= 40);
     }
 
     #[test]

@@ -32,12 +32,11 @@ final class TextEditorDocumentModel: ObservableObject {
     @Published private(set) var lastSavedAt: Date?
     @Published var autosaveEnabled = true
 
-    init(
+    convenience init(
         path: String,
         capability: KiteCapabilityClient,
         providerHint: String? = nil
     ) throws {
-        self.capability = capability
         let outcome = try capability.openDocument(
             path: path,
             mode: "edit",
@@ -46,14 +45,43 @@ final class TextEditorDocumentModel: ObservableObject {
         )
         switch outcome {
         case .opened(let opened):
-            self.session = opened
+            self.init(session: opened, capability: capability)
         case .externalRequired:
             throw KiteCapabilityClientError.operationFailed("该文件没有可编辑的文档 Provider。")
         }
+    }
+
+    convenience init(
+        untitledDisplayName: String = "未命名.md",
+        capability: KiteCapabilityClient,
+        providerHint: String? = "markdown"
+    ) throws {
+        let extensionName = URL(fileURLWithPath: untitledDisplayName)
+            .pathExtension
+            .lowercased()
+        let isMarkdown = providerHint == "markdown"
+            || ["md", "markdown", "mdx", "mk"].contains(extensionName)
+        let session = try capability.openUntitledDocument(
+            displayName: untitledDisplayName,
+            contentClass: isMarkdown ? "markdown" : "plain_text",
+            language: isMarkdown ? "markdown" : "text",
+            providerHint: providerHint ?? (isMarkdown ? "markdown" : "text"),
+            initialContent: "",
+            idempotencyKey: "untitled-\(UUID().uuidString)"
+        )
+        self.init(session: session, capability: capability)
+    }
+
+    private init(
+        session: KiteDocumentSession,
+        capability: KiteCapabilityClient
+    ) {
+        self.capability = capability
+        self.session = session
         let descriptor = session.descriptor
         let content = session.content
         self.document = TextDocumentDto(
-            path: descriptor.path ?? path,
+            path: descriptor.path ?? "",
             text: content?.text ?? "",
             language: descriptor.language,
             lineEnding: content?.lineEnding ?? "lf",
@@ -71,6 +99,8 @@ final class TextEditorDocumentModel: ObservableObject {
     var isMarkdown: Bool { session.descriptor.contentClass == "markdown" }
     var fileName: String { session.descriptor.displayName }
     var canSaveAs: Bool { session.descriptor.canSaveAs }
+    var providerID: String { session.descriptor.providerID }
+    var isUntitled: Bool { session.descriptor.path == nil }
 
     /// The editable model buffer is authoritative in every presentation mode.
     /// The source NSTextView can be absent in live/preview modes, so save and
@@ -405,6 +435,11 @@ final class TextEditorDocumentModel: ObservableObject {
 
     func save() -> Bool {
         statusTask?.cancel()
+        guard !isUntitled else {
+            message = "请选择保存位置。"
+            saveFailure = nil
+            return false
+        }
         guard !isReadOnly else {
             message = "文件是只读的，请使用另存为。"
             saveFailure = nil
@@ -431,9 +466,11 @@ final class TextEditorDocumentModel: ObservableObject {
     func saveAs(to destination: URL) -> Bool {
         statusTask?.cancel()
         let destinationURL = destination.standardizedFileURL.resolvingSymlinksInPath()
-        let currentURL = URL(fileURLWithPath: document.path).standardizedFileURL.resolvingSymlinksInPath()
-        if destinationURL.path == currentURL.path {
-            return save()
+        if !isUntitled {
+            let currentURL = URL(fileURLWithPath: document.path).standardizedFileURL.resolvingSymlinksInPath()
+            if destinationURL.path == currentURL.path {
+                return save()
+            }
         }
         var overwriteConfirmed = false
         if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -474,7 +511,8 @@ final class TextEditorDocumentModel: ObservableObject {
         panel.prompt = "存储"
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = fileName
-        if let type = UTType(filenameExtension: URL(fileURLWithPath: document.path).pathExtension) {
+        let preferredExtension = URL(fileURLWithPath: fileName).pathExtension
+        if let type = UTType(filenameExtension: preferredExtension) {
             panel.allowedContentTypes = [type]
         }
         guard panel.runModal() == .OK, let destination = panel.url else { return false }
@@ -482,6 +520,7 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     func checkForExternalModification() {
+        guard !isUntitled else { return }
         do {
             let current = try capability.documentStatus(
                 documentID: session.descriptor.documentID,
@@ -650,7 +689,7 @@ final class TextEditorDocumentModel: ObservableObject {
 
     private func scheduleAutosave() {
         autosaveTask?.cancel()
-        guard autosaveEnabled, !isReadOnly, isDirty, sessionOpen else { return }
+        guard autosaveEnabled, !isUntitled, !isReadOnly, isDirty, sessionOpen else { return }
         autosaveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
             guard let self, !Task.isCancelled, self.autosaveEnabled, self.isDirty else { return }
@@ -1059,7 +1098,9 @@ struct TextEditorWindowView: View {
 
     var body: some View {
         ZStack {
-            KiteGlassBackdrop()
+            if !embedsInWorkbench {
+                KiteGlassBackdrop()
+            }
 
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -1073,33 +1114,11 @@ struct TextEditorWindowView: View {
                     if let saveFailure = model.saveFailure {
                         saveFailureBanner(saveFailure)
                     }
-                    HStack(spacing: 6) {
-                        canvas
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Color(nsColor: .textBackgroundColor).opacity(0.72))
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                            }
-                        if uiState.inspectorExpanded {
-                            inspector
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                                }
-                                .transition(.move(edge: .trailing).combined(with: .opacity))
-                        }
-                    }
-                    .padding(.vertical, 3)
+                    editorContent
                 }
-                .padding(.horizontal, 6)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+                .padding(.horizontal, embedsInWorkbench ? 0 : 6)
+                .padding(.top, embedsInWorkbench ? 0 : 6)
+                .padding(.bottom, embedsInWorkbench ? 0 : 4)
 
                 statusBar
             }
@@ -1125,6 +1144,46 @@ struct TextEditorWindowView: View {
             }
         } message: {
             Text("磁盘上的文件已经更改。重新载入会丢弃当前未保存的编辑内容。")
+        }
+    }
+
+    @ViewBuilder
+    private var editorContent: some View {
+        if embedsInWorkbench {
+            HStack(spacing: 0) {
+                canvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor))
+                if uiState.inspectorExpanded {
+                    Divider()
+                    inspector
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                canvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(nsColor: .textBackgroundColor).opacity(0.72))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                    }
+                if uiState.inspectorExpanded {
+                    inspector
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                        }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .padding(.vertical, 3)
         }
     }
 
@@ -1174,7 +1233,7 @@ struct TextEditorWindowView: View {
                 model.updateMarkdownSourceFromLiveEditor(source)
             },
             onSave: {
-                _ = model.save()
+                saveCurrentDocument()
             },
             onCaretLine: { line in
                 model.updateLiveCursor(line: line)
@@ -1216,9 +1275,22 @@ struct TextEditorWindowView: View {
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
+    @ViewBuilder
     private var toolbar: some View {
+        if embedsInWorkbench {
+            toolbarContent
+        } else {
+            toolbarContent.kiteGlassGroup(cornerRadius: 12)
+        }
+    }
+
+    private var toolbarContent: some View {
         HStack(spacing: 6) {
-            compactButton("保存", systemImage: "square.and.arrow.down", isEnabled: !model.isReadOnly && (model.isDirty || effectiveMode == .live)) {
+            compactButton(
+                "保存",
+                systemImage: "square.and.arrow.down",
+                isEnabled: !model.isReadOnly && (model.isUntitled || model.isDirty || effectiveMode == .live)
+            ) {
                 saveCurrentDocument()
             }
 
@@ -1296,9 +1368,8 @@ struct TextEditorWindowView: View {
             .accessibilityValue(uiState.inspectorExpanded ? "expanded" : "collapsed")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, embedsInWorkbench ? 12 : 8)
         .frame(height: 36)
-        .kiteGlassGroup(cornerRadius: 12)
     }
 
     private func compactButton(
@@ -1408,6 +1479,12 @@ struct TextEditorWindowView: View {
 
     private func synchronizeDocumentAgent(_ agent: KiteAgentPanelModel) {
         let path = model.document.path
+        guard !model.isUntitled, !path.isEmpty else {
+            if let agentFolderPath {
+                agent.selectFolderPath(agentFolderPath)
+            }
+            return
+        }
         let fallbackFolder = URL(fileURLWithPath: path).deletingLastPathComponent().path
         agent.selectFolderPath(agentFolderPath ?? fallbackFolder)
         agent.addAttachment(path: path)
@@ -1417,7 +1494,14 @@ struct TextEditorWindowView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionLabel("文件")
             HStack(spacing: 8) {
-                KiteFileIcon(path: model.document.path, isDirectory: false, size: 24)
+                if model.isUntitled {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                } else {
+                    KiteFileIcon(path: model.document.path, isDirectory: false, size: 24)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.fileName)
                         .font(.caption.weight(.semibold))
@@ -1540,12 +1624,18 @@ struct TextEditorWindowView: View {
     }
 
     private var fileLocation: String {
-        URL(fileURLWithPath: model.document.path).deletingLastPathComponent().path
+        guard !model.isUntitled else { return "尚未保存" }
+        return URL(fileURLWithPath: model.document.path).deletingLastPathComponent().path
     }
 
     private var fileSize: String {
-        let byteLen = (try? FileManager.default.attributesOfItem(atPath: model.document.path)[.size] as? NSNumber)
-            .map { $0.uint64Value } ?? model.document.byteLen
+        let byteLen: UInt64
+        if model.isUntitled {
+            byteLen = UInt64(model.currentText.utf8.count)
+        } else {
+            byteLen = (try? FileManager.default.attributesOfItem(atPath: model.document.path)[.size] as? NSNumber)
+                .map { $0.uint64Value } ?? model.document.byteLen
+        }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: byteLen), countStyle: .file)
     }
 
@@ -1749,6 +1839,10 @@ struct TextEditorWindowView: View {
     }
 
     private func saveCurrentDocument() {
+        if model.isUntitled {
+            requestSaveAs()
+            return
+        }
         if effectiveMode == .live {
             liveWebController.flush {
                 _ = model.save()
@@ -1761,8 +1855,12 @@ struct TextEditorWindowView: View {
     private var statusBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 9) {
-                Text(model.isDirty ? "● 未保存" : "已保存")
-                    .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
+                Text(
+                    model.isUntitled
+                        ? (model.isDirty ? "● 未保存" : "新文档")
+                        : (model.isDirty ? "● 未保存" : "已保存")
+                )
+                .foregroundStyle(model.saveFailure == nil ? Color.secondary : Color.red)
                 if model.isReadOnly {
                     Text("只读")
                         .foregroundStyle(Color.orange)
@@ -1982,7 +2080,10 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
             }
             guard !Task.isCancelled else { return }
             let html = await Task.detached(priority: .userInitiated) {
-                renderLiveMarkdown(source: body)
+                if editable && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "<p><br></p>"
+                }
+                return renderLiveMarkdown(source: body)
             }.value
             guard let self, let webView, generation == self.renderGeneration else { return }
             webView.loadHTMLString(
@@ -2017,6 +2118,8 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
         body { font: 15px/1.65 -apple-system, BlinkMacSystemFont, sans-serif; overflow-wrap: anywhere; }
         #kite-document { box-sizing: border-box; min-height: 100vh; max-width: 820px; margin: 0 auto; padding: 38px 52px 80px; outline: none; }
         #kite-document:focus { outline: none; }
+        #kite-placeholder { position: absolute; top: 38px; left: 50%; box-sizing: border-box; width: min(820px, 100%); padding: 0 52px; transform: translateX(-50%); color: GrayText; pointer-events: none; user-select: none; }
+        #kite-placeholder[hidden] { display: none; }
         h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.35em 0 0.55em; }
         h1 { font-size: 2em; letter-spacing: -0.03em; }
         h2 { font-size: 1.35em; letter-spacing: -0.02em; }
@@ -2035,8 +2138,8 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
         li { margin: 0.25em 0; }
         input[type="checkbox"] { margin-right: 0.45em; }
         hr { border: 0; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); margin: 1.5em 0; }
-        @media (max-width: 700px) { #kite-document { padding: 26px 22px 60px; } }
-        </style></head><body><main id="kite-document">\(bodyHTML)</main></body></html>
+        @media (max-width: 700px) { #kite-document { padding: 26px 22px 60px; } #kite-placeholder { top: 26px; padding: 0 22px; } }
+        </style></head><body><div id="kite-placeholder" hidden>输入 Markdown 后，预览会显示在这里。</div><main id="kite-document">\(bodyHTML)</main></body></html>
         """
     }
 
@@ -2046,6 +2149,7 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
         (function() {
           const root = document.getElementById('kite-document');
           if (!root) return;
+          const placeholder = document.getElementById('kite-placeholder');
           const meta = document.querySelector('meta[name="kite-frontmatter"]');
           const frontmatter = meta ? meta.getAttribute('content') || '' : '';
           const newline = '\n';
@@ -2136,10 +2240,22 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
           function serialize() {
             const blocks = Array.from(root.childNodes).map(block).filter(Boolean);
             const body = blocks.join(newline + newline).trim();
-            return frontmatter + (body ? newline + body : '');
+            if (!frontmatter) return body;
+            return body ? frontmatter + newline + body : frontmatter;
+          }
+          function syncPlaceholder() {
+            if (!placeholder) return;
+            if (!editable) {
+              placeholder.hidden = true;
+              return;
+            }
+            const hasText = root.textContent.replace(/\u200B/g, '').trim().length > 0;
+            const hasVisualContent = Boolean(root.querySelector('img, hr, table, pre, blockquote, ul, ol, h1, h2, h3, h4, h5, h6'));
+            placeholder.hidden = hasText || hasVisualContent;
           }
           function schedule() {
             if (!editable) return;
+            syncPlaceholder();
             clearTimeout(window.kiteTimer);
             window.kiteTimer = setTimeout(() => {
               window.webkit.messageHandlers.documentWeb.postMessage({ type: 'source', markdown: serialize() });
@@ -2240,6 +2356,7 @@ final class KiteMarkdownWebController: NSObject, ObservableObject, WKScriptMessa
             redo: () => { document.execCommand('redo'); schedule(); },
             serialize: () => serialize()
           };
+          syncPlaceholder();
           if (editable) root.focus();
         })();
         """#

@@ -24,6 +24,7 @@ pub use kite_core::agent_review::{
     AgentPermissionRequest, AgentReview, AgentTransport as AgentReviewTransport,
     MAX_AGENT_RESULT_JSON_BYTES,
 };
+pub use kite_core::core_api::CoreErrorKind;
 use kite_core::core_api::{
     CoreClient, CoreError, CoreRequest, CoreResult, ExecutionContext, MindmapConnectorKindDto,
     MindmapConversionOptionsDto, MindmapConversionPreviewDto, MindmapConversionResultDto,
@@ -100,7 +101,9 @@ pub mod capture_window_ui {
 }
 
 pub mod preview_window_ui {
-    pub use kite_core::capture::{DocumentReadResult, PreviewDocument, PreviewKind};
+    pub use kite_core::capture::{
+        DocumentReadResult, PreviewCapabilities, PreviewDocument, PreviewKind,
+    };
     pub use kite_core::preview::PreviewImageData;
     pub use kite_core::preview_client::{
         LoadedPreview, PreviewClient, PreviewClientError, SaveDocumentAsRequest,
@@ -2201,6 +2204,47 @@ pub fn open_document(
         true,
     )?;
     parse_document_open_result(&result.data)
+}
+
+pub fn open_untitled_document(
+    provider_id: &str,
+    display_name: &str,
+    initial_content: &str,
+) -> Result<DocumentUiSession, UiCapabilityError> {
+    let (content_class, language) = match provider_id {
+        PROVIDER_MARKDOWN => ("markdown", "markdown"),
+        PROVIDER_TEXT => ("plain_text", "text"),
+        _ => {
+            return Err(local_capability_error(
+                "document_provider_mismatch",
+                "未命名文档仅支持 Markdown 或纯文本 Provider",
+            ));
+        }
+    };
+    let result = invoke_write_value(
+        CoreRequest::DocumentOpen {
+            path: None,
+            mode: Some("edit".into()),
+            working_directory: None,
+            mime_hint: None,
+            provider_hint: Some(provider_id.to_string()),
+            include_content: Some(true),
+            untitled: Some(kite_core::document_capability::UntitledDocumentRequest {
+                display_name: display_name.to_string(),
+                content_class: content_class.into(),
+                language: language.into(),
+                initial_content: Some(initial_content.to_string()),
+            }),
+        },
+        true,
+    )?;
+    match parse_document_open_result(&result.data)? {
+        DocumentUiOpenOutcome::Opened(session) => Ok(*session),
+        DocumentUiOpenOutcome::ExternalRequired(_) => Err(local_capability_error(
+            "document_open_failed",
+            "未命名文档被解析为外部打开",
+        )),
+    }
 }
 
 fn parse_document_open_result(data: &Value) -> Result<DocumentUiOpenOutcome, UiCapabilityError> {

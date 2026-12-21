@@ -88,8 +88,41 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
         }
     }
 
+    init(
+        untitledDisplayName: String,
+        capability: KiteCapabilityClient
+    ) throws {
+        let model = try TextEditorDocumentModel(
+            untitledDisplayName: untitledDisplayName,
+            capability: capability,
+            providerHint: "markdown"
+        )
+        self.path = ""
+        self.documentID = model.documentID
+        self.route = .text
+        self.providerID = model.providerID
+        self.textModel = model
+        self.mindmapModel = nil
+        model.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+                DispatchQueue.main.async {
+                    self?.stateDidChange?()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
     var title: String {
-        URL(fileURLWithPath: path).lastPathComponent
+        if let textModel {
+            return textModel.fileName
+        }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    var isUntitled: Bool {
+        textModel?.isUntitled == true
     }
 
     var isDirty: Bool {
@@ -120,7 +153,10 @@ final class KiteWorkbenchDocumentTab: ObservableObject, Identifiable {
     @discardableResult
     func save() -> Bool {
         let saved: Bool
-        if let textModel {
+        if let textModel, textModel.isUntitled {
+            objectWillChange.send()
+            return false
+        } else if let textModel {
             saved = textModel.save()
         } else if let mindmapModel {
             saved = mindmapModel.saveCurrentContent()
@@ -189,6 +225,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     init(model: KiteModel) {
         self.model = model
         restoreDocuments()
+        ensureDefaultDocument()
         publishCommandContext()
     }
 
@@ -196,6 +233,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
         self.hostContext = hostContext
         hostContext.documentsWorkspace = self
         KiteWorkbenchCommandRouter.shared.register(hostContext)
+        ensureDefaultDocument()
         publishCommandContext()
     }
 
@@ -267,6 +305,7 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
                 guard let self, let tab, self.activeTabID == tab.id else { return }
                 self.publishCommandContext()
             }
+            discardPristineUntitled()
             tabs.append(tab)
             activeTabID = tab.id
             if clearFailureOnSuccess {
@@ -356,13 +395,18 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     func confirmClose(save: Bool) {
         guard let tab = pendingCloseTab else { return }
         showingCloseConfirmation = false
-        if save && !tab.save() {
-            pendingCloseTab = nil
-            presentFailure(
-                "保存失败",
-                "\(tab.title)：\(tab.saveFailureDetail)"
-            )
-            return
+        if save {
+            let saved = tab.isUntitled ? saveAs(tab) : tab.save()
+            guard saved else {
+                pendingCloseTab = nil
+                if !tab.isUntitled {
+                    presentFailure(
+                        "保存失败",
+                        "\(tab.title)：\(tab.saveFailureDetail)"
+                    )
+                }
+                return
+            }
         }
         guard tab.closeDocumentSession(discardDirty: !save) else {
             pendingCloseTab = nil
@@ -385,6 +429,9 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @discardableResult
     func saveActive() -> Bool {
         guard let activeTab else { return false }
+        if activeTab.isUntitled {
+            return saveAs(activeTab)
+        }
         guard !activeTab.isReadOnly else {
             presentFailure("保存不可用", "\(activeTab.title)：当前文档为只读。")
             return false
@@ -404,23 +451,36 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
     @discardableResult
     func saveAsActive() -> Bool {
         guard let activeTab else { return false }
-        guard activeTab.canSaveAs else {
-            presentFailure("另存为不可用", "\(activeTab.title)：当前 Provider 未声明另存为能力。")
+        return saveAs(activeTab)
+    }
+
+    @discardableResult
+    private func saveAs(_ tab: KiteWorkbenchDocumentTab) -> Bool {
+        guard tab.canSaveAs else {
+            presentFailure("另存为不可用", "\(tab.title)：当前 Provider 未声明另存为能力。")
             return false
         }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = activeTab.title
+        panel.title = "另存为"
+        panel.prompt = "存储"
+        panel.nameFieldStringValue = tab.title
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        return saveAsActive(to: url)
+        return saveAs(tab, to: url)
     }
 
     @discardableResult
     func saveAsActive(to url: URL) -> Bool {
-        guard let activeTab, activeTab.canSaveAs else { return false }
+        guard let activeTab else { return false }
+        return saveAs(activeTab, to: url)
+    }
+
+    @discardableResult
+    private func saveAs(_ tab: KiteWorkbenchDocumentTab, to url: URL) -> Bool {
+        guard tab.canSaveAs else { return false }
         let destination = KiteWorkbenchPathPolicy.canonicalPath(url.path)
         if let existing = tabs.first(where: {
-            $0.id != activeTab.id && KiteWorkbenchPathPolicy.sameFile($0.path, destination)
+            $0.id != tab.id && KiteWorkbenchPathPolicy.sameFile($0.path, destination)
         }) {
             activeTabID = existing.id
             syncSession()
@@ -431,21 +491,21 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             return false
         }
 
-        if KiteWorkbenchPathPolicy.sameFile(destination, activeTab.path) {
+        if !tab.isUntitled, KiteWorkbenchPathPolicy.sameFile(destination, tab.path) {
             // Save As to the original path must still use the external-change
             // guarded save path instead of TextEditorDocumentModel.saveAs.
-            guard activeTab.save() else {
+            guard tab.save() else {
                 presentFailure(
                     "保存失败",
-                    "\(activeTab.title)：\(activeTab.saveFailureDetail)"
+                    "\(tab.title)：\(tab.saveFailureDetail)"
                 )
                 return false
             }
         } else {
-            guard activeTab.saveAs(to: URL(fileURLWithPath: destination)) else {
+            guard tab.saveAs(to: URL(fileURLWithPath: destination)) else {
                 presentFailure(
                     "另存为失败",
-                    "\(activeTab.title)：\(activeTab.saveFailureDetail)"
+                    "\(tab.title)：\(tab.saveFailureDetail)"
                 )
                 return false
             }
@@ -532,12 +592,15 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
             let decision: KiteWorkbenchCloseDecision
             switch response {
             case .alertFirstButtonReturn:
-                if !tab.save() {
+                let saved = tab.isUntitled ? saveAs(tab) : tab.save()
+                if !saved {
                     _ = plan.record(.saveFailed)
-                    presentBlockingFailure(
-                        "保存失败，已取消操作",
-                        "\(tab.title)：\(tab.saveFailureDetail)"
-                    )
+                    if !tab.isUntitled {
+                        presentBlockingFailure(
+                            "保存失败，已取消操作",
+                            "\(tab.title)：\(tab.saveFailureDetail)"
+                        )
+                    }
                     return false
                 }
                 decision = .saveSucceeded
@@ -617,19 +680,55 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
                 activeTabID = tabs.last?.id
             }
         }
+        ensureDefaultDocument()
         syncSession()
     }
 
+    private func discardPristineUntitled() {
+        guard let index = tabs.firstIndex(where: { $0.isUntitled && !$0.isDirty }) else {
+            return
+        }
+        let tab = tabs.remove(at: index)
+        if activeTabID == tab.id {
+            activeTabID = tabs.indices.contains(index) ? tabs[index].id : tabs.last?.id
+        }
+        _ = tab.closeDocumentSession(discardDirty: false)
+    }
+
+    @discardableResult
+    private func ensureDefaultDocument() -> Bool {
+        guard tabs.isEmpty else { return false }
+        do {
+            let tab = try KiteWorkbenchDocumentTab(
+                untitledDisplayName: "未命名.md",
+                capability: model.capability
+            )
+            tab.stateDidChange = { [weak self, weak tab] in
+                guard let self, let tab, self.activeTabID == tab.id else { return }
+                self.publishCommandContext()
+            }
+            tabs.append(tab)
+            activeTabID = tab.id
+            syncSession()
+            return true
+        } catch {
+            presentFailure("新建文档失败", error.localizedDescription)
+            return false
+        }
+    }
+
     private func syncSession() {
+        let persistedTabs = tabs.filter { !$0.isUntitled }
+        let persistedActiveID = activeTab?.isUntitled == true ? nil : activeDocumentID
         model.setWorkbenchDocuments(
-            tabs.map {
+            persistedTabs.map {
                 KiteWorkbenchDocumentSession(
                     documentID: $0.documentID,
                     path: $0.path,
                     providerID: $0.providerID
                 )
             },
-            activeDocumentID: activeDocumentID
+            activeDocumentID: persistedActiveID
         )
         publishCommandContext()
     }
@@ -652,12 +751,18 @@ final class KiteDocumentsWorkspaceModel: ObservableObject {
 @MainActor
 struct KiteDocumentsWorkspace: View {
     @ObservedObject private var model: KiteModel
+    @ObservedObject private var navigator: EditorNavigatorModel
     @EnvironmentObject private var hostContext: KiteWorkbenchHostContext
     @StateObject private var workspace: KiteDocumentsWorkspaceModel
     private let reservesTrafficLightSpace: Bool
 
-    init(model: KiteModel, reservesTrafficLightSpace: Bool = false) {
+    init(
+        model: KiteModel,
+        navigator: EditorNavigatorModel,
+        reservesTrafficLightSpace: Bool = false
+    ) {
         self.model = model
+        self.navigator = navigator
         self.reservesTrafficLightSpace = reservesTrafficLightSpace
         _workspace = StateObject(wrappedValue: KiteDocumentsWorkspaceModel(model: model))
     }
@@ -703,13 +808,73 @@ struct KiteDocumentsWorkspace: View {
         }
         .onAppear {
             workspace.attach(hostContext: hostContext)
+            configureNavigator()
+            syncNavigatorContext()
         }
         .onChange(of: workspace.activeTabID) { _ in
+            syncNavigatorContext()
             KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
         .onDisappear {
             KiteWorkbenchFocus.releaseSoon(in: hostContext.window)
         }
+    }
+
+    private func configureNavigator() {
+        let documents = workspace
+        let navigatorModel = navigator
+        navigatorModel.onOpenEntry = { entry in
+            guard !entry.isDirectory else { return }
+            _ = documents.open(path: entry.path)
+        }
+        navigatorModel.onOpenDirectory = { [weak navigatorModel] entry in
+            navigatorModel?.locate(.directory(entry.path))
+        }
+        navigatorModel.onRouteRequested = { request in
+            let targetPath = request.route.instanceKey.pathValue.flatMap {
+                $0.isEmpty ? nil : $0
+            } ?? request.route.contextPath
+            if request.route.tool == .document,
+               let targetPath,
+               !targetPath.isEmpty {
+                _ = documents.open(path: targetPath)
+            } else {
+                _ = KiteInteractionV2Integration.shared.route(request)
+            }
+        }
+    }
+
+    private func syncNavigatorContext() {
+        let activeTab = workspace.activeTab
+        let activeFile: EditorNavigatorEntry? = {
+            guard let activeTab, !activeTab.isUntitled, !activeTab.path.isEmpty else {
+                return nil
+            }
+            let kindLabel: String
+            if activeTab.route == .mindmap {
+                kindLabel = "Mindmap"
+            } else if KitePlatform.isMarkdownFile(activeTab.path) {
+                kindLabel = "Markdown"
+            } else {
+                kindLabel = "Document"
+            }
+            return EditorNavigatorEntry(
+                path: activeTab.path,
+                isDirectory: false,
+                kindLabel: kindLabel
+            )
+        }()
+        let workingDirectory = navigator.context.workingDirectory.isEmpty
+            ? KiteWorkbenchPathPolicy.canonicalPath(model.currentPath)
+            : navigator.context.workingDirectory
+        let context = EditorNavigatorContext(
+            tool: .document,
+            windowTitle: "Documents",
+            workingDirectory: workingDirectory,
+            activeFile: activeFile,
+            locations: navigator.context.locations
+        )
+        navigator.update(context: context, reloadEntries: false)
     }
 
     private var tabStrip: some View {
@@ -808,6 +973,7 @@ final class KiteDocumentsWindowController: NSWindowController, NSWindowDelegate 
     private static var hub: KiteDocumentsWindowController?
 
     private let hostContext: KiteWorkbenchHostContext
+    private let navigator: EditorNavigatorModel
 
     @discardableResult
     static func show(model: KiteModel) -> Bool {
@@ -826,8 +992,19 @@ final class KiteDocumentsWindowController: NSWindowController, NSWindowDelegate 
         let hostContext = KiteWorkbenchHostContext()
         self.hostContext = hostContext
 
+        let workingDirectory = KiteWorkbenchPathPolicy.canonicalPath(model.currentPath)
+        let navigator = EditorNavigatorModel(
+            context: EditorNavigatorContext(
+                tool: .document,
+                windowTitle: "Documents",
+                workingDirectory: workingDirectory
+            ),
+            dataSource: KiteEditorNavigatorDataSource(model: model)
+        )
+        self.navigator = navigator
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1_180, height: 760),
+            contentRect: NSRect(x: 0, y: 0, width: 1_320, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -837,7 +1014,7 @@ final class KiteDocumentsWindowController: NSWindowController, NSWindowDelegate 
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 900, height: 600)
+        window.minSize = NSSize(width: 1_040, height: 640)
 
         hostContext.model = model
         hostContext.window = window
@@ -845,10 +1022,13 @@ final class KiteDocumentsWindowController: NSWindowController, NSWindowDelegate 
 
         window.contentViewController = NSHostingController(
             rootView: AnyView(
-                KiteDocumentsWorkspace(
-                    model: model,
-                    reservesTrafficLightSpace: true
-                )
+                EditorNavigatorShell(model: navigator) {
+                    KiteDocumentsWorkspace(
+                        model: model,
+                        navigator: navigator,
+                        reservesTrafficLightSpace: false
+                    )
+                }
                 .environmentObject(hostContext)
                 .ignoresSafeArea(.container, edges: .top)
             )
@@ -890,7 +1070,9 @@ private struct KiteWorkbenchDocumentTabButton: View {
     let close: () -> Void
 
     private var accessibilityLabel: String {
-        let state = tab.isDirty ? "unsaved changes" : (tab.isReadOnly ? "read only" : "saved")
+        let state = tab.isDirty
+            ? "unsaved changes"
+            : (tab.isUntitled ? "new document" : (tab.isReadOnly ? "read only" : "saved"))
         return "\(tab.title), \(state)"
     }
 
@@ -919,7 +1101,7 @@ private struct KiteWorkbenchDocumentTabButton: View {
             .accessibilityIdentifier("workbench.document.\(tab.documentID)")
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(
-                tab.isDirty ? "dirty" : (tab.isReadOnly ? "read only" : "clean")
+                tab.isDirty ? "dirty" : (tab.isUntitled ? "new" : (tab.isReadOnly ? "read only" : "clean"))
             )
             .accessibilityAddTraits(isActive ? .isSelected : [])
 

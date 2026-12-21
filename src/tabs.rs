@@ -529,7 +529,7 @@ impl KiteWindow {
         let result: Result<Option<&'static str>, String> = if is_xmind_path(&path) {
             open_mindmap_window(path, cx).map(|()| None)
         } else if is_documents_workspace_path(&path) {
-            open_documents_window(vec![path], cx).map(|()| None)
+            open_documents_window(vec![path], None, cx).map(|()| None)
         } else {
             open::that(&path)
                 .map(|()| Some("该格式由系统默认程序打开。"))

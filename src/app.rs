@@ -3873,8 +3873,11 @@ impl KiteApp {
                     }
                 }
                 if !documents.is_empty()
-                    && let Err(error) =
-                        crate::documents_workspace::open_documents_window(documents, cx)
+                    && let Err(error) = crate::documents_workspace::open_documents_window(
+                        documents,
+                        Some(this.current_dir.clone()),
+                        cx,
+                    )
                 {
                     failures.push(error);
                 }
@@ -3909,7 +3912,11 @@ impl KiteApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match crate::documents_workspace::open_documents_window(Vec::new(), cx) {
+        match crate::documents_workspace::open_documents_window(
+            Vec::new(),
+            Some(self.current_dir.clone()),
+            cx,
+        ) {
             Ok(()) => {
                 self.error = None;
                 self.notice = None;

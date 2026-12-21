@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::fs::OpenOptions;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::actions::{
@@ -15,11 +15,12 @@ use crate::windows_capability_ui::{
 };
 use crate::windows_capability_ui::{
     EditorRegistry, EntryKind, FileEntry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT,
-    PROVIDER_XMIND,
+    PROVIDER_XMIND, SortKey, SortSpec, list_directory,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
@@ -33,6 +34,8 @@ use std::prelude::v1::test;
 const DOCUMENT_TAB_BAR_HEIGHT: f32 = 36.;
 const DOCUMENT_TAB_HEIGHT: f32 = 26.;
 const DOCUMENT_TAB_WIDTH: f32 = 154.;
+const DOCUMENT_SIDEBAR_WIDTH: f32 = 236.;
+const DEFAULT_UNTITLED_NAME: &str = "未命名.md";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenDocumentOutcome {
@@ -65,6 +68,7 @@ pub(crate) enum DocumentsWorkspaceEvent {
 
 struct DocumentEntry {
     document: DocumentTab,
+    title: String,
     view: DocumentView,
     _subscriptions: Vec<Subscription>,
 }
@@ -223,6 +227,7 @@ impl DocumentsWorkspace {
             };
             let subscriptions = Self::subscribe_document(&view, window, cx);
             entries.push(DocumentEntry {
+                title: document_title_for_path(Path::new(&document.path)),
                 document,
                 view,
                 _subscriptions: subscriptions,
@@ -337,14 +342,21 @@ impl DocumentsWorkspace {
                         PreviewDocumentEvent::SaveConflict(error) => {
                             this.show_conflict(source.entity_id(), error.clone(), cx);
                         }
+                        PreviewDocumentEvent::CloseRequested => {
+                            this.close_entity(source.entity_id(), window, cx);
+                        }
                         PreviewDocumentEvent::SaveAsRequested => {
                             this.begin_save_as(source.entity_id(), window, cx);
                         }
                         PreviewDocumentEvent::SavedAs(Ok(path)) => {
                             this.apply_saved_as(source.entity_id(), path.clone(), cx);
+                            if this.pending_close_for(source.entity_id()) {
+                                this.force_close_entity(source.entity_id(), window, cx);
+                            }
                         }
                         PreviewDocumentEvent::SavedAs(Err(error)) => {
                             this.error = Some(error.clone().into());
+                            this.clear_save_in_progress(source.entity_id(), cx);
                         }
                     }
                     cx.notify();
@@ -396,6 +408,70 @@ impl DocumentsWorkspace {
                 },
             )],
         }
+    }
+
+    pub(crate) fn open_untitled(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.document.path.is_empty() && !entry.view.dirty(cx))
+            .map(|entry| entry.document.document_id.clone())
+        {
+            self.tab.activate_document(&document_id);
+            self.error = None;
+            self.focus_active(window, cx);
+            cx.notify();
+            return Ok(());
+        }
+        let session = session::open_untitled_document(PROVIDER_MARKDOWN, DEFAULT_UNTITLED_NAME, "")
+            .map_err(|error| error.to_string())?;
+        let document = DocumentTab {
+            document_id: session.descriptor.document_id.clone(),
+            path: String::new(),
+            provider_id: session.descriptor.provider_id.clone(),
+            view_state: None,
+        };
+        let view = DocumentView::Preview(
+            cx.new(|cx| PreviewWindow::new_untitled_embedded(session, window, cx)),
+        );
+        let subscriptions = Self::subscribe_document(&view, window, cx);
+        self.tab.documents.push(document.clone());
+        self.tab.activate_document(&document.document_id);
+        self.entries.push(DocumentEntry {
+            document,
+            title: DEFAULT_UNTITLED_NAME.to_string(),
+            view,
+            _subscriptions: subscriptions,
+        });
+        self.error = None;
+        self.focus_active(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn dismiss_pristine_untitled(&mut self, cx: &mut Context<Self>) {
+        let pristine = self
+            .entries
+            .iter()
+            .filter(|entry| entry.document.path.is_empty() && !entry.view.dirty(cx))
+            .map(|entry| entry.document.document_id.clone())
+            .collect::<Vec<_>>();
+        for document_id in &pristine {
+            if let Some(entry) = self
+                .entries
+                .iter()
+                .find(|entry| entry.document.document_id == *document_id)
+            {
+                entry.view.close(false, cx);
+            }
+            self.tab.close_document(document_id);
+        }
+        self.entries
+            .retain(|entry| !pristine.contains(&entry.document.document_id));
     }
 
     pub(crate) fn open_path(
@@ -451,8 +527,10 @@ impl DocumentsWorkspace {
             return Ok(OpenDocumentOutcome::External);
         };
         let subscriptions = Self::subscribe_document(&view, window, cx);
+        self.dismiss_pristine_untitled(cx);
         self.tab.open_document(document.clone());
         self.entries.push(DocumentEntry {
+            title: document_title_for_path(path),
             document,
             view,
             _subscriptions: subscriptions,
@@ -468,8 +546,17 @@ impl DocumentsWorkspace {
         tab.documents = self
             .entries
             .iter()
+            .filter(|entry| !entry.document.path.is_empty())
             .map(|entry| entry.document.clone())
             .collect();
+        if !tab.documents.iter().any(|document| {
+            tab.active_document_tab.as_deref() == Some(document.document_id.as_str())
+        }) {
+            tab.active_document_tab = tab
+                .documents
+                .first()
+                .map(|document| document.document_id.clone());
+        }
         tab
     }
 
@@ -478,8 +565,16 @@ impl DocumentsWorkspace {
         self.entries
             .iter()
             .find(|entry| entry.document.document_id == id)
-            .and_then(|entry| Path::new(&entry.document.path).file_name())
-            .and_then(|name| name.to_str())
+            .map(|entry| entry.title.as_str())
+    }
+
+    pub(crate) fn active_document_path(&self) -> Option<&Path> {
+        let id = self.tab.active_document_tab.as_deref()?;
+        self.entries
+            .iter()
+            .find(|entry| entry.document.document_id == id)
+            .filter(|entry| !entry.document.path.is_empty())
+            .map(|entry| Path::new(&entry.document.path))
     }
 
     pub(crate) fn active_is_dirty(&self, cx: &App) -> bool {
@@ -522,63 +617,10 @@ impl DocumentsWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let directory = self
-            .active_entry()
-            .and_then(|entry| Path::new(&entry.document.path).parent())
-            .filter(|path| path.is_dir())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let receiver = cx.prompt_for_new_path(&directory, Some("Untitled.md"));
-        cx.spawn_in(window, async move |this, cx| {
-            let selected = match receiver.await {
-                Ok(Ok(path)) => path,
-                Ok(Err(error)) => {
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        this.error = Some(format!("无法打开新建文档对话框：{error}").into());
-                        cx.notify();
-                    });
-                    return;
-                }
-                Err(_) => return,
-            };
-            let Some(selected) = selected else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.create_and_open_document(selected, window, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn create_and_open_document(
-        &mut self,
-        selected: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let path = normalize_new_document_path(selected);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => drop(file),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.error = Some(format!("目标文件已存在：{}", path.display()).into());
-                cx.notify();
-                return;
-            }
-            Err(error) => {
-                self.error = Some(format!("无法创建文档：{error}").into());
-                cx.notify();
-                return;
-            }
+        if let Err(error) = self.open_untitled(window, cx) {
+            self.error = Some(error.into());
+            cx.notify();
         }
-        match self.open_path(&path, window, cx) {
-            Ok(OpenDocumentOutcome::Opened) => self.error = None,
-            Ok(OpenDocumentOutcome::External) => {
-                self.error = Some("新建格式需要由系统应用打开，未加入文档页签".into());
-            }
-            Err(error) => self.error = Some(error.into()),
-        }
-        cx.notify();
     }
 
     fn on_open_document_action(
@@ -633,19 +675,17 @@ impl DocumentsWorkspace {
             PROVIDER_MARKDOWN | PROVIDER_TEXT | PROVIDER_XMIND
         ) {
             self.error = Some("当前 Provider 不支持另存为".into());
+            self.clear_save_in_progress(entity_id, cx);
             cx.notify();
             return;
         }
         let original_path = PathBuf::from(&entry.document.path);
+        let suggested_name = entry.title.clone();
         let directory = original_path
             .parent()
             .filter(|path| path.is_dir())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let suggested_name = original_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "untitled.txt".to_string());
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested_name));
         cx.spawn_in(window, async move |this, cx| {
             let selected = match receiver.await {
@@ -653,13 +693,24 @@ impl DocumentsWorkspace {
                 Ok(Err(error)) => {
                     let _ = this.update_in(cx, |this, _, cx| {
                         this.error = Some(format!("无法打开另存为对话框：{error}").into());
+                        this.clear_save_in_progress(entity_id, cx);
                         cx.notify();
                     });
                     return;
                 }
-                Err(_) => return,
+                Err(_) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.clear_save_in_progress(entity_id, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(path) = selected else {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.clear_save_in_progress(entity_id, cx);
+                    cx.notify();
+                });
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -703,6 +754,7 @@ impl DocumentsWorkspace {
             .enumerate()
             .find_map(|(other_index, entry)| {
                 (other_index != index
+                    && !entry.document.path.is_empty()
                     && document_paths_equal(Path::new(&entry.document.path), &destination))
                 .then_some(other_index)
             });
@@ -710,6 +762,7 @@ impl DocumentsWorkspace {
             let existing_id = self.entries[other_index].document.document_id.clone();
             self.activate_document(&existing_id, window, cx);
             self.error = Some("目标文件已在另一个 Tab 中打开，已切换到该 Tab".into());
+            self.clear_save_in_progress(entity_id, cx);
             cx.notify();
             return;
         }
@@ -717,12 +770,14 @@ impl DocumentsWorkspace {
             Ok(resolution) => resolution,
             Err(error) => {
                 self.error = Some(error.into());
+                self.clear_save_in_progress(entity_id, cx);
                 cx.notify();
                 return;
             }
         };
         if resolution.provider_id.as_str() != provider_id {
             self.error = Some("另存为路径必须保持当前文档的编辑器类型".into());
+            self.clear_save_in_progress(entity_id, cx);
             cx.notify();
             return;
         }
@@ -734,6 +789,7 @@ impl DocumentsWorkspace {
             Ok(_) => {}
             Err(error) => {
                 self.error = Some(format!("无法确认另存为目标：{error}").into());
+                self.clear_save_in_progress(entity_id, cx);
                 cx.notify();
                 return;
             }
@@ -753,6 +809,7 @@ impl DocumentsWorkspace {
         cx: &mut Context<Self>,
     ) {
         let entity = cx.entity().downgrade();
+        let cancel_entity = entity.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let entity = entity.clone();
             let path = path.clone();
@@ -769,6 +826,17 @@ impl DocumentsWorkspace {
                         });
                     }
                     true
+                })
+                .on_cancel({
+                    let cancel_entity = cancel_entity.clone();
+                    move |_, _, cx| {
+                        if let Some(entity) = cancel_entity.upgrade() {
+                            entity.update(cx, |this, cx| {
+                                this.clear_save_in_progress(entity_id, cx);
+                            });
+                        }
+                        true
+                    }
                 })
         });
     }
@@ -790,6 +858,7 @@ impl DocumentsWorkspace {
             cx.notify();
             return;
         }
+        self.entries[index].title = document_title_for_path(&path);
         let updated = self.entries[index].document.clone();
         let updated_document_id = updated.document_id.clone();
         if let Some(document) = self
@@ -981,6 +1050,18 @@ impl DocumentsWorkspace {
         cx.notify();
     }
 
+    fn close_entity(&mut self, entity_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        self.close_document(&document_id, window, cx);
+    }
+
     fn close_document(&mut self, document_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self
             .entries
@@ -1057,6 +1138,25 @@ impl DocumentsWorkspace {
         cx.notify();
     }
 
+    fn clear_save_in_progress(&mut self, entity_id: EntityId, cx: &mut Context<Self>) {
+        let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| entry.view.entity_id() == entity_id)
+            .map(|entry| entry.document.document_id.clone())
+        else {
+            return;
+        };
+        if let Some(prompt) = self
+            .close_prompt
+            .as_mut()
+            .filter(|prompt| prompt.document_id == document_id)
+        {
+            prompt.saving = false;
+        }
+        cx.notify();
+    }
+
     fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.close_prompt.as_ref() else {
             return;
@@ -1103,10 +1203,7 @@ impl DocumentsWorkspace {
                 let dirty = entry.view.dirty(cx);
                 let document_id = entry.document.document_id.clone();
                 let close_id = document_id.clone();
-                let title = Path::new(&entry.document.path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| entry.document.path.clone());
+                let title = entry.title.clone();
                 let select = h_flex()
                     .id(("document-tab-select", index))
                     .flex_1()
@@ -1217,12 +1314,7 @@ impl DocumentsWorkspace {
             .entries
             .iter()
             .find(|entry| entry.document.document_id == prompt.document_id)
-            .map(|entry| {
-                Path::new(&entry.document.path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| entry.document.path.clone())
-            })
+            .map(|entry| entry.title.clone())
             .unwrap_or_else(|| "文档".to_string());
         let saving = prompt.saving;
         div()
@@ -1419,20 +1511,7 @@ impl Render for DocumentsWorkspace {
                 )
             })
             .when_some(active, |this, active| {
-                this.child(
-                    div().flex_1().min_h_0().w_full().p(px(12.)).child(
-                        v_flex()
-                            .size_full()
-                            .min_h_0()
-                            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
-                            .overflow_hidden()
-                            .bg(crate::gpui_theme::glass_surface(cx, true))
-                            .border_1()
-                            .border_color(crate::gpui_theme::glass_border(cx))
-                            .shadow_sm()
-                            .child(active),
-                    ),
-                )
+                this.child(div().flex_1().min_h_0().w_full().child(active))
             })
             .when(self.entries.is_empty(), |this| {
                 this.child(
@@ -1475,7 +1554,7 @@ impl Render for DocumentsWorkspace {
                                 )
                                 .child(
                                     Button::new("documents-empty-new")
-                                        .label("新建文档…")
+                                        .label("新建文档")
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 this.on_new_document_action(
@@ -1518,19 +1597,41 @@ fn clear_documents_window_registration(window_id: gpui_kit::WindowId) {
     });
 }
 
+#[derive(Clone)]
+struct DocumentsSidebarRow {
+    entry: FileEntry,
+    depth: usize,
+}
+
 pub(crate) struct DocumentsWindow {
     workspace: Entity<DocumentsWorkspace>,
     _workspace_subscription: Subscription,
+    root: PathBuf,
+    sidebar_entries: HashMap<PathBuf, Vec<FileEntry>>,
+    sidebar_expanded: HashSet<PathBuf>,
+    sidebar_loading: HashSet<PathBuf>,
+    sidebar_error: Option<SharedString>,
 }
 
 impl DocumentsWindow {
-    fn new(initial_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        initial_paths: Vec<PathBuf>,
+        workspace_root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let workspace = cx.new(|cx| {
             let mut workspace = DocumentsWorkspace::new_standalone(window, cx);
             let mut failures = Vec::new();
-            for path in initial_paths {
-                if let Err(error) = workspace.open_path(&path, window, cx) {
-                    failures.push(format!("{}：{error}", path.display()));
+            if initial_paths.is_empty() {
+                if let Err(error) = workspace.open_untitled(window, cx) {
+                    failures.push(format!("无法新建文档：{error}"));
+                }
+            } else {
+                for path in initial_paths {
+                    if let Err(error) = workspace.open_path(&path, window, cx) {
+                        failures.push(format!("{}：{error}", path.display()));
+                    }
                 }
             }
             workspace.error = (!failures.is_empty()).then(|| failures.join("；").into());
@@ -1546,6 +1647,12 @@ impl DocumentsWindow {
                 }
             },
         );
+        let workspace_for_focus = workspace.downgrade();
+        window.defer(cx, move |window, cx| {
+            if let Some(workspace) = workspace_for_focus.upgrade() {
+                workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+            }
+        });
         let workspace_for_close = workspace.downgrade();
         window.on_window_should_close(cx, move |window, app| {
             let Some(workspace) = workspace_for_close.upgrade() else {
@@ -1557,14 +1664,325 @@ impl DocumentsWindow {
                 });
                 false
             } else {
+                workspace.update(app, |workspace, cx| {
+                    for entry in &workspace.entries {
+                        entry.view.close(false, cx);
+                    }
+                });
                 clear_documents_window_registration(window.window_handle().window_id());
                 true
             }
         });
-        Self {
+        let mut this = Self {
             workspace,
             _workspace_subscription: workspace_subscription,
+            root: workspace_root.clone(),
+            sidebar_entries: HashMap::new(),
+            sidebar_expanded: HashSet::new(),
+            sidebar_loading: HashSet::new(),
+            sidebar_error: None,
+        };
+        this.load_sidebar_directory(workspace_root, window, cx);
+        this
+    }
+
+    fn set_workspace_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !root.is_dir() || document_paths_equal(&self.root, &root) {
+            return;
         }
+        self.root = root;
+        self.sidebar_entries.clear();
+        self.sidebar_expanded.clear();
+        self.sidebar_loading.clear();
+        self.sidebar_error = None;
+        let root = self.root.clone();
+        self.load_sidebar_directory(root, window, cx);
+    }
+
+    fn refresh_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_entries.clear();
+        self.sidebar_expanded.clear();
+        self.sidebar_loading.clear();
+        self.sidebar_error = None;
+        let root = self.root.clone();
+        self.load_sidebar_directory(root, window, cx);
+    }
+
+    fn load_sidebar_directory(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_loading.contains(&path) {
+            return;
+        }
+        self.sidebar_loading.insert(path.clone());
+        cx.notify();
+        let query_path = path.clone();
+        let update_path = path;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    list_directory(
+                        &query_path,
+                        SortSpec {
+                            key: SortKey::Name,
+                            ascending: true,
+                        },
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.sidebar_loading.remove(&update_path);
+                match result {
+                    Ok(snapshot) => {
+                        let mut entries = snapshot.entries;
+                        entries.sort_by(|left, right| {
+                            right.is_dir().cmp(&left.is_dir()).then_with(|| {
+                                left.name.to_lowercase().cmp(&right.name.to_lowercase())
+                            })
+                        });
+                        this.sidebar_entries.insert(update_path, entries);
+                        this.sidebar_error = None;
+                    }
+                    Err(error) => {
+                        this.sidebar_error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_sidebar_directory(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_expanded.remove(&path) {
+            cx.notify();
+            return;
+        }
+        self.sidebar_expanded.insert(path.clone());
+        if !self.sidebar_entries.contains_key(&path) {
+            self.load_sidebar_directory(path, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_sidebar_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.open_path(&path, window, cx));
+        match result {
+            Ok(_) => self.sidebar_error = None,
+            Err(error) => self.sidebar_error = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    fn collect_sidebar_rows(
+        &self,
+        directory: &Path,
+        depth: usize,
+        rows: &mut Vec<DocumentsSidebarRow>,
+    ) {
+        let Some(entries) = self.sidebar_entries.get(directory) else {
+            return;
+        };
+        for entry in entries {
+            rows.push(DocumentsSidebarRow {
+                entry: entry.clone(),
+                depth,
+            });
+            if entry.is_dir() && self.sidebar_expanded.contains(&entry.path) {
+                self.collect_sidebar_rows(&entry.path, depth + 1, rows);
+            }
+        }
+    }
+
+    fn sidebar_rows(&self) -> Vec<DocumentsSidebarRow> {
+        let mut rows = Vec::new();
+        self.collect_sidebar_rows(&self.root, 0, &mut rows);
+        rows
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active_path = self
+            .workspace
+            .read(cx)
+            .active_document_path()
+            .map(Path::to_path_buf);
+        let root_name = documents_root_name(&self.root);
+        let loading_root = self.sidebar_loading.contains(&self.root);
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let active_bg = crate::gpui_theme::sidebar_selection_bg(cx);
+        let muted = cx.theme().muted_foreground;
+        let rows = self.sidebar_rows();
+        let tree_rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let is_dir = row.entry.kind == EntryKind::Directory;
+                let expanded = self.sidebar_expanded.contains(&row.entry.path);
+                let selected = active_path
+                    .as_deref()
+                    .is_some_and(|path| document_paths_equal(path, &row.entry.path));
+                let icon = if is_dir {
+                    if expanded {
+                        IconName::FolderOpen
+                    } else {
+                        IconName::Folder
+                    }
+                } else {
+                    document_file_icon(&row.entry)
+                };
+                let path = row.entry.path.clone();
+                let click_path = path.clone();
+                h_flex()
+                    .id(("documents-sidebar-row", index))
+                    .role(Role::Button)
+                    .aria_label(if is_dir {
+                        format!("文件夹 {}", row.entry.name)
+                    } else {
+                        format!("文件 {}", row.entry.name)
+                    })
+                    .aria_selected(selected)
+                    .w_full()
+                    .h(px(27.))
+                    .pl(px(8. + row.depth as f32 * 15.))
+                    .pr_2()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(active_bg))
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if is_dir {
+                            this.toggle_sidebar_directory(click_path.clone(), window, cx);
+                        } else {
+                            this.open_sidebar_file(click_path.clone(), window, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .size(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(is_dir, |this| {
+                                this.child(
+                                    Icon::new(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(11.))
+                                    .text_color(muted),
+                                )
+                            }),
+                    )
+                    .child(Icon::new(icon).size(px(14.)).text_color(muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .child(row.entry.name.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let empty_message = if loading_root {
+            Some("正在读取目录…")
+        } else if self.sidebar_error.is_none() && tree_rows.is_empty() {
+            Some("此文件夹为空")
+        } else {
+            None
+        };
+
+        v_flex()
+            .w(px(DOCUMENT_SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .bg(crate::gpui_theme::sidebar_surface(cx))
+            .border_r_1()
+            .border_color(crate::gpui_theme::hairline(cx))
+            .child(
+                h_flex()
+                    .h(px(DOCUMENT_TAB_BAR_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(crate::gpui_theme::hairline(cx))
+                    .child(
+                        Icon::new(IconName::FolderTree)
+                            .size(px(14.))
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_semibold()
+                            .child(root_name),
+                    )
+                    .child(
+                        Button::new("documents-sidebar-refresh")
+                            .ghost()
+                            .compact()
+                            .size(px(24.))
+                            .p_0()
+                            .rounded(px(6.))
+                            .icon(IconName::RotateCw)
+                            .tooltip("刷新目录树")
+                            .accessibility_label("刷新目录树")
+                            .disabled(loading_root)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.refresh_sidebar(window, cx);
+                            })),
+                    ),
+            )
+            .when_some(self.sidebar_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("documents-sidebar-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .py_1()
+                    .when_some(empty_message, |this, message| {
+                        this.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(message),
+                        )
+                    })
+                    .children(tree_rows),
+            )
+            .into_any_element()
     }
 
     fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
@@ -1585,7 +2003,8 @@ impl DocumentsWindow {
 
 impl Render for DocumentsWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+        let sidebar = self.render_sidebar(cx);
+        h_flex()
             .id("documents-window")
             .size_full()
             .bg(crate::gpui_theme::window_backdrop(cx))
@@ -1602,24 +2021,34 @@ impl Render for DocumentsWindow {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.previous_tab(window, cx));
             }))
+            .child(sidebar)
             .child(
-                div()
+                v_flex()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
-                    .w_full()
+                    .h_full()
                     .child(self.workspace.clone()),
             )
     }
 }
 
-pub(crate) fn open_documents_window(paths: Vec<PathBuf>, cx: &mut App) -> Result<(), String> {
+pub(crate) fn open_documents_window(
+    paths: Vec<PathBuf>,
+    workspace_root: Option<PathBuf>,
+    cx: &mut App,
+) -> Result<(), String> {
     let existing = DOCUMENTS_WINDOW.with(|registration| registration.borrow().clone());
     if let Some(existing) = existing {
         if let Some(host) = existing.host.upgrade() {
             let paths_for_update = paths.clone();
+            let root_for_update = workspace_root.clone();
             if cx
                 .update_window(existing.window, move |_, window, cx| {
                     host.update(cx, |host, cx| {
+                        if let Some(root) = root_for_update {
+                            host.set_workspace_root(root, window, cx);
+                        }
                         host.open_paths(&paths_for_update, window, cx);
                     });
                     window.activate_window();
@@ -1632,6 +2061,7 @@ pub(crate) fn open_documents_window(paths: Vec<PathBuf>, cx: &mut App) -> Result
         clear_documents_window_registration(existing.window.window_id());
     }
 
+    let root = resolve_documents_root(&paths, workspace_root);
     let title = paths
         .first()
         .and_then(|path| path.file_name())
@@ -1643,12 +2073,12 @@ pub(crate) fn open_documents_window(paths: Vec<PathBuf>, cx: &mut App) -> Result
             ..Default::default()
         }),
         window_background: WindowBackgroundAppearance::Blurred,
-        window_bounds: Some(WindowBounds::centered(size(px(1_180.), px(800.)), cx)),
-        window_min_size: Some(size(px(900.), px(600.))),
+        window_bounds: Some(WindowBounds::centered(size(px(1_320.), px(840.)), cx)),
+        window_min_size: Some(size(px(1_040.), px(640.))),
         ..Default::default()
     };
     let (window_handle, host) = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| DocumentsWindow::new(paths, window, cx))
+        cx.new(|cx| DocumentsWindow::new(paths, root, window, cx))
     })
     .map_err(|error| format!("无法打开 Documents 窗口：{error}"))?;
     DOCUMENTS_WINDOW.with(|registration| {
@@ -1661,31 +2091,76 @@ pub(crate) fn open_documents_window(paths: Vec<PathBuf>, cx: &mut App) -> Result
     Ok(())
 }
 
+fn resolve_documents_root(paths: &[PathBuf], requested: Option<PathBuf>) -> PathBuf {
+    let candidate = requested
+        .filter(|path| path.is_dir())
+        .or_else(|| {
+            paths.first().and_then(|path| {
+                if path.is_dir() {
+                    Some(path.clone())
+                } else {
+                    path.parent()
+                        .filter(|parent| parent.is_dir())
+                        .map(Path::to_path_buf)
+                }
+            })
+        })
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    dunce::canonicalize(&candidate).unwrap_or(candidate)
+}
+
+fn documents_root_name(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| root.display().to_string())
+}
+
+fn document_file_icon(entry: &FileEntry) -> IconName {
+    if entry.is_dir() {
+        return IconName::Folder;
+    }
+    match entry.extension.to_ascii_lowercase().as_str() {
+        "md" | "markdown" | "mdx" | "mk" | "txt" | "rtf" | "pdf" | "doc" | "docx" => {
+            IconName::FileText
+        }
+        "rs" | "swift" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "java" | "c" | "h" | "cpp"
+        | "hpp" | "sh" | "zsh" | "toml" | "yaml" | "yml" | "json" => IconName::FileCode,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "heic" | "bmp" => IconName::FileImage,
+        _ => IconName::File,
+    }
+}
+
 fn normalize_save_as_path(original: &Path, selected: PathBuf, provider_id: &str) -> PathBuf {
     if provider_id == PROVIDER_XMIND {
         return ensure_xmind_extension(selected);
     }
-    if selected.extension().is_none()
-        && let Some(extension) = original.extension()
-    {
+    if selected.extension().is_some() {
+        return selected;
+    }
+    if let Some(extension) = original.extension() {
         return selected.with_extension(extension);
     }
-    selected
+    match provider_id {
+        PROVIDER_MARKDOWN => selected.with_extension("md"),
+        PROVIDER_TEXT => selected.with_extension("txt"),
+        _ => selected,
+    }
 }
 
-fn normalize_new_document_path(selected: PathBuf) -> PathBuf {
-    if selected.extension().is_none() {
-        selected.with_extension("md")
-    } else {
-        selected
-    }
+fn document_title_for_path(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| DEFAULT_UNTITLED_NAME.to_string())
 }
 
 impl EventEmitter<DocumentsWorkspaceEvent> for DocumentsWorkspace {}
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_new_document_path, normalize_save_as_path};
+    use super::normalize_save_as_path;
     use crate::windows_capability_ui::{PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
     use std::path::{Path, PathBuf};
 
@@ -1733,13 +2208,17 @@ mod tests {
     }
 
     #[test]
-    fn new_document_defaults_to_markdown() {
+    fn untitled_save_as_adds_the_provider_extension() {
         assert_eq!(
-            normalize_new_document_path(PathBuf::from("Untitled")),
-            PathBuf::from("Untitled.md")
+            normalize_save_as_path(Path::new(""), PathBuf::from("notes"), PROVIDER_MARKDOWN),
+            PathBuf::from("notes.md")
         );
         assert_eq!(
-            normalize_new_document_path(PathBuf::from("notes.txt")),
+            normalize_save_as_path(Path::new(""), PathBuf::from("notes"), PROVIDER_TEXT),
+            PathBuf::from("notes.txt")
+        );
+        assert_eq!(
+            normalize_save_as_path(Path::new(""), PathBuf::from("notes.txt"), PROVIDER_TEXT),
             PathBuf::from("notes.txt")
         );
     }
