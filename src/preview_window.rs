@@ -1,11 +1,14 @@
 use std::cell::RefCell;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::actions::{CloseTab, SaveEditor};
+use crate::actions::{
+    CloseTab, MarkdownBold, MarkdownCodeBlock, MarkdownItalic, MarkdownLink, SaveEditor,
+};
 use crate::app::KiteApp;
+use crate::markdown_render_plugins::{MarkdownPresentationCallbacks, markdown_extensions};
 use crate::windows_capability_ui::preview_window_ui::PreviewCapabilities;
 use crate::windows_capability_ui::preview_window_ui::{
     DocumentReadResult, LoadedPreview, MAX_PREVIEW_WINDOW_TABS, PreviewClient, PreviewClientError,
@@ -16,14 +19,17 @@ use crate::windows_capability_ui::preview_window_ui::{
 use crate::windows_capability_ui::{
     self, CoreErrorKind, DocumentUiSession, EntryKind, FileEntry, PreviewUiImage, text_editor,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEvent, Redo, TextDecoration, TextDecorationCollection, Undo,
+    Editor, EditorState, IndentInline, InputEvent, MoveDown, MoveLeft, MoveRight, MoveUp,
+    OutdentInline, Redo, Undo,
 };
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{
@@ -31,6 +37,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::markdown_live::{
+    MarkdownFootnoteRegistry, MarkdownFormattingCommand, MarkdownLiveBlock, MarkdownTableAlign,
+    apply_markdown_formatting, indent_markdown_list, insert_empty_live_block,
+    live_block_index_for_cursor, markdown_block_is_code, markdown_block_is_html,
+    markdown_block_is_indented_code, markdown_block_is_table, markdown_contains_footnote_reference,
+    markdown_cross_block_cursor, markdown_cursor_for_visual_point, markdown_fence_info,
+    markdown_heading_metrics, markdown_incomplete_heading, markdown_line_bounds,
+    markdown_line_continuation, markdown_live_heading, markdown_reference_definitions,
+    markdown_table_append_row, markdown_visual_rows, outdent_markdown_list, parse_markdown_table,
+    split_markdown_live_blocks, toggle_markdown_frontmatter_bool,
+};
 
 const IMAGE_MAX_EDGE: u32 = 8_192;
 const MARKDOWN_DELAY: Duration = Duration::from_millis(150);
@@ -116,232 +133,116 @@ impl MarkdownLayout {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MarkdownLiveBlock {
-    range: Range<usize>,
-    source: String,
+fn decode_markdown_data_image(raw: &str) -> Option<Arc<RenderImage>> {
+    let (header, encoded) = raw.strip_prefix("data:")?.split_once(',')?;
+    if !header.contains(";base64") {
+        return None;
+    }
+    let bytes = BASE64.decode(encoded).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    let mut pixels = image.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
-fn is_markdown_atx_heading(line: &str) -> bool {
-    let hashes = line
-        .chars()
-        .take_while(|character| *character == '#')
-        .count();
-    (1..=6).contains(&hashes)
-        && line
-            .chars()
-            .nth(hashes)
-            .is_some_and(|character| character == ' ' || character == '\t')
+fn markdown_image_source(
+    base_dir: Option<PathBuf>,
+) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
+    move |uri| {
+        let raw = uri.as_ref();
+        if raw.starts_with("data:") {
+            if let Some(image) = decode_markdown_data_image(raw) {
+                return ImageSource::Render(image);
+            }
+            return raw.to_string().into();
+        }
+        if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("file://") {
+            return raw.to_string().into();
+        }
+        if let Some(base_dir) = base_dir.as_ref() {
+            let path = Path::new(raw);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                base_dir.join(path)
+            };
+            if resolved.exists() {
+                return resolved.into();
+            }
+        }
+        raw.to_string().into()
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MarkdownLiveHeading {
-    level: usize,
-    prefix_len: usize,
-}
-
-fn markdown_live_heading(source: &str) -> Option<MarkdownLiveHeading> {
-    let line = source.trim_end_matches(['\r', '\n']);
-    if line.contains('\r') || line.contains('\n') {
-        return None;
-    }
-    let leading_spaces = line.bytes().take_while(|byte| *byte == b' ').count();
-    if leading_spaces > 3 {
-        return None;
-    }
-    let hashes = line[leading_spaces..]
-        .bytes()
-        .take_while(|byte| *byte == b'#')
-        .count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let separator = leading_spaces + hashes;
-    let boundary = *line.as_bytes().get(separator)?;
-    if boundary != b' ' && boundary != b'\t' {
-        return None;
-    }
-    Some(MarkdownLiveHeading {
-        level: hashes,
-        prefix_len: separator + 1,
+fn block_contains_footnote_definition(source: &str, identifier: &str) -> bool {
+    source.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("[^")
+            .and_then(|rest| rest.split_once("]:").map(|(id, _)| id))
+            .is_some_and(|id| id.trim().eq_ignore_ascii_case(identifier.trim()))
     })
 }
 
-fn markdown_live_inline_heading(source: &str, theme_font_size: f32) -> Option<MarkdownLiveHeading> {
-    let heading = markdown_live_heading(source)?;
-    let content = &source[heading.prefix_len..];
-    if content.chars().any(|character| {
-        matches!(
-            character,
-            '*' | '_' | '~' | '`' | '[' | ']' | '\\' | '<' | '>' | '&'
-        )
-    }) {
-        return None;
-    }
-    let (scale, _) = markdown_heading_metrics(heading.level);
-    let font_size = theme_font_size * 0.875 * scale;
-    (markdown_visual_rows(content, font_size, 0.56) == 1).then_some(heading)
-}
-
-fn markdown_heading_metrics(level: usize) -> (f32, f32) {
-    match level {
-        1 => (1.8, 1.25),
-        2 => (4.0 / 3.0, 1.35),
-        3 => (17.0 / 15.0, 1.35),
-        4 => (1.0, 1.35),
-        5 => (14.0 / 15.0, 1.35),
-        _ => (13.0 / 15.0, 1.35),
-    }
-}
-
-fn markdown_live_heading_decorations(
-    heading: Option<MarkdownLiveHeading>,
-    source_len: usize,
-    foreground: Hsla,
-) -> Vec<TextDecoration> {
-    heading.map_or_else(Vec::new, |heading| {
-        let mut decorations = vec![TextDecoration::new(
-            0..heading.prefix_len,
-            HighlightStyle {
-                fade_out: Some(1.0),
-                ..Default::default()
-            },
-        )];
-        if heading.prefix_len < source_len {
-            decorations.push(TextDecoration::new(
-                heading.prefix_len..source_len,
-                HighlightStyle {
-                    color: Some(foreground),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                },
-            ));
-        }
-        decorations
+fn block_is_footnote_definition(source: &str) -> bool {
+    source.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("[^")
+            .is_some_and(|rest| rest.contains("]:"))
     })
 }
 
-fn markdown_visual_rows(source: &str, font_size: f32, ascii_em: f32) -> usize {
-    const WRAP_WIDTH: f32 = 760.0;
-    source
-        .split('\n')
-        .map(|line| {
-            let width_em = line
-                .chars()
-                .map(|character| if character.is_ascii() { ascii_em } else { 1.0 })
-                .sum::<f32>();
-            ((width_em * font_size) / WRAP_WIDTH).ceil().max(1.0) as usize
-        })
-        .sum::<usize>()
-        .max(1)
+fn markdown_footnote_definitions_source(registry: &MarkdownFootnoteRegistry) -> String {
+    registry
+        .entries()
+        .iter()
+        .filter(|entry| !entry.text.trim().is_empty())
+        .map(|entry| format!("[^{}]: {}", entry.identifier, entry.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn push_markdown_live_block(
-    blocks: &mut Vec<MarkdownLiveBlock>,
-    source: &str,
-    mut range: Range<usize>,
-) {
-    while range.end > range.start
-        && source.as_bytes()[range.end - 1].is_ascii_whitespace()
-        && source.as_bytes()[range.end - 1] != b' '
-        && source.as_bytes()[range.end - 1] != b'\t'
-    {
-        range.end -= 1;
+fn open_markdown_link(url: &str, base_dir: Option<&Path>, cx: &mut App) {
+    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+        cx.open_url(url);
+        return;
     }
-    if range.start < range.end {
-        blocks.push(MarkdownLiveBlock {
-            source: source[range.clone()].to_string(),
-            range,
-        });
+    if url.starts_with('#') {
+        return;
     }
-}
-
-fn split_markdown_live_blocks(source: &str) -> Vec<MarkdownLiveBlock> {
-    if source.trim().is_empty() {
-        return vec![MarkdownLiveBlock {
-            range: 0..source.len(),
-            source: source.to_string(),
-        }];
-    }
-
-    let mut blocks = Vec::new();
-    let mut block_start = None;
-    let mut block_is_heading = false;
-    let mut close_block_after_line = false;
-    let mut fence: Option<&'static str> = None;
-    let mut offset = 0usize;
-
-    for line in source.split_inclusive('\n') {
-        let line_start = offset;
-        let line_end = line_start + line.len();
-        offset = line_end;
-        let trimmed = line.trim();
-        let was_in_fence = fence.is_some();
-        let fence_marker = if trimmed.starts_with("```") {
-            Some("```")
-        } else if trimmed.starts_with("~~~") {
-            Some("~~~")
-        } else {
-            None
-        };
-        if let Some(marker) = fence_marker {
-            if fence == Some(marker) {
-                fence = None;
-                close_block_after_line = true;
-            } else if fence.is_none() {
-                if let Some(start) = block_start.take() {
-                    push_markdown_live_block(&mut blocks, source, start..line_start);
-                }
-                block_start = Some(line_start);
-                block_is_heading = false;
-                fence = Some(marker);
-            }
-        }
-
-        let blank = trimmed.is_empty();
-        if blank && fence.is_none() && !was_in_fence {
-            if let Some(start) = block_start.take() {
-                push_markdown_live_block(&mut blocks, source, start..line_start);
-            }
-            block_is_heading = false;
-            close_block_after_line = false;
-            continue;
-        }
-
-        if fence_marker.is_none() && was_in_fence {
-            continue;
-        }
-
-        if fence_marker.is_none() && fence.is_none() {
-            let heading = is_markdown_atx_heading(trimmed);
-            if let Some(start) = block_start.take() {
-                if block_is_heading || close_block_after_line || heading {
-                    push_markdown_live_block(&mut blocks, source, start..line_start);
-                } else {
-                    block_start = Some(start);
-                }
-            }
-            if block_start.is_none() {
-                block_start = Some(line_start);
-                block_is_heading = heading;
-            } else if heading {
-                block_is_heading = true;
-            }
-            close_block_after_line = false;
-        }
-    }
-
-    if let Some(start) = block_start {
-        push_markdown_live_block(&mut blocks, source, start..source.len());
-    }
-
-    if blocks.is_empty() {
-        vec![MarkdownLiveBlock {
-            range: 0..source.len(),
-            source: source.to_string(),
-        }]
+    let Some(base_dir) = base_dir else {
+        return;
+    };
+    let path = Path::new(url);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        blocks
+        base_dir.join(path)
+    };
+    if resolved.exists() {
+        cx.open_url(&format!("file://{}", resolved.display()));
+    }
+}
+
+fn markdown_format_icon(command: MarkdownFormattingCommand) -> IconName {
+    match command {
+        MarkdownFormattingCommand::Bold => IconName::Bold,
+        MarkdownFormattingCommand::Italic => IconName::Italic,
+        MarkdownFormattingCommand::Strikethrough => IconName::Strikethrough,
+        MarkdownFormattingCommand::Heading2 => IconName::Heading2,
+        MarkdownFormattingCommand::InlineCode => IconName::Code,
+        MarkdownFormattingCommand::CodeBlock => IconName::SquareCode,
+        MarkdownFormattingCommand::Link => IconName::Link,
+        MarkdownFormattingCommand::Image => IconName::Image,
+        MarkdownFormattingCommand::UnorderedList => IconName::List,
+        MarkdownFormattingCommand::OrderedList => IconName::ListOrdered,
+        MarkdownFormattingCommand::TaskList => IconName::ListChecks,
+        MarkdownFormattingCommand::Blockquote => IconName::TextQuote,
+        MarkdownFormattingCommand::Table => IconName::Table,
+        MarkdownFormattingCommand::ThematicBreak => IconName::SeparatorHorizontal,
     }
 }
 
@@ -416,7 +317,9 @@ struct PreviewTab {
     live_blocks: Vec<MarkdownLiveBlock>,
     live_active_block: Option<usize>,
     live_editor: Option<Entity<EditorState>>,
-    live_decorations: Option<TextDecorationCollection>,
+    live_scroll: ScrollHandle,
+    preview_scroll: ScrollHandle,
+    live_preserve_block_formatting: bool,
     live_revision: u64,
     image: Option<Arc<RenderImage>>,
     image_size: (u32, u32),
@@ -467,7 +370,9 @@ impl PreviewTab {
             live_blocks: Vec::new(),
             live_active_block: None,
             live_editor: None,
-            live_decorations: None,
+            live_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            live_preserve_block_formatting: false,
             live_revision: 0,
             image: None,
             image_size: (0, 0),
@@ -588,7 +493,9 @@ impl PreviewTab {
             live_blocks: Vec::new(),
             live_active_block: None,
             live_editor: None,
-            live_decorations: None,
+            live_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            live_preserve_block_formatting: false,
             live_revision: 0,
             image: None,
             image_size: (0, 0),
@@ -660,6 +567,14 @@ thread_local! {
     static PREVIEW_WINDOW: RefCell<Option<WindowRegistration>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Debug)]
+struct FootnotePopover {
+    identifier: String,
+    number: usize,
+    text: String,
+    block_index: Option<usize>,
+}
+
 pub(crate) struct PreviewWindow {
     client: PreviewClient,
     tabs: Vec<PreviewTab>,
@@ -668,6 +583,9 @@ pub(crate) struct PreviewWindow {
     standalone: bool,
     allow_close: bool,
     notice: Option<SharedString>,
+    markdown_format_bar_pressed: bool,
+    markdown_context_menu_pressed: bool,
+    footnote_popover: Option<FootnotePopover>,
     _bounds_subscription: Option<Subscription>,
     _persist_task: Task<()>,
 }
@@ -701,6 +619,9 @@ impl PreviewWindow {
             standalone: false,
             allow_close: false,
             notice: None,
+            markdown_format_bar_pressed: false,
+            markdown_context_menu_pressed: false,
+            footnote_popover: None,
             _bounds_subscription: None,
             _persist_task: Task::ready(()),
         };
@@ -734,6 +655,9 @@ impl PreviewWindow {
             standalone,
             allow_close: false,
             notice: None,
+            markdown_format_bar_pressed: false,
+            markdown_context_menu_pressed: false,
+            footnote_popover: None,
             _bounds_subscription: None,
             _persist_task: Task::ready(()),
         };
@@ -812,6 +736,7 @@ impl PreviewWindow {
             return;
         }
         self.active_id = Some(id);
+        self.footnote_popover = None;
         self.ensure_loaded(id, cx);
         self.update_title(window);
         self.schedule_persist(window, cx);
@@ -825,9 +750,6 @@ impl PreviewWindow {
     }
 
     fn start_load(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            decorations.clear(cx);
-        }
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
@@ -860,9 +782,6 @@ impl PreviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            decorations.clear(cx);
-        }
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
@@ -958,10 +877,21 @@ impl PreviewWindow {
             let subscription = cx.subscribe_in(
                 &editor,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.on_live_block_change(id, window, cx);
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.on_live_block_change(id, window, cx),
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        this.on_live_block_enter(id, window, cx)
                     }
+                    InputEvent::PressEnter { shift: true, .. } => {
+                        this.on_live_block_shift_enter(id, window, cx)
+                    }
+                    InputEvent::Blur
+                        if !this.markdown_format_bar_pressed
+                            && !this.markdown_context_menu_pressed =>
+                    {
+                        this.finish_live_block_edit(id, window, cx)
+                    }
+                    _ => {}
                 },
             );
             editor.update(cx, |editor, cx| {
@@ -969,13 +899,10 @@ impl PreviewWindow {
                 editor.set_line_number(false, window, cx);
                 editor.set_folding(false, window, cx);
                 editor.set_show_whitespaces(false, window, cx);
-            });
-            let decorations = editor.update(cx, |editor, cx| {
-                editor.create_decorations_collection(Vec::new(), cx)
+                editor.set_submit_on_enter(true, cx);
             });
             if let Some(tab) = self.tab_mut(id) {
                 tab.live_editor = Some(editor);
-                tab.live_decorations = Some(decorations);
                 tab.subscriptions.push(subscription);
             }
         }
@@ -1062,9 +989,6 @@ impl PreviewWindow {
     }
 
     fn refresh_live_blocks(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            decorations.clear(cx);
-        }
         let source = self
             .tab(id)
             .and_then(|tab| tab.editor.as_ref())
@@ -1073,12 +997,13 @@ impl PreviewWindow {
         if let Some(tab) = self.tab_mut(id) {
             tab.live_blocks = split_markdown_live_blocks(&source);
             tab.live_active_block = None;
+            tab.live_preserve_block_formatting = false;
             tab.live_revision = tab.live_revision.wrapping_add(1);
         }
     }
 
     fn on_live_block_change(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((live_editor, main_editor, block_index, block_range)) =
+        let Some((live_editor, main_editor, block_index, block_range, preserve_formatting)) =
             self.tab(id).and_then(|tab| {
                 if tab.loading
                     || !tab.is_markdown()
@@ -1094,6 +1019,7 @@ impl PreviewWindow {
                     tab.editor.clone()?,
                     block_index,
                     block.range.clone(),
+                    tab.live_preserve_block_formatting,
                 ))
             })
         else {
@@ -1101,14 +1027,6 @@ impl PreviewWindow {
         };
 
         let new_text = live_editor.read(cx).value().to_string();
-        let decorations = markdown_live_heading_decorations(
-            markdown_live_inline_heading(&new_text, cx.theme().font_size.as_f32()),
-            new_text.len(),
-            cx.theme().foreground,
-        );
-        if let Some(collection) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            collection.set(decorations, cx);
-        }
         let mut source = main_editor.read(cx).value().to_string();
         if block_range.end > source.len()
             || !source.is_char_boundary(block_range.start)
@@ -1122,6 +1040,32 @@ impl PreviewWindow {
         main_editor.update(cx, |editor, cx| {
             editor.set_value(source.clone(), window, cx)
         });
+
+        if !preserve_formatting && split_markdown_live_blocks(&new_text).len() > 1 {
+            let blocks = split_markdown_live_blocks(&source);
+            let local_cursor = live_editor.read(cx).selected_range().end.min(new_len);
+            let global_cursor = block_range.start + local_cursor;
+            let Some(active_index) = live_block_index_for_cursor(&blocks, global_cursor) else {
+                return;
+            };
+            let cursor = global_cursor
+                .saturating_sub(blocks[active_index].range.start)
+                .min(blocks[active_index].source.len());
+            let was_dirty = self.tab(id).is_some_and(|tab| tab.dirty);
+            if let Some(tab) = self.tab_mut(id) {
+                tab.live_blocks = blocks;
+                tab.live_active_block = None;
+                tab.live_revision = tab.live_revision.wrapping_add(1);
+                tab.refresh_dirty(&source);
+                if was_dirty != tab.dirty {
+                    cx.emit(PreviewDocumentEvent::DirtyChanged);
+                }
+            }
+            self.schedule_markdown(id, cx);
+            self.update_title(window);
+            self.activate_live_block(id, active_index, Some(cursor), window, cx);
+            return;
+        }
 
         let was_dirty = self.tab(id).is_some_and(|tab| tab.dirty);
         let delta = new_len as isize - old_len as isize;
@@ -1146,39 +1090,37 @@ impl PreviewWindow {
         cx.notify();
     }
 
-    fn begin_live_block_edit(
+    fn activate_live_block(
         &mut self,
         id: u64,
         index: usize,
+        cursor: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((editor, source, decorations)) = self.tab(id).and_then(|tab| {
+        let Some((editor, source)) = self.tab(id).and_then(|tab| {
             if tab.markdown_layout != MarkdownLayout::Live || tab.readonly() {
                 return None;
             }
             let block = tab.live_blocks.get(index)?;
-            let decorations = markdown_live_heading_decorations(
-                markdown_live_inline_heading(&block.source, cx.theme().font_size.as_f32()),
-                block.source.len(),
-                cx.theme().foreground,
-            );
-            Some((tab.live_editor.clone()?, block.source.clone(), decorations))
+            Some((tab.live_editor.clone()?, block.source.clone()))
         }) else {
             return;
         };
         let source_len = source.len();
+        let cursor = cursor.unwrap_or(source_len).min(source_len);
         editor.update(cx, |editor, cx| {
             editor.set_value(source, window, cx);
-            editor.set_selected_range(source_len..source_len, cx);
+            editor.set_selected_range(cursor..cursor, cx);
+            editor.set_scroll_offset(point(px(0.), px(0.)), cx);
             editor.set_soft_wrap(true, window, cx);
             editor.set_line_number(false, window, cx);
+            editor.set_folding(false, window, cx);
+            editor.set_submit_on_enter(true, cx);
         });
-        if let Some(collection) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            collection.set(decorations, cx);
-        }
         if let Some(tab) = self.tab_mut(id) {
             tab.live_active_block = Some(index);
+            tab.live_preserve_block_formatting = false;
             tab.live_revision = tab.live_revision.wrapping_add(1);
         }
         editor.update(cx, |editor, cx| editor.focus(window, cx));
@@ -1186,7 +1128,336 @@ impl PreviewWindow {
         cx.notify();
     }
 
+    fn begin_live_block_edit(
+        &mut self,
+        id: u64,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_live_block(id, index, None, window, cx);
+    }
+
+    fn navigate_live_block(
+        &mut self,
+        id: u64,
+        delta: isize,
+        horizontal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((editor, active_index, source, block_count)) = self.tab(id).and_then(|tab| {
+            if tab.markdown_layout != MarkdownLayout::Live || tab.readonly() {
+                return None;
+            }
+            let active_index = tab.live_active_block?;
+            let block = tab.live_blocks.get(active_index)?;
+            Some((
+                tab.live_editor.clone()?,
+                active_index,
+                block.source.clone(),
+                tab.live_blocks.len(),
+            ))
+        }) else {
+            return false;
+        };
+        let selection = editor.read(cx).selected_range();
+        if selection.end > source.len()
+            || !source.is_char_boundary(selection.start)
+            || !source.is_char_boundary(selection.end)
+        {
+            return false;
+        }
+
+        let target_index = if delta < 0 {
+            active_index.checked_sub(1)
+        } else if active_index + 1 < block_count {
+            Some(active_index + 1)
+        } else {
+            None
+        };
+        let Some(target_index) = target_index else {
+            return false;
+        };
+        let Some(target_source) = self
+            .tab(id)
+            .and_then(|tab| tab.live_blocks.get(target_index))
+            .map(|block| block.source.clone())
+        else {
+            return false;
+        };
+        let Some(cursor) =
+            markdown_cross_block_cursor(&source, selection, delta, horizontal, &target_source)
+        else {
+            return false;
+        };
+        self.activate_live_block(id, target_index, Some(cursor), window, cx);
+        true
+    }
+
+    fn on_live_block_enter(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((live_editor, main_editor, block_range)) = self.tab(id).and_then(|tab| {
+            if tab.loading
+                || !tab.is_markdown()
+                || tab.markdown_layout != MarkdownLayout::Live
+                || tab.readonly()
+            {
+                return None;
+            }
+            let block_index = tab.live_active_block?;
+            let block = tab.live_blocks.get(block_index)?;
+            Some((
+                tab.live_editor.clone()?,
+                tab.editor.clone()?,
+                block.range.clone(),
+            ))
+        }) else {
+            return;
+        };
+        let editor_text = live_editor.read(cx).value().to_string();
+        let mut selection = live_editor.read(cx).selected_range();
+        if selection.end > editor_text.len()
+            || !editor_text.is_char_boundary(selection.start)
+            || !editor_text.is_char_boundary(selection.end)
+        {
+            return;
+        }
+        if markdown_block_is_table(&editor_text) && selection.start != selection.end {
+            selection = selection.end..selection.end;
+            live_editor.update(cx, |editor, cx| {
+                editor.set_selected_range(selection.clone(), cx)
+            });
+        }
+
+        let mut closing_fence_enter = false;
+        if let Some(fence) = markdown_fence_info(&editor_text) {
+            let (line_start, line_end) =
+                markdown_line_bounds(&editor_text, selection.start).unwrap_or((0, 0));
+            if fence.closing_start.is_none()
+                && line_start == fence.opening_start
+                && selection.end == line_end
+            {
+                let insertion = format!("\n\n{}", fence.marker);
+                let cursor = selection.start + 1;
+                live_editor.update(cx, |editor, cx| {
+                    editor.replace(insertion, window, cx);
+                    editor.set_selected_range(cursor..cursor, cx);
+                });
+                return;
+            }
+            if fence.closing_start == Some(line_start) {
+                closing_fence_enter = true;
+            } else {
+                let line = &editor_text[line_start..line_end];
+                let indent = line
+                    .chars()
+                    .take_while(|character| *character == ' ' || *character == '\t')
+                    .collect::<String>();
+                let insertion = format!("\n{indent}");
+                live_editor.update(cx, |editor, cx| editor.replace(insertion, window, cx));
+                return;
+            }
+        }
+
+        if selection.start == selection.end
+            && let Some((new_text, cursor)) =
+                markdown_table_append_row(&editor_text, selection.start)
+        {
+            live_editor.update(cx, |editor, cx| {
+                editor.replace_all(new_text, window, cx);
+                editor.set_selected_range(cursor..cursor, cx);
+                editor.focus(window, cx);
+            });
+            return;
+        }
+
+        let (before, after) = if closing_fence_enter {
+            (editor_text.clone(), String::new())
+        } else if let Some(continuation) = markdown_line_continuation(&editor_text, selection.start)
+        {
+            if continuation.has_content {
+                let base = if continuation.insert_at_line_end {
+                    continuation.line_end
+                } else {
+                    selection.start
+                };
+                let cursor = base + continuation.cursor_offset;
+                live_editor.update(cx, |editor, cx| {
+                    if continuation.insert_at_line_end {
+                        editor.set_selected_range(base..base, cx);
+                    }
+                    editor.replace(continuation.insertion, window, cx);
+                    editor.set_selected_range(cursor..cursor, cx);
+                    if continuation.insert_at_line_end {
+                        editor.set_scroll_offset(point(px(0.), px(0.)), cx);
+                    }
+                });
+                return;
+            }
+            let before = if continuation.line_start > 0 {
+                editor_text[..continuation.line_start - 1].to_string()
+            } else {
+                String::new()
+            };
+            let trailing = &editor_text[continuation.line_end..];
+            let after = trailing.strip_prefix('\n').unwrap_or(trailing).to_string();
+            if before.is_empty() && after.is_empty() {
+                let mut source = main_editor.read(cx).value().to_string();
+                if block_range.end > source.len()
+                    || !source.is_char_boundary(block_range.start)
+                    || !source.is_char_boundary(block_range.end)
+                {
+                    return;
+                }
+                source.replace_range(block_range.clone(), "");
+                main_editor.update(cx, |editor, cx| {
+                    editor.set_value(source.clone(), window, cx)
+                });
+                let mut blocks = split_markdown_live_blocks(&source);
+                let active_index = blocks
+                    .iter()
+                    .position(|block| {
+                        block.range.start <= block_range.start
+                            && block_range.start <= block.range.end
+                    })
+                    .unwrap_or_else(|| insert_empty_live_block(&mut blocks, block_range.start));
+                let was_dirty = self.tab(id).is_some_and(|tab| tab.dirty);
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.live_blocks = blocks;
+                    tab.live_active_block = None;
+                    tab.live_revision = tab.live_revision.wrapping_add(1);
+                    tab.refresh_dirty(&source);
+                }
+                if self.tab(id).is_some_and(|tab| tab.dirty) != was_dirty {
+                    cx.emit(PreviewDocumentEvent::DirtyChanged);
+                }
+                self.schedule_markdown(id, cx);
+                self.update_title(window);
+                self.activate_live_block(id, active_index, Some(0), window, cx);
+                return;
+            }
+            (before, after)
+        } else if markdown_block_is_code(&editor_text) {
+            live_editor.update(cx, |editor, cx| editor.replace("\n", window, cx));
+            return;
+        } else if markdown_block_is_table(&editor_text) {
+            live_editor.update(cx, |editor, cx| editor.replace("\n", window, cx));
+            return;
+        } else if markdown_block_is_html(&editor_text) {
+            live_editor.update(cx, |editor, cx| editor.replace("\n", window, cx));
+            return;
+        } else if markdown_block_is_indented_code(&editor_text) {
+            let (line_start, line_end) =
+                markdown_line_bounds(&editor_text, selection.start).unwrap_or((0, 0));
+            let line = &editor_text[line_start..line_end];
+            let indent = if line.trim().is_empty() {
+                editor_text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| {
+                        line.chars()
+                            .take_while(|character| *character == ' ' || *character == '\t')
+                            .collect::<String>()
+                    })
+                    .unwrap_or_else(|| "    ".to_string())
+            } else {
+                line.chars()
+                    .take_while(|character| *character == ' ' || *character == '\t')
+                    .collect::<String>()
+            };
+            let insertion = format!("\n{indent}");
+            live_editor.update(cx, |editor, cx| editor.replace(insertion, window, cx));
+            return;
+        } else {
+            (
+                editor_text[..selection.start].to_string(),
+                editor_text[selection.end..].to_string(),
+            )
+        };
+        if before.is_empty() && after.is_empty() {
+            return;
+        }
+
+        let mut source = main_editor.read(cx).value().to_string();
+        if block_range.end > source.len()
+            || !source.is_char_boundary(block_range.start)
+            || !source.is_char_boundary(block_range.end)
+        {
+            return;
+        }
+        let separator_end = block_range.start + before.len() + 2;
+        let replacement = format!("{before}\n\n{after}");
+        source.replace_range(block_range.clone(), &replacement);
+        main_editor.update(cx, |editor, cx| {
+            editor.set_value(source.clone(), window, cx)
+        });
+
+        let mut blocks = split_markdown_live_blocks(&source);
+        let (active_index, cursor) = if after.trim().is_empty() {
+            (insert_empty_live_block(&mut blocks, separator_end), 0)
+        } else if before.is_empty() {
+            (insert_empty_live_block(&mut blocks, block_range.start), 0)
+        } else if let Some(index) = blocks
+            .iter()
+            .position(|block| block.range.start >= separator_end)
+        {
+            let block = &blocks[index];
+            let cursor = markdown_live_heading(&block.source)
+                .map_or(0, |heading| heading.prefix_len.min(block.source.len()));
+            (index, cursor)
+        } else {
+            (insert_empty_live_block(&mut blocks, separator_end), 0)
+        };
+
+        let was_dirty = self.tab(id).is_some_and(|tab| tab.dirty);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.live_blocks = blocks;
+            tab.live_active_block = None;
+            tab.live_revision = tab.live_revision.wrapping_add(1);
+            tab.refresh_dirty(&source);
+        }
+        let dirty_changed = self.tab(id).is_some_and(|tab| tab.dirty) != was_dirty;
+        if dirty_changed {
+            cx.emit(PreviewDocumentEvent::DirtyChanged);
+        }
+        self.schedule_markdown(id, cx);
+        self.update_title(window);
+        self.activate_live_block(id, active_index, Some(cursor), window, cx);
+    }
+
+    fn on_live_block_shift_enter(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live_editor) = self.tab(id).and_then(|tab| {
+            if tab.markdown_layout != MarkdownLayout::Live || tab.readonly() {
+                return None;
+            }
+            tab.live_active_block?;
+            tab.live_editor.clone()
+        }) else {
+            return;
+        };
+        let text = live_editor.read(cx).value().to_string();
+        if markdown_fence_info(&text).is_some() || markdown_block_is_indented_code(&text) {
+            return;
+        }
+        let selection = live_editor.read(cx).selected_range();
+        if selection.start == 0 || selection.start > text.len() {
+            return;
+        }
+        let newline = selection.start - 1;
+        if text.as_bytes().get(newline) != Some(&b'\n') || text[..newline].ends_with("  ") {
+            return;
+        }
+        live_editor.update(cx, |editor, cx| {
+            editor.set_selected_range(newline..selection.start, cx);
+            editor.replace("  \n", window, cx);
+            let cursor = selection.start + 2;
+            editor.set_selected_range(cursor..cursor, cx);
+            editor.focus(window, cx);
+        });
+    }
+
     fn finish_live_block_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.markdown_format_bar_pressed = false;
         let finished = self
             .tab_mut(id)
             .is_some_and(|tab| tab.live_active_block.take().is_some());
@@ -1197,6 +1468,397 @@ impl PreviewWindow {
         self.schedule_markdown(id, cx);
         self.schedule_persist(window, cx);
         cx.notify();
+    }
+
+    fn format_markdown_command(
+        &mut self,
+        id: u64,
+        command: MarkdownFormattingCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.markdown_format_bar_pressed = false;
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        if !tab.is_markdown() || !tab.can_edit {
+            return;
+        }
+        let live = tab.markdown_layout == MarkdownLayout::Live && tab.live_active_block.is_some();
+        let editor = if tab.markdown_layout == MarkdownLayout::Source {
+            tab.editor.clone()
+        } else if live {
+            tab.live_editor.clone()
+        } else {
+            return;
+        };
+        let Some(editor) = editor else {
+            return;
+        };
+        let text = editor.read(cx).value().to_string();
+        let selection = editor.read(cx).selected_range();
+        let result = apply_markdown_formatting(&text, selection.clone(), command);
+        if result.text == text && result.selection == selection {
+            return;
+        }
+        if live && let Some(tab) = self.tab_mut(id) {
+            tab.live_preserve_block_formatting = true;
+        }
+        let selection = result.selection;
+        editor.update(cx, |editor, cx| {
+            editor.replace_all(result.text, window, cx);
+            editor.set_selected_range(selection, cx);
+            editor.set_scroll_offset(point(px(0.), px(0.)), cx);
+            editor.focus(window, cx);
+        });
+    }
+
+    fn format_active_markdown_command(
+        &mut self,
+        command: MarkdownFormattingCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.active_id {
+            self.format_markdown_command(id, command, window, cx);
+        }
+    }
+
+    fn indent_markdown_list_at_selection(
+        &mut self,
+        indent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.markdown_format_bar_pressed = false;
+        let Some(id) = self.active_id else {
+            return false;
+        };
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        if !tab.is_markdown() || !tab.can_edit {
+            return false;
+        }
+        let editor = if tab.markdown_layout == MarkdownLayout::Source {
+            tab.editor.clone()
+        } else if tab.markdown_layout == MarkdownLayout::Live && tab.live_active_block.is_some() {
+            tab.live_editor.clone()
+        } else {
+            None
+        };
+        let Some(editor) = editor else {
+            return false;
+        };
+        if !editor.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let text = editor.read(cx).value().to_string();
+        let selection = editor.read(cx).selected_range();
+        let result = if indent {
+            indent_markdown_list(&text, selection)
+        } else {
+            outdent_markdown_list(&text, selection)
+        };
+        let Some(result) = result else {
+            return false;
+        };
+        let selection = result.selection;
+        editor.update(cx, |editor, cx| {
+            editor.replace_all(result.text, window, cx);
+            editor.set_selected_range(selection, cx);
+            editor.focus(window, cx);
+        });
+        true
+    }
+
+    fn markdown_presentation_callbacks(
+        &self,
+        id: u64,
+        source_base_offset: usize,
+        cx: &Context<Self>,
+    ) -> MarkdownPresentationCallbacks {
+        let entity = cx.entity().downgrade();
+        let footnote_entity = entity.clone();
+        let source_entity = entity.clone();
+        let edit_entity = entity.clone();
+        let toggle_entity = entity;
+        MarkdownPresentationCallbacks {
+            footnote_click: Some(Arc::new(move |identifier, _window, cx| {
+                if let Some(entity) = footnote_entity.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.open_footnote_popover(id, identifier, cx)
+                    });
+                }
+            })),
+            source_click: Some(Arc::new(move |offset, window, cx| {
+                if let Some(entity) = source_entity.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.activate_source_offset(
+                            id,
+                            source_base_offset.saturating_add(offset),
+                            window,
+                            cx,
+                        )
+                    });
+                }
+            })),
+            frontmatter_edit: Some(Arc::new(move |line_offset, window, cx| {
+                if let Some(entity) = edit_entity.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.activate_source_offset(
+                            id,
+                            source_base_offset.saturating_add(line_offset),
+                            window,
+                            cx,
+                        )
+                    });
+                }
+            })),
+            frontmatter_toggle: Some(Arc::new(move |key, window, cx| {
+                if let Some(entity) = toggle_entity.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.toggle_frontmatter_boolean(id, &key, window, cx)
+                    });
+                }
+            })),
+            hide_footnote_definitions: false,
+        }
+    }
+
+    fn open_footnote_popover(&mut self, id: u64, identifier: String, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else {
+            return;
+        };
+        let Some(source) = tab
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string())
+        else {
+            return;
+        };
+        let registry = MarkdownFootnoteRegistry::from_source(&source);
+        let entry = registry.get(&identifier).cloned();
+        let blocks = split_markdown_live_blocks(&source);
+        let block_index = blocks
+            .iter()
+            .position(|block| block_contains_footnote_definition(&block.source, &identifier));
+        self.footnote_popover = Some(FootnotePopover {
+            number: entry.as_ref().map_or(1, |entry| entry.number),
+            text: entry.map_or_else(String::new, |entry| entry.text),
+            identifier,
+            block_index,
+        });
+        cx.notify();
+    }
+
+    fn jump_to_footnote(
+        &mut self,
+        id: u64,
+        identifier: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let popover_block_index = self.footnote_popover.as_ref().and_then(|popover| {
+            (popover.identifier == identifier)
+                .then_some(popover.block_index)
+                .flatten()
+        });
+        self.footnote_popover = None;
+        if self
+            .tab(id)
+            .is_some_and(|tab| tab.markdown_layout == MarkdownLayout::Preview)
+        {
+            self.set_layout(id, MarkdownLayout::Live, window, cx);
+        }
+        let block_index = self.tab(id).and_then(|tab| {
+            popover_block_index
+                .filter(|index| *index < tab.live_blocks.len())
+                .or_else(|| {
+                    tab.live_blocks.iter().position(|block| {
+                        block_contains_footnote_definition(&block.source, &identifier)
+                    })
+                })
+        });
+        if let Some(block_index) = block_index {
+            self.activate_live_block(id, block_index, Some(0), window, cx);
+            self.reveal_live_block(id, block_index);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn reveal_live_block(&mut self, id: u64, block_index: usize) {
+        let Some(tab) = self.tab_mut(id) else {
+            return;
+        };
+        let block_count = tab.live_blocks.len();
+        if block_count <= 1 {
+            tab.live_scroll.set_offset(point(px(0.), px(0.)));
+            return;
+        }
+        let max_y = tab.live_scroll.max_offset().y.as_f32().max(0.0);
+        if max_y > 0.0 {
+            let ratio = block_index as f32 / (block_count - 1) as f32;
+            tab.live_scroll
+                .set_offset(point(px(0.), px(-max_y * ratio)));
+        } else if block_index * 2 >= block_count {
+            tab.live_scroll.scroll_to_bottom();
+        }
+    }
+
+    fn activate_source_offset(
+        &mut self,
+        id: u64,
+        global_offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let came_from_preview = self
+            .tab(id)
+            .is_some_and(|tab| tab.markdown_layout == MarkdownLayout::Preview);
+        if came_from_preview {
+            self.set_layout(id, MarkdownLayout::Live, window, cx);
+        }
+        let Some((index, cursor)) = self.tab(id).and_then(|tab| {
+            let index = tab
+                .live_blocks
+                .iter()
+                .position(|block| {
+                    block.range.start <= global_offset && global_offset <= block.range.end
+                })
+                .or_else(|| tab.live_blocks.len().checked_sub(1))?;
+            let block = tab.live_blocks.get(index)?;
+            let cursor = global_offset
+                .saturating_sub(block.range.start)
+                .min(block.source.len());
+            Some((index, cursor))
+        }) else {
+            return;
+        };
+        self.activate_live_block(id, index, Some(cursor), window, cx);
+        if came_from_preview {
+            self.reveal_live_block(id, index);
+        }
+    }
+
+    fn toggle_frontmatter_boolean(
+        &mut self,
+        id: u64,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.tab(id).and_then(|tab| tab.editor.clone()) else {
+            return;
+        };
+        let source = editor.read(cx).value().to_string();
+        let Some(updated) = toggle_markdown_frontmatter_bool(&source, key) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.replace_all(updated, window, cx);
+        });
+    }
+
+    fn render_footnote_popover(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let popover = self.footnote_popover.clone()?;
+        let entity = cx.entity().downgrade();
+        let jump_entity = entity.clone();
+        let id = self.active_id.unwrap_or_default();
+        let body = if popover.text.trim().is_empty() {
+            div()
+                .text_sm()
+                .italic()
+                .text_color(cx.theme().muted_foreground)
+                .child("未找到脚注定义")
+                .into_any_element()
+        } else {
+            gpui_kit::base::TextView::markdown("kite-footnote-popover-body", popover.text.clone())
+                .w_full()
+                .text_sm()
+                .selectable(true)
+                .scrollable(false)
+                .into_any_element()
+        };
+        let card = v_flex()
+            .id("kite-footnote-popover")
+            .absolute()
+            .right(px(28.))
+            .bottom(px(48.))
+            .w(px(380.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .p(px(14.))
+            .gap_2()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().primary)
+                            .child(format!("脚注 {}", popover.number)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("kite-footnote-popover-close")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::X)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.footnote_popover = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(body)
+            .child(
+                h_flex().justify_end().child(
+                    Button::new("kite-footnote-popover-jump")
+                        .ghost()
+                        .compact()
+                        .icon(IconName::ArrowRight)
+                        .label("跳转到定义")
+                        .on_click(move |_, window, cx| {
+                            if let Some(entity) = jump_entity.upgrade() {
+                                entity.update(cx, |this, cx| {
+                                    this.jump_to_footnote(
+                                        id,
+                                        popover.identifier.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                ),
+            );
+        Some(
+            div()
+                .id("kite-footnote-overlay")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.footnote_popover = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn save_tab(
@@ -1800,14 +2462,20 @@ impl PreviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(decorations) = self.tab(id).and_then(|tab| tab.live_decorations.clone()) {
-            decorations.clear(cx);
-        }
+        self.markdown_format_bar_pressed = false;
+        self.footnote_popover = None;
         let Some(tab) = self.tab_mut(id) else {
             return;
         };
         if !tab.is_markdown() || tab.markdown_layout == layout {
             return;
+        }
+        if layout == MarkdownLayout::Live {
+            let preview_offset = tab.preview_scroll.offset();
+            tab.live_scroll.set_offset(preview_offset);
+        } else if layout == MarkdownLayout::Preview {
+            let live_offset = tab.live_scroll.offset();
+            tab.preview_scroll.set_offset(live_offset);
         }
         tab.markdown_layout = layout;
         tab.live_active_block = None;
@@ -2543,12 +3211,22 @@ impl PreviewWindow {
             .into_any_element()
     }
 
-    fn render_markdown_preview(&self, tab: &PreviewTab, cx: &App) -> AnyElement {
-        let Some(view) = tab.markdown_view.as_ref() else {
-            return centered("正在准备 Markdown 预览…", cx);
-        };
-        let scroll = ScrollHandle::new();
+    fn render_markdown_preview(
+        &self,
+        tab: &PreviewTab,
+        extensions: gpui_kit::base::MarkdownExtensions,
+        cx: &App,
+    ) -> AnyElement {
+        let source = tab
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string())
+            .unwrap_or_default();
+        let preview_source = windows_capability_ui::markdown_preview_source(&source).to_string();
+        let scroll = tab.preview_scroll.clone();
         let scroll_for_layout = scroll.clone();
+        let base_dir = tab.path.parent().map(Path::to_path_buf);
+        let link_base_dir = base_dir.clone();
         div()
             .relative()
             .flex_1()
@@ -2565,17 +3243,19 @@ impl PreviewWindow {
                     .py_6()
                     .child(
                         div().w_full().max_w(px(920.)).mx_auto().child(
-                            gpui_kit::base::TextView::new(view)
-                                .w_full()
-                                .text_sm()
-                                .selectable(true)
-                                .scrollable(false)
-                                .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-                                .on_link_click(|url, _, _, cx| {
-                                    if url.starts_with("https://") || url.starts_with("http://") {
-                                        cx.open_url(url);
-                                    }
-                                }),
+                            gpui_kit::base::TextView::markdown(
+                                SharedString::from(format!("preview-md-document-{}", tab.id)),
+                                preview_source,
+                            )
+                            .w_full()
+                            .text_sm()
+                            .selectable(true)
+                            .scrollable(false)
+                            .markdown_extensions(extensions)
+                            .image_source(markdown_image_source(base_dir))
+                            .on_link_click(move |url, _, _, cx| {
+                                open_markdown_link(url, link_base_dir.as_deref(), cx)
+                            }),
                         ),
                     ),
             )
@@ -2604,11 +3284,186 @@ impl PreviewWindow {
             .into_any_element()
     }
 
+    fn render_live_table(
+        &self,
+        id: u64,
+        block_index: usize,
+        block_start: usize,
+        source: &str,
+        footnotes: &MarkdownFootnoteRegistry,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(table) = parse_markdown_table(source) else {
+            return div().w_full().child(source.to_string()).into_any_element();
+        };
+        let columns = table.headers.len().max(table.alignments.len()).max(1);
+        let border = cx.theme().border.opacity(0.72);
+        let header_background = cx.theme().muted.opacity(0.22);
+        let position = |column: usize| match table
+            .alignments
+            .get(column)
+            .copied()
+            .unwrap_or(MarkdownTableAlign::None)
+        {
+            MarkdownTableAlign::Center => TextAlign::Center,
+            MarkdownTableAlign::Right => TextAlign::Right,
+            MarkdownTableAlign::None | MarkdownTableAlign::Left => TextAlign::Left,
+        };
+        let render_cell = |cell: &kite_core::markdown_live::MarkdownTableCell,
+                           row: usize,
+                           column: usize,
+                           header: bool| {
+            let mut callbacks = self.markdown_presentation_callbacks(
+                id,
+                block_start.saturating_add(cell.content_offset),
+                cx,
+            );
+            let footnote_definitions = markdown_footnote_definitions_source(footnotes);
+            let render_source = if footnote_definitions.is_empty()
+                || !markdown_contains_footnote_reference(&cell.text)
+            {
+                cell.text.clone()
+            } else {
+                callbacks.hide_footnote_definitions = true;
+                format!("{}\n\n{}", cell.text, footnote_definitions)
+            };
+            let extensions = markdown_extensions(footnotes.clone(), callbacks);
+            let cell_bounds = Rc::new(RefCell::new(None::<Bounds<Pixels>>));
+            let bounds_for_prepaint = cell_bounds.clone();
+            let hit_area = canvas(
+                move |bounds, _, _| {
+                    *bounds_for_prepaint.borrow_mut() = Some(bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0();
+            let content = if cell.text.is_empty() {
+                div().min_h(px(20.)).text_sm().into_any_element()
+            } else {
+                gpui_kit::base::TextView::markdown(
+                    SharedString::from(format!(
+                        "preview-md-table-cell-{id}-{block_index}-{row}-{column}"
+                    )),
+                    render_source,
+                )
+                .w_full()
+                .text_sm()
+                .text_align(position(column))
+                .font_weight(if header {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .selectable(false)
+                .scrollable(false)
+                .markdown_extensions(extensions)
+                .into_any_element()
+            };
+            let text = cell.text.clone();
+            let content_offset = cell.content_offset;
+            let mut element = div()
+                .id(SharedString::from(format!(
+                    "preview-md-table-cell-wrap-{id}-{block_index}-{row}-{column}"
+                )))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .cursor_pointer()
+                .hover(move |style| style.bg(cx.theme().primary.opacity(0.07)))
+                .when(column + 1 < columns, |this| {
+                    this.border_r_1().border_color(border)
+                })
+                .when(!header, |this| this.border_b_1().border_color(border))
+                .child(hit_area)
+                .child(content);
+            if !self
+                .tab(id)
+                .is_some_and(|tab| tab.can_edit && !tab.readonly())
+            {
+                return element.into_any_element();
+            }
+            element = element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let cursor = cell_bounds
+                    .borrow()
+                    .as_ref()
+                    .map(|bounds| {
+                        let position = event.position();
+                        let x = (position.x - bounds.origin.x).as_f32() - 12.0;
+                        let y = (position.y - bounds.origin.y).as_f32() - 8.0;
+                        content_offset
+                            + markdown_cursor_for_visual_point(&text, x, y, 14.0, 21.0, 0.52)
+                    })
+                    .unwrap_or(content_offset + text.len());
+                cx.stop_propagation();
+                this.activate_live_block(id, block_index, Some(cursor), window, cx);
+            }));
+            element.into_any_element()
+        };
+
+        let header = h_flex()
+            .w_full()
+            .items_stretch()
+            .bg(header_background)
+            .children(
+                (0..columns)
+                    .map(|column| {
+                        let cell = table.headers.get(column).cloned().unwrap_or(
+                            kite_core::markdown_live::MarkdownTableCell {
+                                text: String::new(),
+                                content_offset: 0,
+                            },
+                        );
+                        render_cell(&cell, 0, column, true)
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        let rows = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(row_index, cells)| {
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .children((0..columns).map(|column| {
+                        let cell = cells.get(column).cloned().unwrap_or(
+                            kite_core::markdown_live::MarkdownTableCell {
+                                text: String::new(),
+                                content_offset: 0,
+                            },
+                        );
+                        render_cell(&cell, row_index + 1, column, false)
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(border)
+            .overflow_hidden()
+            .child(header)
+            .children(rows)
+            .into_any_element()
+    }
+
     fn render_live_markdown(&self, tab: &PreviewTab, cx: &Context<Self>) -> AnyElement {
         let id = tab.id;
-        let scroll = ScrollHandle::new();
+        let scroll = tab.live_scroll.clone();
         let scroll_for_layout = scroll.clone();
         let hover_surface = cx.theme().muted.opacity(0.24);
+        let base_dir = tab.path.parent().map(Path::to_path_buf);
+        let document_source = tab
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).value().to_string())
+            .unwrap_or_default();
+        let reference_definitions = markdown_reference_definitions(&document_source);
+        let footnotes = MarkdownFootnoteRegistry::from_source(&document_source);
         let blocks = tab
             .live_blocks
             .iter()
@@ -2618,17 +3473,8 @@ impl PreviewWindow {
                     && let Some(editor) = tab.live_editor.as_ref()
                 {
                     let source = block.source.clone();
-                    let heading =
-                        markdown_live_inline_heading(&source, cx.theme().font_size.as_f32());
-                    let live_preview =
-                        (!source.trim().is_empty() && heading.is_none()).then(|| {
-                            render_live_markdown_preview(
-                                id,
-                                index,
-                                tab.live_revision,
-                                source.clone(),
-                            )
-                        });
+                    let heading = markdown_live_heading(&source);
+                    let context_menu_entity = cx.entity().downgrade();
                     let mut editor_element = Editor::new(editor)
                         .appearance(false)
                         .bordered(false)
@@ -2637,54 +3483,149 @@ impl PreviewWindow {
                     if let Some(heading) = heading {
                         let (scale, line_height) = markdown_heading_metrics(heading.level);
                         let font_size = cx.theme().font_size * 0.875 * scale;
-                        let prefix_em = heading.level as f32 * 0.56
-                            + (heading.prefix_len - heading.level) as f32 * 0.28;
-                        let editor_inset = px(12.0 + font_size.as_f32() * prefix_em);
                         let line_pixels = font_size * line_height;
+                        let rows =
+                            markdown_visual_rows(&source, font_size.as_f32(), 0.56).clamp(1, 24);
                         editor_element = editor_element
                             .font_family(cx.theme().font_family.clone())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(font_size)
                             .line_height(relative(line_height))
-                            .h(px(line_pixels.as_f32() + 16.0))
-                            .ml(-editor_inset)
+                            .h(px(rows as f32 * line_pixels.as_f32() + 16.0))
+                            .ml(px(-12.0))
                             .mt(px(-8.0))
                             .mb(px(-8.0));
                     } else {
-                        let font_size = cx.theme().mono_font_size.as_f32();
-                        let rows = markdown_visual_rows(&source, font_size, 0.6).clamp(2, 24);
-                        let line_pixels = font_size * 1.5;
-                        editor_element = editor_element.h(px(rows as f32 * line_pixels + 16.0));
+                        let code = markdown_block_is_code(&source);
+                        let font_size = if code {
+                            cx.theme().mono_font_size
+                        } else {
+                            cx.theme().font_size * 0.875
+                        };
+                        let line_height = 1.5;
+                        let rows = markdown_visual_rows(
+                            &source,
+                            font_size.as_f32(),
+                            if code { 0.6 } else { 0.52 },
+                        )
+                        .clamp(1, 24);
+                        let line_pixels = font_size.as_f32() * line_height;
+                        editor_element = editor_element
+                            .font_family(if code {
+                                cx.theme().mono_font_family.clone()
+                            } else {
+                                cx.theme().font_family.clone()
+                            })
+                            .text_size(font_size)
+                            .line_height(relative(line_height))
+                            .h(px(rows as f32 * line_pixels + 16.0))
+                            .ml(px(-12.0))
+                            .mt(px(-8.0))
+                            .mb(px(-8.0));
                     }
-                    let container = v_flex()
+                    return v_flex()
                         .id(SharedString::from(format!(
                             "preview-md-live-editor-{id}-{index}"
                         )))
                         .w_full()
                         .px_2()
-                        .py_1();
-                    if heading.is_some() {
-                        return container
-                            .child(div().w_full().child(editor_element))
-                            .into_any_element();
-                    }
-                    return container
-                        .gap_2()
-                        .when_some(live_preview, |this, preview| {
-                            this.child(div().w_full().child(preview))
+                        .py_1()
+                        .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
+                            if this.navigate_live_block(id, -1, false, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                            if this.navigate_live_block(id, 1, false, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveLeft, window, cx| {
+                            if this.navigate_live_block(id, -1, true, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
+                            if this.navigate_live_block(id, 1, true, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .capture_any_mouse_down(cx.listener(
+                            |this, event: &MouseDownEvent, _, _| {
+                                if event.button == MouseButton::Right {
+                                    this.markdown_context_menu_pressed = true;
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+                        .context_menu(move |mut menu, _, _| {
+                            let groups = [
+                                &[
+                                    MarkdownFormattingCommand::Bold,
+                                    MarkdownFormattingCommand::Italic,
+                                    MarkdownFormattingCommand::Strikethrough,
+                                    MarkdownFormattingCommand::InlineCode,
+                                ][..],
+                                &[
+                                    MarkdownFormattingCommand::Heading2,
+                                    MarkdownFormattingCommand::UnorderedList,
+                                    MarkdownFormattingCommand::OrderedList,
+                                    MarkdownFormattingCommand::TaskList,
+                                    MarkdownFormattingCommand::Blockquote,
+                                ][..],
+                                &[
+                                    MarkdownFormattingCommand::CodeBlock,
+                                    MarkdownFormattingCommand::Link,
+                                    MarkdownFormattingCommand::Image,
+                                    MarkdownFormattingCommand::Table,
+                                    MarkdownFormattingCommand::ThematicBreak,
+                                ][..],
+                            ];
+                            for (group_index, group) in groups.into_iter().enumerate() {
+                                if group_index > 0 {
+                                    menu = menu.separator();
+                                }
+                                for command in group.iter().copied() {
+                                    let entity = context_menu_entity.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(command.label())
+                                            .icon(markdown_format_icon(command))
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(entity) = entity.upgrade() {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.format_markdown_command(
+                                                            id, command, window, cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    );
+                                }
+                            }
+                            menu
                         })
-                        .child(
-                            div()
-                                .w_full()
-                                .pl_3()
-                                .border_l_2()
-                                .border_color(cx.theme().primary.opacity(0.38))
-                                .child(editor_element),
-                        )
+                        .child(div().w_full().child(editor_element))
                         .into_any_element();
                 }
 
                 let source = block.source.clone();
+                let code = markdown_block_is_code(&source);
+                let (font_size, line_height, ascii_em) =
+                    if let Some(heading) = markdown_live_heading(&source) {
+                        let (scale, line_height) = markdown_heading_metrics(heading.level);
+                        (
+                            (cx.theme().font_size * 0.875 * scale).as_f32(),
+                            line_height,
+                            0.56,
+                        )
+                    } else {
+                        let font_size = if code {
+                            cx.theme().mono_font_size
+                        } else {
+                            cx.theme().font_size * 0.875
+                        };
+                        (font_size.as_f32(), 1.5, if code { 0.6 } else { 0.52 })
+                    };
                 let preview = if source.trim().is_empty() {
                     div()
                         .w_full()
@@ -2692,9 +3633,53 @@ impl PreviewWindow {
                         .text_color(cx.theme().muted_foreground)
                         .child("点击开始编辑 Markdown…")
                         .into_any_element()
+                } else if markdown_incomplete_heading(&source) {
+                    div()
+                        .w_full()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(source.clone())
+                        .into_any_element()
+                } else if markdown_block_is_table(&source) {
+                    self.render_live_table(id, index, block.range.start, &source, &footnotes, cx)
                 } else {
-                    render_live_markdown_preview(id, index, tab.live_revision, source)
+                    let mut render_source = source.clone();
+                    if !reference_definitions.is_empty() {
+                        render_source.push_str("\n\n");
+                        render_source.push_str(&reference_definitions);
+                    }
+                    let mut callbacks =
+                        self.markdown_presentation_callbacks(id, block.range.start, cx);
+                    if !block_is_footnote_definition(&source)
+                        && markdown_contains_footnote_reference(&source)
+                    {
+                        let footnote_definitions = markdown_footnote_definitions_source(&footnotes);
+                        if !footnote_definitions.is_empty() {
+                            render_source.push_str("\n\n");
+                            render_source.push_str(&footnote_definitions);
+                            callbacks.hide_footnote_definitions = true;
+                        }
+                    }
+                    render_live_markdown_preview(
+                        id,
+                        index,
+                        tab.live_revision,
+                        render_source,
+                        base_dir.clone(),
+                        markdown_extensions(footnotes.clone(), callbacks),
+                    )
                 };
+                let block_bounds = Rc::new(RefCell::new(None::<Bounds<Pixels>>));
+                let bounds_for_prepaint = block_bounds.clone();
+                let hit_area = canvas(
+                    move |bounds, _, _| {
+                        *bounds_for_prepaint.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0();
                 let mut element = div()
                     .id(SharedString::from(format!(
                         "preview-md-live-block-wrap-{id}-{index}"
@@ -2703,13 +3688,33 @@ impl PreviewWindow {
                     .rounded(px(8.))
                     .px_2()
                     .py_1()
+                    .child(hit_area)
                     .child(preview);
                 if !tab.readonly() {
+                    let source_for_click = source.clone();
                     element = element
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_surface))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.begin_live_block_edit(id, index, window, cx)
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            let cursor = block_bounds
+                                .borrow()
+                                .as_ref()
+                                .map(|bounds| {
+                                    let position = event.position();
+                                    let x = (position.x - bounds.origin.x).as_f32() - 8.0;
+                                    let y = (position.y - bounds.origin.y).as_f32() - 4.0;
+                                    markdown_cursor_for_visual_point(
+                                        &source_for_click,
+                                        x,
+                                        y,
+                                        font_size,
+                                        font_size * line_height,
+                                        ascii_em,
+                                    )
+                                })
+                                .unwrap_or(source_for_click.len());
+                            cx.stop_propagation();
+                            this.activate_live_block(id, index, Some(cursor), window, cx);
                         }));
                 }
                 element.into_any_element()
@@ -2728,6 +3733,9 @@ impl PreviewWindow {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&scroll_for_layout)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.finish_live_block_edit(id, window, cx);
+                    }))
                     .px_6()
                     .py_5()
                     .child(
@@ -2767,7 +3775,16 @@ impl PreviewWindow {
         match tab.markdown_layout {
             MarkdownLayout::Live => self.render_live_markdown(tab, cx),
             MarkdownLayout::Source => self.render_editor(tab, cx),
-            MarkdownLayout::Preview => self.render_markdown_preview(tab, cx),
+            MarkdownLayout::Preview => {
+                let source = tab
+                    .editor
+                    .as_ref()
+                    .map(|editor| editor.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let footnotes = MarkdownFootnoteRegistry::from_source(&source);
+                let callbacks = self.markdown_presentation_callbacks(tab.id, 0, cx);
+                self.render_markdown_preview(tab, markdown_extensions(footnotes, callbacks), cx)
+            }
         }
     }
 
@@ -2906,6 +3923,48 @@ impl PreviewWindow {
             .into_any_element()
     }
 
+    fn render_markdown_format_bar(&self, tab: &PreviewTab, cx: &Context<Self>) -> AnyElement {
+        let enabled = tab.can_edit
+            && (tab.markdown_layout == MarkdownLayout::Source || tab.live_active_block.is_some());
+        let id = tab.id;
+        h_flex()
+            .h(px(34.))
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .gap_0p5()
+            .px_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, _| {
+                    this.markdown_format_bar_pressed = true;
+                }),
+            )
+            .child(
+                div()
+                    .mr_1()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Markdown"),
+            )
+            .children(MarkdownFormattingCommand::ALL.into_iter().map(|command| {
+                Button::new(format!("preview-md-format-{id}-{command:?}"))
+                    .ghost()
+                    .compact()
+                    .icon(markdown_format_icon(command))
+                    .tooltip(command.label())
+                    .accessibility_label(command.label())
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.format_markdown_command(id, command, window, cx)
+                    }))
+            }))
+            .into_any_element()
+    }
+
     fn render_body(&self, tab: &PreviewTab, cx: &Context<Self>) -> AnyElement {
         if tab.loading {
             return centered("正在通过 Core 载入…", cx);
@@ -2915,7 +3974,20 @@ impl PreviewWindow {
         }
         match tab.kind() {
             PreviewKind::Image => self.render_image(tab, cx),
-            PreviewKind::Markdown => self.render_markdown(tab, cx),
+            PreviewKind::Markdown => {
+                let content = self.render_markdown(tab, cx);
+                if tab.markdown_layout != MarkdownLayout::Preview && tab.can_edit {
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_markdown_format_bar(tab, cx))
+                        .child(content)
+                        .into_any_element()
+                } else {
+                    content
+                }
+            }
             PreviewKind::Text | PreviewKind::Code => self.render_editor(tab, cx),
             PreviewKind::Unsupported => v_flex()
                 .flex_1()
@@ -3016,6 +4088,7 @@ impl Render for PreviewWindow {
         let tab_bar = self.render_tab_bar(cx);
         let Some(id) = self.active_id else {
             return v_flex()
+                .id(SharedString::from("preview-window-root-empty"))
                 .size_full()
                 .bg(cx.theme().background)
                 .child(tab_bar)
@@ -3023,6 +4096,7 @@ impl Render for PreviewWindow {
         };
         let Some(tab) = self.tab(id) else {
             return v_flex()
+                .id(SharedString::from("preview-window-root-missing"))
                 .size_full()
                 .bg(cx.theme().background)
                 .child(tab_bar);
@@ -3030,8 +4104,33 @@ impl Render for PreviewWindow {
         let toolbar = self.render_toolbar(id, cx);
         let body = self.render_body(tab, cx);
         let status = self.render_status(tab, cx);
+        let footnote_popover = self.render_footnote_popover(cx);
         v_flex()
+            .id(SharedString::from(format!("preview-window-root-{id}")))
+            .relative()
             .key_context("KiteEditor")
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.markdown_format_bar_pressed = false;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.markdown_context_menu_pressed = false;
+                }),
+            )
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.indent_markdown_list_at_selection(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.indent_markdown_list_at_selection(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SaveEditor, window, cx| {
                 if let Some(id) = this.active_id {
                     this.save_tab(id, false, window, cx);
@@ -3046,6 +4145,22 @@ impl Render for PreviewWindow {
                     cx.emit(PreviewDocumentEvent::CloseRequested);
                 }
             }))
+            .on_action(cx.listener(|this, _: &MarkdownBold, window, cx| {
+                this.format_active_markdown_command(MarkdownFormattingCommand::Bold, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkdownItalic, window, cx| {
+                this.format_active_markdown_command(MarkdownFormattingCommand::Italic, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkdownLink, window, cx| {
+                this.format_active_markdown_command(MarkdownFormattingCommand::Link, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MarkdownCodeBlock, window, cx| {
+                this.format_active_markdown_command(
+                    MarkdownFormattingCommand::CodeBlock,
+                    window,
+                    cx,
+                );
+            }))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -3053,6 +4168,7 @@ impl Render for PreviewWindow {
             .child(toolbar)
             .child(body)
             .child(status)
+            .when_some(footnote_popover, |this, popover| this.child(popover))
     }
 }
 pub(crate) fn open_preview_window(
@@ -3261,7 +4377,10 @@ fn render_live_markdown_preview(
     index: usize,
     revision: u64,
     source: String,
+    base_dir: Option<PathBuf>,
+    extensions: gpui_kit::base::MarkdownExtensions,
 ) -> AnyElement {
+    let link_base_dir = base_dir.clone();
     gpui_kit::base::TextView::markdown(
         SharedString::from(format!("preview-md-live-block-{id}-{revision}-{index}")),
         source,
@@ -3270,11 +4389,10 @@ fn render_live_markdown_preview(
     .text_sm()
     .selectable(true)
     .scrollable(false)
-    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-    .on_link_click(|url, _, _, cx| {
-        if url.starts_with("https://") || url.starts_with("http://") {
-            cx.open_url(url);
-        }
+    .markdown_extensions(extensions)
+    .image_source(markdown_image_source(base_dir))
+    .on_link_click(move |url, _, _, cx| {
+        open_markdown_link(url, link_base_dir.as_deref(), cx);
     })
     .into_any_element()
 }
@@ -3306,9 +4424,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language, markdown_live_heading,
-        markdown_live_inline_heading, markdown_visual_rows, should_open_in_preview_window,
-        split_markdown_live_blocks,
+        ImageViewState, MarkdownLayout, PreviewOpenTarget, display_language,
+        should_open_in_preview_window,
     };
     use crate::windows_capability_ui::{EntryKind, FileEntry};
 
@@ -3343,64 +4460,6 @@ mod tests {
         }
         assert_eq!(MarkdownLayout::parse("split"), MarkdownLayout::Live);
         assert_eq!(MarkdownLayout::parse("unknown"), MarkdownLayout::Live);
-    }
-
-    #[test]
-    fn live_markdown_blocks_keep_ranges_and_fenced_code_intact() {
-        let source = "# 标题\n\n第一段\n\n```rust\nfn main() {\n\n}\n```\n\n- one\n- two\n";
-        let blocks = split_markdown_live_blocks(source);
-        assert_eq!(
-            blocks
-                .iter()
-                .map(|block| block.source.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "# 标题",
-                "第一段",
-                "```rust\nfn main() {\n\n}\n```",
-                "- one\n- two"
-            ]
-        );
-        for block in blocks {
-            assert_eq!(&source[block.range.clone()], block.source);
-        }
-    }
-
-    #[test]
-    fn live_atx_headings_keep_their_level_and_hidden_prefix() {
-        for (source, level, prefix_len) in [
-            ("# 标题", 1, 2),
-            ("## 标题", 2, 3),
-            ("   ### 标题\r\n", 3, 7),
-        ] {
-            let heading = markdown_live_heading(source).expect("heading");
-            assert_eq!(heading.level, level);
-            assert_eq!(heading.prefix_len, prefix_len);
-        }
-
-        for source in [
-            "",
-            "#标题",
-            "####### 标题",
-            "    # 代码",
-            "# 标题\n正文",
-            "正文",
-        ] {
-            assert!(markdown_live_heading(source).is_none(), "{source:?}");
-        }
-
-        assert!(markdown_live_inline_heading("# 普通标题", 16.0).is_some());
-        assert!(markdown_live_inline_heading("# **强调**标题", 16.0).is_none());
-        assert!(markdown_live_inline_heading("# `代码`标题", 16.0).is_none());
-        assert!(markdown_live_inline_heading(&format!("# {}", "长".repeat(80)), 16.0).is_none());
-    }
-
-    #[test]
-    fn live_visual_rows_estimate_wrapping() {
-        assert_eq!(markdown_visual_rows("", 13.0, 0.6), 1);
-        assert_eq!(markdown_visual_rows("第一行\n第二行\n第三行", 13.0, 0.6), 3);
-        assert_eq!(markdown_visual_rows(&"a".repeat(1000), 13.0, 0.6), 11);
-        assert!(markdown_visual_rows(&"a\n".repeat(40), 13.0, 0.6) >= 40);
     }
 
     #[test]

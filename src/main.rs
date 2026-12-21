@@ -6,6 +6,8 @@ mod actions;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod agent_review_window;
 #[cfg(any(windows, feature = "gpui-preview"))]
+mod markdown_render_plugins;
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_acceptance_trace;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod mindmap_actions;
