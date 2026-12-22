@@ -7569,8 +7569,13 @@ impl KiteApp {
                 .into_any_element();
         }
         self.sync_column_list_scrolls();
-        for index in 0..self.column_panes.len() {
-            strip = strip.child(self.render_column(index, window, cx));
+        let (standalone_count, fused_pair) = column_strip_layout(self.column_panes.len());
+        for index in 0..standalone_count {
+            strip = strip.child(self.render_column(index, false, window, cx));
+        }
+        if let Some((first_index, second_index)) = fused_pair {
+            strip =
+                strip.child(self.render_fused_column_pair(first_index, second_index, window, cx));
         }
         let horizontal_wheel_handle = scroll_handle.clone();
         div()
@@ -8576,9 +8581,48 @@ impl KiteApp {
         }
     }
 
+    fn render_fused_column_pair(
+        &mut self,
+        first_index: usize,
+        second_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let border = crate::gpui_theme::glass_border(cx);
+        let foreground = cx.theme().foreground;
+        let divider = div()
+            .w(px(0.75))
+            .h_full()
+            .flex_shrink_0()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(foreground.opacity(0.025), 0.),
+                linear_color_stop(foreground.opacity(0.14), 1.),
+            ));
+        let first = self.render_column(first_index, true, window, cx);
+        let second = self.render_column(second_index, true, window, cx);
+        h_flex()
+            .id("fused-column-pair")
+            .h_full()
+            .flex_shrink_0()
+            .items_stretch()
+            .gap_0()
+            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+            .overflow_hidden()
+            .bg(crate::gpui_theme::glass_surface(cx, true))
+            .border_1()
+            .border_color(border)
+            .shadow_sm()
+            .child(first)
+            .child(divider)
+            .child(second)
+            .into_any_element()
+    }
+
     fn render_column(
         &mut self,
         index: usize,
+        joins_fused_surface: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -9024,14 +9068,16 @@ impl KiteApp {
             .w(px(column_width))
             .h_full()
             .flex_shrink_0()
-            .rounded(px(crate::gpui_theme::PANEL_RADIUS))
-            .overflow_hidden()
-            .bg(surface_background)
-            .border_1()
-            .border_color(border)
-            .shadow_sm()
-            .child(header)
-            .child(header_divider);
+            .overflow_hidden();
+        if !joins_fused_surface {
+            column = column
+                .rounded(px(crate::gpui_theme::PANEL_RADIUS))
+                .bg(surface_background)
+                .border_1()
+                .border_color(border)
+                .shadow_sm();
+        }
+        column = column.child(header).child(header_divider);
         if let Some(details_header) = details_header {
             column = column.child(details_header);
         }
@@ -11395,6 +11441,15 @@ fn horizontal_wheel_delta(shift: bool, delta_x: f32, delta_y: f32) -> Option<f32
     }
 }
 
+/// Match the native column browser: the trailing two columns share one
+/// rounded glass surface, while earlier columns remain independent panels.
+fn column_strip_layout(column_count: usize) -> (usize, Option<(usize, usize)>) {
+    match column_count {
+        0 | 1 => (column_count, None),
+        count => (count - 2, Some((count - 2, count - 1))),
+    }
+}
+
 fn detailed_column_width(
     entries: &[FileEntry],
     window: &Window,
@@ -13390,7 +13445,7 @@ otes.{extension}"
 mod column_details_tests {
     use super::{
         DETAILED_COLUMN_MAX_WIDTH, DETAILED_COLUMN_MIN_WIDTH, column_modified_label,
-        column_size_label, detailed_column_width_for_name_width,
+        column_size_label, column_strip_layout, detailed_column_width_for_name_width,
     };
     use crate::windows_capability_ui::{EntryKind, FileEntry};
     use std::path::PathBuf;
@@ -13411,6 +13466,15 @@ mod column_details_tests {
             git_status: None,
             svn_status: None,
         }
+    }
+
+    #[test]
+    fn trailing_column_pair_is_grouped_into_one_surface() {
+        assert_eq!(column_strip_layout(0), (0, None));
+        assert_eq!(column_strip_layout(1), (1, None));
+        assert_eq!(column_strip_layout(2), (0, Some((0, 1))));
+        assert_eq!(column_strip_layout(3), (1, Some((1, 2))));
+        assert_eq!(column_strip_layout(5), (3, Some((3, 4))));
     }
 
     #[test]
