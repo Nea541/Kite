@@ -33,7 +33,8 @@ use kite_core::core_api::{
 };
 pub use kite_core::devices::{DeviceSnapshot, PortableDevice, StorageVolume, VolumeKind};
 pub use kite_core::document::{
-    EditorRegistry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND,
+    EditorRegistry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_VIDEO,
+    PROVIDER_XMIND,
 };
 use kite_core::document_capability::logical_content_sha256;
 pub use kite_core::favorites::FavoriteEntryDto;
@@ -47,6 +48,7 @@ pub use kite_core::git::remote::{
     GitPushPreview, GitRemote,
 };
 use kite_core::mindmap::MindmapDocument;
+pub use kite_core::preview::is_video_preview_path;
 use kite_core::search_capability::{SearchFiltersRequest, SearchScopeRequest};
 #[cfg(windows)]
 pub use kite_core::tool_registry::{DiscoveredTool, ToolAvailability, ToolCatalogStatus};
@@ -1901,6 +1903,7 @@ pub enum PreviewUiBody {
         source_width: u32,
         source_height: u32,
     },
+    Video,
     Unsupported {
         reason: String,
     },
@@ -2050,31 +2053,51 @@ pub fn open_workbench_document(
     path: &Path,
     provider_hint: Option<&str>,
 ) -> Result<WorkbenchDocumentResolution, UiCapabilityError> {
-    let mut resolution = resolve_workbench_document(path, provider_hint)?;
-    if resolution.external_required
-        || matches!(
-            resolution.descriptor.view_kind.as_str(),
-            "mindmap" | "image"
-        )
-    {
-        return Ok(resolution);
+    // Non-editable and dedicated editors are resolved first because their views
+    // own their lifecycle. Text and Markdown documents go straight through one
+    // Core open request with content included, avoiding a second probe/read.
+    let resolve_only = provider_hint.is_some_and(|provider| {
+        [PROVIDER_IMAGE, PROVIDER_VIDEO, PROVIDER_XMIND].contains(&provider)
+    }) || (provider_hint.is_none()
+        && (text_editor::is_mind_map_path(path) || text_editor::is_packaged_document_path(path)));
+    if resolve_only {
+        return resolve_workbench_document(path, provider_hint);
     }
-    let mode = if resolution.descriptor.can_edit {
-        "edit"
-    } else {
-        "preview"
-    };
-    match open_document(path, mode, false)? {
-        DocumentUiOpenOutcome::Opened(session) => {
-            resolution.descriptor = session.descriptor.clone();
-            resolution.session = Some(*session);
+
+    match open_document_with_provider_hint(path, "edit", true, provider_hint) {
+        Ok(DocumentUiOpenOutcome::Opened(session)) => {
+            let descriptor = session.descriptor.clone();
+            let external_required = descriptor.view_kind == "external";
+            if matches!(descriptor.view_kind.as_str(), "mindmap" | "image" | "video") {
+                // Dedicated views own their Core lifecycle. Close the probe
+                // session so opening a restored tab cannot leak it.
+                let _ = close_document(&session, false);
+                return Ok(WorkbenchDocumentResolution {
+                    descriptor,
+                    external_required,
+                    session: None,
+                });
+            }
+            Ok(WorkbenchDocumentResolution {
+                descriptor,
+                external_required,
+                session: (!external_required).then_some(*session),
+            })
         }
-        DocumentUiOpenOutcome::ExternalRequired(descriptor) => {
-            resolution.descriptor = descriptor;
-            resolution.external_required = true;
+        Ok(DocumentUiOpenOutcome::ExternalRequired(descriptor)) => {
+            Ok(WorkbenchDocumentResolution {
+                descriptor,
+                external_required: true,
+                session: None,
+            })
         }
+        Err(error) if error.code == "document_read_only" => {
+            // Image/video providers reject edit mode. Resolve them through the
+            // read-only preview path without creating a document session.
+            resolve_workbench_document(path, provider_hint)
+        }
+        Err(error) => Err(error),
     }
-    Ok(resolution)
 }
 
 pub fn inspect_preview(
@@ -2142,6 +2165,7 @@ pub fn inspect_preview(
                 source_height,
             }
         }
+        Some("video") => PreviewUiBody::Video,
         Some("unsupported") => PreviewUiBody::Unsupported {
             reason: json_string(raw_preview, "reason")
                 .unwrap_or_else(|| "decoder_unavailable".into()),
@@ -2191,13 +2215,22 @@ pub fn open_document(
     mode: &str,
     include_content: bool,
 ) -> Result<DocumentUiOpenOutcome, UiCapabilityError> {
+    open_document_with_provider_hint(path, mode, include_content, None)
+}
+
+fn open_document_with_provider_hint(
+    path: &Path,
+    mode: &str,
+    include_content: bool,
+    provider_hint: Option<&str>,
+) -> Result<DocumentUiOpenOutcome, UiCapabilityError> {
     let result = invoke_write_value(
         CoreRequest::DocumentOpen {
             path: Some(path.to_string_lossy().into_owned()),
             mode: Some(mode.to_string()),
             working_directory: None,
             mime_hint: None,
-            provider_hint: None,
+            provider_hint: provider_hint.map(ToOwned::to_owned),
             include_content: Some(include_content),
             untitled: None,
         },
@@ -5873,16 +5906,62 @@ mod tests {
         assert_eq!(markdown.descriptor.view_kind, "text");
         assert!(markdown.descriptor.can_edit);
         assert!(!markdown.external_required);
+        let opened_markdown = open_workbench_document(
+            Path::new(&markdown.descriptor.path.expect("markdown path")),
+            Some("markdown"),
+        )
+        .expect("open markdown");
+        let session = opened_markdown
+            .session
+            .expect("editable markdown must reuse its Core session");
+        assert_eq!(
+            session
+                .content
+                .as_ref()
+                .map(|content| content.text.as_str()),
+            Some("# Workbench\n"),
+            "the reused session must include the file body instead of seeding an empty editor"
+        );
 
         let mindmap = resolve_workbench_document(&mindmap, Some("xmind")).expect("resolve mindmap");
         assert_eq!(mindmap.descriptor.provider_id, "xmind");
         assert_eq!(mindmap.descriptor.view_kind, "mindmap");
         assert!(!mindmap.external_required);
+        let opened_mindmap = open_workbench_document(
+            Path::new(&mindmap.descriptor.path.expect("mindmap path")),
+            Some("xmind"),
+        )
+        .expect("open mindmap");
+        assert!(
+            opened_mindmap.session.is_none(),
+            "dedicated mindmap view must own its own Core lifecycle"
+        );
 
         let image = resolve_workbench_document(&image, Some("image")).expect("resolve image");
         assert_eq!(image.descriptor.provider_id, "image");
         assert_eq!(image.descriptor.view_kind, "image");
         assert!(!image.external_required);
+        let video = root.join("preview.mp4");
+        std::fs::write(&video, "video fixture").expect("write video");
+        let video = resolve_workbench_document(&video, Some("video")).expect("resolve video");
+        assert_eq!(video.descriptor.provider_id, PROVIDER_VIDEO);
+        assert_eq!(video.descriptor.view_kind, "video");
+        assert!(!video.external_required);
+        let video_path = video.descriptor.path.clone().expect("video path");
+        assert!(
+            open_workbench_document(Path::new(&video_path), Some("video"))
+                .expect("open video")
+                .session
+                .is_none(),
+            "video preview must not leak a document session that the preview view cannot close"
+        );
+        let inspected = inspect_preview(Path::new(&video_path), false, false, 1, 1, 1)
+            .expect("inspect video preview");
+        assert!(matches!(inspected.body, PreviewUiBody::Video));
+        assert_eq!(
+            inspected.disk_sha256, None,
+            "video inspection must not hash the full media file"
+        );
         assert!(
             open_workbench_document(Path::new(&image.descriptor.path.unwrap()), Some("image"))
                 .expect("open image")

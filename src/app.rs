@@ -5085,6 +5085,7 @@ impl KiteApp {
                             PreviewUiBody::Image { image: None, .. } => {
                                 preview.error = Some("图片预览没有可显示数据".into());
                             }
+                            PreviewUiBody::Video => {}
                             PreviewUiBody::Markdown { content, .. }
                             | PreviewUiBody::Text { content, .. } => {
                                 if let Some(markdown_view) = markdown_view {
@@ -8034,6 +8035,52 @@ impl KiteApp {
                 .bg(cx.theme().muted.opacity(0.25))
                 .child(image_element)
                 .into_any_element()
+        } else if is_video_preview_entry(entry) {
+            let video_path = entry.path.clone();
+            v_flex()
+                .id("column-preview-video")
+                .h(px(440.))
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .rounded_md()
+                .bg(cx.theme().muted.opacity(0.25))
+                .child(
+                    Icon::new(IconName::FileVideoCamera)
+                        .size(px(64.))
+                        .text_color(cx.theme().primary),
+                )
+                .child(
+                    div()
+                        .max_w(px(280.))
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .child(entry.name.clone()),
+                )
+                .child(div().text_xs().text_color(muted).child(format!(
+                    "{} · {}",
+                    entry.extension.to_ascii_uppercase(),
+                    entry.size_label()
+                )))
+                .child(
+                    Button::new("column-preview-video-play")
+                        .primary()
+                        .small()
+                        .icon(IconName::Play)
+                        .label("播放视频")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            match open::that(&video_path) {
+                                Ok(()) => this.notice = Some("已在系统视频播放器中打开".into()),
+                                Err(error) => {
+                                    this.error = Some(format!("无法打开视频：{error}").into())
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
         } else if is_text_preview_entry(entry) {
             let foreground = cx.theme().foreground;
             let mut scrollbar: Option<PreviewScrollbar> = None;
@@ -9293,29 +9340,27 @@ impl KiteApp {
                 (None, Some(_)) => true,
                 _ => false,
             };
-            let mut row = h_flex()
-                .id(("column-row", column * 100_000 + row_ix))
-                .h(px(32.))
-                .w_full()
-                .px(px(10.))
-                .gap(px(7.))
+            let icon_tint = if entry.is_dir() {
+                crate::gpui_theme::folder_icon_color(cx)
+            } else {
+                icon_color(&entry, cx)
+            };
+            let mut name_cell = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(9.))
                 .items_center()
-                .cursor_pointer()
-                .text_size(px(13.))
-                .rounded(px(7.))
-                .when(selected, |this| this.bg(selected_bg))
-                .when(!selected, |this| this.hover(move |style| style.bg(hover)))
                 .child(
-                    div()
+                    h_flex()
                         .relative()
-                        .size(px(18.))
-                        .child(Icon::new(column_icon_for(&entry)).size(px(17.)).text_color(
-                            if entry.is_dir() {
-                                crate::gpui_theme::folder_icon_color(cx)
-                            } else {
-                                icon_color(&entry, cx)
-                            },
-                        ))
+                        .size(px(22.))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(column_icon_for(&entry))
+                                .size(px(20.))
+                                .text_color(icon_tint),
+                        )
                         .when_some(icon_status, |this, status| {
                             this.child(vcs_icon_badge(status, icon_status_is_svn, cx))
                         }),
@@ -9327,7 +9372,8 @@ impl KiteApp {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_middle()
-                        .when(selected, |this| this.font_semibold())
+                        .text_size(px(12.5))
+                        .when(selected, |this| this.font_medium())
                         .text_color(if selected {
                             selected_fg
                         } else {
@@ -9336,12 +9382,26 @@ impl KiteApp {
                         .child(entry.name.clone()),
                 );
             if entry.is_dir() {
-                row = row.child(
+                name_cell = name_cell.child(
                     Icon::new(IconName::ChevronRight)
-                        .size_3()
+                        .size(px(9.))
+                        .mr(px(3.))
                         .text_color(metadata_color),
                 );
             }
+            let mut row = h_flex()
+                .id(("column-row", column * 100_000 + row_ix))
+                .h(px(32.))
+                .w_full()
+                .px(px(6.))
+                .gap(px(if details_visible { 8. } else { 7. }))
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .rounded(px(9.))
+                .when(selected, |this| this.bg(selected_bg))
+                .when(!selected, |this| this.hover(move |style| style.bg(hover)))
+                .child(name_cell);
             if details_visible {
                 if layout.show_date_column {
                     row = row.child(
@@ -11721,6 +11781,11 @@ fn preview_text_lines(text: &str) -> Vec<SharedString> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).into())
         .collect()
+}
+
+pub(crate) fn is_video_preview_entry(entry: &FileEntry) -> bool {
+    !shell_fs::is_shell_namespace_path(&entry.path)
+        && windows_capability_ui::is_video_preview_path(&entry.path)
 }
 
 pub(crate) fn is_image_preview_entry(entry: &FileEntry) -> bool {

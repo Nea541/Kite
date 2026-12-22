@@ -198,7 +198,7 @@ impl DocumentCapability {
         Ok(json!({
             "schema_version": 1,
             "providers": providers,
-            "view_kinds": ["text", "image", "mindmap", "external"],
+            "view_kinds": ["text", "image", "video", "mindmap", "external"],
             "capability_schema": {
                 "levels": ["preview", "basic_edit", "lossless_edit", "external_open"],
                 "flags": {
@@ -229,7 +229,9 @@ impl DocumentCapability {
         let include_image_data = optional_bool(arguments, "include_image_data")?.unwrap_or(false);
 
         let resolution = self.resolve_existing(&path, mime_hint)?;
-        let disk = disk_snapshot(&path)?;
+        // Video previews are bounded metadata + OS thumbnail work. Do not read
+        // and hash the whole media file just to inspect it.
+        let disk = disk_snapshot_with_hash(&path, resolution.provider_id.as_str() != "video")?;
         let document = document_json(&path, &resolution)?;
         let mut warnings = Vec::new();
         let preview = match resolution.provider_id.as_str() {
@@ -250,6 +252,7 @@ impl DocumentCapability {
                     json!({"mode": mode})
                 }
             }
+            "video" => json!({"mode": "video"}),
             "image" => {
                 let (mut image, image_warnings, supported) = image_preview_metadata(
                     &path,
@@ -1880,6 +1883,10 @@ fn recovery_options(session: &DocumentSession) -> Vec<&'static str> {
 }
 
 fn disk_snapshot(path: &Path) -> Result<DiskSnapshot, CoreError> {
+    disk_snapshot_with_hash(path, true)
+}
+
+fn disk_snapshot_with_hash(path: &Path, include_hash: bool) -> Result<DiskSnapshot, CoreError> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1904,7 +1911,7 @@ fn disk_snapshot(path: &Path) -> Result<DiskSnapshot, CoreError> {
     }
     Ok(DiskSnapshot {
         exists: true,
-        disk_sha256: Some(hash_file(path)?),
+        disk_sha256: include_hash.then(|| hash_file(path)).transpose()?,
         byte_len: Some(metadata.len()),
         modified_at_unix_ms: metadata.modified().ok().and_then(system_time_ms),
     })
@@ -2043,6 +2050,7 @@ fn content_class_for(provider_id: &crate::document::EditorProviderId, path: &Pat
     match provider_id.as_str() {
         "markdown" => "markdown",
         "image" => "image",
+        "video" => "video",
         "xmind" => "mindmap",
         "text" => {
             if text_editor::language_for_path(path) == "text" {
@@ -2060,6 +2068,7 @@ fn language_for(provider_id: &crate::document::EditorProviderId, path: &Path) ->
     match provider_id.as_str() {
         "markdown" => "markdown".to_string(),
         "image" => "image".to_string(),
+        "video" => "video".to_string(),
         "xmind" => "xml".to_string(),
         "text" => text_editor::language_for_path(path),
         _ => "unknown".to_string(),

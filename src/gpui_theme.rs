@@ -205,9 +205,9 @@ pub(crate) fn hairline(cx: &App) -> Hsla {
 
 pub(crate) fn selected_row_bg(cx: &App) -> Hsla {
     if is_dark(cx) {
-        rgba(0xFFFFFF26).into()
+        rgba(0xFFFFFF2E).into()
     } else {
-        rgba(0x74747AB8).into()
+        rgba(0x74747ABF).into()
     }
 }
 

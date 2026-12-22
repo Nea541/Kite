@@ -14,6 +14,7 @@ const PREVIEW_HASH_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum PreviewKind {
     Image,
+    Video,
     Text,
     Code,
     Markdown,
@@ -123,6 +124,21 @@ pub fn inspect_preview(path: &Path) -> CaptureResult<PreviewDocument> {
                 Some(dimensions),
                 None,
             )
+        } else if crate::preview::is_video_preview_path(path) {
+            (
+                PreviewKind::Video,
+                video_mime_type(&extension).to_string(),
+                PreviewCapabilities {
+                    preview: true,
+                    edit: false,
+                    zoom: false,
+                    line_numbers: false,
+                    markdown_preview: false,
+                    external_open: true,
+                },
+                None,
+                None,
+            )
         } else if text_editor::is_markdown_path(path) {
             (
                 PreviewKind::Markdown,
@@ -161,7 +177,11 @@ pub fn inspect_preview(path: &Path) -> CaptureResult<PreviewDocument> {
             )
         };
 
-    let content_sha256 = if metadata.len() <= PREVIEW_HASH_LIMIT_BYTES {
+    // Video preview renders a bounded OS thumbnail and hands playback to the
+    // platform player. Hashing the entire media file would add latency without
+    // contributing to preview correctness or the editor conflict model.
+    let content_sha256 = if kind != PreviewKind::Video && metadata.len() <= PREVIEW_HASH_LIMIT_BYTES
+    {
         Some(hash_file(path)?)
     } else {
         None
@@ -185,7 +205,10 @@ pub fn inspect_preview(path: &Path) -> CaptureResult<PreviewDocument> {
         content_sha256,
         image_width: image_dimensions.map(|dimensions| dimensions.0),
         image_height: image_dimensions.map(|dimensions| dimensions.1),
-        language: if matches!(kind, PreviewKind::Unsupported | PreviewKind::Image) {
+        language: if matches!(
+            kind,
+            PreviewKind::Unsupported | PreviewKind::Image | PreviewKind::Video
+        ) {
             None
         } else {
             Some(language)
@@ -403,6 +426,22 @@ fn image_mime_type(extension: &str) -> &'static str {
     }
 }
 
+fn video_mime_type(extension: &str) -> &'static str {
+    match extension {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "mpg" | "mpeg" => "video/mpeg",
+        "3gp" => "video/3gpp",
+        "ts" => "video/mp2t",
+        _ => "video/octet-stream",
+    }
+}
+
 fn mime_type_for_extension(extension: &str) -> &'static str {
     match extension {
         "md" | "markdown" => "text/markdown",
@@ -447,6 +486,8 @@ mod tests {
         fs::write(&code_path, "fn main() {}").expect("code");
         let markdown_path = root.join("README.md");
         fs::write(&markdown_path, "# Kite").expect("markdown");
+        let video_path = root.join("clip.mp4");
+        fs::write(&video_path, "video fixture").expect("video");
 
         let image = inspect_preview(&image_path).expect("image preview");
         assert_eq!(image.kind, PreviewKind::Image);
@@ -462,6 +503,15 @@ mod tests {
         assert_eq!(
             inspect_preview(&markdown_path).expect("markdown").kind,
             PreviewKind::Markdown
+        );
+        let video = inspect_preview(&video_path).expect("video preview");
+        assert_eq!(video.kind, PreviewKind::Video);
+        assert!(video.capabilities.preview);
+        assert!(!video.capabilities.edit);
+        assert_eq!(video.language, None);
+        assert_eq!(
+            video.content_sha256, None,
+            "video preview must not hash the whole media file"
         );
         assert_eq!(
             inspect_preview(&code_path)

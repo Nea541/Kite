@@ -71,6 +71,7 @@ pub const PROVIDER_XMIND: &str = "xmind";
 pub const PROVIDER_DOCX: &str = "docx";
 pub const PROVIDER_XLSX: &str = "xlsx";
 pub const PROVIDER_IMAGE: &str = "image";
+pub const PROVIDER_VIDEO: &str = "video";
 pub const PROVIDER_TEXT: &str = "text";
 pub const PROVIDER_EXTERNAL: &str = "external";
 
@@ -82,6 +83,7 @@ pub enum DocumentKind {
     Docx,
     Xlsx,
     Image,
+    Video,
     Text,
     Unknown,
 }
@@ -91,6 +93,7 @@ pub enum DocumentKind {
 pub enum EditorViewKind {
     Text,
     Image,
+    Video,
     Mindmap,
     External,
 }
@@ -319,6 +322,28 @@ impl EditorRegistry {
                 DocumentKind::Image,
                 EditorViewKind::Image,
                 70,
+            ),
+            provider(
+                PROVIDER_VIDEO,
+                "Video",
+                &[
+                    ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".mpg",
+                    ".mpeg", ".3gp",
+                ],
+                &[
+                    "video/mp4",
+                    "video/quicktime",
+                    "video/x-msvideo",
+                    "video/x-matroska",
+                    "video/webm",
+                    "video/x-ms-wmv",
+                    "video/mpeg",
+                    "video/mp2t",
+                ],
+                EditorCapabilities::preview(None),
+                DocumentKind::Video,
+                EditorViewKind::Video,
+                68,
             ),
             provider(
                 PROVIDER_TEXT,
@@ -780,6 +805,7 @@ mod tests {
             ("brief.docx", PROVIDER_DOCX, DocumentKind::Docx),
             ("sheet.xlsx", PROVIDER_XLSX, DocumentKind::Xlsx),
             ("photo.png", PROVIDER_IMAGE, DocumentKind::Image),
+            ("clip.mp4", PROVIDER_VIDEO, DocumentKind::Video),
             ("main.rs", PROVIDER_TEXT, DocumentKind::Text),
         ];
         for (name, provider_id, kind) in cases {

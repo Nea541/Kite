@@ -146,6 +146,7 @@ final class KitePreviewDocumentSession: ObservableObject, Identifiable {
     var systemImageName: String {
         switch preview.kind {
         case .image: return "photo"
+        case .video: return "video"
         case .markdown: return "text.document"
         case .code: return "chevron.left.forwardslash.chevron.right"
         case .text: return "doc.plaintext"
@@ -822,6 +823,8 @@ private struct KitePreviewDocumentView: View {
         switch session.preview.kind {
         case .image:
             KiteImageDocumentPreview(session: session)
+        case .video:
+            unsupportedContent
         case .text, .code:
             KiteCodeEditorSurface(model: session)
         case .markdown:

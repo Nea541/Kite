@@ -33,7 +33,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -288,6 +288,15 @@ impl ImageViewState {
         self.zoom = (self.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
+    fn pan_by_scroll(&mut self, delta_x: f32, delta_y: f32) {
+        self.fit = false;
+        // GPUI's list scrolling stores `offset -= delta`, which moves content
+        // by `+delta` in window coordinates. Apply the same sign to image pan
+        // so macOS and Windows reveal the same edge for a wheel direction.
+        self.pan_x += delta_x;
+        self.pan_y += delta_y;
+    }
+
     fn percent(&self) -> u32 {
         (self.zoom * 100.0).round() as u32
     }
@@ -323,6 +332,8 @@ struct PreviewTab {
     live_revision: u64,
     image: Option<Arc<RenderImage>>,
     image_size: (u32, u32),
+    video_thumbnail: Option<Arc<RenderImage>>,
+    video_thumbnail_loading: bool,
     image_view: ImageViewState,
     transparent_background: bool,
     message: Option<SharedString>,
@@ -330,6 +341,7 @@ struct PreviewTab {
     close_after_save: bool,
     subscriptions: Vec<Subscription>,
     _load_task: Task<()>,
+    _video_thumbnail_task: Task<()>,
     _save_task: Task<()>,
     _markdown_task: Task<()>,
 }
@@ -376,6 +388,8 @@ impl PreviewTab {
             live_revision: 0,
             image: None,
             image_size: (0, 0),
+            video_thumbnail: None,
+            video_thumbnail_loading: false,
             image_view: ImageViewState::default(),
             transparent_background: true,
             message: None,
@@ -383,6 +397,7 @@ impl PreviewTab {
             close_after_save: false,
             subscriptions: Vec::new(),
             _load_task: Task::ready(()),
+            _video_thumbnail_task: Task::ready(()),
             _save_task: Task::ready(()),
             _markdown_task: Task::ready(()),
         }
@@ -408,6 +423,131 @@ impl PreviewTab {
             Some(tab),
             id,
         )
+    }
+
+    fn from_ui_session(session: DocumentUiSession, id: u64) -> Self {
+        let DocumentUiSession {
+            descriptor,
+            state,
+            content,
+        } = session;
+        let path = descriptor.path.clone().unwrap_or_default();
+        let (text, line_ending, has_bom, content_logical_sha256, truncated) = content.map_or_else(
+            || (String::new(), "lf".to_string(), false, None, false),
+            |content| {
+                let windows_capability_ui::DocumentUiContent {
+                    text,
+                    line_ending,
+                    has_bom,
+                    logical_sha256,
+                    truncated,
+                } = content;
+                (text, line_ending, has_bom, Some(logical_sha256), truncated)
+            },
+        );
+        let is_markdown = descriptor.content_class == "markdown"
+            || descriptor.provider_id == crate::windows_capability_ui::PROVIDER_MARKDOWN;
+        let kind = if is_markdown {
+            PreviewKind::Markdown
+        } else if descriptor.language == "text" {
+            PreviewKind::Text
+        } else {
+            PreviewKind::Code
+        };
+        let can_edit = descriptor.can_edit && !state.read_only;
+        let content_sha256 = state
+            .working_copy_sha256
+            .clone()
+            .or(content_logical_sha256)
+            .unwrap_or_else(|| state.baseline_logical_sha256.clone());
+        let modified_unix_ms = std::fs::metadata(&path)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64);
+        let byte_len = metadata_len(&path).unwrap_or(text.len() as u64);
+        let preview = PreviewDocument {
+            path: path.display().to_string(),
+            display_name: descriptor.display_name.clone(),
+            kind,
+            mime_type: if is_markdown {
+                "text/markdown".to_string()
+            } else {
+                "text/plain".to_string()
+            },
+            byte_len,
+            modified_unix_ms,
+            content_sha256: Some(content_sha256.clone()),
+            image_width: None,
+            image_height: None,
+            language: Some(descriptor.language.clone()),
+            capabilities: PreviewCapabilities {
+                preview: true,
+                edit: can_edit,
+                zoom: false,
+                line_numbers: !is_markdown,
+                markdown_preview: is_markdown,
+                external_open: true,
+            },
+            read_only_reason: None,
+        };
+        let document = DocumentReadResult {
+            path: path.display().to_string(),
+            text,
+            language: descriptor.language.clone(),
+            line_ending,
+            has_bom,
+            content_sha256,
+            byte_len,
+            truncated,
+        };
+        Self {
+            id,
+            path: path.clone(),
+            name: descriptor.display_name.into(),
+            path_label: path.display().to_string().into(),
+            preview: Some(preview),
+            document: Some(document),
+            untitled_session: None,
+            loading: false,
+            loaded: true,
+            saving: false,
+            dirty: state.dirty,
+            can_edit,
+            editing: can_edit && is_markdown,
+            editing_explicit: false,
+            markdown_layout: if is_markdown {
+                MarkdownLayout::Live
+            } else {
+                MarkdownLayout::Source
+            },
+            word_wrap: true,
+            line_numbers: !is_markdown,
+            show_whitespace: false,
+            editor: None,
+            markdown_view: None,
+            live_blocks: Vec::new(),
+            live_active_block: None,
+            live_editor: None,
+            live_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            live_preserve_block_formatting: false,
+            live_revision: 0,
+            image: None,
+            image_size: (0, 0),
+            video_thumbnail: None,
+            video_thumbnail_loading: false,
+            image_view: ImageViewState::default(),
+            transparent_background: true,
+            message: None,
+            error: None,
+            close_after_save: false,
+            subscriptions: Vec::new(),
+            _load_task: Task::ready(()),
+            _video_thumbnail_task: Task::ready(()),
+            _save_task: Task::ready(()),
+            _markdown_task: Task::ready(()),
+        }
     }
 
     fn new_untitled(session: DocumentUiSession, id: u64) -> Self {
@@ -499,6 +639,8 @@ impl PreviewTab {
             live_revision: 0,
             image: None,
             image_size: (0, 0),
+            video_thumbnail: None,
+            video_thumbnail_loading: false,
             image_view: ImageViewState::default(),
             transparent_background: true,
             message: None,
@@ -506,6 +648,7 @@ impl PreviewTab {
             close_after_save: false,
             subscriptions: Vec::new(),
             _load_task: Task::ready(()),
+            _video_thumbnail_task: Task::ready(()),
             _save_task: Task::ready(()),
             _markdown_task: Task::ready(()),
         }
@@ -523,6 +666,10 @@ impl PreviewTab {
 
     fn is_markdown(&self) -> bool {
         self.kind() == PreviewKind::Markdown
+    }
+
+    fn is_video(&self) -> bool {
+        self.kind() == PreviewKind::Video
     }
 
     fn is_text(&self) -> bool {
@@ -604,6 +751,37 @@ impl PreviewWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_session(target.into().into_file_entry(), None, false, window, cx)
+    }
+
+    pub(crate) fn new_embedded_session(
+        session: DocumentUiSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            client: PreviewClient::new(),
+            tabs: Vec::new(),
+            active_id: None,
+            next_id: 1,
+            standalone: false,
+            allow_close: false,
+            notice: None,
+            markdown_format_bar_pressed: false,
+            markdown_context_menu_pressed: false,
+            footnote_popover: None,
+            _bounds_subscription: None,
+            _persist_task: Task::ready(()),
+        };
+        let id = this.allocate_id();
+        this.tabs.push(PreviewTab::from_ui_session(session, id));
+        this.active_id = Some(id);
+        this.ensure_editor(id, window, cx);
+        this.update_markdown(id, cx);
+        if this.tab(id).is_some_and(PreviewTab::is_markdown) {
+            this.refresh_live_blocks(id, cx);
+        }
+        this.update_title(window);
+        this
     }
 
     pub(crate) fn new_untitled_embedded(
@@ -801,6 +979,8 @@ impl PreviewWindow {
                     loaded.preview.image_width.unwrap_or(0),
                     loaded.preview.image_height.unwrap_or(0),
                 );
+                tab.video_thumbnail = None;
+                tab.video_thumbnail_loading = false;
                 tab.image_view.fit();
                 tab.preview = Some(loaded.preview);
                 tab.document = loaded.document;
@@ -819,6 +999,9 @@ impl PreviewWindow {
                 tab.message = Some(error.message.clone().into());
                 tab.error = Some(error);
             }
+        }
+        if self.tab(id).is_some_and(PreviewTab::is_video) {
+            self.start_video_thumbnail(id, cx);
         }
         if self
             .tab(id)
@@ -929,11 +1112,7 @@ impl PreviewWindow {
         if tab.loading {
             return;
         }
-        let Some(text) = tab
-            .editor
-            .as_ref()
-            .map(|editor| editor.read(cx).value().to_string())
-        else {
+        let Some(text) = tab.editor.as_ref().map(|editor| editor.read(cx).value()) else {
             return;
         };
         let was_dirty = tab.dirty;
@@ -992,7 +1171,7 @@ impl PreviewWindow {
         let source = self
             .tab(id)
             .and_then(|tab| tab.editor.as_ref())
-            .map(|editor| editor.read(cx).value().to_string())
+            .map(|editor| editor.read(cx).value())
             .unwrap_or_default();
         if let Some(tab) = self.tab_mut(id) {
             tab.live_blocks = split_markdown_live_blocks(&source);
@@ -1026,7 +1205,7 @@ impl PreviewWindow {
             return;
         };
 
-        let new_text = live_editor.read(cx).value().to_string();
+        let new_text = live_editor.read(cx).value();
         let mut source = main_editor.read(cx).value().to_string();
         if block_range.end > source.len()
             || !source.is_char_boundary(block_range.start)
@@ -1036,13 +1215,14 @@ impl PreviewWindow {
         }
         let old_len = block_range.end - block_range.start;
         let new_len = new_text.len();
-        source.replace_range(block_range.clone(), &new_text);
+        source.replace_range(block_range.clone(), new_text.as_ref());
+        let source: SharedString = source.into();
         main_editor.update(cx, |editor, cx| {
             editor.set_value(source.clone(), window, cx)
         });
 
-        if !preserve_formatting && split_markdown_live_blocks(&new_text).len() > 1 {
-            let blocks = split_markdown_live_blocks(&source);
+        if !preserve_formatting && split_markdown_live_blocks(new_text.as_ref()).len() > 1 {
+            let blocks = split_markdown_live_blocks(source.as_ref());
             let local_cursor = live_editor.read(cx).selected_range().end.min(new_len);
             let global_cursor = block_range.start + local_cursor;
             let Some(active_index) = live_block_index_for_cursor(&blocks, global_cursor) else {
@@ -1072,7 +1252,7 @@ impl PreviewWindow {
         if let Some(tab) = self.tab_mut(id) {
             if let Some(block) = tab.live_blocks.get_mut(block_index) {
                 block.range = block_range.start..block_range.start + new_len;
-                block.source = new_text;
+                block.source = new_text.to_string();
             }
             for block in tab.live_blocks.iter_mut().skip(block_index + 1) {
                 block.range.start = (block.range.start as isize + delta) as usize;
@@ -2607,12 +2787,47 @@ impl PreviewWindow {
         if event.modifiers.secondary() {
             self.zoom_image(id, if delta.y.as_f32() > 0.0 { 1.1 } else { 0.9 }, cx);
         } else if let Some(tab) = self.tab_mut(id) {
-            tab.image_view.fit = false;
-            tab.image_view.pan_x -= delta.x.as_f32();
-            tab.image_view.pan_y -= delta.y.as_f32();
+            tab.image_view
+                .pan_by_scroll(delta.x.as_f32(), delta.y.as_f32());
             cx.notify();
         }
         cx.stop_propagation();
+    }
+
+    fn start_video_thumbnail(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(path) = self.tab(id).map(|tab| tab.path.clone()) else {
+            return;
+        };
+        if let Some(tab) = self.tab_mut(id) {
+            tab.video_thumbnail = None;
+            tab.video_thumbnail_loading = true;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { load_video_thumbnail(&path, 1280, 720) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tab) = this.tab_mut(id) {
+                    tab.video_thumbnail = result.ok().map(preview_render_image);
+                    tab.video_thumbnail_loading = false;
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(tab) = self.tab_mut(id) {
+            tab._video_thumbnail_task = task;
+        }
+    }
+
+    fn play_video(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(path) = self.tab(id).map(|tab| tab.path.clone()) else {
+            return;
+        };
+        match open::that(&path) {
+            Ok(()) => self.notice = Some("已在系统视频播放器中打开".into()),
+            Err(error) => self.notice = Some(format!("无法打开视频：{error}").into()),
+        }
+        cx.notify();
     }
 
     fn copy_path(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -3220,9 +3435,14 @@ impl PreviewWindow {
         let source = tab
             .editor
             .as_ref()
-            .map(|editor| editor.read(cx).value().to_string())
+            .map(|editor| editor.read(cx).value())
             .unwrap_or_default();
-        let preview_source = windows_capability_ui::markdown_preview_source(&source).to_string();
+        let visible_source = windows_capability_ui::markdown_preview_source(&source);
+        let preview_source: SharedString = if visible_source.len() == source.len() {
+            source
+        } else {
+            visible_source.to_owned().into()
+        };
         let scroll = tab.preview_scroll.clone();
         let scroll_for_layout = scroll.clone();
         let base_dir = tab.path.parent().map(Path::to_path_buf);
@@ -3461,7 +3681,7 @@ impl PreviewWindow {
         let document_source = tab
             .editor
             .as_ref()
-            .map(|editor| editor.read(cx).value().to_string())
+            .map(|editor| editor.read(cx).value())
             .unwrap_or_default();
         let reference_definitions = markdown_reference_definitions(&document_source);
         let footnotes = MarkdownFootnoteRegistry::from_source(&document_source);
@@ -3784,7 +4004,7 @@ impl PreviewWindow {
                 let source = tab
                     .editor
                     .as_ref()
-                    .map(|editor| editor.read(cx).value().to_string())
+                    .map(|editor| editor.read(cx).value())
                     .unwrap_or_default();
                 let footnotes = MarkdownFootnoteRegistry::from_source(&source);
                 let callbacks = self.markdown_presentation_callbacks(tab.id, 0, cx);
@@ -3795,6 +4015,141 @@ impl PreviewWindow {
                 )
             }
         }
+    }
+
+    fn render_video(&self, tab: &PreviewTab, cx: &Context<Self>) -> AnyElement {
+        let id = tab.id;
+        let muted = cx.theme().muted_foreground;
+        let foreground = cx.theme().foreground;
+        let border = cx.theme().border;
+        let thumbnail = tab.video_thumbnail.clone();
+        let extension = tab
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_uppercase())
+            .unwrap_or_else(|| "VIDEO".to_string());
+        let byte_len = tab.preview.as_ref().map_or(0, |preview| preview.byte_len);
+        let metadata = format!(
+            "{extension} · {}",
+            windows_capability_ui::format_size_label(byte_len)
+        );
+        let play_id = id;
+        let mut stage = div()
+            .id(format!("preview-video-{id}"))
+            .relative()
+            .w_full()
+            .max_w(px(720.))
+            .aspect_ratio(16. / 9.)
+            .overflow_hidden()
+            .rounded_xl()
+            .border_1()
+            .border_color(border)
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(rgba(0x16171BCF), 0.),
+                linear_color_stop(rgba(0x2A2B30E8), 1.),
+            ));
+        if let Some(thumbnail) = thumbnail {
+            stage = stage.child(
+                img(thumbnail)
+                    .id(format!("preview-video-thumbnail-{id}"))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        } else {
+            stage = stage.child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        Icon::new(IconName::FileVideoCamera)
+                            .size(px(72.))
+                            .text_color(rgba(0xFFFFFF66)),
+                    )
+                    .child(div().text_sm().text_color(rgba(0xFFFFFFAA)).child(
+                        if tab.video_thumbnail_loading {
+                            "正在生成视频预览…"
+                        } else {
+                            "无法生成缩略图，可直接播放视频"
+                        },
+                    )),
+            );
+        }
+        stage = stage.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new(format!("preview-video-overlay-play-{id}"))
+                        .primary()
+                        .rounded_full()
+                        .size(px(62.))
+                        .p_0()
+                        .icon(IconName::Play)
+                        .tooltip("播放视频")
+                        .accessibility_label("播放视频")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.play_video(play_id, cx)
+                        })),
+                ),
+        );
+
+        v_flex()
+            .id(format!("preview-video-scroll-{id}"))
+            .size_full()
+            .overflow_y_scroll()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .p_6()
+            .child(stage)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(720.))
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::FileVideoCamera)
+                                    .size(px(15.))
+                                    .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(foreground)
+                                    .child(tab.name.clone()),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(muted).child(metadata))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted.opacity(0.78))
+                            .child("点击播放将在系统视频播放器中打开。"),
+                    )
+                    .child(
+                        Button::new(format!("preview-video-play-{id}"))
+                            .primary()
+                            .icon(IconName::Play)
+                            .label("播放视频")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.play_video(id, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_image(&self, tab: &PreviewTab, cx: &Context<Self>) -> AnyElement {
@@ -3983,6 +4338,7 @@ impl PreviewWindow {
         }
         match tab.kind() {
             PreviewKind::Image => self.render_image(tab, cx),
+            PreviewKind::Video => self.render_video(tab, cx),
             PreviewKind::Markdown => {
                 let content = self.render_markdown(tab, cx);
                 if tab.markdown_layout != MarkdownLayout::Preview && tab.can_edit {
@@ -4076,6 +4432,18 @@ impl PreviewWindow {
                     .and_then(|preview| preview.image_height)
                     .unwrap_or(0),
                 tab.image_view.percent()
+            ));
+        } else if tab.kind() == PreviewKind::Video {
+            status = status.child(format!(
+                "{} · {}",
+                tab.path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extension.to_ascii_uppercase())
+                    .unwrap_or_else(|| "VIDEO".to_string()),
+                windows_capability_ui::format_size_label(
+                    tab.preview.as_ref().map_or(0, |preview| preview.byte_len)
+                )
             ));
         }
         status
@@ -4230,6 +4598,7 @@ pub(crate) fn should_open_in_preview_window(entry: &FileEntry) -> bool {
         && !text_editor::is_packaged_document_path(&entry.path)
         && !text_editor::is_mind_map_path(&entry.path)
         && (crate::app::is_image_preview_entry(entry)
+            || crate::app::is_video_preview_entry(entry)
             || crate::app::is_text_preview_entry(entry)
             || crate::app::is_editor_preview_entry(entry))
 }
@@ -4266,6 +4635,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
 fn icon_for_kind(kind: PreviewKind) -> IconName {
     match kind {
         PreviewKind::Image => IconName::FileImage,
+        PreviewKind::Video => IconName::FileVideoCamera,
         PreviewKind::Code => IconName::FileCode,
         PreviewKind::Markdown | PreviewKind::Text => IconName::FileText,
         PreviewKind::Unsupported => IconName::File,
@@ -4320,6 +4690,196 @@ fn display_language(language: &str) -> &'static str {
         "diff" => "Diff",
         _ => "纯文本",
     }
+}
+
+fn metadata_len(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
+fn load_video_thumbnail(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Result<PreviewImageData, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return load_video_thumbnail_macos(path, max_width, max_height);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return load_video_thumbnail_windows(path, max_width, max_height);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = (path, max_width, max_height);
+        Err("当前平台暂不支持视频缩略图".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn load_video_thumbnail_macos(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Result<PreviewImageData, String> {
+    use std::process::Command;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("kite-video-thumb-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("无法创建视频预览目录：{error}"))?;
+    let result = (|| -> Result<PreviewImageData, String> {
+        let requested = max_width.max(max_height).clamp(256, 1920);
+        let output = Command::new("/usr/bin/qlmanage")
+            .args([
+                "-t",
+                "-s",
+                &requested.to_string(),
+                "-o",
+                &directory.to_string_lossy(),
+                &path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|error| format!("无法调用 Quick Look 生成视频预览：{error}"))?;
+        if !output.status.success() {
+            return Err("Quick Look 未能生成视频预览".to_string());
+        }
+        let thumbnail_path = std::fs::read_dir(&directory)
+            .map_err(|error| format!("无法读取视频预览目录：{error}"))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| candidate.extension().and_then(|value| value.to_str()) == Some("png"))
+            .ok_or_else(|| "Quick Look 未返回视频缩略图".to_string())?;
+        let image =
+            image::open(&thumbnail_path).map_err(|error| format!("无法解码视频缩略图：{error}"))?;
+        let image = if image.width() > max_width || image.height() > max_height {
+            image.resize(
+                max_width.max(1),
+                max_height.max(1),
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            image
+        };
+        let mut rgba = image.into_rgba8();
+        for pixel in rgba.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Ok(PreviewImageData {
+            width: rgba.width(),
+            height: rgba.height(),
+            bgra: rgba.into_raw(),
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn load_video_thumbnail_windows(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Result<PreviewImageData, String> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
+    };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY,
+    };
+    use windows::core::HSTRING;
+
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let result = (|| -> Result<PreviewImageData, String> {
+        let path_text = HSTRING::from(path.to_string_lossy().into_owned());
+        let factory: IShellItemImageFactory = unsafe {
+            SHCreateItemFromParsingName(&path_text, None)
+                .map_err(|error| format!("无法创建视频缩略图请求：{error}"))?
+        };
+        let bitmap: HBITMAP = unsafe {
+            factory
+                .GetImage(
+                    SIZE {
+                        cx: max_width.max(1).min(i32::MAX as u32) as i32,
+                        cy: max_height.max(1).min(i32::MAX as u32) as i32,
+                    },
+                    SIIGBF_THUMBNAILONLY,
+                )
+                .map_err(|error| format!("Windows 未能生成视频缩略图：{error}"))?
+        };
+        let mut header = BITMAP::default();
+        let read = unsafe {
+            GetObjectW(
+                HGDIOBJ(bitmap.0),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some(&mut header as *mut _ as *mut core::ffi::c_void),
+            )
+        };
+        if read == 0 || header.bmWidth <= 0 || header.bmHeight <= 0 {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            }
+            return Err("Windows 返回了无效的视频缩略图".to_string());
+        }
+        let width = header.bmWidth;
+        let height = header.bmHeight;
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| "视频缩略图尺寸过大".to_string())?;
+        let device = unsafe { CreateCompatibleDC(None) };
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: byte_len as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; byte_len];
+        let lines = unsafe {
+            GetDIBits(
+                device,
+                bitmap,
+                0,
+                height as u32,
+                Some(pixels.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe {
+            let _ = DeleteDC(device);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        if lines == 0 {
+            return Err("Windows 无法读取视频缩略图像素".to_string());
+        }
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        Ok(PreviewImageData {
+            width: width as u32,
+            height: height as u32,
+            bgra: pixels,
+        })
+    })();
+    if initialized {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 fn image_format_for_path(path: &Path) -> Option<ImageFormat> {
@@ -4489,6 +5049,19 @@ mod tests {
     }
 
     #[test]
+    fn image_scroll_matches_gpui_content_offset_convention() {
+        let mut view = ImageViewState::default();
+        view.pan_by_scroll(3.0, 12.0);
+        assert!(!view.fit);
+        assert_eq!(view.pan_x, 3.0);
+        assert_eq!(view.pan_y, 12.0);
+
+        view.pan_by_scroll(-1.5, -4.0);
+        assert_eq!(view.pan_x, 1.5);
+        assert_eq!(view.pan_y, 8.0);
+    }
+
+    #[test]
     fn file_list_routes_previewable_files_but_not_packages_or_mindmaps() {
         assert!(should_open_in_preview_window(&entry(
             "C:/notes.md",
@@ -4498,6 +5071,11 @@ mod tests {
         assert!(should_open_in_preview_window(&entry(
             "C:/image.png",
             "png",
+            10
+        )));
+        assert!(should_open_in_preview_window(&entry(
+            "C:/clip.mp4",
+            "mp4",
             10
         )));
         assert!(should_open_in_preview_window(&entry(

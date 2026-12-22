@@ -20,7 +20,7 @@ use crate::windows_capability_ui::{
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, StyledExt as _, ThemeMode, TitleBar, h_flex, v_flex,
 };
@@ -797,11 +797,28 @@ impl KiteWindow {
             })
             .collect::<Vec<_>>();
 
+        let new_tab = Button::new("kite-new-tab")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(crate::gpui_theme::control_surface(cx))
+                    .foreground(muted)
+                    .hover(hover_surface)
+                    .active(active_surface),
+            )
+            .compact()
+            .size(px(25.))
+            .p_0()
+            .rounded(px(7.))
+            .icon(IconName::Plus)
+            .tooltip("新建页签")
+            .accessibility_label("新建页签")
+            .on_click(cx.listener(Self::new_file_tab_clicked));
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
+            .gap(px(4.))
             .child(
                 h_flex()
                     .id("kite-tab-scroll")
@@ -812,23 +829,9 @@ impl KiteWindow {
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&self.files_tab_scroll)
-                    .children(tabs)
-                    .child(
-                        div()
-                            .id("kite-new-tab")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(25.))
-                            .flex_shrink_0()
-                            .rounded(px(7.))
-                            .bg(crate::gpui_theme::control_surface(cx))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover_surface))
-                            .on_click(cx.listener(Self::new_file_tab_clicked))
-                            .child(Icon::new(IconName::Plus).size(px(12.)).text_color(muted)),
-                    ),
+                    .children(tabs),
             )
+            .child(new_tab)
             .into_any_element()
     }
 

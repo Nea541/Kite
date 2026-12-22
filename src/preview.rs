@@ -96,6 +96,27 @@ pub struct PreviewImageData {
     pub bgra: Vec<u8>,
 }
 
+pub fn is_video_preview_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "avi"
+                    | "mkv"
+                    | "webm"
+                    | "wmv"
+                    | "flv"
+                    | "mpg"
+                    | "mpeg"
+                    | "3gp"
+            )
+        })
+}
+
 pub fn is_raster_image_preview_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())

@@ -11,11 +11,11 @@ use crate::mindmap_window::{
 use crate::preview_window::{PreviewDocumentEvent, PreviewOpenTarget, PreviewWindow};
 use crate::windows_capability_ui as session;
 use crate::windows_capability_ui::{
-    DocumentTab, WorkbenchTab, WorkbenchTabKind, document_paths_equal,
+    DocumentTab, DocumentUiSession, WorkbenchTab, WorkbenchTabKind, document_paths_equal,
 };
 use crate::windows_capability_ui::{
     EditorRegistry, EntryKind, FileEntry, PROVIDER_IMAGE, PROVIDER_MARKDOWN, PROVIDER_TEXT,
-    PROVIDER_XMIND, SortKey, SortSpec, list_directory,
+    PROVIDER_VIDEO, PROVIDER_XMIND, SortKey, SortSpec, list_directory,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
@@ -36,6 +36,7 @@ const DOCUMENT_TAB_HEIGHT: f32 = 26.;
 const DOCUMENT_TAB_WIDTH: f32 = 154.;
 const DOCUMENT_SIDEBAR_WIDTH: f32 = 236.;
 const DEFAULT_UNTITLED_NAME: &str = "未命名.md";
+const DOCUMENT_EAGER_RESTORE_LIMIT: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenDocumentOutcome {
@@ -46,7 +47,10 @@ pub(crate) enum OpenDocumentOutcome {
 pub(crate) fn is_documents_workspace_path(path: &Path) -> bool {
     session::resolve_workbench_document(path, None).is_ok_and(|resolution| {
         !resolution.external_required
-            && matches!(resolution.descriptor.view_kind.as_str(), "text" | "image")
+            && matches!(
+                resolution.descriptor.view_kind.as_str(),
+                "text" | "image" | "video"
+            )
     })
 }
 
@@ -74,6 +78,7 @@ struct DocumentEntry {
 }
 
 enum DocumentView {
+    Deferred(EntityId),
     Preview(Entity<PreviewWindow>),
     Mindmap(Entity<MindmapWindow>),
 }
@@ -81,6 +86,7 @@ enum DocumentView {
 impl DocumentView {
     fn entity_id(&self) -> EntityId {
         match self {
+            Self::Deferred(entity_id) => *entity_id,
             Self::Preview(view) => view.entity_id(),
             Self::Mindmap(view) => view.entity_id(),
         }
@@ -88,6 +94,7 @@ impl DocumentView {
 
     fn dirty(&self, cx: &App) -> bool {
         match self {
+            Self::Deferred(_) => false,
             Self::Preview(view) => view.read(cx).is_dirty(),
             Self::Mindmap(view) => view.read(cx).is_dirty(),
         }
@@ -95,6 +102,7 @@ impl DocumentView {
 
     fn save(&self, window: &mut Window, cx: &mut App) {
         match self {
+            Self::Deferred(_) => {}
             Self::Preview(view) => view.update(cx, |view, cx| view.save(window, cx)),
             Self::Mindmap(view) => view.update(cx, |view, cx| view.save_now(cx)),
         }
@@ -102,6 +110,7 @@ impl DocumentView {
 
     fn save_as(&self, path: PathBuf, overwrite_confirmed: bool, window: &mut Window, cx: &mut App) {
         match self {
+            Self::Deferred(_) => {}
             Self::Preview(view) => {
                 view.update(cx, |view, cx| {
                     view.save_as(path, overwrite_confirmed, window, cx)
@@ -127,6 +136,7 @@ impl DocumentView {
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         match self {
+            Self::Deferred(_) => {}
             Self::Preview(view) => {
                 view.update(cx, |view, cx| view.focus_embedded(window, cx));
             }
@@ -144,6 +154,13 @@ impl DocumentView {
 
     fn element(&self) -> AnyElement {
         match self {
+            Self::Deferred(_) => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .child("正在载入文档…")
+                .into_any_element(),
             Self::Preview(view) => view.clone().into_any_element(),
             Self::Mindmap(view) => view.clone().into_any_element(),
         }
@@ -183,6 +200,12 @@ impl DocumentsWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let registry = EditorRegistry::builtin();
+        let lazy_restore = tab.documents.len() > DOCUMENT_EAGER_RESTORE_LIMIT;
+        let requested_active_id = tab.active_document_tab.clone().filter(|id| {
+            tab.documents
+                .iter()
+                .any(|document| document.document_id == *id)
+        });
         let requested_active_path = tab
             .active_document_tab
             .as_ref()
@@ -193,63 +216,85 @@ impl DocumentsWorkspace {
             })
             .map(|document| document.path.clone());
         let mut entries = Vec::new();
-        for document in &tab.documents {
-            let resolved = session::open_workbench_document(
-                Path::new(&document.path),
-                Some(&document.provider_id),
-            )
-            .ok();
-            if resolved
-                .as_ref()
-                .is_some_and(|resolved| resolved.external_required)
-            {
-                continue;
-            }
-            let mut document = document.clone();
-            if let Some(resolved) = resolved.as_ref() {
-                document.document_id = resolved.descriptor.document_id.clone();
-                document.path = resolved
-                    .descriptor
-                    .path
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or(document.path);
-                document.provider_id = resolved.descriptor.provider_id.clone();
-            }
-            let Some(view) = Self::create_view(&document, &registry, window, cx) else {
-                if let Some(opened) = resolved
-                    .as_ref()
-                    .and_then(|resolved| resolved.session.as_ref())
-                {
-                    let _ = session::close_document(opened, false);
-                }
-                continue;
-            };
-            let subscriptions = Self::subscribe_document(&view, window, cx);
-            entries.push(DocumentEntry {
+        if lazy_restore {
+            // Large restored sessions must not read every file before first paint.
+            // Only the active document is hydrated now; the rest open on demand.
+            entries.extend(tab.documents.iter().map(|document| DocumentEntry {
                 title: document_title_for_path(Path::new(&document.path)),
-                document,
-                view,
-                _subscriptions: subscriptions,
-            });
+                document: document.clone(),
+                view: DocumentView::Deferred(deferred_entity_id(&document.document_id)),
+                _subscriptions: Vec::new(),
+            }));
+        } else {
+            for document in &tab.documents {
+                let resolved = session::open_workbench_document(
+                    Path::new(&document.path),
+                    Some(&document.provider_id),
+                )
+                .ok();
+                if resolved
+                    .as_ref()
+                    .is_some_and(|resolved| resolved.external_required)
+                {
+                    continue;
+                }
+                let mut document = document.clone();
+                if let Some(resolved) = resolved.as_ref() {
+                    document.document_id = resolved.descriptor.document_id.clone();
+                    document.path = resolved
+                        .descriptor
+                        .path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or(document.path);
+                    document.provider_id = resolved.descriptor.provider_id.clone();
+                }
+                let prepared_session = resolved.and_then(|resolved| resolved.session);
+                let Some(view) =
+                    Self::create_view(&document, &registry, prepared_session, window, cx)
+                else {
+                    continue;
+                };
+                let subscriptions = Self::subscribe_document(&view, window, cx);
+                entries.push(DocumentEntry {
+                    title: document_title_for_path(Path::new(&document.path)),
+                    document,
+                    view,
+                    _subscriptions: subscriptions,
+                });
+            }
         }
         let mut tab = tab;
         tab.documents = entries.iter().map(|entry| entry.document.clone()).collect();
-        tab.active_document_tab = requested_active_path
-            .and_then(|path| {
-                entries
-                    .iter()
-                    .find(|entry| {
-                        document_paths_equal(Path::new(&entry.document.path), Path::new(&path))
-                    })
-                    .map(|entry| entry.document.document_id.clone())
-            })
-            .or_else(|| {
-                tab.documents
-                    .first()
-                    .map(|document| document.document_id.clone())
-            });
-        Self {
+        tab.active_document_tab = if lazy_restore {
+            requested_active_id
+                .filter(|id| {
+                    entries
+                        .iter()
+                        .any(|entry| entry.document.document_id == *id)
+                })
+                .or_else(|| {
+                    entries
+                        .first()
+                        .map(|entry| entry.document.document_id.clone())
+                })
+        } else {
+            requested_active_path
+                .and_then(|path| {
+                    entries
+                        .iter()
+                        .find(|entry| {
+                            document_paths_equal(Path::new(&entry.document.path), Path::new(&path))
+                        })
+                        .map(|entry| entry.document.document_id.clone())
+                })
+                .or_else(|| {
+                    tab.documents
+                        .first()
+                        .map(|document| document.document_id.clone())
+                })
+        };
+        let mut workspace = Self {
             tab,
             registry,
             entries,
@@ -259,20 +304,90 @@ impl DocumentsWorkspace {
             error: None,
             close_window_when_clean: false,
             focus_handle: cx.focus_handle(),
+        };
+        if lazy_restore && let Some(active_id) = workspace.tab.active_document_tab.clone() {
+            workspace.hydrate_entry(&active_id, window, cx);
         }
+        kite_core::perf_trace::mark("documents.workspace_ready");
+        workspace
+    }
+
+    fn hydrate_entry(&mut self, document_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.document.document_id == document_id)
+        else {
+            return;
+        };
+        if !matches!(self.entries[index].view, DocumentView::Deferred(_)) {
+            return;
+        }
+        let original_id = self.entries[index].document.document_id.clone();
+        let path = PathBuf::from(&self.entries[index].document.path);
+        let provider_id = self.entries[index].document.provider_id.clone();
+        let resolved = match session::open_workbench_document(&path, Some(&provider_id)) {
+            Ok(resolved) if !resolved.external_required => resolved,
+            Ok(_) => {
+                self.error = Some(format!("{} 需要由系统应用打开", path.display()).into());
+                return;
+            }
+            Err(error) => {
+                self.error = Some(format!("无法打开 {}：{error}", path.display()).into());
+                return;
+            }
+        };
+        let mut document = self.entries[index].document.clone();
+        document.document_id = resolved.descriptor.document_id.clone();
+        document.path = resolved
+            .descriptor
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or(document.path);
+        document.provider_id = resolved.descriptor.provider_id.clone();
+        let Some(view) = Self::create_view(&document, &self.registry, resolved.session, window, cx)
+        else {
+            self.error = Some(format!("{} 无法在 Kite 中打开", path.display()).into());
+            return;
+        };
+        let subscriptions = Self::subscribe_document(&view, window, cx);
+        self.entries[index].document = document.clone();
+        self.entries[index].title = document_title_for_path(Path::new(&document.path));
+        self.entries[index].view = view;
+        self.entries[index]._subscriptions = subscriptions;
+        if self.tab.active_document_tab.as_deref() == Some(original_id.as_str()) {
+            self.tab.active_document_tab = Some(document.document_id.clone());
+        }
+        if let Some(saved) = self
+            .tab
+            .documents
+            .iter_mut()
+            .find(|saved| saved.document_id == original_id)
+        {
+            *saved = document;
+        }
+        self.error = None;
+        kite_core::perf_trace::mark("documents.view_hydrated");
     }
 
     fn create_view(
         document: &DocumentTab,
         registry: &EditorRegistry,
+        mut prepared_session: Option<DocumentUiSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<DocumentView> {
         let path = PathBuf::from(&document.path);
-        let metadata = std::fs::metadata(&path).ok()?;
-        if !metadata.is_file() {
+        let Some(metadata) = std::fs::metadata(&path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+        else {
+            if let Some(session) = prepared_session.take() {
+                let _ = session::close_document(&session, false);
+            }
             return None;
-        }
+        };
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -292,7 +407,19 @@ impl DocumentsWorkspace {
             svn_status: None,
         };
         match document.provider_id.as_str() {
-            PROVIDER_MARKDOWN | PROVIDER_TEXT | PROVIDER_IMAGE => {
+            PROVIDER_MARKDOWN | PROVIDER_TEXT => {
+                let target = PreviewOpenTarget::new(entry.path, entry.name);
+                let view = if let Some(session) = prepared_session.take() {
+                    cx.new(|cx| PreviewWindow::new_embedded_session(session, window, cx))
+                } else {
+                    cx.new(|cx| PreviewWindow::new_embedded(target, window, cx))
+                };
+                Some(DocumentView::Preview(view))
+            }
+            PROVIDER_IMAGE | PROVIDER_VIDEO => {
+                if let Some(session) = prepared_session.take() {
+                    let _ = session::close_document(&session, false);
+                }
                 Some(DocumentView::Preview(cx.new(|cx| {
                     PreviewWindow::new_embedded(
                         PreviewOpenTarget::new(entry.path, entry.name),
@@ -301,10 +428,18 @@ impl DocumentsWorkspace {
                     )
                 })))
             }
-            PROVIDER_XMIND => Some(DocumentView::Mindmap(cx.new(|cx| {
-                MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
-            }))),
+            PROVIDER_XMIND => {
+                if let Some(session) = prepared_session.take() {
+                    let _ = session::close_document(&session, false);
+                }
+                Some(DocumentView::Mindmap(cx.new(|cx| {
+                    MindmapWindow::new_embedded(PathBuf::from(&document.path), window, cx)
+                })))
+            }
             _ => {
+                if let Some(session) = prepared_session.take() {
+                    let _ = session::close_document(&session, false);
+                }
                 let _ = registry;
                 None
             }
@@ -317,6 +452,7 @@ impl DocumentsWorkspace {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         match view {
+            DocumentView::Deferred(_) => Vec::new(),
             DocumentView::Preview(preview) => vec![cx.subscribe_in(
                 preview,
                 window,
@@ -449,6 +585,7 @@ impl DocumentsWorkspace {
         });
         self.error = None;
         self.focus_active(window, cx);
+        kite_core::perf_trace::mark("documents.untitled_opened");
         cx.notify();
         Ok(())
     }
@@ -484,12 +621,28 @@ impl DocumentsWorkspace {
             crate::shell_fs::open_item(path)?;
             return Ok(OpenDocumentOutcome::External);
         }
+        let requested_name = path.file_name();
+        if let Some(document_id) = self
+            .entries
+            .iter()
+            .find(|entry| {
+                let stored = Path::new(&entry.document.path);
+                stored == path
+                    || (stored.file_name() == requested_name && document_paths_equal(stored, path))
+            })
+            .map(|entry| entry.document.document_id.clone())
+        {
+            self.activate_document(&document_id, window, cx);
+            self.error = None;
+            kite_core::perf_trace::mark("documents.document_reused");
+            return Ok(OpenDocumentOutcome::Opened);
+        }
         let resolution =
             session::open_workbench_document(path, None).map_err(|error| error.to_string())?;
         if resolution.external_required
             || !matches!(
                 resolution.descriptor.view_kind.as_str(),
-                "text" | "image" | "mindmap"
+                "text" | "image" | "video" | "mindmap"
             )
         {
             open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
@@ -512,17 +665,17 @@ impl DocumentsWorkspace {
             .position(|entry| entry.document.same_path(&document))
         {
             let id = self.entries[index].document.document_id.clone();
-            self.tab.activate_document(&id);
-            self.focus_active(window, cx);
+            if let Some(session) = resolution.session.as_ref() {
+                let _ = session::close_document(session, false);
+            }
+            self.activate_document(&id, window, cx);
             self.error = None;
-            cx.notify();
             return Ok(OpenDocumentOutcome::Opened);
         }
 
-        let Some(view) = Self::create_view(&document, &self.registry, window, cx) else {
-            if let Some(opened) = resolution.session {
-                let _ = session::close_document(&opened, false);
-            }
+        let prepared_session = resolution.session;
+        let Some(view) = Self::create_view(&document, &self.registry, prepared_session, window, cx)
+        else {
             open::that(path).map_err(|error| format!("无法使用系统程序打开文件：{error}"))?;
             return Ok(OpenDocumentOutcome::External);
         };
@@ -537,6 +690,7 @@ impl DocumentsWorkspace {
         });
         self.error = None;
         self.focus_active(window, cx);
+        kite_core::perf_trace::mark("documents.document_opened");
         cx.notify();
         Ok(OpenDocumentOutcome::Opened)
     }
@@ -1046,6 +1200,7 @@ impl DocumentsWorkspace {
         if !self.tab.activate_document(document_id) {
             return;
         }
+        self.hydrate_entry(document_id, window, cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -1533,7 +1688,7 @@ impl Render for DocumentsWorkspace {
                                 .text_xs()
                                 .text_center()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("打开 Markdown、文本或图片文档，或新建一个 Markdown 文件。"),
+                                .child("打开 Markdown、文本、图片或视频文档，或新建一个 Markdown 文件。"),
                         )
                         .child(
                             h_flex()
@@ -2128,6 +2283,9 @@ fn document_file_icon(entry: &FileEntry) -> IconName {
         "rs" | "swift" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "java" | "c" | "h" | "cpp"
         | "hpp" | "sh" | "zsh" | "toml" | "yaml" | "yml" | "json" => IconName::FileCode,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "heic" | "bmp" => IconName::FileImage,
+        "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp" => {
+            IconName::FileVideoCamera
+        }
         _ => IconName::File,
     }
 }
@@ -2147,6 +2305,14 @@ fn normalize_save_as_path(original: &Path, selected: PathBuf, provider_id: &str)
         PROVIDER_TEXT => selected.with_extension("txt"),
         _ => selected,
     }
+}
+
+fn deferred_entity_id(document_id: &str) -> EntityId {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    document_id.hash(&mut hasher);
+    EntityId::from(hasher.finish())
 }
 
 fn document_title_for_path(path: &Path) -> String {
@@ -2317,7 +2483,9 @@ mod controller_tests {
             let entry = workspace.active_entry().expect("active document");
             match &entry.view {
                 DocumentView::Mindmap(view) => view.read(cx).test_note_plain_value(cx),
-                DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+                DocumentView::Deferred(_) | DocumentView::Preview(_) => {
+                    panic!("expected an active Mindmap document")
+                }
             }
         })
     }
@@ -2325,6 +2493,53 @@ mod controller_tests {
     fn focus_active(workspace: &Entity<DocumentsWorkspace>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn large_restored_sessions_defer_inactive_document_views(cx: &mut TestAppContext) {
+        init(cx);
+        let fixture = WorkspaceFixture::new("lazy-restore");
+        let paths = (0..6)
+            .map(|index| {
+                let path = fixture.directory.join(format!("note-{index}.md"));
+                fs::write(&path, format!("# Note {index}\n")).expect("write markdown fixture");
+                path
+            })
+            .collect::<Vec<_>>();
+        let tab = documents_tab(&paths);
+        let active_id = tab.active_document_tab.clone().expect("active document");
+        let (workspace, cx) = add_workspace(cx, tab);
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.entries.len(), 6);
+            let deferred = workspace
+                .entries
+                .iter()
+                .filter(|entry| matches!(&entry.view, DocumentView::Deferred(_)))
+                .count();
+            assert_eq!(deferred, 5, "only the active restored document is hydrated");
+            assert_eq!(
+                workspace.tab.active_document_tab.as_deref(),
+                Some(active_id.as_str())
+            );
+            assert!(workspace.entries.iter().any(|entry| {
+                entry.document.document_id == active_id
+                    && matches!(&entry.view, DocumentView::Preview(_))
+            }));
+        });
+        let first_id = workspace.read_with(cx, |workspace, _| {
+            workspace.entries[0].document.document_id.clone()
+        });
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_document(&first_id, window, cx);
+            });
+        });
+        workspace.read_with(cx, |workspace, _| {
+            assert!(matches!(
+                workspace.entries[0].view,
+                DocumentView::Preview(_)
+            ));
         });
     }
 
@@ -2584,7 +2799,9 @@ mod controller_tests {
                 let entry = workspace.active_entry().expect("active first");
                 let view = match &entry.view {
                     DocumentView::Mindmap(view) => view.clone(),
-                    DocumentView::Preview(_) => panic!("expected an active Mindmap document"),
+                    DocumentView::Deferred(_) | DocumentView::Preview(_) => {
+                        panic!("expected an active Mindmap document")
+                    }
                 };
                 view.update(cx, |view, cx| view.test_switch_sheet(1, window, cx));
             });
