@@ -87,6 +87,9 @@ impl GitRepositoryState {
 }
 
 pub fn discover_repository(executor: &GitExecutor, path: &Path) -> Result<GitRepository, GitError> {
+    if let Some(repository) = discover_repository_fast(path) {
+        return Ok(repository);
+    }
     let start = working_directory(path);
     let args = [
         "rev-parse",
@@ -112,6 +115,69 @@ pub fn discover_repository(executor: &GitExecutor, path: &Path) -> Result<GitRep
             .with_repository(start)
             .with_detail(result.stdout)
     })
+}
+
+/// Resolve a regular Git worktree from `.git` metadata before falling back to a
+/// Git subprocess. The fallback remains responsible for bare repositories and
+/// unusual `GIT_DIR` / `GIT_WORK_TREE` environments.
+pub fn discover_repository_fast(path: &Path) -> Option<GitRepository> {
+    if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
+        return None;
+    }
+    let start = working_directory(path);
+    let start = dunce::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let mut cursor = Some(start.as_path());
+    while let Some(directory) = cursor {
+        let marker = directory.join(".git");
+        if marker.is_dir() {
+            let git_dir = dunce::canonicalize(&marker).unwrap_or(marker.clone());
+            return Some(GitRepository {
+                work_tree: directory.to_path_buf(),
+                common_dir: git_dir.clone(),
+                git_dir,
+            });
+        }
+        if marker.is_file()
+            && let Some(repository) = linked_repository_fast(directory, &marker)
+        {
+            return Some(repository);
+        }
+        cursor = directory.parent();
+    }
+    None
+}
+
+fn linked_repository_fast(root: &Path, marker: &Path) -> Option<GitRepository> {
+    let text = std::fs::read_to_string(marker).ok()?;
+    let git_dir = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+        .trim();
+    if git_dir.is_empty() {
+        return None;
+    }
+    let git_dir = absolute_git_path(root, git_dir);
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| absolute_git_path(&git_dir, &value))
+        .unwrap_or_else(|| git_dir.clone());
+    Some(GitRepository {
+        work_tree: root.to_path_buf(),
+        git_dir,
+        common_dir,
+    })
+}
+
+fn absolute_git_path(base: &Path, value: &str) -> PathBuf {
+    let path = PathBuf::from(value);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    };
+    dunce::canonicalize(&path).unwrap_or(path)
 }
 
 fn parse_discovery_output(output: &str, start: &Path) -> Option<GitRepository> {

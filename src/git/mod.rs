@@ -52,8 +52,8 @@ pub use preview::{
     git_repository_root, git_repository_snapshot, run_git_operation_control,
 };
 pub use repository::{
-    GitHead, GitRepository, GitRepositoryState, discover_repository, operation_state,
-    repository_state,
+    GitHead, GitRepository, GitRepositoryState, discover_repository, discover_repository_fast,
+    operation_state, repository_state,
 };
 pub use watch::{GitRepositoryEvent, GitRepositoryWatcher};
 

@@ -61,6 +61,9 @@ pub struct GitChangeFile {
     pub old_path: Option<String>,
     pub group: GitChangeGroup,
     pub status: VcsStatus,
+    /// Original porcelain-v2 status column when it distinguishes values that
+    /// collapse into the smaller UI enum (`T` → modified, `C` → renamed).
+    pub raw_status_code: Option<char>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,8 +186,14 @@ pub fn repository_changes(
     include_ignored: bool,
 ) -> Result<GitRepositoryChanges, String> {
     let repository = resolve_repository(path)?;
-    repository_changes_inner(&repository.root, &repository.git_dir, include_ignored, true)
-        .map(|(changes, _raw_status)| changes)
+    repository_changes_inner(
+        &repository.root,
+        &repository.git_dir,
+        include_ignored,
+        true,
+        &[],
+    )
+    .map(|(changes, _raw_status)| changes)
 }
 
 /// Loads menu state for a repository that has already been discovered. This
@@ -195,11 +204,20 @@ pub(crate) fn repository_changes_for_menu(
     repository: &GitRepository,
     include_ignored: bool,
 ) -> Result<(GitRepositoryChanges, Vec<u8>), String> {
+    repository_changes_for_menu_scoped(repository, include_ignored, &[])
+}
+
+pub(crate) fn repository_changes_for_menu_scoped(
+    repository: &GitRepository,
+    include_ignored: bool,
+    paths: &[String],
+) -> Result<(GitRepositoryChanges, Vec<u8>), String> {
     repository_changes_inner(
         &repository.work_tree,
         &repository.git_dir,
         include_ignored,
         false,
+        paths,
     )
 }
 
@@ -208,6 +226,7 @@ fn repository_changes_inner(
     git_dir: &Path,
     include_ignored: bool,
     include_warnings: bool,
+    paths: &[String],
 ) -> Result<(GitRepositoryChanges, Vec<u8>), String> {
     let mut command = git_command(repository_root);
     command.args([
@@ -220,6 +239,10 @@ fn repository_changes_inner(
     ]);
     if include_ignored {
         command.args(["--ignored=traditional"]);
+    }
+    if !paths.is_empty() {
+        command.arg("--");
+        command.args(paths);
     }
     let output = command.output().map_err(|error| git_spawn_error(&error))?;
     if !output.status.success() {
@@ -621,6 +644,12 @@ fn resolve_repository(path: &Path) -> Result<RepositoryPaths, String> {
     } else {
         path.parent().unwrap_or(path)
     };
+    if let Some(repository) = crate::git::discover_repository_fast(start) {
+        return Ok(RepositoryPaths {
+            root: repository.work_tree,
+            git_dir: repository.git_dir,
+        });
+    }
     let output = run_git(
         start,
         &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
@@ -652,6 +681,8 @@ struct StatusEntry {
     old_path: Option<String>,
     staged: Option<VcsStatus>,
     unstaged: Option<VcsStatus>,
+    staged_code: Option<char>,
+    unstaged_code: Option<char>,
     conflicted: bool,
 }
 
@@ -711,6 +742,8 @@ fn parse_status_record<'a>(
                 old_path: None,
                 staged: status_from_column(xy.first().copied()),
                 unstaged: status_from_column(xy.get(1).copied()),
+                staged_code: status_code_from_column(xy.first().copied()),
+                unstaged_code: status_code_from_column(xy.get(1).copied()),
                 conflicted: false,
             })
         }
@@ -727,6 +760,8 @@ fn parse_status_record<'a>(
                     .map(|value| String::from_utf8_lossy(value).into_owned()),
                 staged: status_from_column(xy.first().copied()),
                 unstaged: status_from_column(xy.get(1).copied()),
+                staged_code: status_code_from_column(xy.first().copied()),
+                unstaged_code: status_code_from_column(xy.get(1).copied()),
                 conflicted: false,
             })
         }
@@ -740,6 +775,8 @@ fn parse_status_record<'a>(
                 old_path: None,
                 staged: Some(VcsStatus::Conflicted),
                 unstaged: Some(VcsStatus::Conflicted),
+                staged_code: None,
+                unstaged_code: None,
                 conflicted: true,
             })
         }
@@ -748,6 +785,8 @@ fn parse_status_record<'a>(
             old_path: None,
             staged: None,
             unstaged: Some(VcsStatus::Untracked),
+            staged_code: None,
+            unstaged_code: None,
             conflicted: false,
         }),
         "!" if include_ignored => Some(StatusEntry {
@@ -755,6 +794,8 @@ fn parse_status_record<'a>(
             old_path: None,
             staged: None,
             unstaged: Some(VcsStatus::Ignored),
+            staged_code: None,
+            unstaged_code: None,
             conflicted: false,
         }),
         _ => None,
@@ -768,6 +809,7 @@ fn append_status_entry(files: &mut Vec<GitChangeFile>, entry: StatusEntry) {
             old_path: entry.old_path,
             group: GitChangeGroup::Conflicted,
             status: VcsStatus::Conflicted,
+            raw_status_code: None,
         });
         return;
     }
@@ -777,6 +819,7 @@ fn append_status_entry(files: &mut Vec<GitChangeFile>, entry: StatusEntry) {
             old_path: entry.old_path,
             group: GitChangeGroup::Untracked,
             status: VcsStatus::Untracked,
+            raw_status_code: None,
         });
         return;
     }
@@ -786,6 +829,7 @@ fn append_status_entry(files: &mut Vec<GitChangeFile>, entry: StatusEntry) {
             old_path: entry.old_path,
             group: GitChangeGroup::Ignored,
             status: VcsStatus::Ignored,
+            raw_status_code: None,
         });
         return;
     }
@@ -795,6 +839,7 @@ fn append_status_entry(files: &mut Vec<GitChangeFile>, entry: StatusEntry) {
             old_path: entry.old_path.clone(),
             group: GitChangeGroup::Staged,
             status,
+            raw_status_code: entry.staged_code,
         });
     }
     if let Some(status) = entry.unstaged {
@@ -803,6 +848,7 @@ fn append_status_entry(files: &mut Vec<GitChangeFile>, entry: StatusEntry) {
             old_path: entry.old_path,
             group: GitChangeGroup::Unstaged,
             status,
+            raw_status_code: entry.unstaged_code,
         });
     }
 }
@@ -860,6 +906,11 @@ fn status_from_column(code: Option<u8>) -> Option<VcsStatus> {
         Some(b'U') => Some(VcsStatus::Conflicted),
         _ => None,
     }
+}
+
+fn status_code_from_column(code: Option<u8>) -> Option<char> {
+    code.filter(|code| !matches!(code, b'.' | b' '))
+        .map(char::from)
 }
 
 fn operation_state(git_dir: &Path) -> Option<GitOperationState> {
@@ -2223,6 +2274,24 @@ mod tests {
             elapsed.as_millis()
         );
         assert_eq!(changes.files.len(), 10_000);
+        let status_args = serde_json::json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "include_untracked": true,
+            "include_ignored": false,
+        })
+        .as_object()
+        .expect("status args")
+        .clone();
+        let started = std::time::Instant::now();
+        let status = crate::vcs_capability::invoke_read("git_status", &status_args, None)
+            .expect("VCS status");
+        eprintln!(
+            "vcs_git_status_10k: unstaged={} elapsed_ms={}",
+            status["counts"]["unstaged"],
+            started.elapsed().as_millis()
+        );
+        assert_eq!(status["counts"]["unstaged"], 10_000);
         let _ = fs::remove_dir_all(root);
     }
 }

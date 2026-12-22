@@ -356,6 +356,7 @@ impl GitLogWindow {
                                 this.notice =
                                     Some(format!("已加载 {} 个提交", page.commits.len()).into());
                                 this.apply_page(page);
+                                kite_core::perf_trace::mark("git.history_ready");
                                 if let Some(hash) = this.selected_hash.clone() {
                                     this.select_commit(hash, false, window, cx);
                                 }

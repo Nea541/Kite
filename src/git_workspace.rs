@@ -7,7 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::*;
-use kite_core::git::GitService;
+use kite_core::git::{GitService, log::GitGraphScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GitWorkspaceView {
@@ -53,13 +53,14 @@ impl GitWorkspaceView {
 pub(crate) struct GitWorkspace {
     repository_root: PathBuf,
     client: Entity<crate::git_client_window::GitClientWindow>,
-    history: Entity<GitLogWindow>,
+    history: Option<Entity<GitLogWindow>>,
+    history_scope: GitGraphScope,
     active_view: GitWorkspaceView,
     saved: Option<GitClientWindowSessionDto>,
     focus_handle: FocusHandle,
     _client_subscription: Subscription,
-    _history_subscription: Subscription,
-    _history_event_subscription: Subscription,
+    _history_subscription: Option<Subscription>,
+    _history_event_subscription: Option<Subscription>,
 }
 
 impl GitWorkspace {
@@ -78,6 +79,10 @@ impl GitWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = scope_for_path(&path, &repository_root);
+        let active_view = saved
+            .as_ref()
+            .map(|state| GitWorkspaceView::from_session(&state.last_view))
+            .unwrap_or(GitWorkspaceView::Changes);
         let client = cx.new(|cx| {
             crate::git_client_window::GitClientWindow::new_embedded(
                 repository_root.clone(),
@@ -86,34 +91,47 @@ impl GitWorkspace {
                 cx,
             )
         });
-        let history =
-            cx.new(|cx| GitLogWindow::new_embedded(repository_root.clone(), scope, window, cx));
-        let active_view = saved
-            .as_ref()
-            .map(|state| GitWorkspaceView::from_session(&state.last_view))
-            .unwrap_or(GitWorkspaceView::Changes);
         let client_subscription = cx.observe_in(&client, window, |_, _, _, cx| cx.notify());
-        let history_subscription = cx.observe_in(&history, window, |_, _, _, cx| cx.notify());
-        let history_event_subscription = cx.subscribe_in(
-            &history,
-            window,
-            |this, _, event: &GitLogWindowEvent, _, cx| match event {
-                GitLogWindowEvent::ShowChanges => {
-                    this.set_view(GitWorkspaceView::Changes, cx);
-                }
-            },
-        );
-        Self {
+        let mut workspace = Self {
             repository_root,
             client,
-            history,
+            history: None,
+            history_scope: scope,
             active_view,
             saved,
             focus_handle: cx.focus_handle(),
             _client_subscription: client_subscription,
-            _history_subscription: history_subscription,
-            _history_event_subscription: history_event_subscription,
+            _history_subscription: None,
+            _history_event_subscription: None,
+        };
+        if !active_view.uses_client() {
+            workspace.ensure_history(window, cx);
         }
+        kite_core::perf_trace::mark("git.workspace_ready");
+        workspace
+    }
+
+    fn ensure_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.is_some() {
+            return;
+        }
+        let repository_root = self.repository_root.clone();
+        let scope = self.history_scope.clone();
+        let history = cx.new(|cx| GitLogWindow::new_embedded(repository_root, scope, window, cx));
+        let history_subscription = cx.observe_in(&history, window, |_, _, _, cx| cx.notify());
+        let history_event_subscription = cx.subscribe_in(
+            &history,
+            window,
+            |this, _, event: &GitLogWindowEvent, window, cx| match event {
+                GitLogWindowEvent::ShowChanges => {
+                    this.set_view(GitWorkspaceView::Changes, window, cx);
+                }
+            },
+        );
+        self.history = Some(history);
+        self._history_subscription = Some(history_subscription);
+        self._history_event_subscription = Some(history_event_subscription);
+        kite_core::perf_trace::mark("git.history_opened");
     }
 
     pub(crate) fn repository_root(&self) -> &Path {
@@ -127,8 +145,10 @@ impl GitWorkspace {
         cx: &mut Context<Self>,
     ) {
         let scope = scope_for_path(path, &self.repository_root);
-        self.history
-            .update(cx, |history, cx| history.set_scope(scope, window, cx));
+        self.history_scope = scope.clone();
+        if let Some(history) = self.history.clone() {
+            history.update(cx, |history, cx| history.set_scope(scope, window, cx));
+        }
     }
 
     pub(crate) fn session_state(&self, cx: &App) -> GitClientWindowSessionDto {
@@ -161,21 +181,25 @@ impl GitWorkspace {
         open_git_workspace_window(cx.entity(), self.saved.clone(), cx)
     }
 
-    pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_view.uses_client() {
             self.client
                 .update(cx, |client, cx| client.focus_embedded(window, cx));
         } else {
-            self.history
-                .update(cx, |history, cx| history.focus_embedded(window, cx));
+            self.ensure_history(window, cx);
+            if let Some(history) = self.history.clone() {
+                history.update(cx, |history, cx| history.focus_embedded(window, cx));
+            }
         }
     }
 
-    fn set_view(&mut self, view: GitWorkspaceView, cx: &mut Context<Self>) {
+    fn set_view(&mut self, view: GitWorkspaceView, window: &mut Window, cx: &mut Context<Self>) {
         self.active_view = view;
         if view.uses_client() {
             self.client
                 .update(cx, |client, cx| client.set_view_name(view.as_str(), cx));
+        } else {
+            self.ensure_history(window, cx);
         }
         cx.notify();
     }
@@ -226,8 +250,8 @@ impl GitWorkspace {
                             } else {
                                 transparent_black()
                             })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.set_view(view, cx)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.set_view(view, window, cx)
                             }))
                     })),
             )
@@ -261,7 +285,10 @@ impl Render for GitWorkspace {
         let content = if self.active_view.uses_client() {
             self.client.clone().into_any_element()
         } else {
-            self.history.clone().into_any_element()
+            self.history
+                .as_ref()
+                .map(|history| history.clone().into_any_element())
+                .unwrap_or_else(|| div().size_full().into_any_element())
         };
         v_flex()
             .id("git-workspace")
@@ -366,9 +393,17 @@ mod tests {
         draw(cx);
         cx.run_until_parked();
         draw(cx);
+        workspace.read_with(cx, |workspace, _| {
+            assert!(
+                workspace.history.is_none(),
+                "default Changes view must not materialize commit history"
+            );
+        });
 
-        workspace.update(cx, |workspace, cx| {
-            workspace.set_view(GitWorkspaceView::Log, cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_view(GitWorkspaceView::Log, window, cx);
+            });
         });
         let workspace_for_popout = workspace.clone();
         let popout = cx
@@ -379,10 +414,14 @@ mod tests {
             })
             .expect("read popout host");
 
-        workspace.update(cx, |workspace, cx| {
-            workspace.history.update(cx, |_, cx| {
-                cx.emit(GitLogWindowEvent::ShowChanges);
-            });
+        let history = workspace.read_with(cx, |workspace, _| {
+            workspace
+                .history
+                .clone()
+                .expect("lazy history should be created")
+        });
+        history.update(cx, |_, cx| {
+            cx.emit(GitLogWindowEvent::ShowChanges);
         });
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, _| {

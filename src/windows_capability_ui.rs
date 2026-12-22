@@ -162,6 +162,9 @@ fn read(request: CoreRequest) -> Result<Value, String> {
     read_core(request).map_err(error_text)
 }
 fn read_core_tool(tool: &str, arguments: Value) -> Result<Value, CoreError> {
+    if is_vcs_repository_read_tool(tool) {
+        return read_vcs_core_tool(tool, arguments);
+    }
     core()
         .invoke_with_context(
             tool,
@@ -173,6 +176,52 @@ fn read_core_tool(tool: &str, arguments: Value) -> Result<Value, CoreError> {
             },
         )
         .map(|result| result.data)
+}
+
+fn is_vcs_repository_read_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "git_status"
+            | "git_diff"
+            | "git_history"
+            | "git_branch_snapshot"
+            | "git_compare_branches"
+            | "git_operation_status"
+            | "git_commit_state"
+            | "git_commit_check"
+            | "git_graph_context"
+            | "git_log"
+            | "git_commit_details"
+            | "git_commit_tree"
+            | "git_rebase_plan"
+            | "git_rebase_status"
+            | "git_diff_document"
+            | "git_stash_list"
+            | "git_stash_diff"
+            | "svn_status"
+            | "svn_diff"
+            | "svn_history"
+    )
+}
+
+fn read_vcs_core_tool(tool: &str, arguments: Value) -> Result<Value, CoreError> {
+    let arguments = arguments
+        .as_object()
+        .ok_or_else(|| CoreError::invalid_args("VCS tool arguments must be a JSON object"))?;
+    kite_core::vcs_capability::invoke_read(tool, arguments, None)
+}
+
+fn read_vcs_core_request(request: CoreRequest) -> Result<Value, CoreError> {
+    let (tool, arguments) = request.into_parts();
+    read_vcs_core_tool(tool, arguments)
+}
+
+fn read_vcs_tool(tool: &str, arguments: Value) -> Result<Value, String> {
+    read_vcs_core_tool(tool, arguments).map_err(error_text)
+}
+
+fn read_vcs_request(request: CoreRequest) -> Result<Value, String> {
+    read_vcs_core_request(request).map_err(error_text)
 }
 fn write(request: CoreRequest) -> Result<CoreResult, String> {
     core()
@@ -3687,7 +3736,7 @@ pub fn git_status(
     repository: &Path,
     include_ignored: bool,
 ) -> Result<GitRepositoryChanges, String> {
-    let data = read(CoreRequest::GitStatus {
+    let data = read_vcs_request(CoreRequest::GitStatus {
         schema_version: Some(1),
         repository: repository.to_string_lossy().into_owned(),
         scope: None,
@@ -3798,7 +3847,7 @@ fn push_core_status(
 pub fn load_vcs_status_snapshot(view_root: &Path) -> VcsStatusSnapshot {
     let status_root = view_root.to_string_lossy().into_owned();
     let mut snapshot = VcsStatusSnapshot::default();
-    match read_core(CoreRequest::GitStatus {
+    match read_vcs_core_request(CoreRequest::GitStatus {
         schema_version: Some(1),
         repository: status_root.clone(),
         scope: None,
@@ -3845,7 +3894,7 @@ pub fn load_vcs_status_snapshot(view_root: &Path) -> VcsStatusSnapshot {
             ) => {}
         Err(_) => snapshot.git_available = true,
     }
-    match read_core(CoreRequest::SvnStatus {
+    match read_vcs_core_request(CoreRequest::SvnStatus {
         schema_version: Some(1),
         repository: status_root,
         scope: None,
@@ -4234,7 +4283,7 @@ pub fn git_diff(
         }
         GitDiffScope::Unstaged => json!({"old":{"kind":"index"},"new":{"kind":"worktree"}}),
     };
-    let data = read(CoreRequest::GitDiff {
+    let data = read_vcs_request(CoreRequest::GitDiff {
         schema_version: Some(1),
         repository: repository.to_string_lossy().into_owned(),
         scope: Some(json!({"kind":"paths","paths":[path]})),
@@ -4769,7 +4818,7 @@ pub fn run_git_clean_path(repository: &Path, path: &Path) -> Result<String, Stri
 pub fn vcs_diff_text(tool: &str, repository: &Path, path: &Path) -> Result<String, String> {
     let scope = Some(scope_for_path(path, repository));
     let data = match tool {
-        "git" => read(CoreRequest::GitDiff {
+        "git" => read_vcs_request(CoreRequest::GitDiff {
             schema_version: Some(1),
             repository: repository.to_string_lossy().into_owned(),
             scope,
@@ -4782,7 +4831,7 @@ pub fn vcs_diff_text(tool: &str, repository: &Path, path: &Path) -> Result<Strin
             wait_ms: Some(30_000),
             operation_timeout_ms: None,
         })?,
-        "svn" => read(CoreRequest::SvnDiff {
+        "svn" => read_vcs_request(CoreRequest::SvnDiff {
             schema_version: Some(1),
             repository: repository.to_string_lossy().into_owned(),
             scope,
@@ -4801,7 +4850,7 @@ pub fn vcs_diff_text(tool: &str, repository: &Path, path: &Path) -> Result<Strin
 pub fn vcs_history_text(tool: &str, repository: &Path, path: &Path) -> Result<String, String> {
     let scope = Some(scope_for_path(path, repository));
     let data = match tool {
-        "git" => read(CoreRequest::GitHistory {
+        "git" => read_vcs_request(CoreRequest::GitHistory {
             schema_version: Some(1),
             repository: repository.to_string_lossy().into_owned(),
             scope,
@@ -4812,7 +4861,7 @@ pub fn vcs_history_text(tool: &str, repository: &Path, path: &Path) -> Result<St
             wait_ms: Some(30_000),
             operation_timeout_ms: None,
         })?,
-        "svn" => read(CoreRequest::SvnHistory {
+        "svn" => read_vcs_request(CoreRequest::SvnHistory {
             schema_version: Some(1),
             repository: repository.to_string_lossy().into_owned(),
             scope,
@@ -4834,6 +4883,9 @@ pub fn current_unix_ms() -> u64 {
 }
 
 fn read_capability(tool: &str, arguments: Value) -> Result<Value, String> {
+    if is_vcs_repository_read_tool(tool) {
+        return read_vcs_tool(tool, arguments);
+    }
     core()
         .invoke_with_context(
             tool,

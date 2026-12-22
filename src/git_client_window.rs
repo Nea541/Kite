@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -159,6 +159,17 @@ impl GitVisibleRow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitDiffRow {
+    Hunk {
+        hunk_index: usize,
+    },
+    Line {
+        hunk_index: usize,
+        line_index: usize,
+    },
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 enum GitClientOperation {
@@ -188,6 +199,8 @@ pub(crate) struct GitClientWindow {
     rows: Vec<GitVisibleRow>,
     selected: Option<GitClientSelection>,
     diff: Option<GitFileChangesDiff>,
+    diff_rows: Vec<GitDiffRow>,
+    diff_list_state: ListState,
     checked_lines: HashSet<GitLineSelection>,
     filter_input: Entity<InputState>,
     commit_input: Entity<TextareaState>,
@@ -206,6 +219,7 @@ pub(crate) struct GitClientWindow {
     show_shortcuts: bool,
     horizontal_state: Entity<ResizableState>,
     vertical_state: Entity<ResizableState>,
+    changes_scroll: UniformListScrollHandle,
     initial_changes_width: f32,
     initial_console_height: f32,
     task_generation: u64,
@@ -279,6 +293,8 @@ impl GitClientWindow {
             rows: Vec::new(),
             selected: None,
             diff: None,
+            diff_rows: Vec::new(),
+            diff_list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             checked_lines: HashSet::new(),
             filter_input,
             commit_input,
@@ -299,6 +315,7 @@ impl GitClientWindow {
             show_shortcuts: false,
             horizontal_state: cx.new(|_| ResizableState::default()),
             vertical_state: cx.new(|_| ResizableState::default()),
+            changes_scroll: UniformListScrollHandle::new(),
             initial_changes_width: width * f32::from(changes_ratio_bp) / 10_000.0,
             initial_console_height: height * f32::from(console_ratio_bp) / 10_000.0,
             task_generation: 0,
@@ -741,11 +758,12 @@ impl GitClientWindow {
                         this.error = None;
                         this.rebuild_rows(cx);
                         this.restore_or_select_initial(cx);
+                        kite_core::perf_trace::mark("git.status_ready");
                     }
                     Err(error) => {
                         this.changes = None;
                         this.rows.clear();
-                        this.diff = None;
+                        this.clear_diff();
                         this.push_console(format!("读取失败：{error}"));
                         this.error = Some(error.clone().into());
                         this.notification = Some(GitNotice {
@@ -782,7 +800,7 @@ impl GitClientWindow {
         if self.selected.is_some() {
             self.load_selected_diff(cx);
         } else {
-            self.diff = None;
+            self.clear_diff();
             self.checked_lines.clear();
         }
     }
@@ -810,8 +828,7 @@ impl GitClientWindow {
         {
             self.load_selected_diff(cx);
         } else {
-            self.diff = None;
-            self.loading_diff = false;
+            self.clear_diff();
             cx.notify();
         }
     }
@@ -821,7 +838,7 @@ impl GitClientWindow {
             return;
         };
         if selection.is_directory {
-            self.diff = None;
+            self.clear_diff();
             cx.notify();
             return;
         }
@@ -832,7 +849,7 @@ impl GitClientWindow {
         } else {
             GitDiffScope::Unstaged
         };
-        self.diff = None;
+        self.clear_diff();
         self.loading_diff = true;
         self.checked_lines.clear();
         self._diff_task = cx.spawn(async move |this, cx| {
@@ -844,10 +861,12 @@ impl GitClientWindow {
                 match result {
                     Ok(diff) => {
                         this.diff = Some(diff);
+                        this.rebuild_diff_rows();
                         this.error = None;
+                        kite_core::perf_trace::mark("git.diff_ready");
                     }
                     Err(error) => {
-                        this.diff = None;
+                        this.clear_diff();
                         this.error = Some(error.into());
                     }
                 }
@@ -855,6 +874,18 @@ impl GitClientWindow {
             });
         });
         cx.notify();
+    }
+
+    fn clear_diff(&mut self) {
+        self.diff = None;
+        self.diff_rows.clear();
+        self.diff_list_state.reset(0);
+        self.loading_diff = false;
+    }
+
+    fn rebuild_diff_rows(&mut self) {
+        self.diff_rows = self.diff.as_ref().map(build_diff_rows).unwrap_or_default();
+        self.diff_list_state.reset(self.diff_rows.len());
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1108,12 +1139,33 @@ fn selection_targets(
     })]
 }
 
+fn build_diff_rows(diff: &GitFileChangesDiff) -> Vec<GitDiffRow> {
+    let mut rows = Vec::with_capacity(diff.hunks.iter().map(|hunk| hunk.lines.len() + 1).sum());
+    for (hunk_index, hunk) in diff.hunks.iter().enumerate() {
+        rows.push(GitDiffRow::Hunk { hunk_index });
+        rows.extend((0..hunk.lines.len()).map(|line_index| GitDiffRow::Line {
+            hunk_index,
+            line_index,
+        }));
+    }
+    rows
+}
+
 fn build_visible_rows(
     changes: &GitRepositoryChanges,
     query: &str,
     tree_mode: bool,
 ) -> Vec<GitVisibleRow> {
     let query = query.trim().to_lowercase();
+    let matched = if query.is_empty() {
+        changes.files.iter().collect::<Vec<_>>()
+    } else {
+        changes
+            .files
+            .iter()
+            .filter(|file| file.path.to_lowercase().contains(&query))
+            .collect::<Vec<_>>()
+    };
     let mut rows = Vec::new();
     for group in [
         GitChangeGroup::Staged,
@@ -1122,13 +1174,10 @@ fn build_visible_rows(
         GitChangeGroup::Untracked,
         GitChangeGroup::Ignored,
     ] {
-        let files = changes
-            .files
+        let files = matched
             .iter()
-            .filter(|file| {
-                file.group == group
-                    && (query.is_empty() || file.path.to_lowercase().contains(&query))
-            })
+            .copied()
+            .filter(|file| file.group == group)
             .collect::<Vec<_>>();
         if files.is_empty() {
             continue;
@@ -1138,7 +1187,7 @@ fn build_visible_rows(
             count: files.len(),
         });
         if tree_mode {
-            let mut directories = BTreeSet::new();
+            let mut directories = BTreeMap::new();
             for file in &files {
                 let mut path = String::new();
                 let components = file.path.split('/').collect::<Vec<_>>();
@@ -1147,10 +1196,17 @@ fn build_visible_rows(
                         path.push('/');
                     }
                     path.push_str(component);
-                    directories.insert(path.clone());
+                    directories
+                        .entry(path.clone())
+                        .and_modify(|status| {
+                            if status_rank(file.status) > status_rank(*status) {
+                                *status = file.status;
+                            }
+                        })
+                        .or_insert(file.status);
                 }
             }
-            for directory in directories {
+            for (directory, status) in directories {
                 let depth = directory.matches('/').count();
                 let label = directory
                     .rsplit('/')
@@ -1162,11 +1218,7 @@ fn build_visible_rows(
                     label,
                     depth,
                     group,
-                    status: files
-                        .iter()
-                        .find(|file| file.path.starts_with(&format!("{directory}/")))
-                        .map(|file| file.status)
-                        .unwrap_or(VcsStatus::Modified),
+                    status,
                     old_path: None,
                     is_directory: true,
                 });
@@ -1677,11 +1729,6 @@ impl GitClientWindow {
                 )
             })
             .unwrap_or_default();
-        let mut list = v_flex().w_full();
-        for row in self.rows.clone() {
-            list = list.child(self.render_row(row, cx));
-        }
-
         v_flex()
             .w(px(390.))
             .h_full()
@@ -1722,27 +1769,43 @@ impl GitClientWindow {
                     )
                     .child(self.render_path_actions(cx)),
             )
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(
-                if self.loading && self.rows.is_empty() {
-                    empty_state(cx, "正在读取 Git 变更…").into_any_element()
-                } else if self.rows.is_empty() {
-                    empty_state(
-                        cx,
-                        if self
-                            .changes
-                            .as_ref()
-                            .is_some_and(GitRepositoryChanges::is_clean)
-                        {
-                            "工作区干净"
-                        } else {
-                            "没有匹配的变更"
-                        },
-                    )
-                    .into_any_element()
-                } else {
-                    list.into_any_element()
-                },
-            ))
+            .child(if self.loading && self.rows.is_empty() {
+                empty_state(cx, "正在读取 Git 变更…").into_any_element()
+            } else if self.rows.is_empty() {
+                empty_state(
+                    cx,
+                    if self
+                        .changes
+                        .as_ref()
+                        .is_some_and(GitRepositoryChanges::is_clean)
+                    {
+                        "工作区干净"
+                    } else {
+                        "没有匹配的变更"
+                    },
+                )
+                .into_any_element()
+            } else {
+                uniform_list(
+                    "git-client-changes-list",
+                    self.rows.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                        range
+                            .map(|index| {
+                                let Some(row) = this.rows.get(index).cloned() else {
+                                    return div().into_any_element();
+                                };
+                                this.render_row(row, cx)
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .track_scroll(&self.changes_scroll)
+                .into_any_element()
+            })
             .child(
                 v_flex()
                     .w_full()
@@ -1897,9 +1960,9 @@ impl GitClientWindow {
     fn render_row(&self, row: GitVisibleRow, cx: &mut Context<Self>) -> AnyElement {
         match row {
             GitVisibleRow::Group { group, count } => h_flex()
+                .h(px(32.))
                 .w_full()
                 .px_3()
-                .py_2()
                 .bg(cx.theme().title_bar)
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -1937,13 +2000,12 @@ impl GitClientWindow {
                     .id(SharedString::from(format!(
                         "git-client-row:{group:?}:{path}"
                     )))
+                    .h(px(32.))
                     .w_full()
-                    .min_h(px(28.))
                     .gap_2()
                     .items_center()
                     .pl(px(10. + depth as f32 * 14.))
                     .pr_2()
-                    .py_1()
                     .cursor_pointer()
                     .when(selected, |this| this.bg(cx.theme().primary.opacity(0.12)))
                     .hover(|this| this.bg(cx.theme().primary.opacity(0.07)))
@@ -1956,21 +2018,25 @@ impl GitClientWindow {
                         cx.theme().muted_foreground
                     }))
                     .child(
-                        v_flex()
+                        div()
                             .flex_1()
                             .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_xs().font_medium().truncate().child(label))
-                            .when_some(old_path, |this, old_path| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(format!("← {old_path}")),
-                                )
-                            }),
+                            .truncate()
+                            .text_xs()
+                            .font_medium()
+                            .child(label),
                     )
+                    .when_some(old_path, |this, old_path| {
+                        this.child(
+                            div()
+                                .max_w(px(110.))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("← {old_path}")),
+                        )
+                    })
                     .child(
                         div()
                             .rounded_sm()
@@ -2008,49 +2074,83 @@ impl GitClientWindow {
         if self.loading_diff {
             return empty_state(cx, "正在加载差异…").into_any_element();
         }
-        let Some(diff) = self.diff.clone() else {
+        let Some(diff) = self.diff.as_ref() else {
             return empty_state(cx, "无法加载差异").into_any_element();
         };
-        let mut body = v_flex().w_full().child(self.render_diff_toolbar(&diff, cx));
-        if let Some(warning) = diff.line_ending_warning.as_ref() {
-            body = body.child(
+        let toolbar = self.render_diff_toolbar(diff, cx);
+        let warning = diff.line_ending_warning.clone();
+        let binary = diff.binary;
+        let truncated = diff.truncated;
+        let empty_hunks = diff.hunks.is_empty();
+        let conflicted = selection.group == GitChangeGroup::Conflicted;
+        let mut panel = v_flex().flex_1().min_w_0().h_full().w_full().child(toolbar);
+        if let Some(warning) = warning {
+            panel = panel.child(
                 div()
                     .px_3()
                     .py_2()
                     .bg(cx.theme().warning.opacity(0.12))
                     .text_xs()
                     .text_color(cx.theme().warning)
-                    .child(warning.clone()),
+                    .child(warning),
             );
         }
-        if diff.binary {
-            body = body.child(empty_state(cx, "二进制文件已变化，仅支持整文件操作"));
-        } else if diff.truncated {
-            body = body.child(empty_state(
+        if binary {
+            panel = panel.child(empty_state(cx, "二进制文件已变化，仅支持整文件操作"));
+        } else if truncated {
+            panel = panel.child(empty_state(
                 cx,
                 "差异过大，仅显示部分内容；请使用整文件操作",
             ));
-        } else if diff.hunks.is_empty() {
-            body = body.child(empty_state(
+        } else if empty_hunks || self.diff_rows.is_empty() {
+            panel = panel.child(empty_state(
                 cx,
-                if selection.group == GitChangeGroup::Conflicted {
+                if conflicted {
                     "冲突文件请先解决冲突，然后暂存整个文件"
                 } else {
                     "没有可显示的文本差异"
                 },
             ));
         } else {
-            for hunk in &diff.hunks {
-                body = body.child(self.render_hunk(&diff, hunk, cx));
+            panel = panel.child(
+                list(
+                    self.diff_list_state.clone(),
+                    cx.processor(|this, index: usize, _window, cx| this.render_diff_row(index, cx)),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            );
+        }
+        panel.into_any_element()
+    }
+
+    fn render_diff_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(diff) = self.diff.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.diff_rows.get(index).copied() else {
+            return div().into_any_element();
+        };
+        match row {
+            GitDiffRow::Hunk { hunk_index } => diff
+                .hunks
+                .get(hunk_index)
+                .map(|hunk| self.render_hunk(diff, hunk, cx))
+                .unwrap_or_else(|| div().into_any_element()),
+            GitDiffRow::Line {
+                hunk_index,
+                line_index,
+            } => {
+                let Some(hunk) = diff.hunks.get(hunk_index) else {
+                    return div().into_any_element();
+                };
+                let Some(line) = hunk.lines.get(line_index) else {
+                    return div().into_any_element();
+                };
+                self.render_diff_line(diff, hunk, line, cx)
             }
         }
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scrollbar()
-            .child(body)
-            .into_any_element()
     }
 
     fn render_diff_toolbar(&self, diff: &GitFileChangesDiff, cx: &mut Context<Self>) -> AnyElement {
@@ -2194,10 +2294,6 @@ impl GitClientWindow {
             .as_ref()
             .map(|selection| selection.path.clone());
         let group = self.selected.as_ref().map(|selection| selection.group);
-        let mut lines = v_flex().w_full();
-        for line in &hunk.lines {
-            lines = lines.child(self.render_diff_line(diff, hunk, line, cx));
-        }
         let hunk_index = hunk.index;
         let all_units = units.clone();
         v_flex()
@@ -2304,7 +2400,6 @@ impl GitClientWindow {
                         )
                     }),
             )
-            .child(lines)
             .into_any_element()
     }
 
@@ -2436,6 +2531,23 @@ fn status_color(cx: &Context<GitClientWindow>, status: VcsStatus) -> Hsla {
         VcsStatus::External | VcsStatus::TypeChanged | VcsStatus::Copied => {
             cx.theme().muted_foreground
         }
+    }
+}
+
+fn status_rank(status: VcsStatus) -> u8 {
+    match status {
+        VcsStatus::Ignored => 1,
+        VcsStatus::External => 2,
+        VcsStatus::Untracked => 3,
+        VcsStatus::Modified => 4,
+        VcsStatus::PropertyModified => 5,
+        VcsStatus::Added => 6,
+        VcsStatus::Renamed => 7,
+        VcsStatus::Deleted => 8,
+        VcsStatus::Missing => 9,
+        VcsStatus::Conflicted => 10,
+        VcsStatus::TypeChanged => 6,
+        VcsStatus::Copied => 7,
     }
 }
 
@@ -2973,5 +3085,148 @@ impl Render for GitClientWindow {
             .child(self.render_main_content(cx))
             .when_some(notification, |this, notification| this.child(notification))
             .when_some(shortcuts, |this, shortcuts| this.child(shortcuts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str, status: VcsStatus) -> crate::windows_capability_ui::GitFileChange {
+        crate::windows_capability_ui::GitFileChange {
+            path: path.to_string(),
+            old_path: None,
+            status,
+            group: GitChangeGroup::Unstaged,
+        }
+    }
+
+    #[test]
+    fn visible_rows_filter_and_aggregate_directory_status() {
+        let changes = GitRepositoryChanges {
+            repository_root: PathBuf::from("/tmp/repo"),
+            branch: Some("main".into()),
+            head_short_hash: Some("abc1234".into()),
+            ahead: 0,
+            behind: 0,
+            operation: None,
+            files: vec![
+                change("src/added.txt", VcsStatus::Added),
+                change("src/deep/renamed.txt", VcsStatus::Renamed),
+            ],
+            crlf_warning: None,
+        };
+
+        let rows = build_visible_rows(&changes, "", true);
+        assert!(matches!(
+            rows.first(),
+            Some(GitVisibleRow::Group {
+                group: GitChangeGroup::Unstaged,
+                count: 2
+            })
+        ));
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            GitVisibleRow::Entry {
+                path,
+                status: VcsStatus::Renamed,
+                is_directory: true,
+                ..
+            } if path == "src"
+        )));
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            GitVisibleRow::Entry {
+                path,
+                is_directory: true,
+                ..
+            } if path == "src/deep"
+        )));
+
+        let filtered = build_visible_rows(&changes, "deep", true);
+        assert!(
+            filtered
+                .iter()
+                .any(|row| matches!(row, GitVisibleRow::Group { count: 1, .. }))
+        );
+        assert_eq!(
+            filtered
+                .iter()
+                .filter_map(GitVisibleRow::selection)
+                .filter(|selection| !selection.is_directory)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn visible_rows_keep_every_change_in_large_tree_model() {
+        let files = (0..10_000)
+            .map(|index| {
+                let directory = index / 100;
+                change(
+                    &format!("dir-{directory:03}/file-{index:05}.txt"),
+                    VcsStatus::Modified,
+                )
+            })
+            .collect();
+        let changes = GitRepositoryChanges {
+            repository_root: PathBuf::from("/tmp/repo"),
+            branch: Some("main".into()),
+            head_short_hash: Some("abc1234".into()),
+            ahead: 0,
+            behind: 0,
+            operation: None,
+            files,
+            crlf_warning: None,
+        };
+
+        let rows = build_visible_rows(&changes, "", true);
+        assert_eq!(rows.len(), 1 + 100 + 10_000);
+        assert_eq!(
+            rows.iter()
+                .filter_map(GitVisibleRow::selection)
+                .filter(|selection| !selection.is_directory)
+                .count(),
+            10_000
+        );
+    }
+
+    #[test]
+    fn diff_rows_flatten_hunks_and_lines_for_virtualization() {
+        let line = |text: &str| GitHunkLine {
+            kind: GitHunkLineKind::Removed,
+            text: text.to_string(),
+            old_line: Some(1),
+            new_line: None,
+        };
+        let diff = GitFileChangesDiff {
+            path: "large.txt".into(),
+            scope: GitDiffScope::Unstaged,
+            binary: false,
+            truncated: false,
+            selection_token: None,
+            hunks: vec![GitDiffHunk {
+                index: 0,
+                header: "@@ -1,2 +0,0 @@".into(),
+                lines: vec![line("one"), line("two")],
+            }],
+            line_ending_warning: None,
+        };
+
+        assert_eq!(
+            build_diff_rows(&diff),
+            vec![
+                GitDiffRow::Hunk { hunk_index: 0 },
+                GitDiffRow::Line {
+                    hunk_index: 0,
+                    line_index: 0,
+                },
+                GitDiffRow::Line {
+                    hunk_index: 0,
+                    line_index: 1,
+                },
+            ]
+        );
     }
 }

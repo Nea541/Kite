@@ -41,8 +41,10 @@ const SCHEMA_VERSION: u64 = 1;
 const MAX_STATUS_WAIT_MS: u64 = 30_000;
 const OPERATION_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_EVENTS: usize = 1_024;
-const MAX_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
+const MAX_COMMAND_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ERROR_OUTPUT_BYTES: usize = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const DEFAULT_DIFF_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_DIFF_MAX_LINES: u64 = 20_000;
 const DEFAULT_HISTORY_LIMIT: u64 = 200;
@@ -800,36 +802,77 @@ impl VcsOperationRegistry {
         request: VcsRequest,
         deadline_unix_ms: Option<u64>,
     ) -> Result<Value, CoreError> {
-        let prepared = request.prepare()?;
-        let deadline = command_deadline(deadline_unix_ms, request.operation_timeout_ms());
-        let cancel = AtomicBool::new(false);
-        match request {
-            VcsRequest::GitStatus(request) => git_status(&request, &prepared, &cancel, deadline),
-            VcsRequest::GitDiff(request) => git_diff(&request, &prepared, &cancel, deadline),
-            VcsRequest::GitHistory(request) => git_history(&request, &prepared, &cancel, deadline),
-            VcsRequest::GitBranchSnapshot(request) => git_branch_snapshot_read(&request, &prepared),
-            VcsRequest::GitCompareBranches(request) => {
-                git_compare_branches_read(&request, &prepared)
-            }
-            VcsRequest::GitOperationStatus(request) => {
-                git_operation_status_read(&request, &prepared)
-            }
-            VcsRequest::GitCommitState(request) => git_commit_state_read(&request, &prepared),
-            VcsRequest::GitCommitCheck(request) => git_commit_check_read(&request, &prepared),
-            VcsRequest::GitGraphContext(request) => git_graph_context_read(&request, &prepared),
-            VcsRequest::GitLog(request) => git_log_read(&request, &prepared),
-            VcsRequest::GitCommitDetails(request) => git_commit_details_read(&request, &prepared),
-            VcsRequest::GitCommitTree(request) => git_commit_tree_read(&request, &prepared),
-            VcsRequest::GitRebasePlan(request) => git_rebase_plan_read(&request, &prepared),
-            VcsRequest::GitRebaseStatus(request) => git_rebase_status_read(&request, &prepared),
-            VcsRequest::GitDiffDocument(request) => git_diff_document_read(&request, &prepared),
-            VcsRequest::GitStashList(request) => git_stash_list_read(&request, &prepared),
-            VcsRequest::GitStashDiff(request) => git_stash_diff_read(&request, &prepared),
-            VcsRequest::SvnStatus(request) => svn_status(&request, &prepared, &cancel, deadline),
-            VcsRequest::SvnDiff(request) => svn_diff(&request, &prepared, &cancel, deadline),
-            VcsRequest::SvnHistory(request) => svn_history(&request, &prepared, &cancel, deadline),
-            _ => Err(vcs_internal("non-read VCS request reached read executor")),
+        execute_read_request(request, deadline_unix_ms)
+    }
+}
+
+/// Execute a read-only VCS capability without going through the shared CoreApi
+/// mutex. Read requests only inspect repository state, so they can run
+/// concurrently with document/session writes and with each other.
+pub fn invoke_read(
+    tool: &str,
+    arguments: &Map<String, Value>,
+    deadline_unix_ms: Option<u64>,
+) -> Result<Value, CoreError> {
+    let request = match tool {
+        "git_status"
+        | "git_diff"
+        | "git_history"
+        | "git_branch_snapshot"
+        | "git_compare_branches"
+        | "git_operation_status"
+        | "git_commit_state"
+        | "git_commit_check"
+        | "git_graph_context"
+        | "git_log"
+        | "git_commit_details"
+        | "git_commit_tree"
+        | "git_rebase_plan"
+        | "git_rebase_status"
+        | "git_diff_document"
+        | "git_stash_list"
+        | "git_stash_diff"
+        | "svn_status"
+        | "svn_diff"
+        | "svn_history" => parse_request(tool, arguments)?,
+        _ => {
+            return Err(vcs_internal(format!(
+                "VCS capability {tool} is not a read-only repository request"
+            )));
         }
+    };
+    execute_read_request(request, deadline_unix_ms)
+}
+
+fn execute_read_request(
+    request: VcsRequest,
+    deadline_unix_ms: Option<u64>,
+) -> Result<Value, CoreError> {
+    let prepared = request.prepare()?;
+    let deadline = command_deadline(deadline_unix_ms, request.operation_timeout_ms());
+    let cancel = AtomicBool::new(false);
+    match request {
+        VcsRequest::GitStatus(request) => git_status(&request, &prepared, &cancel, deadline),
+        VcsRequest::GitDiff(request) => git_diff(&request, &prepared, &cancel, deadline),
+        VcsRequest::GitHistory(request) => git_history(&request, &prepared, &cancel, deadline),
+        VcsRequest::GitBranchSnapshot(request) => git_branch_snapshot_read(&request, &prepared),
+        VcsRequest::GitCompareBranches(request) => git_compare_branches_read(&request, &prepared),
+        VcsRequest::GitOperationStatus(request) => git_operation_status_read(&request, &prepared),
+        VcsRequest::GitCommitState(request) => git_commit_state_read(&request, &prepared),
+        VcsRequest::GitCommitCheck(request) => git_commit_check_read(&request, &prepared),
+        VcsRequest::GitGraphContext(request) => git_graph_context_read(&request, &prepared),
+        VcsRequest::GitLog(request) => git_log_read(&request, &prepared),
+        VcsRequest::GitCommitDetails(request) => git_commit_details_read(&request, &prepared),
+        VcsRequest::GitCommitTree(request) => git_commit_tree_read(&request, &prepared),
+        VcsRequest::GitRebasePlan(request) => git_rebase_plan_read(&request, &prepared),
+        VcsRequest::GitRebaseStatus(request) => git_rebase_status_read(&request, &prepared),
+        VcsRequest::GitDiffDocument(request) => git_diff_document_read(&request, &prepared),
+        VcsRequest::GitStashList(request) => git_stash_list_read(&request, &prepared),
+        VcsRequest::GitStashDiff(request) => git_stash_diff_read(&request, &prepared),
+        VcsRequest::SvnStatus(request) => svn_status(&request, &prepared, &cancel, deadline),
+        VcsRequest::SvnDiff(request) => svn_diff(&request, &prepared, &cancel, deadline),
+        VcsRequest::SvnHistory(request) => svn_history(&request, &prepared, &cancel, deadline),
+        _ => Err(vcs_internal("non-read VCS request reached read executor")),
     }
 }
 
@@ -1182,8 +1225,8 @@ fn display_path(path: &Path) -> String {
 
 fn sanitize_output(value: &str) -> String {
     let mut output = value.replace('\0', "");
-    if output.len() > MAX_COMMAND_OUTPUT_BYTES {
-        output.truncate(MAX_COMMAND_OUTPUT_BYTES);
+    if output.len() > MAX_ERROR_OUTPUT_BYTES {
+        output.truncate(MAX_ERROR_OUTPUT_BYTES);
     }
     while let Some(start) = output.find("://") {
         let Some(offset) = output[start + 3..].find('@') else {
@@ -2354,6 +2397,8 @@ struct OperationCancelRequest {
 struct PreparedRepository {
     root: PathBuf,
     metadata: Option<PathBuf>,
+    git_dir: Option<PathBuf>,
+    common_dir: Option<PathBuf>,
 }
 
 struct CommandOutput {
@@ -2389,12 +2434,22 @@ fn command_deadline(execution_deadline: Option<u64>, timeout_ms: u64) -> Instant
 
 fn prepare_git(path: &Path) -> Result<PreparedRepository, CoreError> {
     let cwd = repository_cwd(path)?;
+    if let Some(repository) = crate::git::discover_repository_fast(&cwd) {
+        return Ok(PreparedRepository {
+            metadata: Some(repository.work_tree.join(".git")),
+            root: repository.work_tree,
+            git_dir: Some(repository.git_dir),
+            common_dir: Some(repository.common_dir),
+        });
+    }
     let output = run_command(
         "git",
         &cwd,
         &[
             OsString::from("rev-parse"),
             OsString::from("--show-toplevel"),
+            OsString::from("--absolute-git-dir"),
+            OsString::from("--git-common-dir"),
         ],
         &AtomicBool::new(false),
         Instant::now() + Duration::from_secs(20),
@@ -2418,12 +2473,42 @@ fn prepare_git(path: &Path) -> Result<PreparedRepository, CoreError> {
             Value::Null,
         ));
     }
-    let root = dunce::canonicalize(&root_text).unwrap_or_else(|_| PathBuf::from(root_text));
-    let metadata = root.join(".git");
+    let mut lines = root_text.lines();
+    let root = lines
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| vcs_internal("Git did not report a worktree root"))?;
+    let git_dir = lines
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let common_dir = lines
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let root = dunce::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    let git_dir = git_dir.map(|value| resolve_git_path(&root, value));
+    let common_dir = common_dir
+        .map(|value| resolve_git_path(&root, value))
+        .or_else(|| git_dir.clone());
+    let metadata = Some(root.join(".git"));
     Ok(PreparedRepository {
         root,
-        metadata: Some(metadata),
+        metadata,
+        git_dir,
+        common_dir,
     })
+}
+
+fn resolve_git_path(base: &Path, value: &str) -> PathBuf {
+    let path = PathBuf::from(value);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    };
+    dunce::canonicalize(&path).unwrap_or(path)
 }
 
 fn prepare_svn(path: &Path) -> Result<PreparedRepository, CoreError> {
@@ -2459,6 +2544,8 @@ fn prepare_svn(path: &Path) -> Result<PreparedRepository, CoreError> {
     Ok(PreparedRepository {
         metadata: Some(root.join(".svn")),
         root,
+        git_dir: None,
+        common_dir: None,
     })
 }
 
@@ -2557,6 +2644,11 @@ fn run_command(
     }
     let mut cancelled = false;
     let mut timed_out = false;
+    let poll_interval = if operation.is_some() {
+        POLL_INTERVAL
+    } else {
+        READ_POLL_INTERVAL
+    };
     let final_status = loop {
         if cancel.load(Ordering::SeqCst) {
             cancelled = true;
@@ -2570,7 +2662,7 @@ fn run_command(
         }
         match child.try_wait().map_err(process_wait_error)? {
             Some(status) => break status,
-            None => thread::sleep(POLL_INTERVAL),
+            None => thread::sleep(poll_interval),
         }
     };
     let stdout = stdout
@@ -2928,6 +3020,9 @@ fn git_status(
 ) -> Result<Value, CoreError> {
     validate_schema_version(request.schema_version)?;
     required_nonempty(&request.repository, "repository")?;
+    if let (Some(git_dir), Some(common_dir)) = (&prepared.git_dir, &prepared.common_dir) {
+        return git_status_fast(request, prepared, git_dir, common_dir);
+    }
     let paths = normalise_scope(prepared, request.scope.as_ref())?;
     let head_oid = git_head_oid(prepared, cancel, deadline)?;
     let branch = git_branch_name(prepared, cancel, deadline)?;
@@ -3017,11 +3112,159 @@ fn git_status(
     }))
 }
 
+fn git_status_fast(
+    request: &GitStatusRequest,
+    prepared: &PreparedRepository,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> Result<Value, CoreError> {
+    let repository = crate::git::GitRepository {
+        work_tree: prepared.root.clone(),
+        git_dir: git_dir.to_path_buf(),
+        common_dir: common_dir.to_path_buf(),
+    };
+    let scope_paths = normalise_scope(prepared, request.scope.as_ref())?;
+    let (changes, raw_status) = crate::git_changes::repository_changes_for_menu_scoped(
+        &repository,
+        request.include_ignored.unwrap_or(false),
+        &scope_paths,
+    )
+    .map_err(|error| domain_error("Git status", error))?;
+    let in_scope = |path: &str| {
+        scope_paths.is_empty()
+            || scope_paths.iter().any(|scope| {
+                scope == "."
+                    || path == scope
+                    || path
+                        .strip_prefix(scope)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+    };
+    let include_untracked = request.include_untracked.unwrap_or(true);
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut untracked = Vec::new();
+    let mut conflicted = Vec::new();
+    let mut ignored = Vec::new();
+    for file in changes.files.iter() {
+        if !in_scope(&file.path)
+            || (!include_untracked
+                && matches!(file.group, crate::git_changes::GitChangeGroup::Untracked))
+        {
+            continue;
+        }
+        let value = json!({
+            "path": file.path,
+            "old_path": file.old_path,
+            "status": git_changes_status_name(file.status, file.raw_status_code),
+            "mode": Value::Null,
+            "submodule": false,
+        });
+        match file.group {
+            crate::git_changes::GitChangeGroup::Staged => staged.push(value),
+            crate::git_changes::GitChangeGroup::Unstaged => unstaged.push(value),
+            crate::git_changes::GitChangeGroup::Untracked => untracked.push(value),
+            crate::git_changes::GitChangeGroup::Conflicted => conflicted.push(value),
+            crate::git_changes::GitChangeGroup::Ignored => ignored.push(value),
+        }
+    }
+    let head_oid = match changes.head.as_ref() {
+        Some(crate::git::GitHead::Branch { oid, .. }) => oid.as_deref(),
+        Some(crate::git::GitHead::Detached { oid }) => Some(oid.as_str()),
+        Some(crate::git::GitHead::Unborn { .. }) | None => None,
+    };
+    let state_revision = revision_id(
+        "gitrev",
+        &[
+            head_oid.unwrap_or("unborn").as_bytes(),
+            changes.upstream.as_deref().unwrap_or("").as_bytes(),
+            &raw_status,
+        ],
+    );
+    let head = match changes.head.as_ref() {
+        Some(crate::git::GitHead::Branch { name, oid }) => match oid {
+            Some(oid) => json!({
+                "kind": "branch", "name": name, "oid": oid, "short_oid": short_oid(oid)
+            }),
+            None => json!({"kind": "unborn", "name": name, "oid": null, "short_oid": null}),
+        },
+        Some(crate::git::GitHead::Detached { oid }) => json!({
+            "kind": "detached", "name": null, "oid": oid, "short_oid": short_oid(oid)
+        }),
+        Some(crate::git::GitHead::Unborn { name }) => {
+            json!({"kind": "unborn", "name": name, "oid": null, "short_oid": null})
+        }
+        None => json!({"kind": "unborn", "name": null, "oid": null, "short_oid": null}),
+    };
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "repository": {
+            "vcs": "git", "root": display_path(&prepared.root),
+            "work_tree": display_path(&prepared.root),
+            "metadata_dir": prepared.metadata.as_ref().map(|value| display_path(value)),
+            "common_dir": prepared.common_dir.as_ref().map(|value| display_path(value)),
+            "worktree_kind": if prepared.metadata.as_ref().is_some_and(|value| value.is_file()) {
+                "linked"
+            } else {
+                "main"
+            },
+            "worktree_id": prepared.root.file_name().map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "main".into()),
+            "head": head, "upstream": changes.upstream, "ahead": changes.ahead,
+            "behind": changes.behind, "operation": git_operation_state_name(changes.operation),
+            "state_revision": state_revision,
+        },
+        "changes": {
+            "staged": staged, "unstaged": unstaged, "untracked": untracked,
+            "conflicted": conflicted, "ignored": ignored,
+        },
+        "counts": {
+            "staged": staged.len(), "unstaged": unstaged.len(), "untracked": untracked.len(),
+            "conflicted": conflicted.len(), "ignored": ignored.len(),
+        },
+        "conflicts": conflicted,
+        "warnings": [],
+    }))
+}
+
+fn git_changes_status_name(status: crate::fs::VcsStatus, raw_code: Option<char>) -> &'static str {
+    match raw_code {
+        Some('T') => return "type_changed",
+        Some('C') => return "copied",
+        _ => {}
+    }
+    match status {
+        crate::fs::VcsStatus::Modified => "modified",
+        crate::fs::VcsStatus::Added => "added",
+        crate::fs::VcsStatus::Deleted => "deleted",
+        crate::fs::VcsStatus::Renamed => "renamed",
+        crate::fs::VcsStatus::Untracked => "untracked",
+        crate::fs::VcsStatus::Ignored => "ignored",
+        crate::fs::VcsStatus::Conflicted => "conflicted",
+        crate::fs::VcsStatus::PropertyModified => "property_modified",
+        crate::fs::VcsStatus::Missing => "missing",
+        crate::fs::VcsStatus::External => "external",
+    }
+}
+
+fn git_operation_state_name(state: Option<crate::git::GitOperationState>) -> Option<&'static str> {
+    match state? {
+        crate::git::GitOperationState::Rebasing => Some("rebase"),
+        crate::git::GitOperationState::Merging => Some("merge"),
+        crate::git::GitOperationState::CherryPicking => Some("cherry-pick"),
+        crate::git::GitOperationState::Reverting => Some("revert"),
+        crate::git::GitOperationState::Bisecting => Some("bisect"),
+    }
+}
+
 fn git_head_oid(
     prepared: &PreparedRepository,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Option<String>, CoreError> {
+    if let Some(oid) = read_head_oid_fast(prepared) {
+        return Ok(oid);
+    }
     let output = run_git(
         ["rev-parse", "--verify", "HEAD"],
         prepared,
@@ -3033,6 +3276,61 @@ fn git_head_oid(
         return Ok(None);
     }
     Ok(Some(output.stdout_text().trim().to_string()).filter(|value| !value.is_empty()))
+}
+
+fn read_head_oid_fast(prepared: &PreparedRepository) -> Option<Option<String>> {
+    let git_dir = prepared.git_dir.as_deref()?;
+    let common_dir = prepared.common_dir.as_deref().unwrap_or(git_dir);
+    if common_dir.join("reftable").is_dir() {
+        return None;
+    }
+    let mut value = std::fs::read_to_string(git_dir.join("HEAD"))
+        .ok()?
+        .trim()
+        .to_string();
+    for _ in 0..8 {
+        if valid_git_oid(&value) {
+            return Some(Some(value));
+        }
+        let refname = value.strip_prefix("ref:")?.trim();
+        if !safe_git_refname(refname) {
+            return None;
+        }
+        let Some(next) = read_ref_fast(git_dir, common_dir, refname) else {
+            return Some(None);
+        };
+        value = next;
+    }
+    None
+}
+
+fn read_ref_fast(git_dir: &Path, common_dir: &Path, refname: &str) -> Option<String> {
+    for base in [git_dir, common_dir] {
+        if let Ok(value) = std::fs::read_to_string(base.join(refname)) {
+            return Some(value.trim().to_string());
+        }
+    }
+    let packed = std::fs::read_to_string(common_dir.join("packed-refs")).ok()?;
+    packed.lines().find_map(|line| {
+        if line.starts_with('#') || line.starts_with('^') {
+            return None;
+        }
+        let (oid, name) = line.split_once(' ')?;
+        (name.trim_end() == refname).then(|| oid.trim().to_string())
+    })
+}
+
+fn safe_git_refname(refname: &str) -> bool {
+    refname.starts_with("refs/")
+        && !refname.contains('\0')
+        && !refname.contains('\\')
+        && refname
+            .split('/')
+            .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+}
+
+fn valid_git_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 fn git_branch_name(
     prepared: &PreparedRepository,
@@ -3101,11 +3399,15 @@ fn git_operation_state(
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Option<String>, CoreError> {
-    let git_dir = run_git(["rev-parse", "--git-dir"], prepared, cancel, deadline, None)?;
-    if !git_dir.success() {
-        return Ok(None);
-    }
-    let git_dir = prepared.root.join(git_dir.stdout_text().trim());
+    let git_dir = if let Some(git_dir) = prepared.git_dir.clone() {
+        git_dir
+    } else {
+        let output = run_git(["rev-parse", "--git-dir"], prepared, cancel, deadline, None)?;
+        if !output.success() {
+            return Ok(None);
+        }
+        prepared.root.join(output.stdout_text().trim())
+    };
     let checks = [
         ("MERGE_HEAD", "merge"),
         ("rebase-merge", "rebase"),
@@ -6470,4 +6772,133 @@ fn git_sequence_control_operation(
     }
     .map_err(|error| domain_error("Git operation control", error))?;
     Ok(finish_message(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(root: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn invoke_read_runs_repository_reads_and_rejects_writes() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "kite-vcs-read-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create fixture");
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["config", "user.email", "kite@example.com"]);
+        git(&root, &["config", "user.name", "Kite"]);
+        std::fs::write(root.join("tracked.txt"), "base\n").expect("write tracked");
+        git(&root, &["add", "tracked.txt"]);
+        git(&root, &["commit", "-qm", "initial"]);
+        std::fs::write(root.join("tracked.txt"), "changed\n").expect("modify tracked");
+        std::fs::write(root.join("new.txt"), "new\n").expect("write untracked");
+
+        let status_args = json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "include_untracked": true,
+        })
+        .as_object()
+        .expect("status args")
+        .clone();
+        let status = invoke_read("git_status", &status_args, None).expect("read status");
+        assert_eq!(status["repository"]["vcs"], "git");
+        assert_eq!(status["counts"]["unstaged"], 1);
+        assert_eq!(status["counts"]["untracked"], 1);
+
+        let mut scoped_args = status_args.clone();
+        scoped_args.insert(
+            "scope".into(),
+            json!({"kind": "paths", "paths": ["tracked.txt"]}),
+        );
+        let scoped = invoke_read("git_status", &scoped_args, None).expect("scoped status");
+        assert_eq!(scoped["repository"]["head"]["kind"], "branch");
+        assert_eq!(scoped["counts"]["unstaged"], 1);
+        assert_eq!(scoped["counts"]["untracked"], 0);
+
+        let diff_args = json!({
+            "schema_version": 1,
+            "repository": root.to_string_lossy(),
+            "scope": {"kind": "paths", "paths": ["tracked.txt"]},
+            "compare": {
+                "old": {"kind": "index"},
+                "new": {"kind": "worktree"}
+            }
+        })
+        .as_object()
+        .expect("diff args")
+        .clone();
+        let diff = invoke_read("git_diff", &diff_args, None).expect("read diff");
+        assert_eq!(diff["files"][0]["path"], "tracked.txt");
+
+        let mut write_args = status_args;
+        write_args.insert("message".into(), json!("must stay blocked"));
+        let error = invoke_read("git_commit", &write_args, None).expect_err("write must fail");
+        assert_eq!(error.code, "vcs_internal_error");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn head_oid_fast_path_handles_loose_packed_unborn_and_detached_refs() {
+        let root = std::env::temp_dir().join(format!(
+            "kite-vcs-head-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let git_dir = root.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).expect("create git dir");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        let prepared = PreparedRepository {
+            root: root.clone(),
+            metadata: Some(git_dir.clone()),
+            git_dir: Some(git_dir.clone()),
+            common_dir: Some(git_dir.clone()),
+        };
+        assert_eq!(read_head_oid_fast(&prepared), Some(None));
+
+        let loose = "a".repeat(40);
+        std::fs::write(git_dir.join("refs/heads/main"), format!("{loose}\n"))
+            .expect("write loose ref");
+        assert_eq!(read_head_oid_fast(&prepared), Some(Some(loose.clone())));
+
+        std::fs::remove_file(git_dir.join("refs/heads/main")).expect("remove loose ref");
+        let packed = "b".repeat(40);
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted\n{packed} refs/heads/main\n"),
+        )
+        .expect("write packed refs");
+        assert_eq!(read_head_oid_fast(&prepared), Some(Some(packed)));
+
+        let detached = "c".repeat(40);
+        std::fs::write(git_dir.join("HEAD"), format!("{detached}\n")).expect("write detached");
+        assert_eq!(read_head_oid_fast(&prepared), Some(Some(detached)));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
