@@ -103,6 +103,12 @@ struct MindmapDocumentHostSmoke {
         host.window = window
         host.shellModel = shell
         workspace.attach(hostContext: host)
+        func expectDefaultTextTab(_ context: String) {
+            precondition(workspace.tabs.count == 1, "\(context): closing the last document must leave one default tab")
+            precondition(workspace.activeTab?.isUntitled == true, "\(context): default tab must be untitled")
+            precondition(workspace.activeTab?.route == .text, "\(context): default tab must use the text editor")
+            precondition(workspace.activeTab?.isDirty == false, "\(context): default tab must be clean")
+        }
         let router = KiteWorkbenchCommandRouter.shared
         defer { router.unregister(host); window.close() }
 
@@ -113,7 +119,7 @@ struct MindmapDocumentHostSmoke {
         precondition(workspace.tabs.count == 1 && workspace.activeTab?.route == .mindmap)
         precondition(workspace.activeTab?.path == MindmapPathIdentity.canonicalPath(source.path))
         workspace.closeActive()
-        precondition(workspace.tabs.isEmpty)
+        expectDefaultTextTab("closed imported Mindmap document")
 
         // Seed a second sheet through the canonical save path, then enter the
         // editor again via the real Workbench router.
@@ -380,7 +386,7 @@ struct MindmapDocumentHostSmoke {
         precondition(!files.fileExists(atPath: source.path) && !tab.isDirty)
         precondition(model.topics[topic]?.title == "Recovered draft")
         workspace.closeActive()
-        precondition(workspace.tabs.isEmpty)
+        expectDefaultTextTab("closed clean Mindmap document")
         precondition(router.openDocuments([copy.path], queueIfUnavailable: false))
         let reopened = workspace.activeTab!.mindmapModel!
         precondition(reopened.documentID != tab.documentID)
@@ -389,7 +395,7 @@ struct MindmapDocumentHostSmoke {
         reopened.inlineTitle = "Discard me"
         workspace.closeActive()
         workspace.confirmClose(save: false)
-        precondition(workspace.tabs.isEmpty)
+        expectDefaultTextTab("discarded dirty Mindmap document")
         precondition(router.openDocuments([copy.path], queueIfUnavailable: false))
         precondition(workspace.activeTab?.mindmapModel?.topics[topic]?.title == "Recovered draft")
         workspace.closeActive()
