@@ -1004,3 +1004,66 @@ fn settings_replace_removes_old_column_and_repository_rules() {
     );
     cleanup(&root);
 }
+
+#[test]
+fn settings_update_round_trips_auto_update_and_resets_updates_group() {
+    let root = temporary_root("updates");
+    let mut api = api_for(&root);
+    let defaults = current_settings(&mut api, "updates-default");
+    assert_eq!(defaults["updates"]["auto_update"], true);
+
+    let updated = invoke(
+        &mut api,
+        "settings_update",
+        json!({
+            "expected_revision": defaults["revision"],
+            "mode": "merge",
+            "settings": { "updates": { "auto_update": false } }
+        }),
+        "updates-disable",
+    );
+    assert_eq!(updated["changed_fields"], json!(["updates.auto_update"]));
+    assert_eq!(updated["settings"]["updates"]["auto_update"], false);
+
+    let reset = invoke(
+        &mut api,
+        "settings_reset",
+        json!({
+            "groups": ["updates"],
+            "expected_revision": updated["settings"]["revision"]
+        }),
+        "updates-reset",
+    );
+    assert_eq!(reset["reset_groups"], json!(["updates"]));
+    assert_eq!(reset["settings"]["updates"]["auto_update"], true);
+
+    let mut replacement = reset["settings"].clone();
+    replacement["updates"]["auto_update"] = json!(false);
+    let replaced = invoke(
+        &mut api,
+        "settings_update",
+        json!({
+            "expected_revision": replacement["revision"],
+            "mode": "replace",
+            "settings": replacement.clone()
+        }),
+        "updates-replace",
+    );
+    assert_eq!(replaced["settings"]["updates"]["auto_update"], false);
+
+    let mut incomplete = replacement;
+    incomplete.as_object_mut().unwrap().remove("updates");
+    let error = api
+        .invoke(
+            "settings_update",
+            json!({
+                "expected_revision": replaced["settings"]["revision"],
+                "mode": "replace",
+                "settings": incomplete
+            }),
+            context("updates-replace-incomplete"),
+        )
+        .expect_err("replace mode requires the updates group");
+    assert_eq!(error.code, "settings_invalid_value");
+    cleanup(&root);
+}

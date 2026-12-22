@@ -66,6 +66,9 @@ bash apps/macos/Tests/run-git-workspace-registry-smoke.sh
 echo "Testing document external-change recovery state..."
 bash apps/macos/Tests/run-kite-document-state-smoke.sh
 
+echo "Testing shared updater settings and capability client..."
+bash apps/macos/Tests/run-kite-capability-client-smoke.sh
+
 echo "Testing Open With catalog..."
 bash apps/macos/Tests/run-open-with-smoke.sh
 

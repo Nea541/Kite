@@ -1,6 +1,6 @@
 # Kite 更新器能力契约
 
-- 状态：Core API、CLI、MCP、确定性 fixture、Windows/macOS UI 与平台 helper handoff 已实现；真实 macOS app replacement/Gatekeeper/rollback 仍待物理机验收
+- 状态：Core API、CLI、MCP、确定性 fixture、Windows/macOS UI、自动更新协调器与平台 helper handoff 已实现；真实 macOS app replacement/Gatekeeper/rollback 仍待物理机验收
 - 实现 Issue：[#313](https://github.com/wyz541/Kite/issues/313)
 - 父 Issue：[#276](https://github.com/wyz541/Kite/issues/276)
 - 性能观测：[#60](https://github.com/wyz541/Kite/issues/60)
@@ -54,7 +54,7 @@ updater 领域实现
 - `updater_status`、取消、operation id、artifact identity、跨进程下载续传和安装日志恢复属于本契约新增要求。
 - UI 不得继续拥有更新状态机或直接调用平台安装助手。
 
-实现 PR 必须同步更新 `updater.md` 与能力迁移矩阵。P3.3 已注册六个能力、统一 operation/status/events/cancel、下载续传与 SHA-256、安装确认与 journal；双平台 UI 仍直接调用旧 updater 路径，属于 P4 迁移债务。
+实现 PR 必须同步更新 `updater.md` 与能力迁移矩阵。P3.3 已注册六个能力、统一 operation/status/events/cancel、下载续传与 SHA-256、安装确认与 journal；双平台 UI 已迁移到 Core client，更新协调器仅保留调度、进度和用户意图状态。
 
 ## 2. 规范能力标识
 
@@ -110,10 +110,10 @@ updater 领域实现
 
 正常稳定版检查顺序：
 
-1. `GET https://api.github.com/repos/wyz541/kite/releases/latest`。
+1. `GET https://api.github.com/repos/Nea541/Kite/releases/latest`。
 2. 解析 Release JSON，限制 1 MiB，并验证 tag、稳定状态、平台资产与 `digest`。
-3. API 不可用、限流或响应无效时，`GET https://github.com/wyz541/kite/releases/latest`，只接受最终跳转中的稳定 SemVer tag。
-4. 页面回退路径读取同一 tag 下的 `https://github.com/wyz541/kite/releases/download/<tag>/SHA256SUMS.txt`。
+3. API 不可用、限流或响应无效时，`GET https://github.com/Nea541/Kite/releases/latest`，只接受最终跳转中的稳定 SemVer tag。
+4. 页面回退路径读取同一 tag 下的 `https://github.com/Nea541/Kite/releases/download/<tag>/SHA256SUMS.txt`。
 5. 主分支 `Cargo.toml` 只能作为诊断提示，不能替代 Release 资产元数据或 SHA-256。
 
 `source` 输出只允许：
@@ -135,7 +135,7 @@ updater 领域实现
   "channel": "stable",
   "target": "windows-x86_64",
   "asset_name": "Kite-v0.6.94-windows-x64.zip",
-  "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+  "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
   "size": 157286400,
   "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
   "release_bound": true
@@ -147,7 +147,7 @@ updater 领域实现
 - `artifact_id` 由 `channel + target + release_tag + sha256` 确定；同一字节、同一 Release、同一平台必须得到同一 id。
 - `sha256` 必须是完整 64 位 ASCII hex，输出统一小写；不接受截断、Base64、大小写混合以外的格式变体。
 - `size` 必须为正整数且不超过 256 MiB（`268435456` 字节）。
-- `asset_url` 必须以 `https://github.com/wyz541/kite/releases/download/<release_tag>/<asset_name>` 为规范前缀。
+- `asset_url` 必须以 `https://github.com/Nea541/Kite/releases/download/<release_tag>/<asset_name>` 为规范前缀；历史 `https://github.com/wyz541/kite/releases/download/` 资产地址仅作为兼容前缀接受，且仍须匹配同一 Release tag 与 basename。
 - URL 不得包含用户名、密码、query 或 fragment；重定向可到 GitHub 资产 CDN，但每一跳必须保持 HTTPS，最多 5 跳，跨源重定向不得携带 Cookie 或 Authorization。
 - `_redirected` 响应只作为传输细节，不得改变原始 Release 来源或 artifact identity。
 - `release_bound=true` 只允许来自 `updater_check` 的 Release API/页面回退结果或由 Core 验证的等价 fixture。`updater_install` 拒绝 `release_bound=false`。
@@ -175,13 +175,13 @@ updater 领域实现
 唯一允许的更新来源：
 
 ```text
-https://api.github.com/repos/wyz541/kite/releases/latest
-https://github.com/wyz541/kite/releases/latest
-https://github.com/wyz541/kite/releases/download/
-https://raw.githubusercontent.com/wyz541/kite/main/Cargo.toml  # 仅诊断提示
+https://api.github.com/repos/Nea541/Kite/releases/latest
+https://github.com/Nea541/Kite/releases/latest
+https://github.com/Nea541/Kite/releases/download/
+https://raw.githubusercontent.com/Nea541/Kite/main/Cargo.toml  # 仅诊断提示
 ```
 
-客户端不保存 GitHub Token，不发送 `Authorization`，不使用用户 GitHub Cookie，不访问任意用户提供 URL。Fixture、代理或 DNS 都不能改变 `wyz541/kite` 这一事实源。
+客户端不保存 GitHub Token，不发送 `Authorization`，不使用用户 GitHub Cookie，不访问任意用户提供 URL。Fixture、代理或 DNS 都不能改变 `Nea541/Kite` 这一事实源；`wyz541/kite` 只作为历史 GitHub 重定向兼容路径。
 
 ### 4.2 请求头与隐私
 
@@ -190,14 +190,14 @@ https://raw.githubusercontent.com/wyz541/kite/main/Cargo.toml  # 仅诊断提示
 - `Accept: application/vnd.github+json`，仅 Release API。
 - `X-GitHub-Api-Version: 2022-11-28`，仅 Release API。
 - `Accept: application/octet-stream`，仅资产下载。
-- `User-Agent: Kite/<current-version> (+https://github.com/wyz541/kite)`。
+- `User-Agent: Kite/<current-version> (+https://github.com/Nea541/Kite)`。
 - Range 下载所需的 `Range` 头。
 
 禁止：
 
 - GitHub/浏览器 Cookie、Authorization、Git credential、企业代理凭据回显。
 - 当前工作目录、打开文件、收藏、搜索历史、设备名、用户名、安装 id、机器指纹。
-- 自动检查/自动下载遥测。v1 仅在用户明确检查更新或显式 CLI/MCP 调用时联网。
+- 自动检查/自动下载遥测。默认开启的自动更新只访问固定 Release 端点获取版本与资产元数据，并在需要时下载、校验；用户可在设置中关闭自动更新，关闭后仅手动检查或显式 CLI/MCP 调用联网。
 - 把代理 URL、用户名、密码、完整底层 TLS/HTTP 错误、文件系统绝对路径写入用户可见错误。结构化错误只返回稳定 code、必要 basename、trace id、operation id。
 
 日志可记录：
@@ -297,7 +297,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
       "channel": "stable",
       "target": "windows-x86_64",
       "asset_name": "Kite-v0.6.94-windows-x64.zip",
-      "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+      "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
       "size": 157286400,
       "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
       "release_bound": true
@@ -474,7 +474,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
     "version": "0.6.94",
     "release_tag": "v0.6.94",
     "release_name": "Kite v0.6.94",
-    "release_url": "https://github.com/wyz541/kite/releases/tag/v0.6.94",
+    "release_url": "https://github.com/Nea541/Kite/releases/tag/v0.6.94",
     "published_at": "2026-11-30T10:00:00Z",
     "release_notes": "## Highlights\n- Faster directory loading.\n"
   },
@@ -488,7 +488,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
     "channel": "stable",
     "target": "windows-x86_64",
     "asset_name": "Kite-v0.6.94-windows-x64.zip",
-    "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+    "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
     "size": 157286400,
     "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
     "release_bound": true
@@ -554,7 +554,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
         "channel": { "type": "string", "enum": ["stable"] },
         "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
         "asset_name": { "type": "string", "minLength": 1 },
-        "asset_url": { "type": "string", "pattern": "^https://github\\.com/wyz541/kite/releases/download/" },
+        "asset_url": { "type": "string", "pattern": "^https://github\\.com/(?:Nea541/Kite|wyz541/kite)/releases/download/" },
         "size": { "type": "integer", "minimum": 1, "maximum": 268435456 },
         "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
         "release_bound": { "type": "boolean", "const": true }
@@ -628,7 +628,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
     "channel": "stable",
     "target": "windows-x86_64",
     "asset_name": "Kite-v0.6.94-windows-x64.zip",
-    "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+    "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
     "size": 157286400,
     "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
     "release_bound": true
@@ -1223,7 +1223,7 @@ stdout 是 `updater_check` 的 `CoreResult`。如果没有新版本：
       "version": "0.6.94",
       "release_tag": "v0.6.94",
       "release_name": "Kite v0.6.94",
-      "release_url": "https://github.com/wyz541/kite/releases/tag/v0.6.94",
+      "release_url": "https://github.com/Nea541/Kite/releases/tag/v0.6.94",
       "published_at": "2026-11-30T10:00:00Z",
       "release_notes": ""
     },
@@ -1438,7 +1438,7 @@ CLI 安装限制：
       "channel": "stable",
       "target": "windows-x86_64",
       "asset_name": "Kite-v0.6.94-windows-x64.zip",
-      "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+      "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
       "size": 157286400,
       "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
       "release_bound": true
@@ -1483,7 +1483,7 @@ MCP 启动成功时 `isError=false`，返回 envelope；后续由 `updater_statu
       "channel": "stable",
       "target": "windows-x86_64",
       "asset_name": "Kite-v0.6.94-windows-x64.zip",
-      "asset_url": "https://github.com/wyz541/kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
+      "asset_url": "https://github.com/Nea541/Kite/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip",
       "size": 157286400,
       "sha256": "9d1d67a1e6d4bf8f4cc7ca5b2e862bb9ab72e6dd2a1f0b59f76f7c2f01851a63",
       "release_bound": true
@@ -1662,7 +1662,7 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 - [ ] `kite-cli` 的六个 capability、退出码、`--read-only`、`--confirm`、`confirmed_version` 和 `updater_status` 失败查询语义通过。
 - [ ] `kite-mcp` 从同一注册表暴露六个工具；`tools/list`、`tools/call`、annotations、structuredContent 和 progress 映射通过。
 - [ ] Windows `src/app.rs` / `src/settings_window.rs` 不再直接调用 updater 领域检查、下载、进度或安装 helper；只使用 Core client 和 snapshot。
-- [x] macOS `KiteModel.swift` 不再维护版本/资产/下载/安装状态机；`KitePlatform.installUpdate` 已删除，平台 helper 由 Core 启动。
+- [x] macOS `KiteModel.swift` 与 GPUI 更新协调器只维护展示/调度状态，不再维护版本/资产/摘要业务状态机；平台 helper 由 Core 启动。
 - [ ] UI 边界检查删除 updater 相关直接依赖，基线只减不增；不得新增豁免。
 - [x] `updater.md`、`capability-contract.md` 迁移清单和 README 文档索引由实现 PR 更新，并把状态从“待迁移”改为有证据的“部分/完全迁移”。
 - [ ] 安装 E2E 只在受控测试构建/打包环境执行，不把真实用户安装目录作为 CI fixture。
@@ -1672,7 +1672,7 @@ Issue #313 的实现按以下条件验收；契约 PR 合并只代表第 1 项�
 
 首版明确不做：
 
-- 自动检查、后台静默下载、自动安装、强制重启。
+- 自动安装、退出时静默替换、强制重启（自动检查与后台下载校验由 UI 更新协调器调度，且必须尊重用户开关）。
 - 预发布/预览通道、灰度通道、回滚到更旧版本、版本跳过策略。
 - 增量 patch、差分下载、错误字节修补、非整包 validation。
 - 任意第三方更新源、自建镜像、用户提供 URL、GitHub Token 或私有 Release。

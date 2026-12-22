@@ -231,6 +231,7 @@ impl SettingsCapability {
             "columns",
             "git",
             "tools",
+            "updates",
             "all",
         ];
         for group in &groups {
@@ -258,6 +259,7 @@ impl SettingsCapability {
             loaded.document.columns = defaults.columns;
             loaded.document.git = defaults.git;
             loaded.document.tools = defaults.tools;
+            loaded.document.updates = defaults.updates;
         } else {
             for group in &groups {
                 match group.as_str() {
@@ -267,6 +269,7 @@ impl SettingsCapability {
                     "columns" => loaded.document.columns = defaults.columns.clone(),
                     "git" => loaded.document.git = defaults.git.clone(),
                     "tools" => loaded.document.tools = defaults.tools.clone(),
+                    "updates" => loaded.document.updates = defaults.updates.clone(),
                     _ => {}
                 }
             }
@@ -378,6 +381,7 @@ pub struct SettingsDocument {
     pub columns: SettingsColumns,
     pub git: SettingsGit,
     pub tools: SettingsTools,
+    pub updates: SettingsUpdates,
 }
 
 impl Default for SettingsDocument {
@@ -392,6 +396,7 @@ impl Default for SettingsDocument {
             columns: SettingsColumns::default(),
             git: SettingsGit::default(),
             tools: SettingsTools::default(),
+            updates: SettingsUpdates::default(),
         }
     }
 }
@@ -474,6 +479,18 @@ pub struct SettingsTools {
     pub recent_applications: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsUpdates {
+    pub auto_update: bool,
+}
+
+impl Default for SettingsUpdates {
+    fn default() -> Self {
+        Self { auto_update: true }
+    }
+}
+
 struct LoadedSettings {
     document: SettingsDocument,
     found: bool,
@@ -551,6 +568,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
         "columns",
         "git",
         "tools",
+        "updates",
         "revision",
         "updated_at_unix_ms",
     ]
@@ -568,6 +586,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
             "columns",
             "git",
             "tools",
+            "updates",
             "restore_session",
             "sidebar_visible",
             "preview_visible",
@@ -603,6 +622,7 @@ fn parse_settings_bytes(bytes: &[u8]) -> Result<(SettingsDocument, bool, Vec<Str
             "columns",
             "git",
             "tools",
+            "updates",
         ] {
             if let Some(value) = sanitized.get(key) {
                 filtered.insert(key.to_string(), value.clone());
@@ -799,7 +819,15 @@ fn build_replace_settings_value(patch: Value) -> Result<Value, CoreError> {
     let object = patch
         .as_object()
         .ok_or_else(|| settings_invalid("settings", "settings must be an object"))?;
-    for required in ["startup", "appearance", "layout", "columns", "git", "tools"] {
+    for required in [
+        "startup",
+        "appearance",
+        "layout",
+        "columns",
+        "git",
+        "tools",
+        "updates",
+    ] {
         if !object.contains_key(required) {
             return Err(settings_invalid(
                 required,
@@ -966,6 +994,9 @@ fn changed_settings_fields(before: &SettingsDocument, after: &SettingsDocument) 
     }
     if before.tools.recent_applications != after.tools.recent_applications {
         fields.push("tools.recent_applications".to_string());
+    }
+    if before.updates.auto_update != after.updates.auto_update {
+        fields.push("updates.auto_update".to_string());
     }
     fields
 }

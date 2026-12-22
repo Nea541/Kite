@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::actions::*;
@@ -34,6 +34,7 @@ use crate::table::{
     FileIconKind, FileTableDelegate, column_icon_for, icon_color, icon_for, vcs_icon_badge,
     vcs_status_color,
 };
+use crate::update_center;
 use crate::windows_capability_ui;
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentMenuCommand, AgentProfileSnapshot, AppearancePreference,
@@ -44,8 +45,8 @@ use crate::windows_capability_ui::{
     agent_profile_default, apply_vcs_statuses, create_file, create_folder, default_root_path,
     device_is_network_path, device_snapshot, format_size_label, git_head_summary, git_path_summary,
     list_directory, load_agent_profiles, load_vcs_status_snapshot, open_file, paths_equal,
-    root_directory, search_directory_view, sort_entries, text_editor, update_notes,
-    validate_file_name, worse_status,
+    root_directory, search_directory_view, sort_entries, text_editor, validate_file_name,
+    worse_status,
 };
 use crate::workspace_window::WorkspaceWindow;
 use gpui_kit::assets::IconName;
@@ -67,7 +68,6 @@ use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
 use gpui_kit::*;
 use kite_core::diff::DiffEndpoint;
 use kite_core::file_watcher::{DirectoryWatcher, trace_directory_refresh};
-use serde_json::Value;
 
 const SIDEBAR_WIDTH: f32 = crate::gpui_theme::SIDEBAR_WIDTH;
 const TOOLBAR_CONTROL_HEIGHT: f32 = crate::gpui_theme::TOOLBAR_CONTROL_HEIGHT;
@@ -441,43 +441,6 @@ enum GitDialogState {
     Push(GitPushDialogState),
     Clone(GitCloneDialogState),
     Remotes(GitRemotesDialogState),
-}
-
-#[derive(Clone)]
-struct AvailableUpdate {
-    info: windows_capability_ui::UpdaterCheckUi,
-    notes: update_notes::UpdateNotesContent,
-    artifact_path: Option<PathBuf>,
-    verified: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct UpdateDownloadProgress {
-    pub downloaded_bytes: u64,
-    pub total_bytes: u64,
-    pub active: bool,
-}
-
-impl UpdateDownloadProgress {
-    pub(crate) fn fraction(self) -> Option<f64> {
-        (self.total_bytes > 0).then(|| {
-            (self.downloaded_bytes.min(self.total_bytes) as f64 / self.total_bytes as f64)
-                .clamp(0.0, 1.0)
-        })
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct SettingsUpdateState {
-    pub in_progress: bool,
-    pub status: Option<SharedString>,
-    pub status_is_error: bool,
-    pub available_version: Option<SharedString>,
-    pub current_version: Option<SharedString>,
-    pub notes: Option<SharedString>,
-    pub download_progress: Option<UpdateDownloadProgress>,
-    pub operation_id: Option<SharedString>,
-    pub update_ready: bool,
 }
 
 pub(crate) type SharedClipboard = Rc<RefCell<Option<FileClipboard>>>;
@@ -1187,10 +1150,6 @@ pub struct KiteApp {
     skipped: usize,
     error: Option<SharedString>,
     notice: Option<SharedString>,
-    update_in_progress: bool,
-    update_download_progress: Option<UpdateDownloadProgress>,
-    active_update_operation: Option<String>,
-    available_update: Option<AvailableUpdate>,
     modal: Option<ModalState>,
     clipboard: SharedClipboard,
     load_generation: u64,
@@ -1602,10 +1561,6 @@ impl KiteApp {
             skipped: 0,
             error: None,
             notice: None,
-            update_in_progress: false,
-            update_download_progress: None,
-            active_update_operation: None,
-            available_update: None,
             modal: None,
             clipboard,
             load_generation: 0,
@@ -1860,8 +1815,7 @@ impl KiteApp {
     }
 
     pub(crate) fn open_agent_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let initial_update_state = self.settings_update_state();
-        match settings_window::open_agent_settings_window(cx.entity(), initial_update_state, cx) {
+        match settings_window::open_agent_settings_window(cx.entity(), cx) {
             Ok(()) => {
                 self.error = None;
             }
@@ -2832,7 +2786,6 @@ impl KiteApp {
             || self.column_search_path.is_some()
             || self.address_editing
             || self.modal.is_some()
-            || self.available_update.is_some()
             || event.keystroke.modifiers.control
             || event.keystroke.modifiers.alt
             || event.keystroke.modifiers.platform
@@ -4379,340 +4332,10 @@ impl KiteApp {
     fn check_for_updates(
         &mut self,
         _: &CheckForUpdates,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.update_in_progress {
-            self.notice = Some("正在检查、下载或安装 Kite 更新…".into());
-            cx.notify();
-            return;
-        }
-        self.update_in_progress = true;
-        self.error = None;
-        self.notice = Some("正在检查 Kite 更新…".into());
-        cx.notify();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async { windows_capability_ui::check_for_update() })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.update_in_progress = false;
-                match result {
-                    Ok(update) => this.offer_update(update, window, cx),
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.to_string().into());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn offer_update(
-        &mut self,
-        update: windows_capability_ui::UpdaterCheckUi,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let notes = update_notes::parse_release_notes(&update.release_notes);
-        if update.update_available {
-            let readiness_error = (!update.install_supported || update.artifact.is_none())
-                .then(|| "当前版本无法在此安装更新，请前往 Release 页面手动安装".to_string());
-            self.error = readiness_error.map(SharedString::from);
-            self.notice = Some(
-                format!(
-                    "发现 Kite {} 新版本，可在设置中下载安装",
-                    update.latest_version
-                )
-                .into(),
-            );
-            self.available_update = Some(AvailableUpdate {
-                info: update,
-                notes,
-                artifact_path: None,
-                verified: false,
-            });
-        } else {
-            self.error = None;
-            self.notice = Some(format!("Kite {} 已是最新版本", update.current_version).into());
-            self.available_update = None;
-        }
-        cx.notify();
-    }
-
-    fn open_update_release_notes(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self
-            .available_update
-            .as_ref()
-            .map(|update| update.info.release_url.clone())
-        else {
-            return;
-        };
-        if !url.starts_with("https://github.com/wyz541/kite/releases/") {
-            self.notice = None;
-            self.error = Some("发布说明地址无效。".into());
-            cx.notify();
-            return;
-        }
-        if let Err(error) = open::that(url) {
-            self.notice = None;
-            self.error = Some(format!("无法打开完整发布说明：{error}").into());
-            cx.notify();
-        }
-    }
-
-    fn start_update_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_in_progress {
-            return;
-        }
-        let Some(update) = self.available_update.clone() else {
-            return;
-        };
-        if !update.info.update_available {
-            return;
-        }
-        if update.verified && update.artifact_path.is_some() {
-            self.prompt_install_update(window, cx);
-            return;
-        }
-        let Some(artifact) = update.info.artifact.clone() else {
-            self.notice = None;
-            self.error = Some("更新器没有返回已绑定的 Release 资产。".into());
-            cx.notify();
-            return;
-        };
-        if !update.info.install_supported {
-            self.notice = None;
-            self.error = Some("当前版本无法在此安装更新，请前往 Release 页面手动安装。".into());
-            cx.notify();
-            return;
-        }
-
-        let version = update.info.latest_version.clone();
-        let total_bytes = artifact.get("size").and_then(Value::as_u64).unwrap_or(0);
-        self.update_in_progress = true;
-        self.error = None;
-        self.update_download_progress = Some(UpdateDownloadProgress {
-            downloaded_bytes: 0,
-            total_bytes,
-            active: true,
-        });
-        self.notice = Some(format!("正在下载 Kite {version}…").into());
-        cx.notify();
-
-        let current_operation = Arc::new(Mutex::new(None::<String>));
-        let finished = Arc::new(AtomicBool::new(false));
-        let progress_operation = current_operation.clone();
-        let progress_finished = finished.clone();
-        let progress_version = version.clone();
-        let progress_entity = cx.entity();
-        cx.spawn_in(window, async move |this, cx| {
-            let progress_task = cx.spawn(async move |cx| {
-                loop {
-                    if progress_finished.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let operation_id = progress_operation
-                        .lock()
-                        .ok()
-                        .and_then(|operation| operation.clone());
-                    if let Some(operation_id) = operation_id {
-                        let result = cx
-                            .background_spawn(async move {
-                                windows_capability_ui::updater_operation_status(
-                                    &operation_id,
-                                    1_000,
-                                )
-                            })
-                            .await;
-                        if let Ok(operation) = result {
-                            let version = progress_version.clone();
-                            progress_entity.update(cx, |this, cx| {
-                                this.apply_updater_operation(&operation, &version, cx);
-                            });
-                        }
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
-                }
-            });
-            let operation_slot = current_operation.clone();
-            let result = cx
-                .background_spawn(async move { run_updater_prepare(artifact, operation_slot) })
-                .await;
-            finished.store(true, Ordering::Relaxed);
-            let _ = progress_task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.update_in_progress = false;
-                this.active_update_operation = None;
-                this.update_download_progress = None;
-                match result {
-                    Ok(artifact_path) => {
-                        this.error = None;
-                        this.notice =
-                            Some(format!("Kite {version} 已下载并完成 SHA-256 校验").into());
-                        if let Some(available) = this.available_update.as_mut() {
-                            available.artifact_path = Some(artifact_path);
-                            available.verified = true;
-                        }
-                        this.prompt_install_update(window, cx);
-                    }
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn apply_updater_operation(
-        &mut self,
-        operation: &windows_capability_ui::UpdaterOperationUi,
-        version: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.active_update_operation =
-            (!operation.operation_id.is_empty()).then(|| operation.operation_id.clone());
-        self.update_download_progress = Some(UpdateDownloadProgress {
-            downloaded_bytes: operation.downloaded_bytes,
-            total_bytes: operation.total_bytes,
-            active: !operation.is_terminal(),
-        });
-        self.notice = Some(updater_operation_status_text(operation, version).into());
-        cx.notify();
-    }
-
-    fn prompt_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(update) = self.available_update.as_ref() else {
-            return;
-        };
-        if !update.verified || update.artifact_path.is_none() {
-            return;
-        }
-        let version = update.info.latest_version.clone();
-        let current = update.info.current_version.clone();
-        let message = format!("安装 Kite {version} 并重启？");
-        let detail = format!(
-            "当前版本：{current}\n目标版本：{version}\n安装由 Kite Core 校验并交给平台助手执行。应用将退出并重启。"
-        );
-        let answers = [PromptButton::ok("安装并重启"), PromptButton::cancel("取消")];
-        let answer = window.prompt(PromptLevel::Warning, &message, Some(&detail), &answers, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(choice) = answer.await else {
-                return;
-            };
-            if choice != 0 {
-                return;
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.install_prepared_update(window, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn install_prepared_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_in_progress {
-            return;
-        }
-        let Some(update) = self.available_update.clone() else {
-            return;
-        };
-        if !update.verified {
-            return;
-        }
-        let Some(artifact_path) = update.artifact_path else {
-            return;
-        };
-        let Some(artifact) = update.info.artifact.clone() else {
-            return;
-        };
-        let version = update.info.latest_version.clone();
-        self.update_in_progress = true;
-        self.error = None;
-        self.update_download_progress = Some(UpdateDownloadProgress {
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            active: true,
-        });
-        self.notice = Some(format!("正在准备安装 Kite {version}…").into());
-        cx.notify();
-
-        let current_operation = Arc::new(Mutex::new(None::<String>));
-        let finished = Arc::new(AtomicBool::new(false));
-        let progress_operation = current_operation.clone();
-        let progress_finished = finished.clone();
-        let progress_version = version.clone();
-        let progress_entity = cx.entity();
-        cx.spawn_in(window, async move |this, cx| {
-            let progress_task = cx.spawn(async move |cx| {
-                loop {
-                    if progress_finished.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let operation_id = progress_operation
-                        .lock()
-                        .ok()
-                        .and_then(|operation| operation.clone());
-                    if let Some(operation_id) = operation_id {
-                        let result = cx
-                            .background_spawn(async move {
-                                windows_capability_ui::updater_operation_status(
-                                    &operation_id,
-                                    1_000,
-                                )
-                            })
-                            .await;
-                        if let Ok(operation) = result {
-                            let version = progress_version.clone();
-                            progress_entity.update(cx, |this, cx| {
-                                this.apply_updater_operation(&operation, &version, cx);
-                            });
-                        }
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
-                }
-            });
-            let operation_slot = current_operation.clone();
-            let install_version = version.clone();
-            let result = cx
-                .background_spawn(async move {
-                    run_updater_install(artifact_path, artifact, install_version, operation_slot)
-                })
-                .await;
-            finished.store(true, Ordering::Relaxed);
-            let _ = progress_task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.update_in_progress = false;
-                this.active_update_operation = None;
-                this.update_download_progress = None;
-                match result {
-                    Ok(()) => {
-                        this.error = None;
-                        this.notice = Some(
-                            format!("Kite {version} 已交给平台安装助手，正在退出并重启…").into(),
-                        );
-                        cx.notify();
-                        window.defer(cx, |_, cx| cx.quit());
-                    }
-                    Err(error) => {
-                        this.notice = None;
-                        this.error = Some(error.into());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
+        update_center::check(cx, true);
     }
 
     fn set_default_explorer(
@@ -7262,8 +6885,20 @@ impl KiteApp {
     }
 
     fn open_settings_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let initial_update_state = self.settings_update_state();
-        match settings_window::open_settings_window(cx.entity(), initial_update_state, cx) {
+        match settings_window::open_settings_window(cx.entity(), cx) {
+            Ok(()) => {
+                self.error = None;
+            }
+            Err(error) => {
+                self.notice = None;
+                self.error = Some(error.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_updates_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        match settings_window::open_updates_settings_window(cx.entity(), cx) {
             Ok(()) => {
                 self.error = None;
             }
@@ -7290,74 +6925,8 @@ impl KiteApp {
         self.show_size_column = preferences.size_column_visible;
         self.preferred_column_width = preferences.column_width;
         self.start_git_auto_fetch(git_auto_fetch, git_auto_fetch_minutes, cx);
+        update_center::set_auto_update_enabled(cx, preferences.updates_auto_update);
         cx.notify();
-    }
-
-    pub(crate) fn settings_update_state(&self) -> SettingsUpdateState {
-        let available = self.available_update.as_ref();
-        SettingsUpdateState {
-            in_progress: self.update_in_progress,
-            status: self.error.clone().or_else(|| self.notice.clone()),
-            status_is_error: self.error.is_some(),
-            available_version: available.map(|update| update.info.latest_version.clone().into()),
-            current_version: available.map(|update| update.info.current_version.clone().into()),
-            notes: available.and_then(|update| update_notes_preview(&update.notes)),
-            download_progress: self.update_download_progress,
-            operation_id: self.active_update_operation.clone().map(SharedString::from),
-            update_ready: available.is_some_and(|update| update.verified),
-        }
-    }
-
-    pub(crate) fn check_for_updates_from_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.check_for_updates(&CheckForUpdates, window, cx);
-    }
-
-    pub(crate) fn start_update_download_from_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_update_download(window, cx);
-    }
-
-    pub(crate) fn cancel_update_from_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(operation_id) = self.active_update_operation.clone() else {
-            return;
-        };
-        self.notice = Some("正在取消 Kite 更新操作…".into());
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    windows_capability_ui::cancel_updater_operation(&operation_id)
-                })
-                .await;
-            let _ = this.update_in(cx, |this, _, cx| match result {
-                Ok(operation) => {
-                    this.notice = Some(updater_operation_status_text(&operation, "").into());
-                    this.error = None;
-                    cx.notify();
-                }
-                Err(error) => {
-                    this.notice = None;
-                    this.error = Some(error.to_string().into());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn open_update_release_notes_from_settings(&mut self, cx: &mut Context<Self>) {
-        self.open_update_release_notes(cx);
     }
 
     pub(crate) fn set_default_explorer_from_settings(
@@ -7801,6 +7370,39 @@ impl KiteApp {
         } else {
             "切换到深色主题"
         };
+        let update_indicator = update_center::sidebar_indicator(cx).map(|(label, fraction)| {
+            h_flex()
+                .gap(px(4.))
+                .items_center()
+                .child(
+                    Button::new("sidebar-update")
+                        .ghost()
+                        .compact()
+                        .label(label)
+                        .tooltip("打开更新设置")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_updates_window(window, cx)
+                        })),
+                )
+                .when_some(fraction, |this, fraction| {
+                    this.child(
+                        div()
+                            .w(px(36.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(cx.theme().border)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px((36. * fraction).max(2.)))
+                                    .rounded_full()
+                                    .bg(cx.theme().primary),
+                            ),
+                    )
+                })
+                .into_any_element()
+        });
 
         v_flex()
             .w(px(SIDEBAR_WIDTH))
@@ -7858,6 +7460,7 @@ impl KiteApp {
                                 this.open_settings_window(window, cx)
                             })),
                     )
+                    .when_some(update_indicator, |this, indicator| this.child(indicator))
                     .child(div().flex_1())
                     .child(
                         Button::new("sidebar-theme")
@@ -11569,146 +11172,6 @@ fn same_quick_links(left: &[QuickLink], right: &[QuickLink]) -> bool {
         })
 }
 
-fn store_updater_operation(
-    slot: &Arc<Mutex<Option<String>>>,
-    operation: &windows_capability_ui::UpdaterOperationUi,
-) {
-    if let Ok(mut current) = slot.lock() {
-        *current = (!operation.operation_id.is_empty()).then(|| operation.operation_id.clone());
-    }
-}
-
-fn wait_for_updater_operation(
-    operation_id: &str,
-) -> Result<windows_capability_ui::UpdaterOperationUi, String> {
-    loop {
-        let operation = windows_capability_ui::updater_operation_status(operation_id, 1_000)
-            .map_err(|error| error.to_string())?;
-        if operation.is_terminal() {
-            return Ok(operation);
-        }
-        std::thread::sleep(Duration::from_millis(120));
-    }
-}
-
-fn run_updater_prepare(
-    artifact: Value,
-    operation_slot: Arc<Mutex<Option<String>>>,
-) -> Result<PathBuf, String> {
-    let download = windows_capability_ui::start_updater_download(artifact.clone())
-        .map_err(|error| error.to_string())?;
-    store_updater_operation(&operation_slot, &download);
-    let download = wait_for_updater_operation(&download.operation_id)?;
-    if !download.is_success() {
-        return Err(updater_operation_failure(&download));
-    }
-    let artifact_path = download
-        .artifact_path
-        .ok_or_else(|| "下载完成但更新器未返回资产路径".to_string())?;
-    let verify = windows_capability_ui::verify_updater_artifact(&artifact_path, artifact)
-        .map_err(|error| error.to_string())?;
-    store_updater_operation(&operation_slot, &verify);
-    let verify = wait_for_updater_operation(&verify.operation_id)?;
-    if !verify.is_success() {
-        return Err(updater_operation_failure(&verify));
-    }
-    Ok(artifact_path)
-}
-
-fn run_updater_install(
-    artifact_path: PathBuf,
-    artifact: Value,
-    version: String,
-    operation_slot: Arc<Mutex<Option<String>>>,
-) -> Result<(), String> {
-    let install =
-        windows_capability_ui::install_updater_artifact(&artifact_path, artifact, &version)
-            .map_err(|error| error.to_string())?;
-    store_updater_operation(&operation_slot, &install);
-    let install = wait_for_updater_operation(&install.operation_id)?;
-    if install.is_success() {
-        Ok(())
-    } else {
-        Err(updater_operation_failure(&install))
-    }
-}
-
-fn updater_operation_failure(operation: &windows_capability_ui::UpdaterOperationUi) -> String {
-    let message = operation
-        .error_message
-        .clone()
-        .unwrap_or_else(|| "更新操作未成功".to_string());
-    match operation.error_code.as_deref() {
-        Some(code) => format!("{code}：{message}"),
-        None => message,
-    }
-}
-
-fn updater_operation_status_text(
-    operation: &windows_capability_ui::UpdaterOperationUi,
-    version: &str,
-) -> String {
-    let version = if version.is_empty() {
-        String::new()
-    } else {
-        format!(" Kite {version}")
-    };
-    let percent = operation
-        .fraction()
-        .map(|fraction| (fraction * 100.0).round() as u32);
-    match operation.state.as_str() {
-        "failed" | "timed_out" => updater_operation_failure(operation),
-        "cancelled" => "更新操作已取消".to_string(),
-        "succeeded" | "handed_off" => format!("{version}更新操作已完成").trim().to_string(),
-        _ => match operation.phase.as_str() {
-            "downloading" => match percent {
-                Some(percent) => format!(
-                    "正在下载{version}… {percent}% · {} / {}",
-                    windows_capability_ui::format_size_label(operation.downloaded_bytes),
-                    windows_capability_ui::format_size_label(operation.total_bytes)
-                ),
-                None => format!("正在下载{version}…"),
-            },
-            "verifying" => format!("正在校验{version}…"),
-            "staging" => format!("正在准备安装{version}…"),
-            "waiting_for_exit" => format!("等待 Kite 退出以安装{version}…"),
-            "replacing" => format!("正在安装{version}…"),
-            "launching" => format!("正在启动{version}…"),
-            "rolling_back" => format!("安装失败，正在回滚{version}…"),
-            "cleanup" => "正在清理更新文件…".to_string(),
-            phase if !phase.is_empty() => format!("正在处理{version}：{phase}"),
-            _ => format!("正在处理{version}…"),
-        },
-    }
-}
-
-fn update_notes_preview(notes: &update_notes::UpdateNotesContent) -> Option<SharedString> {
-    let mut lines = Vec::new();
-    if let Some(summary) = notes.summary.as_deref() {
-        lines.push(summary.to_string());
-    }
-    for section in &notes.sections {
-        if !section.title.is_empty() {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push(section.title.clone());
-        }
-        lines.extend(section.items.iter().map(|item| format!("• {item}")));
-    }
-
-    let mut preview = lines.join("\n");
-    if preview.trim().is_empty() {
-        return None;
-    }
-    const PREVIEW_CHAR_LIMIT: usize = 1_200;
-    if preview.chars().count() > PREVIEW_CHAR_LIMIT {
-        preview = preview.chars().take(PREVIEW_CHAR_LIMIT).collect::<String>();
-        preview.push_str("\n…");
-    }
-    Some(preview.into())
-}
-
 fn load_directory_snapshot(path: &Path, sort: SortSpec) -> Result<DirectorySnapshot, String> {
     if shell_fs::is_shell_namespace_path(path) {
         shell_fs::load_directory(path, sort)
@@ -12766,10 +12229,10 @@ impl KiteApp {
         };
         let error = self.error.clone();
         let notice = self.notice.clone();
-        let update_download_fraction = self
-            .update_download_progress
+        let update_download_fraction = update_center::download_progress(cx)
             .and_then(|progress| progress.fraction())
             .map(|fraction| fraction as f32);
+        let update_footer = update_center::footer_status(cx);
         let loading = self.loading;
         let active_search = self.active_search.clone();
         let search_truncated = self.search_truncated;
@@ -12844,7 +12307,9 @@ impl KiteApp {
         } else {
             SharedString::from(format!("{} 个项目", item_count))
         };
-        let footer_right = if let Some(notice) = notice {
+        let footer_right = if let Some((status, _)) = update_footer {
+            status
+        } else if let Some(notice) = notice {
             notice
         } else if selected_exists {
             SharedString::from(if selected_size.is_empty() {
@@ -13345,7 +12810,8 @@ mod clipboard_tests {
 
 #[cfg(test)]
 mod update_ui_tests {
-    use super::update_notes_preview;
+    use crate::update_center::update_notes_preview;
+    use crate::windows_capability_ui::update_notes;
 
     #[test]
     fn settings_notes_preview_keeps_user_facing_sections() {

@@ -2794,6 +2794,7 @@ pub struct UiPreferences {
     pub git_branch_favorites: BTreeMap<String, BTreeSet<String>>,
     pub git_protected_patterns: BTreeMap<String, BTreeSet<String>>,
     pub tool_policy: ToolPolicy,
+    pub updates_auto_update: bool,
     pub warnings: Vec<String>,
 }
 impl Default for UiPreferences {
@@ -2817,6 +2818,7 @@ impl Default for UiPreferences {
             git_branch_favorites: BTreeMap::new(),
             git_protected_patterns: BTreeMap::new(),
             tool_policy: ToolPolicy::default(),
+            updates_auto_update: true,
             warnings: Vec::new(),
         }
     }
@@ -2839,6 +2841,7 @@ impl UiPreferences {
             "columns": { "default_rule": self.default_column_rule, "rules": self.column_rules },
             "git": { "auto_fetch": self.git_auto_fetch, "auto_fetch_minutes": self.git_auto_fetch_minutes, "branch_favorites": self.git_branch_favorites, "protected_patterns": self.git_protected_patterns },
             "tools": { "pinned": self.tool_policy.pinned_tool_ids, "hidden": self.tool_policy.hidden_tool_ids, "order": self.tool_policy.user_order, "recent": self.tool_policy.recent_tool_ids, "recent_applications": self.open_with_recent_application_ids },
+            "updates": { "auto_update": self.updates_auto_update },
         })
     }
 }
@@ -2858,6 +2861,8 @@ struct SettingsWire {
     git: GitWire,
     #[serde(default)]
     tools: ToolsWire,
+    #[serde(default)]
+    updates: UpdatesWire,
 }
 #[derive(Default, Deserialize)]
 struct StartupWire {
@@ -2935,6 +2940,16 @@ struct ToolsWire {
     #[serde(default)]
     recent_applications: Vec<String>,
 }
+#[derive(Deserialize)]
+struct UpdatesWire {
+    #[serde(default = "default_true")]
+    auto_update: bool,
+}
+impl Default for UpdatesWire {
+    fn default() -> Self {
+        Self { auto_update: true }
+    }
+}
 fn default_true() -> bool {
     true
 }
@@ -2983,6 +2998,7 @@ fn preferences_from_value(data: &Value) -> Result<UiPreferences, String> {
             user_order: wire.tools.order,
             recent_tool_ids: wire.tools.recent,
         },
+        updates_auto_update: wire.updates.auto_update,
         warnings,
     })
 }
@@ -5756,6 +5772,23 @@ mod tests {
         assert_eq!(value["startup"]["restore_session"], true);
         assert_eq!(value["layout"]["sidebar_visible"], true);
         assert_eq!(value["appearance"], "system");
+        assert_eq!(value["updates"]["auto_update"], true);
+    }
+
+    #[test]
+    fn ui_preferences_project_the_update_policy_from_settings() {
+        let preferences = preferences_from_value(&json!({
+            "settings": {
+                "revision": "rev_updates",
+                "updates": { "auto_update": false }
+            }
+        }))
+        .expect("parse update preferences");
+        assert!(!preferences.updates_auto_update);
+        assert_eq!(
+            preferences.settings_value()["updates"]["auto_update"],
+            false
+        );
     }
     #[test]
     fn git_scope_uses_repository_relative_paths() {

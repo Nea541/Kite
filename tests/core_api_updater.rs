@@ -447,6 +447,12 @@ fn updater_check_selects_the_exact_platform_artifact() {
         result.data["install_support"]["requires_confirmation"],
         true
     );
+    assert_eq!(result.data["install_support"]["supported"], true);
+    assert!(
+        result.data["install_support"]["target_path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("fixture-Kite.exe"))
+    );
     let _ = fs::remove_dir_all(root);
 }
 

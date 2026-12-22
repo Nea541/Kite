@@ -11,10 +11,11 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const RELEASE_API_URL: &str = "https://api.github.com/repos/wyz541/kite/releases/latest";
-const LATEST_RELEASE_PAGE_URL: &str = "https://github.com/wyz541/kite/releases/latest";
-const MAIN_MANIFEST_URL: &str = "https://raw.githubusercontent.com/wyz541/kite/main/Cargo.toml";
-const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/wyz541/kite/releases/download/";
+const RELEASE_API_URL: &str = "https://api.github.com/repos/Nea541/Kite/releases/latest";
+const LATEST_RELEASE_PAGE_URL: &str = "https://github.com/Nea541/Kite/releases/latest";
+const MAIN_MANIFEST_URL: &str = "https://raw.githubusercontent.com/Nea541/Kite/main/Cargo.toml";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Nea541/Kite/releases/download/";
+const LEGACY_RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/wyz541/kite/releases/download/";
 const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -31,7 +32,7 @@ const DOWNLOAD_RETRY_DELAYS: [Duration; 4] = [
 const USER_AGENT: &str = concat!(
     "Kite/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/wyz541/kite)"
+    " (+https://github.com/Nea541/Kite)"
 );
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +280,7 @@ fn fetch_redirected_release() -> Result<GithubRelease, String> {
     Ok(GithubRelease {
         tag_name: tag.to_string(),
         name: Some(format!("Kite {tag}")),
-        html_url: format!("https://github.com/wyz541/kite/releases/tag/{tag}"),
+        html_url: format!("https://github.com/Nea541/Kite/releases/tag/{tag}"),
         body: Some("GitHub Release 未提供可读取的更新说明。".to_string()),
         published_at: None,
         draft: false,
@@ -430,11 +431,13 @@ pub(crate) fn validate_asset_name(name: &str) -> Result<(), String> {
 }
 
 fn validate_asset_url(url: &str) -> Result<(), String> {
-    if !url
-        .to_ascii_lowercase()
-        .starts_with(RELEASE_DOWNLOAD_PREFIX)
-        || url.contains(char::is_whitespace)
-    {
+    let prefix_ok = [RELEASE_DOWNLOAD_PREFIX, LEGACY_RELEASE_DOWNLOAD_PREFIX]
+        .iter()
+        .any(|prefix| {
+            url.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        });
+    if !prefix_ok || url.contains(char::is_whitespace) {
         return Err("更新包地址不在 Kite Release 中".to_string());
     }
     Ok(())
@@ -1500,7 +1503,7 @@ mod tests {
         json!({
             "tag_name": format!("v{version}"),
             "name": format!("Kite v{version}"),
-            "html_url": format!("https://github.com/wyz541/kite/releases/tag/v{version}"),
+            "html_url": format!("https://github.com/Nea541/Kite/releases/tag/v{version}"),
             "body": "Release notes",
             "published_at": "2026-10-27T10:00:00Z",
             "draft": false,
@@ -1510,19 +1513,19 @@ mod tests {
                     "name": format!("Kite-v{version}-windows-x64.zip"),
                     "size": 2345,
                     "digest": format!("sha256:{digest}"),
-                    "browser_download_url": format!("https://github.com/wyz541/kite/releases/download/v{version}/Kite-v{version}-windows-x64.zip")
+                    "browser_download_url": format!("https://github.com/Nea541/Kite/releases/download/v{version}/Kite-v{version}-windows-x64.zip")
                 },
                 {
                     "name": "Kite.exe",
                     "size": 1234,
                     "digest": format!("sha256:{digest}"),
-                    "browser_download_url": format!("https://github.com/wyz541/kite/releases/download/v{version}/Kite.exe")
+                    "browser_download_url": format!("https://github.com/Nea541/Kite/releases/download/v{version}/Kite.exe")
                 },
                 {
                     "name": format!("Kite-v{version}-macOS-arm64.zip"),
                     "size": 5678,
                     "digest": format!("sha256:{digest}"),
-                    "browser_download_url": format!("https://github.com/wyz541/kite/releases/download/v{version}/Kite-v{version}-macOS-arm64.zip")
+                    "browser_download_url": format!("https://github.com/Nea541/Kite/releases/download/v{version}/Kite-v{version}-macOS-arm64.zip")
                 }
             ]
         })
@@ -2118,6 +2121,10 @@ semver = { version = "1" }
 
     #[test]
     fn update_url_must_stay_in_kite_release() {
+        assert!(
+            validate_asset_url("https://github.com/Nea541/Kite/releases/download/v0.6.13/Kite.exe")
+                .is_ok()
+        );
         assert!(
             validate_asset_url("https://github.com/wyz541/kite/releases/download/v0.6.13/Kite.exe")
                 .is_ok()

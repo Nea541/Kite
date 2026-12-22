@@ -483,6 +483,19 @@ struct KiteSettingsView: View {
             settingsSection("版本") {
                 SettingsCard {
                     SettingsRow(
+                        title: "自动更新",
+                        detail: "启动后及每小时检查 GitHub Releases，自动下载并校验新版本；完成后提示重启安装。关闭后仅在手动检查时访问更新服务。"
+                    ) {
+                        Toggle("", isOn: autoUpdateBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .accessibilityLabel("自动更新")
+                    }
+
+                    SettingsDivider()
+
+                    SettingsRow(
                         title: "当前版本",
                         detail: "Kite \(KiteSettingsView.appVersion)"
                     ) {
@@ -501,13 +514,15 @@ struct KiteSettingsView: View {
                             }
                         }
                         .controlSize(.small)
-                        .disabled(model.updateInProgress)
+                        .disabled(model.updateInProgress || model.automaticUpdateCheckInProgress || model.updateReadyForInstall)
                     }
 
                     if let latestVersion = model.updateLatestVersion {
                         SettingsDivider()
                         SettingsRow(
-                            title: "Kite \(latestVersion) 可用",
+                            title: model.updateReadyForInstall
+                                ? "Kite \(latestVersion) 已准备好"
+                                : "Kite \(latestVersion) 可用",
                             detail: "当前版本：\(KiteSettingsView.appVersion)"
                         ) {
                             HStack(spacing: 8) {
@@ -516,7 +531,7 @@ struct KiteSettingsView: View {
                                 }
                                 .controlSize(.small)
 
-                                Button("下载并安装") {
+                                Button(model.updateReadyForInstall ? "安装并重启" : "下载更新") {
                                     model.installAvailableUpdate()
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -603,7 +618,9 @@ struct KiteSettingsView: View {
 
     private var shouldShowUpdateStatus: Bool {
         !model.updateInProgress
-            && (model.updateLatestVersion == nil || model.errorMessage != nil)
+            && (model.updateLatestVersion == nil
+                || model.errorMessage != nil
+                || model.updateReadyForInstall)
     }
 
     private var aboutSettings: some View {
@@ -641,6 +658,13 @@ struct KiteSettingsView: View {
                 .tracking(0.5)
             content()
         }
+    }
+
+    private var autoUpdateBinding: Binding<Bool> {
+        Binding(
+            get: { model.preferences.autoUpdate },
+            set: { model.setAutoUpdateEnabled($0) }
+        )
     }
 
     private var restoreSessionBinding: Binding<Bool> {

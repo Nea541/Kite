@@ -83,6 +83,8 @@ mod table;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod tabs;
 #[cfg(any(windows, feature = "gpui-preview"))]
+mod update_center;
+#[cfg(any(windows, feature = "gpui-preview"))]
 mod windows_capability_ui;
 #[cfg(any(windows, feature = "gpui-preview"))]
 mod workspace_window;
@@ -130,6 +132,7 @@ fn main() {
                 cx.new(|cx| KiteWindow::new(window, cx))
             })
             .expect("failed to open Kite window");
+            update_center::init(cx);
             schedule_noncritical_startup(cx);
         });
 }

@@ -902,7 +902,11 @@ final class KiteModel: ObservableObject {
     @Published private(set) var updateReleaseNotes: String?
     @Published private(set) var activeUpdateOperationID: String?
     @Published private(set) var updateCancelRequested = false
+    @Published private(set) var updateReadyForInstall = false
+    @Published private(set) var automaticUpdateCheckInProgress = false
     private var pendingUpdate: KiteUpdaterCheck?
+    private var preparedUpdateArtifactPath: String?
+    private var updateAutoCheckTask: Task<Void, Never>?
     @Published var activeColumnSearchPath: String?
     @Published var columnSearchText = ""
     @Published var columnSearchSelectionPath: String?
@@ -937,6 +941,7 @@ final class KiteModel: ObservableObject {
         loadPeripheralStateInBackground()
         updateContentSearchPowerPolicy()
         scheduleGitAutoFetch()
+        scheduleAutomaticUpdates()
         contentSearchPowerPolicyTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -957,6 +962,7 @@ final class KiteModel: ObservableObject {
         directoryNavigationTask?.cancel()
         columnRefreshTask?.cancel()
         gitAutoFetchTask?.cancel()
+        updateAutoCheckTask?.cancel()
         peripheralStateTask?.cancel()
         for task in tabHydrationTasks.values {
             task.cancel()
@@ -970,6 +976,19 @@ final class KiteModel: ObservableObject {
         updatePreferences { $0.gitAutoFetch = enabled }
         gitAutoFetchEnabled = preferences.gitAutoFetch
         scheduleGitAutoFetch()
+    }
+
+    func setAutoUpdateEnabled(_ enabled: Bool) {
+        updatePreferences { $0.autoUpdate = enabled }
+        guard preferences.autoUpdate == enabled else { return }
+        if enabled {
+            scheduleAutomaticUpdates(immediate: true)
+        } else if !automaticUpdateCheckInProgress {
+            // Let an in-flight download finish; the loop exits as soon as it
+            // returns. Cancelling the task here would orphan the Core operation.
+            updateAutoCheckTask?.cancel()
+            updateAutoCheckTask = nil
+        }
     }
 
     func beginCapture() {
@@ -1083,6 +1102,39 @@ final class KiteModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard let self, self.gitStatusMessage == message else { return }
             self.gitStatusMessage = nil
+        }
+    }
+
+    private static var automaticUpdatesAllowed: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["KITE_DISABLE_AUTO_UPDATE"] == nil,
+              environment["KITE_MINDMAP_ACCEPTANCE"] == nil,
+              environment["KITE_CAPTURE_ACCEPTANCE"] == nil else {
+            return false
+        }
+        return Bundle.main.bundleIdentifier == "com.wyz541.kite"
+    }
+
+    private func scheduleAutomaticUpdates(immediate: Bool = false) {
+        updateAutoCheckTask?.cancel()
+        updateAutoCheckTask = nil
+        guard preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
+        let initialDelay: UInt64 = immediate ? 0 : 15_000_000_000
+        updateAutoCheckTask = Task { [weak self] in
+            if initialDelay > 0 {
+                try? await Task.sleep(nanoseconds: initialDelay)
+            }
+            while !Task.isCancelled {
+                let shouldContinue: Bool
+                do {
+                    guard let self else { return }
+                    guard self.preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
+                    await self.performUpdateCheck(manual: false)
+                    shouldContinue = self.preferences.autoUpdate
+                }
+                guard !Task.isCancelled, shouldContinue else { return }
+                try? await Task.sleep(nanoseconds: 60 * 60 * 1_000_000_000)
+            }
         }
     }
 
@@ -3715,37 +3767,71 @@ final class KiteModel: ObservableObject {
     }
 
     func checkForUpdates() {
-        guard !updateInProgress else { return }
-        updateInProgress = true
-        updateCancelRequested = false
-        activeUpdateOperationID = nil
-        updateStatusMessage = "正在检查 Kite 更新…"
-        updateDownload = nil
-        updateLatestVersion = nil
-        updateReleaseNotes = nil
-        pendingUpdate = nil
-        errorMessage = nil
+        Task { [weak self] in
+            await self?.performUpdateCheck(manual: true)
+        }
+    }
 
-        Task {
-            defer { updateInProgress = false }
-            do {
-                let capability = self.capability
-                let update = try await Task.detached(priority: .userInitiated) {
-                    try capability.updaterCheck()
-                }.value
-                guard update.updateAvailable else {
+    private func performUpdateCheck(manual: Bool) async {
+        guard !updateInProgress, !automaticUpdateCheckInProgress else { return }
+        if updateReadyForInstall {
+            if manual, let version = pendingUpdate?.latestVersion {
+                updateStatusMessage = "Kite \(version) 已准备好，可在设置中安装并重启"
+            }
+            return
+        }
+        if !manual {
+            guard preferences.autoUpdate, Self.automaticUpdatesAllowed else { return }
+            automaticUpdateCheckInProgress = true
+        } else {
+            updateInProgress = true
+            updateCancelRequested = false
+            activeUpdateOperationID = nil
+            updateStatusMessage = "正在检查 Kite 更新…"
+            updateDownload = nil
+            updateLatestVersion = nil
+            updateReleaseNotes = nil
+            updateReadyForInstall = false
+            preparedUpdateArtifactPath = nil
+            pendingUpdate = nil
+            errorMessage = nil
+        }
+        defer {
+            if manual {
+                updateInProgress = false
+            } else {
+                automaticUpdateCheckInProgress = false
+            }
+        }
+
+        do {
+            let capability = self.capability
+            let priority: TaskPriority = manual ? .userInitiated : .utility
+            let update = try await Task.detached(priority: priority) {
+                try capability.updaterCheck()
+            }.value
+            guard !Task.isCancelled else { return }
+            guard update.updateAvailable else {
+                if manual {
                     updateStatusMessage = "Kite \(update.currentVersion) 已是最新版本"
-                    return
                 }
-                pendingUpdate = update
-                updateLatestVersion = update.latestVersion
-                updateReleaseNotes = summarizedReleaseNotes(update.releaseNotes)
-                if !update.installSupported {
-                    updateStatusMessage = "发现 Kite \(update.latestVersion)，当前构建不可自动安装"
-                } else {
-                    updateStatusMessage = "发现 Kite \(update.latestVersion) 新版本，可在设置中安装"
-                }
-            } catch {
+                return
+            }
+            pendingUpdate = update
+            updateLatestVersion = update.latestVersion
+            updateReleaseNotes = summarizedReleaseNotes(update.releaseNotes)
+            updateReadyForInstall = false
+            preparedUpdateArtifactPath = nil
+            if !update.installSupported {
+                updateStatusMessage = "发现 Kite \(update.latestVersion)，当前构建不可自动安装"
+            } else if !manual, preferences.autoUpdate {
+                updateStatusMessage = "正在后台下载 Kite \(update.latestVersion)…"
+                await downloadAvailableUpdate()
+            } else {
+                updateStatusMessage = "发现 Kite \(update.latestVersion) 新版本，可在设置中下载更新"
+            }
+        } catch {
+            if manual {
                 updateStatusMessage = "Kite 更新检查失败"
                 errorMessage = error.localizedDescription
             }
@@ -3753,9 +3839,27 @@ final class KiteModel: ObservableObject {
     }
 
     func installAvailableUpdate() {
-        guard !updateInProgress, let update = pendingUpdate, let artifact = update.artifact else {
+        guard !updateInProgress, let update = pendingUpdate, update.artifact != nil else {
             return
         }
+        guard update.installSupported else {
+            errorMessage = "当前 Kite 构建不支持自动安装更新。"
+            return
+        }
+        if updateReadyForInstall, preparedUpdateArtifactPath != nil {
+            promptAndInstallPreparedUpdate()
+            return
+        }
+        Task { [weak self] in
+            await self?.downloadAvailableUpdate()
+        }
+    }
+
+    @MainActor
+    private func downloadAvailableUpdate() async {
+        guard !updateInProgress,
+              let update = pendingUpdate,
+              let artifact = update.artifact else { return }
         guard update.installSupported else {
             errorMessage = "当前 Kite 构建不支持自动安装更新。"
             return
@@ -3766,82 +3870,126 @@ final class KiteModel: ObservableObject {
         updateStatusMessage = "正在下载 Kite \(update.latestVersion)…"
         updateDownload = UpdateDownloadState(downloadedBytes: 0, totalBytes: artifact.size)
         errorMessage = nil
+        defer {
+            updateInProgress = false
+            activeUpdateOperationID = nil
+            updateDownload = nil
+            updateCancelRequested = false
+        }
 
-        Task {
-            defer {
-                updateInProgress = false
-                activeUpdateOperationID = nil
+        do {
+            let capability = self.capability
+            var download = try await Task.detached(priority: .userInitiated) {
+                try capability.updaterDownload(artifact: artifact)
+            }.value
+            download = try await awaitUpdaterTerminal(
+                download,
+                version: update.latestVersion,
+                runningMessage: "正在下载 Kite \(update.latestVersion)…"
+            )
+            guard download.state == "succeeded", let artifactPath = download.destinationPath else {
+                throw KiteCapabilityClientError.operationFailed(
+                    download.error?.message ?? "更新下载未成功"
+                )
             }
-            do {
-                let capability = self.capability
-                var download = try await Task.detached(priority: .userInitiated) {
-                    try capability.updaterDownload(artifact: artifact)
-                }.value
-                download = try await awaitUpdaterTerminal(
-                    download,
-                    version: update.latestVersion,
-                    runningMessage: "正在下载 Kite \(update.latestVersion)…"
-                )
-                guard download.state == "succeeded", let artifactPath = download.destinationPath else {
-                    throw KiteCapabilityClientError.operationFailed(
-                        download.error?.message ?? "更新下载未成功"
-                    )
-                }
 
-                updateStatusMessage = "正在校验 Kite \(update.latestVersion)…"
-                var verify = try await Task.detached(priority: .userInitiated) {
-                    try capability.updaterVerify(artifactPath: artifactPath, artifact: artifact)
-                }.value
-                verify = try await awaitUpdaterTerminal(
-                    verify,
-                    version: update.latestVersion,
-                    runningMessage: "正在校验 Kite \(update.latestVersion)…"
+            updateStatusMessage = "正在校验 Kite \(update.latestVersion)…"
+            var verify = try await Task.detached(priority: .userInitiated) {
+                try capability.updaterVerify(artifactPath: artifactPath, artifact: artifact)
+            }.value
+            verify = try await awaitUpdaterTerminal(
+                verify,
+                version: update.latestVersion,
+                runningMessage: "正在校验 Kite \(update.latestVersion)…"
+            )
+            guard verify.state == "succeeded" else {
+                throw KiteCapabilityClientError.operationFailed(
+                    verify.error?.message ?? "更新校验未成功"
                 )
-                guard verify.state == "succeeded" else {
-                    throw KiteCapabilityClientError.operationFailed(
-                        verify.error?.message ?? "更新校验未成功"
-                    )
-                }
+            }
 
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "安装 Kite \(update.latestVersion)？"
-                alert.informativeText = """
-                当前版本：\(update.currentVersion)
-                目标平台：\(artifact.target)
-                安装会退出 Kite，并在完成后重新启动。
-                """
-                alert.addButton(withTitle: "安装并重启")
-                alert.addButton(withTitle: "取消")
-                guard alert.runModal() == .alertFirstButtonReturn else {
-                    updateStatusMessage = "已取消安装 Kite \(update.latestVersion)"
-                    return
-                }
-
-                updateStatusMessage = "正在准备安装 Kite \(update.latestVersion)…"
-                var install = try await Task.detached(priority: .userInitiated) {
-                    try capability.updaterInstall(
-                        artifactPath: artifactPath,
-                        artifact: artifact,
-                        confirmedVersion: artifact.version
-                    )
-                }.value
-                install = try await awaitUpdaterTerminal(
-                    install,
-                    version: update.latestVersion,
-                    runningMessage: "正在安装 Kite \(update.latestVersion)…"
-                )
-                guard ["handed_off", "succeeded"].contains(install.state) else {
-                    throw KiteCapabilityClientError.operationFailed(
-                        install.error?.message ?? "更新安装未成功"
-                    )
-                }
-                updateStatusMessage = "安装助手已接管，Kite 即将退出…"
-                NSApp.terminate(nil)
-            } catch {
-                updateStatusMessage = "Kite 更新失败，可在设置中重试"
+            preparedUpdateArtifactPath = artifactPath
+            updateReadyForInstall = true
+            updateStatusMessage = "Kite \(update.latestVersion) 已下载并完成校验，重启以更新"
+        } catch {
+            updateReadyForInstall = false
+            preparedUpdateArtifactPath = nil
+            if updateCancelRequested || error is CancellationError {
+                updateStatusMessage = "已取消下载 Kite \(update.latestVersion)"
+                errorMessage = nil
+            } else {
+                updateStatusMessage = "Kite 更新下载失败，可在设置中重试"
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func promptAndInstallPreparedUpdate() {
+        guard !updateInProgress,
+              let update = pendingUpdate,
+              updateReadyForInstall,
+              preparedUpdateArtifactPath != nil else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "安装 Kite \(update.latestVersion)？"
+        alert.informativeText = """
+        当前版本：\(update.currentVersion)
+        目标版本：\(update.latestVersion)
+        安装会退出 Kite，并在完成后重新启动。
+        """
+        alert.addButton(withTitle: "安装并重启")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            updateStatusMessage = "已取消安装 Kite \(update.latestVersion)"
+            return
+        }
+        Task { [weak self] in
+            await self?.handOffPreparedUpdate()
+        }
+    }
+
+    @MainActor
+    private func handOffPreparedUpdate() async {
+        guard !updateInProgress,
+              let update = pendingUpdate,
+              let artifact = update.artifact,
+              let artifactPath = preparedUpdateArtifactPath else { return }
+        updateInProgress = true
+        updateCancelRequested = false
+        activeUpdateOperationID = nil
+        updateStatusMessage = "正在准备安装 Kite \(update.latestVersion)…"
+        errorMessage = nil
+        defer {
+            updateInProgress = false
+            activeUpdateOperationID = nil
+            updateDownload = nil
+            updateCancelRequested = false
+        }
+
+        do {
+            let capability = self.capability
+            var install = try await Task.detached(priority: .userInitiated) {
+                try capability.updaterInstall(
+                    artifactPath: artifactPath,
+                    artifact: artifact,
+                    confirmedVersion: artifact.version
+                )
+            }.value
+            install = try await awaitUpdaterTerminal(
+                install,
+                version: update.latestVersion,
+                runningMessage: "正在安装 Kite \(update.latestVersion)…"
+            )
+            guard ["handed_off", "succeeded"].contains(install.state) else {
+                throw KiteCapabilityClientError.operationFailed(
+                    install.error?.message ?? "更新安装未成功"
+                )
+            }
+            updateStatusMessage = "安装助手已接管，Kite 即将退出…"
+            NSApp.terminate(nil)
+        } catch {
+            updateStatusMessage = "Kite 更新失败，可在设置中重试"
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -3853,7 +4001,11 @@ final class KiteModel: ObservableObject {
 
     func openAvailableUpdateReleaseNotes() {
         guard let update = pendingUpdate else { return }
-        guard update.releaseURL.hasPrefix("https://github.com/wyz541/kite/releases/"),
+        let allowedPrefixes = [
+            "https://github.com/Nea541/Kite/releases/",
+            "https://github.com/wyz541/kite/releases/",
+        ]
+        guard allowedPrefixes.contains(where: { update.releaseURL.hasPrefix($0) }),
               let url = URL(string: update.releaseURL) else {
             errorMessage = "发布说明地址无效。"
             return
