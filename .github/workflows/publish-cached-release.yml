@@ -1,0 +1,105 @@
+name: Publish cached release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish
+        required: true
+        type: string
+      macos_run_id:
+        description: Workflow run containing the release-macos artifact
+        required: true
+        type: string
+      windows_run_id:
+        description: Workflow run containing the windows-release artifact
+        required: true
+        type: string
+      prerelease:
+        description: Publish as a pre-release
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Publish release from verified artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+          fetch-depth: 0
+
+      - name: Download macOS assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release-assets
+          gh run download "${{ inputs.macos_run_id }}" --name release-macos --dir release-assets
+
+      - name: Download Windows assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p windows-assets
+          gh run download "${{ inputs.windows_run_id }}" --name windows-release --dir windows-assets
+
+      - name: Prepare and verify assets
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          win_source="$(find windows-assets -maxdepth 1 -name 'Kite-v*-windows-x64.zip' -print -quit)"
+          test -n "$win_source"
+          test -f windows-assets/Kite.exe
+          mac_source="$(find release-assets -maxdepth 1 -name 'Kite-*-macOS-arm64.zip' -print -quit)"
+          test -n "$mac_source"
+
+          cp "$win_source" "release-assets/Kite-${TAG}-windows-x64.zip"
+          cp windows-assets/Kite.exe release-assets/Kite.exe
+          mac_target="release-assets/Kite-${TAG}-macOS-arm64.zip"
+          if [[ "$mac_source" != "$mac_target" ]]; then
+            cp "$mac_source" "$mac_target"
+          fi
+
+          cd release-assets
+          sha256sum Kite.exe "Kite-${TAG}-windows-x64.zip" "Kite-${TAG}-macOS-arm64.zip" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -lh Kite.exe "Kite-${TAG}-windows-x64.zip" "Kite-${TAG}-macOS-arm64.zip" SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          notes="docs/RELEASE_NOTES_${TAG}.md"
+          test -f "$notes"
+          assets=(
+            release-assets/Kite.exe
+            "release-assets/Kite-${TAG}-windows-x64.zip"
+            "release-assets/Kite-${TAG}-macOS-arm64.zip"
+            release-assets/SHA256SUMS.txt
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            flags=(--prerelease)
+          else
+            flags=(--latest)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --title "Kite $TAG" --notes-file "$notes" "${flags[@]}"
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "Kite $TAG" \
+              --notes-file "$notes" \
+              "${flags[@]}"
+          fi
