@@ -7,6 +7,9 @@ cd "$ROOT"
 echo "==> Markdown live engine tests"
 cargo test --locked --lib markdown_live
 
+echo "==> Mermaid diagram engine tests"
+cargo test --locked --lib markdown_diagram
+
 echo "==> GPUI integration clippy"
 cargo clippy --locked --features gpui-preview --bin kite-explorer -- -D warnings
 

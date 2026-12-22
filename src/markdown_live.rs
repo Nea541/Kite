@@ -2956,6 +2956,10 @@ mod tests {
         assert!(blocks.iter().any(|block| {
             block.source.contains("```rust\nfn main()") && block.source.contains("println!")
         }));
+        assert!(blocks.iter().any(|block| {
+            block.source.starts_with("```mermaid\nflowchart LR")
+                && block.source.contains("Diagram[Mermaid SVG]")
+        }));
         assert!(
             blocks
                 .iter()

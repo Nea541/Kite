@@ -30,6 +30,7 @@ pub mod git_ops;
 pub mod git_rebase;
 pub mod global_name_search;
 pub mod indexed_search;
+pub mod markdown_diagram;
 pub mod markdown_live;
 pub mod mindmap;
 mod mindmap_capability;

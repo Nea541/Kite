@@ -3327,7 +3327,8 @@ impl PreviewWindow {
                 callbacks.hide_footnote_definitions = true;
                 format!("{}\n\n{}", cell.text, footnote_definitions)
             };
-            let extensions = markdown_extensions(footnotes.clone(), callbacks);
+            let extensions =
+                markdown_extensions(footnotes.clone(), callbacks, cx.theme().mode.is_dark());
             let cell_bounds = Rc::new(RefCell::new(None::<Bounds<Pixels>>));
             let bounds_for_prepaint = cell_bounds.clone();
             let hit_area = canvas(
@@ -3667,7 +3668,11 @@ impl PreviewWindow {
                         tab.live_revision,
                         render_source,
                         base_dir.clone(),
-                        markdown_extensions(footnotes.clone(), callbacks),
+                        markdown_extensions(
+                            footnotes.clone(),
+                            callbacks,
+                            cx.theme().mode.is_dark(),
+                        ),
                     )
                 };
                 let block_bounds = Rc::new(RefCell::new(None::<Bounds<Pixels>>));
@@ -3783,7 +3788,11 @@ impl PreviewWindow {
                     .unwrap_or_default();
                 let footnotes = MarkdownFootnoteRegistry::from_source(&source);
                 let callbacks = self.markdown_presentation_callbacks(tab.id, 0, cx);
-                self.render_markdown_preview(tab, markdown_extensions(footnotes, callbacks), cx)
+                self.render_markdown_preview(
+                    tab,
+                    markdown_extensions(footnotes, callbacks, cx.theme().mode.is_dark()),
+                    cx,
+                )
             }
         }
     }
