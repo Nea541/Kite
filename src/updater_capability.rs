@@ -37,13 +37,13 @@ const DOWNLOAD_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(500),
     Duration::from_millis(750),
 ];
-const FIXED_RELEASE_API_URL: &str = "https://api.github.com/repos/wyz541/kite/releases/latest";
-const FIXED_RELEASE_PAGE_URL: &str = "https://github.com/wyz541/kite/releases/latest";
-const FIXED_DOWNLOAD_PREFIX: &str = "https://github.com/wyz541/kite/releases/download/";
+const FIXED_RELEASE_API_URL: &str = "https://api.github.com/repos/Nea541/Kite/releases/latest";
+const FIXED_RELEASE_PAGE_URL: &str = "https://github.com/Nea541/Kite/releases/latest";
+const FIXED_DOWNLOAD_PREFIX: &str = "https://github.com/Nea541/Kite/releases/download/";
 const USER_AGENT: &str = concat!(
     "Kite/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/wyz541/kite)"
+    " (+https://github.com/Nea541/Kite)"
 );
 
 static NEXT_OPERATION_ID: AtomicU64 = AtomicU64::new(1);
@@ -200,8 +200,25 @@ impl UpdaterConfig {
         {
             return false;
         }
-        let expected = format!("{}{release_tag}/{asset_name}", self.download_prefix);
-        url.as_str() == expected
+        if self.fixture_mode {
+            let expected = format!("{}{release_tag}/{asset_name}", self.download_prefix);
+            return url.as_str() == expected;
+        }
+        if url.scheme() != "https" || url.host_str() != Some("github.com") {
+            return false;
+        }
+        let tail = format!("/releases/download/{release_tag}/{asset_name}");
+        let Some(repository_path) = url.path().strip_suffix(&tail) else {
+            return false;
+        };
+        let mut segments = repository_path.trim_start_matches('/').split('/');
+        let (Some(owner), Some(repo), None) = (segments.next(), segments.next(), segments.next())
+        else {
+            return false;
+        };
+        let canonical = owner.eq_ignore_ascii_case("Nea541") && repo.eq_ignore_ascii_case("Kite");
+        let legacy = owner.eq_ignore_ascii_case("wyz541") && repo.eq_ignore_ascii_case("Kite");
+        canonical || legacy
     }
 }
 
@@ -1066,7 +1083,7 @@ impl UpdaterCapability {
         };
         let release_tag = normalized_release_tag(&release.tag_name, &latest);
         let release_url = release.html_url.clone().unwrap_or_else(|| {
-            format!("https://github.com/wyz541/kite/releases/tag/{release_tag}")
+            format!("https://github.com/Nea541/Kite/releases/tag/{release_tag}")
         });
         let install_support = self.install_support(target, artifact.as_ref());
         let (platform, arch) = self.config.current_platform();
@@ -1104,17 +1121,19 @@ impl UpdaterCapability {
             UpdaterTarget::WindowsX64 => "windows_zip_replace",
             UpdaterTarget::MacOSArm64 => "macos_app_bundle_replace",
         };
-        let target_path = self
-            .install_target_path(target)
-            .ok()
-            .map(|path| path.to_string_lossy().to_string());
+        let target_path = if runnable {
+            self.install_target_path(target).ok()
+        } else {
+            None
+        };
+        let installable = artifact.is_some() && target_path.is_some();
         json!({
-            "supported": runnable && artifact.is_some(),
+            "supported": installable,
             "method": method,
             "requires_restart": true,
             "requires_confirmation": true,
-            "target_path": target_path,
-            "target_writable": runnable && artifact.is_some(),
+            "target_path": target_path.map(|path| path.to_string_lossy().to_string()),
+            "target_writable": installable,
         })
     }
 
@@ -1185,7 +1204,7 @@ impl UpdaterCapability {
         Ok(GithubRelease {
             tag_name: normalized_tag,
             name: None,
-            html_url: Some(format!("https://github.com/wyz541/kite/releases/tag/{tag}")),
+            html_url: Some(format!("https://github.com/Nea541/Kite/releases/tag/{tag}")),
             body: None,
             published_at: None,
             draft: false,
@@ -3453,4 +3472,31 @@ fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_asset_urls_accept_the_canonical_and_legacy_repository_paths() {
+        let config = UpdaterConfig::production();
+        let tag = "v0.6.99";
+        let asset = "Kite-v0.6.99-windows-x64.zip";
+        for url in [
+            format!("https://github.com/Nea541/Kite/releases/download/{tag}/{asset}"),
+            format!("https://github.com/wyz541/kite/releases/download/{tag}/{asset}"),
+        ] {
+            let url = Url::parse(&url).expect("parse asset URL");
+            assert!(config.accepts_url(&url, tag, asset), "{url}");
+        }
+        for url in [
+            format!("https://github.com/other/Kite/releases/download/{tag}/{asset}"),
+            format!("https://github.com/Nea541/Kite/releases/download/{tag}/{asset}?download=1"),
+            format!("http://github.com/Nea541/Kite/releases/download/{tag}/{asset}"),
+        ] {
+            let url = Url::parse(&url).expect("parse rejected asset URL");
+            assert!(!config.accepts_url(&url, tag, asset), "{url}");
+        }
+    }
 }

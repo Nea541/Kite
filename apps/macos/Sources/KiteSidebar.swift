@@ -178,7 +178,8 @@ struct KiteSidebar: View {
 
     private var settingsBar: some View {
         Button {
-            KiteSettingsWindowController.open()
+            let showsUpdates = model.updateReadyForInstall || model.updateLatestVersion != nil
+            KiteSettingsWindowController.open(pane: showsUpdates ? .updates : nil)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "gearshape")
@@ -199,6 +200,22 @@ struct KiteSidebar: View {
                 } else if model.updateInProgress {
                     ProgressView()
                         .controlSize(.mini)
+                } else if model.updateReadyForInstall {
+                    Text("更新")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.16))
+                        )
+                        .help("新版本已准备好，打开更新设置")
+                } else if model.updateLatestVersion != nil {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .help("发现 Kite 新版本")
                 }
             }
             .foregroundStyle(.secondary)

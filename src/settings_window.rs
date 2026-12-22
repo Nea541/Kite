@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::app::{KiteApp, SettingsUpdateState, UpdateDownloadProgress};
+use crate::app::KiteApp;
+use crate::update_center::{self, SettingsUpdateState, UpdateDownloadProgress};
 use crate::windows_capability_ui::{
     self as ui_preferences, AgentCapabilities, AgentConnectionResult, AgentConnectionStatus,
     AgentDiagnostics, AgentEnvironmentVariable, AgentProfile, AgentProfileSnapshot, AgentTransport,
@@ -522,13 +523,12 @@ pub(crate) struct SettingsWindow {
     agent_testing_id: Option<String>,
     _agent_test_task: Task<()>,
     allow_close: bool,
-    _main_app_subscription: Subscription,
+    _update_subscription: Subscription,
 }
 
 impl SettingsWindow {
     fn new(
         main_app: Entity<KiteApp>,
-        initial_update_state: SettingsUpdateState,
         initial_page: SettingsPage,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -550,17 +550,19 @@ impl SettingsWindow {
         };
         let agent_diagnostics = ui_preferences::load_agent_diagnostics()
             .unwrap_or_else(|_| ui_preferences::empty_agent_diagnostics());
-        let subscription = cx.observe_in(&main_app, window, |this, main_app, _, cx| {
-            this.update_state = main_app.read(cx).settings_update_state();
-            this.status = this.update_state.status.clone();
-            cx.notify();
-        });
+        let update_state = update_center::settings_update_state(cx);
+        let update_subscription =
+            cx.observe_global::<update_center::UpdateCenterState>(|this, cx| {
+                this.update_state = update_center::settings_update_state(cx);
+                this.status = this.update_state.status.clone();
+                cx.notify();
+            });
         let this = Self {
             main_app,
             page: initial_page,
             preferences,
-            status: initial_update_state.status.clone(),
-            update_state: initial_update_state,
+            status: update_state.status.clone(),
+            update_state,
             agent_config: agent_snapshot.clone(),
             agent_diagnostics,
             agent_warning: load_warning.or_else(|| {
@@ -576,20 +578,28 @@ impl SettingsWindow {
             agent_testing_id: None,
             _agent_test_task: Task::ready(()),
             allow_close: false,
-            _main_app_subscription: subscription,
+            _update_subscription: update_subscription,
         };
         this.install_close_guard(window, cx);
         this
     }
 
     fn save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match ui_preferences::save_ui_preferences(&mut self.preferences) {
-            Ok(()) => self.status = Some("设置已保存".into()),
-            Err(error) => self.status = Some(error.into()),
+        let saved = match ui_preferences::save_ui_preferences(&mut self.preferences) {
+            Ok(()) => {
+                self.status = Some("设置已保存".into());
+                true
+            }
+            Err(error) => {
+                self.status = Some(error.into());
+                false
+            }
+        };
+        if saved {
+            self.main_app.update(cx, |app, cx| {
+                app.apply_ui_preferences(self.preferences.clone(), cx);
+            });
         }
-        self.main_app.update(cx, |app, cx| {
-            app.apply_ui_preferences(self.preferences.clone(), cx);
-        });
         let mode = match self.preferences.appearance {
             AppearancePreference::System => ThemeMode::from(window.appearance()),
             AppearancePreference::Light => ThemeMode::Light,
@@ -2975,16 +2985,26 @@ impl SettingsWindow {
 
     fn render_updates(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let update_in_progress = self.update_state.in_progress;
+        let update_ready = self.update_state.update_ready;
+        let auto_update = Switch::new("updates-auto-update")
+            .checked(self.preferences.updates_auto_update)
+            .small()
+            .accessibility_label("自动更新")
+            .on_click(cx.listener(|this, checked, window, cx| {
+                this.preferences.updates_auto_update = *checked;
+                this.save_preferences(window, cx);
+            }))
+            .into_any_element();
         let check = Button::new("check-updates")
             .small()
             .outline()
             .icon(IconName::RefreshCw)
             .label("检查更新…")
             .loading(update_in_progress)
-            .disabled(update_in_progress)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.main_app.update(cx, |app, cx| {
-                    app.check_for_updates_from_settings(window, cx);
+            .disabled(update_in_progress || update_ready)
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.main_app.update(cx, |_, cx| {
+                    update_center::check(cx, true);
                 });
             }))
             .into_any_element();
@@ -3000,13 +3020,23 @@ impl SettingsWindow {
             }))
             .into_any_element();
 
-        let mut rows = vec![self.row(
-            "updates-version",
-            "当前版本",
-            Some(env!("CARGO_PKG_VERSION")),
-            check,
-            cx,
-        )];
+        let mut rows = vec![
+            self.row(
+                "updates-auto-update",
+                "自动更新",
+                Some("启动后及每小时检查 GitHub Releases，自动下载并校验新版本，完成后提示重启安装。关闭后仅在手动检查时访问更新服务。"),
+                auto_update,
+                cx,
+            ),
+            self.separator(cx),
+            self.row(
+                "updates-version",
+                "当前版本",
+                Some(env!("CARGO_PKG_VERSION")),
+                check,
+                cx,
+            ),
+        ];
         if let (Some(version), Some(current)) = (
             self.update_state.available_version.clone(),
             self.update_state.current_version.clone(),
@@ -3014,17 +3044,21 @@ impl SettingsWindow {
             let install = Button::new("download-update")
                 .small()
                 .primary()
-                .label(if self.update_state.update_ready {
+                .label(if update_ready {
                     "安装并重启"
                 } else {
-                    "下载并安装"
+                    "下载更新"
                 })
                 .loading(update_in_progress)
                 .disabled(update_in_progress)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.main_app.update(cx, |app, cx| {
-                        app.start_update_download_from_settings(window, cx);
-                    });
+                    if this.update_state.update_ready {
+                        this.confirm_install_update(window, cx);
+                    } else {
+                        this.main_app.update(cx, |_, cx| {
+                            update_center::start_download(cx, true);
+                        });
+                    }
                 }))
                 .into_any_element();
             let notes = Button::new("show-update-release-notes")
@@ -3032,13 +3066,20 @@ impl SettingsWindow {
                 .outline()
                 .label("查看发布说明")
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                    this.main_app.update(cx, |app, cx| {
-                        app.open_update_release_notes_from_settings(cx)
+                    this.main_app.update(cx, |_, cx| {
+                        update_center::open_release_notes(cx);
                     });
                 }))
                 .into_any_element();
             rows.push(self.separator(cx));
-            rows.push(self.update_available_row(version, current, install, notes, cx));
+            rows.push(self.update_available_row(
+                version,
+                current,
+                update_ready,
+                install,
+                notes,
+                cx,
+            ));
             if let Some(notes) = self.update_state.notes.clone() {
                 rows.push(self.separator(cx));
                 rows.push(self.update_notes_row(notes, cx));
@@ -3051,9 +3092,9 @@ impl SettingsWindow {
                 .outline()
                 .label("取消")
                 .disabled(self.update_state.operation_id.is_none())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.main_app.update(cx, |app, cx| {
-                        app.cancel_update_from_settings(window, cx);
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.main_app.update(cx, |_, cx| {
+                        update_center::cancel(cx);
                     });
                 }))
                 .into_any_element();
@@ -3080,10 +3121,33 @@ impl SettingsWindow {
             .child(self.section(
                 "版本",
                 rows,
-                Some("Kite 只在用户选择“检查更新…”后访问更新服务。"),
+                Some("自动更新开启时，Kite 会在启动后及每小时检查更新并自动下载、校验；安装和重启始终由你确认。"),
                 cx,
             ))
             .into_any_element()
+    }
+
+    fn confirm_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(version) = self.update_state.available_version.clone() else {
+            return;
+        };
+        let message = format!("安装 Kite {version} 并重启？");
+        let detail =
+            "Kite 将退出，平台安装助手会替换应用并在完成后重新启动。\n请先保存未保存的文档。";
+        let answers = [PromptButton::ok("安装并重启"), PromptButton::cancel("取消")];
+        let answer = window.prompt(PromptLevel::Warning, &message, Some(detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else {
+                return;
+            };
+            if choice != 0 {
+                return;
+            }
+            let _ = this.update_in(cx, |_this, _window, cx| {
+                update_center::install_ready(cx);
+            });
+        })
+        .detach();
     }
 
     fn render_about(&self, cx: &App) -> AnyElement {
@@ -3226,6 +3290,7 @@ impl SettingsWindow {
         &self,
         version: SharedString,
         current: SharedString,
+        ready: bool,
         install: AnyElement,
         release_notes: AnyElement,
         cx: &App,
@@ -3242,12 +3307,11 @@ impl SettingsWindow {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child(format!("Kite {version} 可用")),
-                    )
+                    .child(div().text_sm().font_medium().child(if ready {
+                        format!("Kite {version} 已准备好，重启以更新")
+                    } else {
+                        format!("Kite {version} 可用")
+                    }))
                     .child(
                         div()
                             .text_xs()
@@ -3540,25 +3604,26 @@ fn move_tool_in_policy(policy: &mut ToolPolicy, tool_id: &str, delta: isize, too
     policy.user_order = order;
 }
 
-pub(crate) fn open_settings_window(
-    main_app: Entity<KiteApp>,
-    initial_update_state: SettingsUpdateState,
-    cx: &mut App,
-) -> Result<(), String> {
-    open_settings_window_at(main_app, initial_update_state, SettingsPage::General, cx)
+pub(crate) fn open_settings_window(main_app: Entity<KiteApp>, cx: &mut App) -> Result<(), String> {
+    open_settings_window_at(main_app, SettingsPage::General, cx)
 }
 
 pub(crate) fn open_agent_settings_window(
     main_app: Entity<KiteApp>,
-    initial_update_state: SettingsUpdateState,
     cx: &mut App,
 ) -> Result<(), String> {
-    open_settings_window_at(main_app, initial_update_state, SettingsPage::Agent, cx)
+    open_settings_window_at(main_app, SettingsPage::Agent, cx)
+}
+
+pub(crate) fn open_updates_settings_window(
+    main_app: Entity<KiteApp>,
+    cx: &mut App,
+) -> Result<(), String> {
+    open_settings_window_at(main_app, SettingsPage::Updates, cx)
 }
 
 fn open_settings_window_at(
     main_app: Entity<KiteApp>,
-    initial_update_state: SettingsUpdateState,
     initial_page: SettingsPage,
     cx: &mut App,
 ) -> Result<(), String> {
@@ -3572,15 +3637,7 @@ fn open_settings_window_at(
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
-            SettingsWindow::new(
-                main_app.clone(),
-                initial_update_state,
-                initial_page,
-                window,
-                cx,
-            )
-        })
+        cx.new(|cx| SettingsWindow::new(main_app.clone(), initial_page, window, cx))
     })
     .map(|_| ())
     .map_err(|error| format!("无法打开设置窗口：{error}"))

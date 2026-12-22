@@ -13,7 +13,7 @@ Kite 更新分为四层：
 平台 UI 只负责用户确认意图、快照展示和退出/重启；平台助手只作为安装执行 backend。
 Windows 与 macOS 不共享安装脚本。
 
-> 实现状态：Core API、CLI、MCP、确定性 HTTP fixture、Windows/macOS UI 与 Core 启动的平台 helper handoff 已落地。真实 macOS app replacement、Gatekeeper、rollback 与重启后 journal 仍需物理机 smoke。
+> 实现状态：Core API、CLI、MCP、确定性 HTTP fixture、Windows/macOS UI、自动检查与后台下载校验、Core 启动的平台 helper handoff 已落地。真实 macOS app replacement、Gatekeeper、rollback 与重启后 journal 仍需物理机 smoke。
 
 ## 目标
 
@@ -37,6 +37,15 @@ Windows 与 macOS 不共享安装脚本。
 ## 数据流
 
 ```text
+启动后自动检查 / 每小时检查 / 用户选择“检查更新”
+        |
+        v
+自动更新开启且非手动检查时，发现可安装新版本会在后台下载并校验
+        |
+        v
+完成后在“设置 > 更新”和侧栏提示“重启更新”，由用户确认“安装并重启”
+
+手动检查路径：
 用户选择“检查更新”
         |
         v
@@ -65,10 +74,10 @@ Windows 与 macOS 不共享安装脚本。
 
 Kite 使用以下顺序：
 
-1. 读取 `https://raw.githubusercontent.com/wyz541/kite/main/Cargo.toml` 的包版本。
+1. 读取 `https://raw.githubusercontent.com/Nea541/Kite/main/Cargo.toml` 的包版本。
 2. 主分支版本不高于当前版本时，Kite 直接报告已是最新版本。
-3. 需要更新时读取 `https://api.github.com/repos/wyz541/kite/releases/latest`。
-4. API 失败时读取 `https://github.com/wyz541/kite/releases/latest` 的最终跳转地址。
+3. 需要更新时读取 `https://api.github.com/repos/Nea541/Kite/releases/latest`。
+4. API 失败时读取 `https://github.com/Nea541/Kite/releases/latest` 的最终跳转地址。
 5. 页面回退路径根据跳转标签读取 `SHA256SUMS.txt`。
 
 主分支版本只用于提前结束检查。
@@ -109,7 +118,7 @@ Release API 的 `digest` 是首选 SHA-256 来源。
 资产 URL 必须位于以下前缀：
 
 ```text
-https://github.com/wyz541/kite/releases/download/
+https://github.com/Nea541/Kite/releases/download/
 ```
 
 下载先写入 `.part` 文件。
@@ -169,10 +178,20 @@ AppKit 层创建 `/bin/bash` 安装助手。
 启动或解压失败时，助手恢复旧应用。
 日志位于 `~/Library/Application Support/Kite/updates/update.log`。
 
+## 自动更新
+
+`settings.updates.auto_update` 默认为 `true`。自动更新只处理已打包的客户端运行上下文；开发构建、验收流程和设置 `KITE_DISABLE_AUTO_UPDATE=1` 时不联网。
+
+- 应用启动后 15 秒执行一次稳定版检查，之后每小时检查一次。
+- 只有当前版本低于最新稳定版 GitHub Release 时才下载。
+- 自动模式在后台下载并通过 Core 执行大小与 SHA-256 校验；完成后停在“已准备好，重启以更新”。
+- Kite 不静默安装、不在退出时强制替换，也不中断未保存文档；安装和重启始终需要用户确认。
+- 关闭自动更新后仅在用户选择“检查更新…”时访问更新服务。
+
 ## UI 入口
 
-Windows 入口位于 `Kite > 检查更新…` 和“Kite 设置”的“更新”页。
-macOS 入口位于应用菜单 `检查更新…` 和“Kite 设置”的“更新”页。
+Windows 入口位于 `Kite > 检查更新…` 和“Kite 设置”的“更新”页；有更新状态时侧栏提供直达更新设置的入口。
+macOS 入口位于应用菜单 `检查更新…` 和“Kite 设置”的“更新”页；侧栏同样显示更新状态。
 Windows 在状态栏显示检查、下载和安装状态。
 macOS 在状态栏显示检查、下载和安装状态。
 检查结果直接显示在原有“更新”页中，不创建额外弹窗。
@@ -217,7 +236,7 @@ macOS 不实现第二套版本比较或资产选择逻辑。
 ## 安全
 
 - 客户端不保存 GitHub Token。
-- 更新源固定为 `wyz541/kite`。
+- 更新源固定为 `Nea541/Kite`；`wyz541/kite` 仅作为历史资产 URL 兼容前缀接受，不能覆盖规范来源。
 - 资产 URL 使用固定前缀校验。
 - 代理不会替代 Release 资产地址或摘要校验。
 - 摘要缺失时拒绝更新。

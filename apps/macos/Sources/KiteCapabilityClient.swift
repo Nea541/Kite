@@ -272,6 +272,7 @@ struct KiteSettingsSnapshot: Equatable {
     var protectedPatterns: [String: Set<String>]
     var defaultColumnRule: StoredColumnViewRule
     var columnRules: [String: StoredColumnViewRule]
+    var autoUpdate: Bool
 
     static let fallback = KiteSettingsSnapshot(
         revision: "rev_default",
@@ -289,7 +290,8 @@ struct KiteSettingsSnapshot: Equatable {
         branchFavorites: [:],
         protectedPatterns: [:],
         defaultColumnRule: .default,
-        columnRules: [:]
+        columnRules: [:],
+        autoUpdate: true
     )
 
     init(
@@ -308,7 +310,8 @@ struct KiteSettingsSnapshot: Equatable {
         branchFavorites: [String: Set<String>],
         protectedPatterns: [String: Set<String>],
         defaultColumnRule: StoredColumnViewRule,
-        columnRules: [String: StoredColumnViewRule]
+        columnRules: [String: StoredColumnViewRule],
+        autoUpdate: Bool
     ) {
         self.revision = revision
         self.restoreSession = restoreSession
@@ -326,6 +329,7 @@ struct KiteSettingsSnapshot: Equatable {
         self.protectedPatterns = protectedPatterns
         self.defaultColumnRule = defaultColumnRule
         self.columnRules = columnRules
+        self.autoUpdate = autoUpdate
     }
 
     init?(data: [String: Any]) {
@@ -334,6 +338,7 @@ struct KiteSettingsSnapshot: Equatable {
         let layout = settings["layout"] as? [String: Any] ?? [:]
         let git = settings["git"] as? [String: Any] ?? [:]
         let columns = settings["columns"] as? [String: Any] ?? [:]
+        let updates = settings["updates"] as? [String: Any] ?? [:]
         revision = kiteString(settings, "revision", fallback: "rev_default")
         restoreSession = kiteBool(startup, "restore_session", fallback: true)
         appearance = kiteString(settings, "appearance", fallback: "system")
@@ -358,6 +363,7 @@ struct KiteSettingsSnapshot: Equatable {
             }
         }
         columnRules = decodedRules
+        autoUpdate = kiteBool(updates, "auto_update", fallback: true)
     }
 
     var patch: [String: Any] {
@@ -383,6 +389,7 @@ struct KiteSettingsSnapshot: Equatable {
                 "default_rule": Self.encodeRule(defaultColumnRule),
                 "rules": columnRules.mapValues(Self.encodeRule),
             ],
+            "updates": ["auto_update": autoUpdate],
         ]
     }
 

@@ -194,6 +194,7 @@ struct KiteCapabilityClientSmoke {
                     "branch_favorites": ["/tmp/repo": ["main"]],
                     "protected_patterns": ["/tmp/repo": ["release/*"]],
                 ],
+                "updates": ["auto_update": false],
                 "columns": [
                     "default_rule": [
                         "sort": ["key": "modified", "ascending": false],
@@ -209,8 +210,13 @@ struct KiteCapabilityClientSmoke {
         precondition(settings?.branchFavorites["/tmp/repo"] == Set(["main"]))
         precondition(settings?.defaultColumnRule.sortKey == .modified)
         precondition((settings?.patch["appearance"] as? String) == "dark")
+        precondition(settings?.autoUpdate == false)
+        precondition(
+            (settings?.patch["updates"] as? [String: Any])?["auto_update"] as? Bool == false
+        )
 
         let initialSettings = try client.settingsGet()
+        precondition(initialSettings.autoUpdate)
         _ = try client.invoke("settings_update", arguments: [
             "expected_revision": initialSettings.revision,
             "mode": "merge",
@@ -224,6 +230,7 @@ struct KiteCapabilityClientSmoke {
             ],
         ], mutating: true)
         var settingsWithRules = try client.settingsGet()
+        settingsWithRules.autoUpdate = false
         settingsWithRules.columnRules["/tmp/a"] = .default
         settingsWithRules.columnRules["/tmp/b"] = StoredColumnViewRule(
             sortKey: .modified,
@@ -238,6 +245,8 @@ struct KiteCapabilityClientSmoke {
         let rawSettingsResult = try client.invoke("settings_get", arguments: ["include_defaults": true])
         let rawSettings = rawSettingsResult.object["settings"] as? [String: Any] ?? [:]
         let rawTools = rawSettings["tools"] as? [String: Any] ?? [:]
+        let rawUpdates = rawSettings["updates"] as? [String: Any] ?? [:]
+        precondition(rawUpdates["auto_update"] as? Bool == false)
         precondition(rawTools["pinned"] as? [String] == ["editor.vscode"])
         precondition(rawTools["hidden"] as? [String] == ["diff.kaleidoscope"])
         let rawColumns = rawSettings["columns"] as? [String: Any] ?? [:]
