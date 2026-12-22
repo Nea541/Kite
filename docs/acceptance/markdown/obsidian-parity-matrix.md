@@ -5,13 +5,13 @@
 - Fixture: `tests/fixtures/markdown/obsidian-parity.md`
 - Core implementation: `src/markdown_live.rs`
 - Integration: `src/preview_window.rs`
-- Last regression: 2026-12-21
+- Last regression: 2026-12-22
 
 ## Current snapshot
 
 - Matrix size: **70 cases**
-- Core/editor result: **51 PASS, 1 PARTIAL, 14 FAIL, 4 UNVERIFIED**
-- P0 and P1 are fully PASS; the remaining PARTIAL/UNVERIFIED rows are P3 platform/persistence checks, and all FAIL rows are explicit P2 Obsidian-only extensions.
+- Core/editor result: **52 PASS, 1 PARTIAL, 13 FAIL, 4 UNVERIFIED**
+- P0 and P1 are fully PASS; Mermaid rendering is now PASS as well. The remaining PARTIAL/UNVERIFIED rows are P3 platform/persistence checks, and the 13 FAIL rows are explicit P2 Obsidian-only extensions.
 - The 14 FAIL rows are concentrated in P2 Obsidian-only extensions; they are explicit benchmark gaps, not silent passes.
 
 ## Status
@@ -97,7 +97,7 @@
 | MD-P2-005 | Block IDs and block refs | `^id` 与 `[[#^id]]` | 无块引用 | FAIL |
 | MD-P2-006 | Obsidian comments | `%%...%%` 隐藏评论 | 按普通文本显示 | FAIL |
 | MD-P2-007 | Properties UI | YAML 属性可交互编辑 | 已支持基础属性面板、布尔切换与 YAML 编辑；尚未支持面板内新增/删除/重排/类型切换 | FAIL |
-| MD-P2-008 | Mermaid diagrams | 代码块内渲染图表 | 仅代码块 | FAIL |
+| MD-P2-008 | Mermaid diagrams | 代码块内渲染图表 | `mermaid-svg` 原生渲染 23 类 Mermaid；flowchart / sequence / state / class / ER 等输出 SVG，支持 Live/Preview、暗色主题、缓存、错误降级 | PASS |
 | MD-P2-009 | MathJax rendering | 内联/块级公式排版 | 已支持基础 TeX 子集原生排版；尚无完整 MathJax 宏包、自动编号与公式编辑器 | FAIL |
 | MD-P2-010 | Outline / backlinks / graph | 文档结构与关系导航 | 不在本轮编辑器矩阵内 | FAIL |
 | MD-P2-011 | Link hover preview / autocomplete | 输入 `[[` 或 `[` 出现候选 | 无补全 | FAIL |
@@ -121,6 +121,9 @@
 ```bash
 # Pure Markdown engine tests
 cargo test --locked --lib markdown_live
+
+# Mermaid diagram engine tests
+cargo test --locked --lib markdown_diagram
 
 # GPUI integration lints
 cargo clippy --locked --features gpui-preview --bin kite-explorer -- -D warnings

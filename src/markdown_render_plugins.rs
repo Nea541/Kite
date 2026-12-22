@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -9,6 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kite_core::markdown_diagram::{
+    MermaidDiagramEngine, MermaidRenderResult, mermaid_diagram_kind,
+};
 use kite_core::markdown_live::{
     MarkdownFootnoteRegistry, MarkdownFrontmatterProperty, MarkdownFrontmatterValue,
     MarkdownMathNode, MarkdownMathStyle, parse_markdown_frontmatter, parse_markdown_math,
@@ -588,11 +591,218 @@ impl MarkdownPlugin for MathBlockPlugin {
     }
 }
 
+#[derive(Clone)]
+struct MermaidPlugin {
+    dark: bool,
+}
+
+#[derive(Clone, Debug)]
+struct MermaidData {
+    source: String,
+    result: Arc<MermaidRenderResult>,
+}
+
+fn mermaid_engine() -> &'static MermaidDiagramEngine {
+    static ENGINE: OnceLock<MermaidDiagramEngine> = OnceLock::new();
+    ENGINE.get_or_init(MermaidDiagramEngine::default)
+}
+
+fn fit_mermaid_display_size(width: f32, height: f32) -> (f32, f32) {
+    const MAX_WIDTH: f32 = 880.0;
+    const MAX_HEIGHT: f32 = 560.0;
+    let width = width.max(1.0);
+    let height = height.max(1.0);
+    let scale = (MAX_WIDTH / width)
+        .min(MAX_HEIGHT / height)
+        .clamp(0.01, 1.5);
+    (width * scale, height * scale)
+}
+
+impl MarkdownPlugin for MermaidPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "kite-mermaid"
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Code(code) = node else {
+            return None;
+        };
+        let is_mermaid = code
+            .lang
+            .as_deref()
+            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"));
+        if !is_mermaid {
+            return None;
+        }
+        let source = code.value.clone();
+        let result = mermaid_engine().render(&source, self.dark);
+        let markdown = cx
+            .node_source(node)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("```mermaid\n{source}\n```"));
+        Some(
+            MarkdownNode::new(self.name(), MermaidData { source, result })
+                .text(code.value.clone())
+                .markdown(markdown)
+                .accessibility_label(format!(
+                    "Mermaid {} 图表",
+                    mermaid_diagram_kind(&code.value)
+                )),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(data) = node.data::<MermaidData>() else {
+            return div().into_any_element();
+        };
+        let source_id = node
+            .source_range()
+            .map(|range| format!("{}-{}", range.start, range.end))
+            .unwrap_or_else(|| data.source.len().to_string());
+        match data.result.as_ref() {
+            MermaidRenderResult::Rendered(diagram) => {
+                let image = Arc::new(Image::from_bytes(
+                    ImageFormat::Svg,
+                    diagram.svg.as_bytes().to_vec(),
+                ));
+                let (display_width, display_height) =
+                    fit_mermaid_display_size(diagram.width, diagram.height);
+                v_flex()
+                    .id(SharedString::from(format!("kite-mermaid-{source_id}")))
+                    .w_full()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(cx.theme().border.opacity(0.72))
+                    .bg(if self.dark {
+                        cx.theme().muted.opacity(0.18)
+                    } else {
+                        cx.theme().muted.opacity(0.11)
+                    })
+                    .p(px(12.))
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Network)
+                                    .size(px(14.))
+                                    .text_color(cx.theme().primary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(format!("Mermaid · {}", diagram.kind)),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "SVG · {:.0}×{:.0}",
+                                        diagram.width, diagram.height
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(80.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_2()
+                            .child(
+                                img(image)
+                                    .w(px(display_width))
+                                    .h(px(display_height))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            MermaidRenderResult::Failed(error) => {
+                let fallback = TextView::markdown(
+                    SharedString::from(format!("kite-mermaid-fallback-{source_id}")),
+                    format!("```mermaid\n{}\n```", data.source),
+                )
+                .w_full()
+                .text_sm()
+                .selectable(true)
+                .scrollable(false)
+                .into_any_element();
+                v_flex()
+                    .id(SharedString::from(format!(
+                        "kite-mermaid-error-{source_id}"
+                    )))
+                    .w_full()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(cx.theme().danger.opacity(0.48))
+                    .bg(cx.theme().danger.opacity(0.06))
+                    .p(px(12.))
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .size(px(15.))
+                                    .text_color(cx.theme().danger),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().danger)
+                                    .child("Mermaid 渲染失败"),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("已降级为源码"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(error.message.clone()),
+                    )
+                    .child(fallback)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
 pub(crate) fn markdown_extensions(
     footnotes: MarkdownFootnoteRegistry,
     callbacks: MarkdownPresentationCallbacks,
+    dark: bool,
 ) -> MarkdownExtensions {
     let hide_footnote_definitions = callbacks.hide_footnote_definitions;
+    let parser_revision = if dark {
+        0x4b49_5445_0002
+    } else {
+        0x4b49_5445_0001
+    };
     MarkdownExtensions::default()
         .frontmatter()
         .plugin(FrontmatterPlugin {
@@ -608,6 +818,8 @@ pub(crate) fn markdown_extensions(
         })
         .plugin(InlineMathPlugin { callbacks })
         .plugin(MathBlockPlugin)
+        .plugin(MermaidPlugin { dark })
+        .parser_revision(parser_revision)
 }
 
 fn superscript_number(number: usize) -> String {

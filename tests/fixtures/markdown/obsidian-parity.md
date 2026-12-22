@@ -66,6 +66,12 @@ fn main() {
 波浪线围栏代码块
 ~~~
 
+```mermaid
+flowchart LR
+  Source[Markdown] --> Editor[Live editor]
+  Editor --> Diagram[Mermaid SVG]
+```
+
     fn indented() {
         println!("indented");
     }
