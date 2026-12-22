@@ -20,6 +20,7 @@ use crate::windows_capability_ui::{
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, StyledExt as _, WindowExt as _, h_flex, v_flex,
@@ -35,6 +36,8 @@ const DOCUMENT_TAB_BAR_HEIGHT: f32 = 36.;
 const DOCUMENT_TAB_HEIGHT: f32 = 26.;
 const DOCUMENT_TAB_WIDTH: f32 = 154.;
 const DOCUMENT_SIDEBAR_WIDTH: f32 = 236.;
+const DOCUMENT_SIDEBAR_MIN_WIDTH: f32 = 180.;
+const DOCUMENT_SIDEBAR_MAX_WIDTH: f32 = 420.;
 const DEFAULT_UNTITLED_NAME: &str = "未命名.md";
 const DOCUMENT_EAGER_RESTORE_LIMIT: usize = 4;
 
@@ -1761,6 +1764,7 @@ struct DocumentsSidebarRow {
 pub(crate) struct DocumentsWindow {
     workspace: Entity<DocumentsWorkspace>,
     _workspace_subscription: Subscription,
+    sidebar_resize_state: Entity<ResizableState>,
     root: PathBuf,
     sidebar_entries: HashMap<PathBuf, Vec<FileEntry>>,
     sidebar_expanded: HashSet<PathBuf>,
@@ -1831,6 +1835,7 @@ impl DocumentsWindow {
         let mut this = Self {
             workspace,
             _workspace_subscription: workspace_subscription,
+            sidebar_resize_state: cx.new(|_| ResizableState::default()),
             root: workspace_root.clone(),
             sidebar_entries: HashMap::new(),
             sidebar_expanded: HashSet::new(),
@@ -2061,7 +2066,7 @@ impl DocumentsWindow {
         };
 
         v_flex()
-            .w(px(DOCUMENT_SIDEBAR_WIDTH))
+            .w_full()
             .h_full()
             .flex_shrink_0()
             .bg(crate::gpui_theme::sidebar_surface(cx))
@@ -2159,6 +2164,12 @@ impl DocumentsWindow {
 impl Render for DocumentsWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar = self.render_sidebar(cx);
+        let sidebar_panel = resizable_panel()
+            .size(px(DOCUMENT_SIDEBAR_WIDTH))
+            .size_range(px(DOCUMENT_SIDEBAR_MIN_WIDTH)..px(DOCUMENT_SIDEBAR_MAX_WIDTH))
+            .fixed()
+            .child(sidebar);
+        let workspace_panel = resizable_panel().child(self.workspace.clone());
         h_flex()
             .id("documents-window")
             .size_full()
@@ -2176,14 +2187,11 @@ impl Render for DocumentsWindow {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.previous_tab(window, cx));
             }))
-            .child(sidebar)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .child(self.workspace.clone()),
+                h_resizable("documents-window-layout")
+                    .with_state(&self.sidebar_resize_state)
+                    .child(sidebar_panel)
+                    .child(workspace_panel),
             )
     }
 }
@@ -2326,7 +2334,10 @@ impl EventEmitter<DocumentsWorkspaceEvent> for DocumentsWorkspace {}
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_save_as_path;
+    use super::{
+        DOCUMENT_SIDEBAR_MAX_WIDTH, DOCUMENT_SIDEBAR_MIN_WIDTH, DOCUMENT_SIDEBAR_WIDTH,
+        normalize_save_as_path,
+    };
     use crate::windows_capability_ui::{PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND};
     use std::path::{Path, PathBuf};
 
@@ -2334,6 +2345,12 @@ mod tests {
     fn provider_ids_are_stable_document_view_routes() {
         let providers = [PROVIDER_MARKDOWN, PROVIDER_TEXT, PROVIDER_XMIND, "external"];
         assert_eq!(providers, ["markdown", "text", "xmind", "external"]);
+    }
+
+    #[test]
+    fn document_sidebar_default_width_stays_inside_drag_bounds() {
+        assert!(DOCUMENT_SIDEBAR_MIN_WIDTH < DOCUMENT_SIDEBAR_WIDTH);
+        assert!(DOCUMENT_SIDEBAR_WIDTH < DOCUMENT_SIDEBAR_MAX_WIDTH);
     }
 
     #[test]
