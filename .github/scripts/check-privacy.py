@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 ALLOWED_IMAGES = {
+    "assets/agent-icons/claude-code.svg",
+    "assets/agent-icons/codex.svg",
     "assets/file-icons/file-archive.svg",
     "assets/file-icons/file-audio.svg",
     "assets/file-icons/file-code.svg",
@@ -124,6 +126,7 @@ ALLOWED_IMAGES = {
     "docs/images/acceptance/workbench-macos-20261201-r2/git-popout.jpg",
     "docs/images/acceptance/workbench-macos-20261201-r2/xmind-external.jpg",
     "docs/images/acceptance/workbench-macos-20261202-readonly/read-only.jpg",
+    "tests/fixtures/markdown/assets/kite.png",
     "prototypes/rust-glass-unified-shell/demo-preview-final.png",
     "prototypes/rust-glass-unified-shell/demo-preview-light-windows.png",
 }

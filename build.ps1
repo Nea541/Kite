@@ -17,7 +17,19 @@ if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
     throw 'Unable to read package version from Cargo.toml'
 }
 $version = $Matches[1]
-$releaseName = "Kite-v$version-windows-x64"
+$releaseTag = if ([string]::IsNullOrWhiteSpace($env:KITE_RELEASE_TAG)) {
+    "v$version"
+} else {
+    $env:KITE_RELEASE_TAG.Trim()
+}
+if ($releaseTag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+    throw "Invalid Windows release tag: $releaseTag"
+}
+$versionTag = "v$version"
+if ($releaseTag -ne $versionTag -and -not $releaseTag.StartsWith("$versionTag-", [StringComparison]::Ordinal)) {
+    throw "Release tag $releaseTag does not match Cargo.toml version $version"
+}
+$releaseName = "Kite-$releaseTag-windows-x64"
 $staging = Join-Path $dist $releaseName
 $archive = Join-Path $dist "$releaseName.zip"
 

@@ -25,12 +25,27 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check baseline release gates
+        run: |
+          bash .github/scripts/check-feature-matrix.sh
+          python3 .github/scripts/check-ui-boundary.py
+
+      - name: Check stable release readiness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            echo "Prerelease tag $RELEASE_TAG; stable readiness checks are not required."
+            exit 0
+          fi
+          bash .github/scripts/check-feature-matrix.sh --release-readiness
+          python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
+
       - name: Check release parity
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash .github/scripts/check-feature-matrix.sh --release-readiness
-          python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             version="${{ inputs.release_tag }}"
           else

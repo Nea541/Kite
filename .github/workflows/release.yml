@@ -38,13 +38,26 @@ jobs:
       - name: Check privacy
         run: python3 .github/scripts/check-privacy.py
 
-      - name: Check capability matrix for release
-        run: bash .github/scripts/check-feature-matrix.sh --release-readiness
+      - name: Check capability matrix
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            bash .github/scripts/check-feature-matrix.sh
+          else
+            bash .github/scripts/check-feature-matrix.sh --release-readiness
+          fi
 
-      - name: Check UI boundary and release blockers
+      - name: Check UI capability boundary
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            python3 .github/scripts/check-ui-boundary.py
+          else
+            python3 .github/scripts/check-ui-boundary.py --release-readiness --check-open-parity-prs
+          fi
 
       - name: Run release-critical Core, CLI, MCP, FFI, and Workbench tests
         env:
@@ -85,6 +98,8 @@ jobs:
 
       - name: Build Windows package
         shell: pwsh
+        env:
+          KITE_RELEASE_TAG: ${{ github.ref_name }}
         run: ./build.ps1
 
       - name: Verify Windows package version
@@ -206,12 +221,18 @@ jobs:
             release-assets/Kite-*-macOS-arm64.zip
             release-assets/SHA256SUMS.txt
           )
+          release_flags=()
+          if [[ "$TAG" == *-* ]]; then
+            release_flags=(--prerelease)
+          else
+            release_flags=(--latest)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber
-            gh release edit "$TAG" --title "Kite $TAG" --notes-file "$RELEASE_NOTES" --latest
+            gh release edit "$TAG" --title "Kite $TAG" --notes-file "$RELEASE_NOTES" "${release_flags[@]}"
           else
             gh release create "$TAG" "${assets[@]}" \
               --title "Kite $TAG" \
               --notes-file "$RELEASE_NOTES" \
-              --latest
+              "${release_flags[@]}"
           fi

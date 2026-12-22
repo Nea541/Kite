@@ -51,6 +51,8 @@ UI_ONLY_OR_CORE_CLIENT_MODULES = {
     "agent_permission_ui",
     "control",
     "core_api",
+    "markdown_diagram",
+    "markdown_live",
     "mindmap_ui_model",
     "mindmap_ui_perf",
     "perf_trace",
