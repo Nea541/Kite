@@ -325,26 +325,25 @@ impl HistoryFileIdentity {
 /// of risking stale history or unbounded validation work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HistoryRepositoryIdentity {
-    entries: Vec<(PathBuf, HistoryFileIdentity)>,
+    entries: Vec<(PathBuf, Option<HistoryFileIdentity>)>,
 }
 
 impl HistoryRepositoryIdentity {
     fn capture(git_dir: &Path, common_dir: &Path) -> Option<Self> {
         let mut entries = Vec::new();
-        for path in [git_dir, common_dir] {
-            if !push_history_identity(&mut entries, path, true) {
-                return None;
-            }
+        // Only entries that can change the selected history are tracked. The
+        // repository root, object directories, and git-info directories also
+        // change for unrelated operations (index writes, maintenance, logs),
+        // which must not throw away an otherwise valid history page. Optional
+        // entries are stored as `None` so creating one later still invalidates.
+        if !push_history_identity(&mut entries, &git_dir.join("HEAD"), true) {
+            return None;
         }
         for path in [
-            git_dir.join("HEAD"),
             git_dir.join("config.worktree"),
             common_dir.join("packed-refs"),
             common_dir.join("config"),
             common_dir.join("shallow"),
-            common_dir.join("objects"),
-            common_dir.join("objects").join("info"),
-            common_dir.join("info"),
             common_dir.join("info").join("grafts"),
             common_dir.join("objects").join("info").join("alternates"),
         ] {
@@ -365,35 +364,39 @@ impl HistoryRepositoryIdentity {
     fn matches_current(&self) -> bool {
         self.entries
             .iter()
-            .all(|(path, identity)| identity.matches(path))
+            .all(|(path, identity)| *identity == HistoryFileIdentity::read(path))
     }
 }
 
 fn push_history_identity(
-    entries: &mut Vec<(PathBuf, HistoryFileIdentity)>,
+    entries: &mut Vec<(PathBuf, Option<HistoryFileIdentity>)>,
     path: &Path,
     required: bool,
 ) -> bool {
-    match HistoryFileIdentity::read(path) {
-        Some(identity) => {
-            entries.push((path.to_path_buf(), identity));
-            entries.len() <= MAX_HISTORY_IDENTITY_ENTRIES
-        }
-        None if !required => true,
-        None => false,
+    let identity = HistoryFileIdentity::read(path);
+    if identity.is_none() && required {
+        return false;
     }
+    entries.push((path.to_path_buf(), identity));
+    entries.len() <= MAX_HISTORY_IDENTITY_ENTRIES
 }
 
-fn push_history_tree(entries: &mut Vec<(PathBuf, HistoryFileIdentity)>, path: &Path) -> bool {
+fn push_history_tree(
+    entries: &mut Vec<(PathBuf, Option<HistoryFileIdentity>)>,
+    path: &Path,
+) -> bool {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            entries.push((path.to_path_buf(), None));
+            return entries.len() <= MAX_HISTORY_IDENTITY_ENTRIES;
+        }
         Err(_) => return false,
     };
     let Some(identity) = HistoryFileIdentity::read(path) else {
         return false;
     };
-    entries.push((path.to_path_buf(), identity));
+    entries.push((path.to_path_buf(), Some(identity)));
     if entries.len() > MAX_HISTORY_IDENTITY_ENTRIES {
         return false;
     }
@@ -454,7 +457,7 @@ struct HistoryRepositoryCache {
 
 impl HistoryRepositoryCache {
     fn new(request_path: PathBuf, repository: crate::git::GitRepository) -> Arc<Self> {
-        let marker_path = repository.work_tree.join(".git");
+        let marker_path = repository.git_dir.join("HEAD");
         let marker_identity = HistoryFileIdentity::read(&marker_path);
         Arc::new(Self {
             request_path,
@@ -2005,6 +2008,13 @@ mod tests {
             .expect("warm page");
         assert!(warm.metrics.cache_hit);
         assert_eq!(warm.page, cold.page);
+
+        // Unrelated Git metadata writes must not invalidate a cached history page.
+        write_file(&root, ".git/COMMIT_EDITMSG", "unrelated metadata\n");
+        let still_warm =
+            git_graph_page_with_metrics(&root, &scope, GitLogFilter::default(), None, 20)
+                .expect("still warm page");
+        assert!(still_warm.metrics.cache_hit);
 
         write_file(&root, "a.txt", "three\n");
         commit_all(&root, "three");
