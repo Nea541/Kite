@@ -19,6 +19,10 @@ Combined macOS Apple Silicon and Windows x64 preview built from the latest `main
 - Manifest benchmarks: 10,000 modified files produced all 10,000 changes in 79 ms through `git_status` (82 ms through `git_changes`).
 - Manual GPUI checks on macOS: opening a 10,000-file repository reached `git.status_ready` in roughly 0.6 s without freezing, virtualized changes scrolled correctly, and a 16,005-line diff reached `git.diff_ready` 63 ms after status and scrolled smoothly.
 
+## Parity
+
+- macOS parity: not required. The Git client freeze fix and virtualization changes live in shared GPUI Rust code consumed by both macOS and Windows; no separate SwiftUI/AppKit implementation changed.
+
 ## Known limitations
 
 - The formal `v0.6.99` stable release gate remains blocked by the tracked capability-matrix rows and macOS UI boundary business debt (#186, #251, #271, #275, #276, #277).
