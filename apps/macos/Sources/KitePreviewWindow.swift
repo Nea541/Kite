@@ -333,6 +333,10 @@ final class KitePreviewWorkspaceModel: ObservableObject {
     @Published private(set) var sessions: [KitePreviewDocumentSession] = []
     @Published var selectedID: UUID?
 
+    var hasUnsavedChanges: Bool {
+        sessions.contains(where: \.isDirty)
+    }
+
     let restoredWindowState: KitePreviewUIWindowState?
     private let core: KiteCore
     private var windowBounds = KitePreviewUIWindowBounds(
@@ -1305,6 +1309,10 @@ final class KitePreviewWindowController: NSWindowController, NSWindowDelegate {
 
     static var isKeyWindowPreview: Bool {
         keyWindowController != nil
+    }
+
+    static var hasUnsavedChanges: Bool {
+        shared?.workspace.hasUnsavedChanges ?? false
     }
 
     static func prepareForTermination() -> Bool {

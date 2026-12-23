@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,7 +17,11 @@ use zip::{CompressionMethod, ZipWriter};
 
 struct ServerState {
     release_json: Vec<u8>,
+    releases_json: Vec<u8>,
     asset: Vec<u8>,
+    asset_name: String,
+    fail_release_list: bool,
+    atom_feed: Option<String>,
     range_enabled: bool,
     delay: Duration,
 }
@@ -39,7 +43,11 @@ impl FixtureServer {
         let base_url = format!("http://{address}");
         let state = Arc::new(Mutex::new(ServerState {
             release_json: Vec::new(),
+            releases_json: Vec::new(),
             asset,
+            asset_name: "Kite-v0.6.94-windows-x64.zip".to_string(),
+            fail_release_list: false,
+            atom_feed: None,
             range_enabled: true,
             delay: Duration::ZERO,
         }));
@@ -67,29 +75,69 @@ impl FixtureServer {
         }
     }
 
-    fn set_release(&self, version: &str, asset_name: &str, hash: &str, size: u64) {
-        let release = json!({
+    fn release_value(&self, version: &str, asset_name: &str, hash: &str, size: u64) -> Value {
+        json!({
             "tag_name": format!("v{version}"),
             "name": format!("Kite v{version}"),
             "html_url": format!("https://github.com/wyz541/kite/releases/tag/v{version}"),
             "body": "## Highlights\n- Deterministic updater fixture.\n",
             "published_at": "2026-11-30T10:00:00Z",
             "draft": false,
-            "prerelease": false,
+            "prerelease": version.contains('-'),
             "assets": [{
                 "name": asset_name,
                 "size": size,
                 "digest": format!("sha256:{hash}"),
                 "browser_download_url": format!("{}/releases/download/v{version}/{asset_name}", self.base_url),
             }]
-        });
-        self.state.lock().unwrap().release_json =
-            serde_json::to_vec(&release).expect("serialize release fixture");
+        })
+    }
+
+    fn set_release(&self, version: &str, asset_name: &str, hash: &str, size: u64) {
+        let release = self.release_value(version, asset_name, hash, size);
+        let mut state = self.state.lock().unwrap();
+        state.release_json = serde_json::to_vec(&release).expect("serialize release fixture");
+        state.releases_json =
+            serde_json::to_vec(&vec![release]).expect("serialize release list fixture");
+        state.asset_name = asset_name.to_string();
     }
 
     fn set_release_json(&self, release: Value) {
-        self.state.lock().unwrap().release_json =
-            serde_json::to_vec(&release).expect("serialize release fixture");
+        let mut state = self.state.lock().unwrap();
+        state.release_json = serde_json::to_vec(&release).expect("serialize release fixture");
+        let list = if release.is_array() {
+            release
+        } else {
+            Value::Array(vec![release])
+        };
+        state.releases_json = serde_json::to_vec(&list).expect("serialize release list fixture");
+    }
+
+    fn set_releases(&self, releases: Vec<Value>) {
+        let mut state = self.state.lock().unwrap();
+        state.releases_json =
+            serde_json::to_vec(&releases).expect("serialize release list fixture");
+        if let Some(asset_name) = releases
+            .first()
+            .and_then(|release| release["assets"].as_array())
+            .and_then(|assets| assets.first())
+            .and_then(|asset| asset["name"].as_str())
+        {
+            state.asset_name = asset_name.to_string();
+        }
+        if let Some(stable) = releases
+            .iter()
+            .find(|release| release["prerelease"].as_bool() == Some(false))
+        {
+            state.release_json =
+                serde_json::to_vec(stable).expect("serialize latest stable fixture");
+        }
+    }
+
+    fn set_release_list_failure(&self, feed: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        state.fail_release_list = true;
+        state.atom_feed = feed;
     }
 
     fn set_delay(&self, delay: Duration) {
@@ -110,7 +158,7 @@ fn handle_connection(
     mut stream: TcpStream,
     state: &Arc<Mutex<ServerState>>,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -147,6 +195,32 @@ fn route_request(
         let body = state.lock().unwrap().release_json.clone();
         return Ok((200, "application/json", body, Vec::new()));
     }
+    if path == "/api/releases?per_page=30" || path == "/api/releases" {
+        let state = state.lock().unwrap();
+        if state.fail_release_list {
+            return Ok((
+                429,
+                "application/json",
+                b"{\"message\":\"rate limited\"}".to_vec(),
+                Vec::new(),
+            ));
+        }
+        return Ok((
+            200,
+            "application/json",
+            state.releases_json.clone(),
+            Vec::new(),
+        ));
+    }
+    if path == "/releases.atom" {
+        let body = state
+            .lock()
+            .unwrap()
+            .atom_feed
+            .clone()
+            .unwrap_or_else(|| "<feed></feed>".to_string());
+        return Ok((200, "application/atom+xml", body.into_bytes(), Vec::new()));
+    }
     if path == "/releases/latest" {
         return Ok((
             302,
@@ -158,22 +232,42 @@ fn route_request(
     if path == "/releases/tag/v0.6.94" {
         return Ok((200, "text/html", b"fixture release".to_vec(), Vec::new()));
     }
-    if path == "/releases/download/v0.6.94/SHA256SUMS.txt" {
-        let body = state.lock().unwrap().asset.clone();
-        let hash = hex_sha256(&body);
-        return Ok((
-            200,
-            "text/plain",
-            format!("{hash}  Kite-v0.6.94-windows-x64.zip\n").into_bytes(),
-            Vec::new(),
-        ));
-    }
-    let asset_path = "/releases/download/v0.6.94/Kite-v0.6.94-windows-x64.zip";
-    if path == asset_path {
-        let (asset, range_enabled, delay) = {
-            let state = state.lock().unwrap();
-            (state.asset.clone(), state.range_enabled, state.delay)
+    if let Some(download) = path.strip_prefix("/releases/download/") {
+        let Some((_tag, file_name)) = download.split_once('/') else {
+            return Ok((404, "text/plain", b"not found".to_vec(), Vec::new()));
         };
+        let (asset, asset_name, range_enabled, delay) = {
+            let state = state.lock().unwrap();
+            (
+                state.asset.clone(),
+                state.asset_name.clone(),
+                state.range_enabled,
+                state.delay,
+            )
+        };
+        if file_name == "SHA256SUMS.txt" {
+            let hash = hex_sha256(&asset);
+            let mut names =
+                BTreeSet::from([asset_name, "Kite-v0.6.94-windows-x64.zip".to_string()]);
+            let releases = state.lock().unwrap().releases_json.clone();
+            if let Ok(Value::Array(releases)) = serde_json::from_slice::<Value>(&releases) {
+                for release in releases {
+                    for asset in release["assets"].as_array().into_iter().flatten() {
+                        if let Some(name) = asset["name"].as_str() {
+                            names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+            let body = names
+                .into_iter()
+                .map(|name| format!("{hash}  {name}\n"))
+                .collect::<String>();
+            return Ok((200, "text/plain", body.into_bytes(), Vec::new()));
+        }
+        if file_name != asset_name {
+            return Ok((404, "text/plain", b"not found".to_vec(), Vec::new()));
+        }
         if method == "HEAD" {
             return Ok((
                 200,
@@ -307,10 +401,14 @@ fn temporary_root(label: &str) -> PathBuf {
 }
 
 fn fixture_api(server: &FixtureServer, root: &Path) -> CoreApi {
+    fixture_api_for(server, root, "0.6.93")
+}
+
+fn fixture_api_for(server: &FixtureServer, root: &Path, current_version: &str) -> CoreApi {
     let capability = UpdaterCapability::for_fixture(
         &server.base_url,
         root.to_path_buf(),
-        "0.6.93",
+        current_version,
         UpdaterTarget::WindowsX64,
     )
     .expect("fixture updater capability");
@@ -496,6 +594,234 @@ fn updater_check_reports_up_to_date_and_rejects_ambiguous_assets() {
         )
         .expect_err("ambiguous assets must fail");
     assert_eq!(error.code, "updater_asset_ambiguous");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_check_auto_follows_preview_channel_and_skips_unrelated_assets() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    let windows_preview = server.release_value(
+        "0.6.94-preview.2",
+        "Kite-v0.6.94-preview.2-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let macos_only_preview = server.release_value(
+        "0.6.94-preview.3",
+        "Kite-v0.6.94-preview.3-macOS-arm64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let stable = server.release_value(
+        "0.6.93",
+        "Kite-v0.6.93-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    server.set_releases(vec![windows_preview, macos_only_preview, stable]);
+
+    let root = temporary_root("preview-check");
+    let mut api = fixture_api_for(&server, &root, "0.6.94-preview.1");
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "channel": "auto",
+                "target": "windows-x86_64",
+            }),
+            confirmed_context("updater-preview-check"),
+        )
+        .expect("preview check");
+    assert_eq!(checked.data["channel"], "preview");
+    assert_eq!(checked.data["latest"]["version"], "0.6.94-preview.2");
+    assert_eq!(checked.data["update_available"], true);
+    assert_eq!(checked.data["artifact"]["channel"], "preview");
+    assert_eq!(
+        checked.data["artifact"]["asset_name"],
+        "Kite-v0.6.94-preview.2-windows-x64.zip"
+    );
+    assert_eq!(
+        checked.data["artifact"]["artifact_id"],
+        format!("kite:preview:windows-x86_64:v0.6.94-preview.2:sha256:{hash}")
+    );
+
+    let stable = api
+        .invoke(
+            "updater_check",
+            json!({
+                "channel": "stable",
+                "target": "windows-x86_64",
+            }),
+            confirmed_context("updater-stable-check"),
+        )
+        .expect("stable check");
+    assert_eq!(stable.data["channel"], "stable");
+    assert_eq!(stable.data["latest"]["version"], "0.6.93");
+    assert_eq!(stable.data["reason"], "current_newer");
+    assert_eq!(stable.data["update_available"], false);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_preview_check_falls_back_to_the_release_feed_when_the_api_is_limited() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    let windows_preview = server.release_value(
+        "0.6.94-preview.2",
+        "Kite-v0.6.94-preview.2-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let macos_only_preview = server.release_value(
+        "0.6.94-preview.3",
+        "Kite-v0.6.94-preview.3-macOS-arm64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let feed = format!(
+        "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\">{}{}</feed>",
+        "<entry><updated>2026-12-23T01:00:00Z</updated><link rel=\"alternate\" href=\"https://github.com/Nea541/Kite/releases/tag/v0.6.94-preview.3\"/></entry>",
+        "<entry><updated>2026-12-23T00:00:00Z</updated><link rel=\"alternate\" href=\"https://github.com/Nea541/Kite/releases/tag/v0.6.94-preview.2\"/></entry>"
+    );
+    server.set_releases(vec![windows_preview, macos_only_preview]);
+    server.set_release_list_failure(Some(feed));
+
+    let root = temporary_root("preview-feed");
+    let mut api = fixture_api_for(&server, &root, "0.6.94-preview.1");
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "channel": "auto",
+                "target": "windows-x86_64",
+            }),
+            confirmed_context("updater-preview-feed"),
+        )
+        .expect("preview feed check");
+    assert_eq!(checked.data["channel"], "preview");
+    assert_eq!(checked.data["source"], "release_feed_fallback");
+    assert_eq!(checked.data["latest"]["version"], "0.6.94-preview.2");
+    assert_eq!(checked.data["artifact"]["channel"], "preview");
+    assert_eq!(
+        checked.data["artifact"]["asset_name"],
+        "Kite-v0.6.94-preview.2-windows-x64.zip"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_explicit_preview_channel_selects_a_prerelease_for_stable_clients() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    let preview = server.release_value(
+        "0.6.94-preview.2",
+        "Kite-v0.6.94-preview.2-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let stable = server.release_value(
+        "0.6.93",
+        "Kite-v0.6.93-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    server.set_releases(vec![preview, stable]);
+
+    let root = temporary_root("preview-opt-in");
+    let mut api = fixture_api(&server, &root);
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({
+                "channel": "preview",
+                "target": "windows-x86_64",
+            }),
+            confirmed_context("updater-preview-opt-in"),
+        )
+        .expect("preview opt-in check");
+    assert_eq!(checked.data["channel"], "preview");
+    assert_eq!(checked.data["latest"]["version"], "0.6.94-preview.2");
+    assert_eq!(checked.data["update_available"], true);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_preview_artifact_downloads_verifies_and_installs() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    let version = "0.6.94-preview.2";
+    let asset_name = "Kite-v0.6.94-preview.2-windows-x64.zip";
+    server.set_release(version, asset_name, &hash, asset.len() as u64);
+
+    let root = temporary_root("preview-install");
+    let mut api = fixture_api_for(&server, &root, "0.6.94-preview.1");
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({ "target": "windows-x86_64" }),
+            confirmed_context("updater-preview-flow-check"),
+        )
+        .expect("preview check");
+    let artifact = checked.data["artifact"].clone();
+    assert_eq!(artifact["channel"], "preview");
+
+    let downloaded = invoke_terminal(
+        &mut api,
+        "updater_download",
+        json!({ "artifact": artifact.clone(), "wait_ms": 0 }),
+        confirmed_context("updater-preview-download"),
+    );
+    assert_eq!(downloaded.data["operation"]["state"], "succeeded");
+    let artifact_path = downloaded.data["operation"]["result"]["artifact_path"]
+        .as_str()
+        .expect("artifact path")
+        .to_string();
+    assert!(artifact_path.ends_with(asset_name));
+
+    let verified = invoke_terminal(
+        &mut api,
+        "updater_verify",
+        json!({
+            "artifact_path": artifact_path.clone(),
+            "expected": artifact.clone(),
+            "wait_ms": 0,
+        }),
+        confirmed_context("updater-preview-verify"),
+    );
+    assert_eq!(verified.data["operation"]["state"], "succeeded");
+
+    let installed = invoke_terminal(
+        &mut api,
+        "updater_install",
+        json!({
+            "artifact_path": artifact_path,
+            "artifact": artifact,
+            "confirmed_version": version,
+            "restart": true,
+            "wait_for_handoff_ms": 5_000,
+        }),
+        confirmed_context("updater-preview-install"),
+    );
+    assert_eq!(installed.data["operation"]["state"], "handed_off");
+    let helper_invocation = root.join("Kite").join("updates").join(format!(
+        "helper-{}.json",
+        installed.data["operation"]["operation_id"]
+            .as_str()
+            .expect("install operation id")
+    ));
+    let invocation: Value =
+        serde_json::from_slice(&fs::read(&helper_invocation).expect("read fake helper invocation"))
+            .expect("parse fake helper invocation");
+    assert_eq!(invocation["expected_version"], version);
+    assert_eq!(
+        downloaded.data["operation"]["result"]["artifact"]["channel"],
+        "preview"
+    );
     let _ = fs::remove_dir_all(root);
 }
 

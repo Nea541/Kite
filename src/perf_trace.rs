@@ -68,7 +68,7 @@ fn write_event(path: &Path, started: Instant, now: Instant, event: &str) -> Resu
     let trace_event = TraceEvent {
         schema_version: 1,
         platform: std::env::consts::OS,
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::build_info::VERSION,
         pid: std::process::id(),
         event,
         timestamp_unix_ms: SystemTime::now()

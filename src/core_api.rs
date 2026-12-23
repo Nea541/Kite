@@ -81,7 +81,7 @@ const DEFAULT_MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
-pub const CORE_API_CONTRACT_VERSION: u32 = 16;
+pub const CORE_API_CONTRACT_VERSION: u32 = 17;
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 pub const CORE_CAPABILITY_SCHEMA_VERSION: u32 = 1;
 pub const CAPTURE_CAPABILITIES: &[&str] = &[
@@ -6013,11 +6013,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ),
         spec(
             "updater_check",
-            "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+            "Read the fixed Kite Release channel, compare SemVer, and select the exact current-platform artifact.",
             schema(
                 json!({
                     "schema_version": { "type": "integer", "enum": [1], "default": 1 },
-                    "channel": { "type": "string", "enum": ["stable"], "default": "stable" },
+                    "channel": { "type": "string", "enum": ["auto", "stable", "preview"], "default": "auto" },
                     "target": { "type": "string", "enum": ["auto", "windows-x86_64", "macos-aarch64"], "default": "auto" },
                     "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 },
                     "include_release_notes": { "type": "boolean", "default": true }
@@ -7939,7 +7939,7 @@ fn updater_artifact_schema(require_release_bound_true: bool) -> Value {
             "artifact_id": { "type": "string", "minLength": 1 },
             "release_tag": { "type": "string", "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$" },
             "version": { "type": "string", "minLength": 1 },
-            "channel": { "type": "string", "enum": ["stable"] },
+            "channel": { "type": "string", "enum": ["stable", "preview"] },
             "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
             "asset_name": { "type": "string", "minLength": 1 },
             "asset_url": { "type": "string", "minLength": 1 },
@@ -7970,7 +7970,7 @@ fn updater_artifact_expected_schema() -> Value {
             "artifact_id": { "type": ["string", "null"] },
             "release_tag": { "type": ["string", "null"] },
             "version": { "type": ["string", "null"] },
-            "channel": { "type": ["string", "null"], "enum": ["stable", null] },
+            "channel": { "type": ["string", "null"], "enum": ["stable", "preview", null] },
             "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
             "asset_name": { "type": "string", "minLength": 1 },
             "asset_url": { "type": ["string", "null"] },

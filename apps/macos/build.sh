@@ -11,6 +11,17 @@ APP_EXECUTABLE="Kite"
 MACOS_ARCH="${KITE_MACOS_ARCH:-$(uname -m)}"
 SWIFT_TARGET="$MACOS_ARCH-apple-macos13.0"
 
+if [[ -z "${KITE_RELEASE_TAG:-}" && "$PROFILE" == "release" ]]; then
+    if exact_tag="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null)"; then
+        export KITE_RELEASE_TAG="$exact_tag"
+    fi
+fi
+BUILD_VERSION="${KITE_RELEASE_TAG:-}"
+BUILD_VERSION="${BUILD_VERSION#v}"
+if [[ -z "$BUILD_VERSION" ]]; then
+    BUILD_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")"
+fi
+
 case "$PROFILE" in
     release)
         TARGET_DIR="$ROOT/target/release"
@@ -98,6 +109,7 @@ xcrun swiftc \
     -o "$CONTENTS/MacOS/$APP_EXECUTABLE"
 
 cp "$ROOT/apps/macos/Info.plist" "$CONTENTS/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :KiteBuildVersion $BUILD_VERSION" "$CONTENTS/Info.plist"
 if [[ "$PROFILE" == "debug" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.wyz541.kite.mindmapdev" "$CONTENTS/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName Kite Mindmap Dev" "$CONTENTS/Info.plist"

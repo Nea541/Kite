@@ -435,6 +435,12 @@ final class KiteWorkbenchCommandRouter: ObservableObject {
         return true
     }
 
+    var hasUnsavedDocuments: Bool {
+        hosts.values.contains { host in
+            !(host.documentsWorkspace?.dirtyTabs.isEmpty ?? true)
+        }
+    }
+
     func confirmApplicationTermination() -> Bool {
         let documentHosts = hosts.values.filter { $0.documentsWorkspace != nil }
         for host in documentHosts {

@@ -21,7 +21,9 @@ enum PerformanceTrace {
         let payload: [String: Any] = [
             "schema_version": 1,
             "platform": "macos",
-            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            "version": Bundle.main.object(forInfoDictionaryKey: "KiteBuildVersion") as? String
+                ?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                ?? "unknown",
             "pid": ProcessInfo.processInfo.processIdentifier,
             "event": event,
             "timestamp_unix_ms": Int64(now.timeIntervalSince1970 * 1_000),

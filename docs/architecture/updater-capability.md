@@ -43,7 +43,7 @@ updater 领域实现
 5. UI 只负责菜单、设置页、确认对话框、进度展示、取消意图和退出/重启用意图。业务状态、版本判断、文件校验、安装阶段和回滚判断必须来自 Core。
 6. CLI 是能力的无 UI 验收面。检查、下载、校验、状态和取消必须在临时 fixture 中可回归；安装通过平台受限的 fake helper 或打包应用路径验收。
 7. 不保存 GitHub Token，不使用用户 GitHub 凭据，不上传本机路径、文件内容、机器标识或更新历史。
-8. 不静默安装，不允许降级，不提供预发布通道，不执行未固定来源的第三方更新包。
+8. 自动更新开启时允许后台下载并在退出或空闲时自动安装；自动更新关闭时不得静默安装；不允许降级；预发布只能通过显式 `preview` 通道（或预览构建的 `auto` 通道）选择，稳定构建不得隐式升级到预览版；不执行未固定来源的第三方更新包。
 
 ### 1.1 与现有 `updater.md` 的关系
 
@@ -60,7 +60,7 @@ updater 领域实现
 
 | Capability id | 用户意图 | 网络 | 只读 | destructiveHint | idempotentHint | 产生 operation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `updater_check` | 比较当前版本并选择当前平台稳定版 Release 资产 | 是 | 是 | `false` | `true` | 否 |
+| `updater_check` | 比较当前构建版本并选择当前发布通道的 Release 资产 | 是 | 是 | `false` | `true` | 否 |
 | `updater_download` | 将指定 Release 资产下载到 Kite 所有更新缓存，并自动续传/校验 | 是 | 否 | `false` | `true` | 是 |
 | `updater_verify` | 计算本地 artifact 的大小与 SHA-256，并与期望身份比较 | 否 | 是 | `false` | `true` | 是 |
 | `updater_install` | 校验 artifact 后将安装事务交给当前平台助手并请求重启 | 否 | 否 | `true` | `false` | 是 |
@@ -81,14 +81,16 @@ updater 领域实现
 
 ### 3.1 当前版本与最新版本
 
-- 当前版本来自编译进程序的 `CARGO_PKG_VERSION`，必须是可解析的 SemVer。macOS 打包时 `CFBundleShortVersionString` 与 `CFBundleVersion` 必须与同一 SemVer 一致。
+- 当前版本来自构建时写入的 `KITE_BUILD_VERSION`：发布包由 `KITE_RELEASE_TAG` 生成完整版本（例如 `0.6.99-preview.5`），普通开发构建回退到 `CARGO_PKG_VERSION`；必须是可解析的 SemVer。macOS 打包时自定义 `KiteBuildVersion` 保存完整版本，`CFBundleShortVersionString` 保持可发布的稳定数字版本。
+- 发布通道由完整版本的预发布标识派生：无预发布段为 `stable`，带预发布段为 `preview`。预览构建使用 `channel=auto` 时同时接受更新版本的 preview 与 stable Release，稳定构建仍只接受 stable Release。
 - Release tag 允许 `v` 或 `V` 前缀；输出统一规范化为小写 `v` 前缀。
 - `version` 输出不包含 `v` 前缀，`release_tag` 输出包含 `v` 前缀。
 - 仅当 `latest > current` 时 `update_available=true`。
 - `latest == current` 返回 `up_to_date`。
 - `latest < current` 返回 `current_newer`，不得提供降级下载或安装。
-- `draft=true` 或 `prerelease=true` 的 Release 一律拒绝。
-- v1 只支持 `channel=stable`；预览通道必须作为未来独立契约扩展，不能由 `allow_prerelease` 等隐藏参数偷偷开启。
+- `draft=true` 的 Release 一律拒绝。
+- `stable` 通道拒绝 `prerelease=true` 或带预发布 SemVer 的 Release；`preview` 通道接受非草稿的 preview 与 stable Release，并按完整 SemVer 取最高版本。
+- `channel=auto` 使用编译进程序的构建通道；调用方也可以显式传入 `stable` 或 `preview`。稳定构建不会因为自动检查而隐式进入预览通道。
 
 ### 3.2 平台目标
 
@@ -108,7 +110,7 @@ updater 领域实现
 
 ### 3.3 Release 发现顺序
 
-正常稳定版检查顺序：
+稳定通道检查顺序：
 
 1. `GET https://api.github.com/repos/Nea541/Kite/releases/latest`。
 2. 解析 Release JSON，限制 1 MiB，并验证 tag、稳定状态、平台资产与 `digest`。
@@ -116,10 +118,19 @@ updater 领域实现
 4. 页面回退路径读取同一 tag 下的 `https://github.com/Nea541/Kite/releases/download/<tag>/SHA256SUMS.txt`。
 5. 主分支 `Cargo.toml` 只能作为诊断提示，不能替代 Release 资产元数据或 SHA-256。
 
+预览通道检查顺序：
+
+1. `GET https://api.github.com/repos/Nea541/Kite/releases?per_page=30`，响应限制 4 MiB。
+2. 过滤草稿；按完整 SemVer 降序排列；只选择包含当前 target 规范资产名的 Release。
+3. 仅包含其他平台资产（例如 macOS-only）的 Release 必须跳过，不得阻塞 Windows 预览更新。
+4. 同一版本存在多个匹配当前 target 的资产时返回 `updater_asset_ambiguous`。
+5. 匿名 API 限流或不可用时回退 `https://github.com/Nea541/Kite/releases.atom`，从 feed 的 tag 逐个读取 `SHA256SUMS.txt` 与目标资产 HEAD 大小；输出 `source=release_feed_fallback`。
+
 `source` 输出只允许：
 
 - `release_api`
 - `release_page_fallback`
+- `release_feed_fallback`
 
 页面回退只能生成 Release 名称、tag、URL、平台资产、大小（若可得）与 SHA-256；缺失的发布时间/说明必须返回 `null`/空字符串，不得伪造。
 
@@ -144,7 +155,7 @@ updater 领域实现
 
 规则：
 
-- `artifact_id` 由 `channel + target + release_tag + sha256` 确定；同一字节、同一 Release、同一平台必须得到同一 id。
+- `artifact_id` 由 `channel + target + release_tag + sha256` 确定；`channel` 为 `stable` 或 `preview`，同一字节、同一 Release、同一平台必须得到同一 id。
 - `sha256` 必须是完整 64 位 ASCII hex，输出统一小写；不接受截断、Base64、大小写混合以外的格式变体。
 - `size` 必须为正整数且不超过 256 MiB（`268435456` 字节）。
 - `asset_url` 必须以 `https://github.com/Nea541/Kite/releases/download/<release_tag>/<asset_name>` 为规范前缀；历史 `https://github.com/wyz541/kite/releases/download/` 资产地址仅作为兼容前缀接受，且仍须匹配同一 Release tag 与 basename。
@@ -418,7 +429,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
 
 ### 6.1 `updater_check`
 
-用户意图：比较当前版本与固定 Kite `stable` Release，并返回当前 target 的 artifact 选择。
+用户意图：比较当前完整构建版本与固定 Kite Release 通道（`auto`、`stable` 或 `preview`），并返回当前 target 的 artifact 选择。
 
 输入：
 
@@ -434,8 +445,8 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
     },
     "channel": {
       "type": "string",
-      "enum": ["stable"],
-      "default": "stable"
+      "enum": ["auto", "stable", "preview"],
+      "default": "auto"
     },
     "target": {
       "type": "string",
@@ -551,7 +562,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
         "artifact_id": { "type": "string", "minLength": 1 },
         "release_tag": { "type": "string", "pattern": "^[vV][0-9]+\\.[0-9]+\\.[0-9]+(?:[-+].*)?$" },
         "version": { "type": "string", "minLength": 1 },
-        "channel": { "type": "string", "enum": ["stable"] },
+        "channel": { "type": "string", "enum": ["stable", "preview"] },
         "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
         "asset_name": { "type": "string", "minLength": 1 },
         "asset_url": { "type": "string", "pattern": "^https://github\\.com/(?:Nea541/Kite|wyz541/kite)/releases/download/" },
@@ -667,7 +678,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
         "artifact_id": { "type": ["string", "null"] },
         "release_tag": { "type": ["string", "null"] },
         "version": { "type": ["string", "null"] },
-        "channel": { "type": ["string", "null"], "enum": ["stable", null] },
+        "channel": { "type": ["string", "null"], "enum": ["stable", "preview", null] },
         "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
         "asset_name": { "type": "string", "minLength": 1 },
         "asset_url": { "type": ["string", "null"] },
@@ -815,7 +826,7 @@ UI 只能按 `state + phase + progress` 显示，不得为每个 capability 再�
         "artifact_id": { "type": "string", "minLength": 1 },
         "release_tag": { "type": "string", "minLength": 1 },
         "version": { "type": "string", "minLength": 1 },
-        "channel": { "type": "string", "enum": ["stable"] },
+        "channel": { "type": "string", "enum": ["stable", "preview"] },
         "target": { "type": "string", "enum": ["windows-x86_64", "macos-aarch64"] },
         "asset_name": { "type": "string", "minLength": 1 },
         "asset_url": { "type": "string", "minLength": 1 },
@@ -1131,7 +1142,7 @@ Journal state 只允许：
 | `updater_release_api_unavailable` | External | 6 | 是 | 等待后重试；可手工打开 Releases 页面 |
 | `updater_release_response_too_large` | External | 6 | 是 | 重试；必要时报告固定源异常 |
 | `updater_release_invalid` | External | 6 | 是 | 等待 Release 修复后重试 |
-| `updater_release_unstable` | Conflict | 5 | 是 | 等待 stable Release；v1 不支持预发布 |
+| `updater_release_unstable` | Conflict | 5 | 是 | 稳定通道只接受稳定 Release；预览构建或显式 preview 通道可接收预发布 |
 | `updater_release_version_invalid` | External | 6 | 是 | 等待 Release tag 修复；不要猜版本 |
 | `updater_asset_missing` | NotFound | 4 | 否 | 该版本没有当前平台包；等待新 Release |
 | `updater_asset_ambiguous` | Conflict | 5 | 否 | 修正 Release 资产命名；不要自动挑选 |
@@ -1182,7 +1193,8 @@ Journal state 只允许：
 目标命令形态：
 
 ```text
-kite-cli updater check [--target auto|windows-x86_64|macos-aarch64]
+kite-cli updater check [--channel auto|stable|preview]
+    [--target auto|windows-x86_64|macos-aarch64]
     [--timeout-ms N] [--no-release-notes]
 kite-cli updater download (--latest | --artifact-file PATH)
     [--resume auto|restart] [--no-wait] [--timeout-ms N]
@@ -1611,7 +1623,7 @@ Fixture 规则：
 | 1 | 新版本检查 | `release-newer.json`，Windows target | `update_available=true`、artifact 名/URL/hash/size 正确 |
 | 2 | 同版本检查 | `release-equal.json` | `up_to_date`、`artifact=null` |
 | 3 | 旧版本检查 | `release-older.json` | `current_newer`、拒绝降级 |
-| 4 | 预发布/草稿 | pre-release flag | `updater_release_unstable` |
+| 4 | 草稿/通道边界 | pre-release flag | stable 通道拒绝；preview 通道选择匹配平台的最高非草稿版本 |
 | 5 | 缺失 digest | `release-missing-digest.json` | `updater_checksum_missing` |
 | 6 | 不可信 URL | `release-bad-url.json` | `updater_asset_url_untrusted` |
 | 7 | 资产名歧义 | 两个匹配 Windows 资产 | `updater_asset_ambiguous` |

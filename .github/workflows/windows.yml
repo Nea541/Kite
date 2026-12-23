@@ -50,6 +50,11 @@ on:
         required: false
         type: boolean
         default: false
+      release_tag:
+        description: Optional release tag to bake into the packaged Windows update
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -228,6 +233,8 @@ jobs:
       - name: Build Windows release package
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
+        env:
+          KITE_RELEASE_TAG: ${{ inputs.release_tag }}
         run: ./build.ps1
 
       - name: Upload Windows release package

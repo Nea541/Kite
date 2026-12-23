@@ -178,7 +178,8 @@ struct KiteSidebar: View {
 
     private var settingsBar: some View {
         Button {
-            let showsUpdates = model.updateReadyForInstall || model.updateLatestVersion != nil
+            let showsUpdates = model.updateReadyForInstall
+                || (!model.preferences.autoUpdate && model.updateLatestVersion != nil)
             KiteSettingsWindowController.open(pane: showsUpdates ? .updates : nil)
         } label: {
             HStack(spacing: 8) {
@@ -192,15 +193,7 @@ struct KiteSidebar: View {
 
                 Spacer(minLength: 0)
 
-                if let download = model.updateDownload,
-                   let fraction = download.fraction {
-                    ProgressView(value: fraction)
-                        .progressViewStyle(.linear)
-                        .frame(width: 52)
-                } else if model.updateInProgress {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else if model.updateReadyForInstall {
+                if model.updateReadyForInstall {
                     Text("更新")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
@@ -210,8 +203,17 @@ struct KiteSidebar: View {
                             Capsule()
                                 .fill(Color.accentColor.opacity(0.16))
                         )
-                        .help("新版本已准备好，打开更新设置")
-                } else if model.updateLatestVersion != nil {
+                        .help("新版本已准备好，将在退出或空闲时自动安装")
+                } else if !model.preferences.autoUpdate,
+                          let download = model.updateDownload,
+                          let fraction = download.fraction {
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .frame(width: 52)
+                } else if !model.preferences.autoUpdate, model.updateInProgress {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if !model.preferences.autoUpdate, model.updateLatestVersion != nil {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.accentColor)

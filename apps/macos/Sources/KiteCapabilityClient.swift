@@ -2139,7 +2139,7 @@ final class KiteCapabilityClient: @unchecked Sendable {
         do {
             let result = try invoke("updater_check", arguments: [
                 "schema_version": 1,
-                "channel": "stable",
+                "channel": "auto",
                 "target": target,
                 "timeout_ms": 30_000,
                 "include_release_notes": includeReleaseNotes,

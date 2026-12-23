@@ -26,6 +26,7 @@ use crate::updater::{
 };
 
 const MAX_RELEASE_BYTES: u64 = 1024 * 1024;
+const MAX_RELEASE_LIST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WAIT_MS: u64 = 30_000;
 const MAX_EVENTS: usize = 1024;
@@ -38,11 +39,14 @@ const DOWNLOAD_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_millis(750),
 ];
 const FIXED_RELEASE_API_URL: &str = "https://api.github.com/repos/Nea541/Kite/releases/latest";
+const FIXED_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/Nea541/Kite/releases?per_page=30";
+const FIXED_RELEASE_FEED_URL: &str = "https://github.com/Nea541/Kite/releases.atom";
 const FIXED_RELEASE_PAGE_URL: &str = "https://github.com/Nea541/Kite/releases/latest";
 const FIXED_DOWNLOAD_PREFIX: &str = "https://github.com/Nea541/Kite/releases/download/";
 const USER_AGENT: &str = concat!(
     "Kite/",
-    env!("CARGO_PKG_VERSION"),
+    env!("KITE_BUILD_VERSION"),
     " (+https://github.com/Nea541/Kite)"
 );
 
@@ -117,11 +121,56 @@ impl UpdaterTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateChannel {
+    Stable,
+    Preview,
+}
+
+impl UpdateChannel {
+    fn parse(value: &str, default: Self) -> Result<Self, CoreError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(default),
+            "stable" => Ok(Self::Stable),
+            "preview" => Ok(Self::Preview),
+            _ => Err(CoreError::invalid_args(
+                "channel must be auto, stable, or preview",
+            )),
+        }
+    }
+
+    fn from_version(version: &Version) -> Self {
+        if version.pre.is_empty() {
+            Self::Stable
+        } else {
+            Self::Preview
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+        }
+    }
+
+    fn artifact_channel(version: &Version) -> &'static str {
+        if version.pre.is_empty() {
+            "stable"
+        } else {
+            "preview"
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct UpdaterConfig {
     current_version: Version,
     host_target: Option<UpdaterTarget>,
+    build_channel: UpdateChannel,
     release_api_url: String,
+    releases_api_url: String,
+    release_feed_url: String,
     release_page_url: String,
     download_prefix: String,
     data_root: PathBuf,
@@ -135,11 +184,15 @@ impl UpdaterConfig {
         let data_root = dirs::data_local_dir()
             .or_else(dirs::cache_dir)
             .unwrap_or_else(std::env::temp_dir);
+        let current_version =
+            Version::parse(crate::build_info::VERSION).unwrap_or_else(|_| Version::new(0, 0, 0));
         Self {
-            current_version: Version::parse(env!("CARGO_PKG_VERSION"))
-                .unwrap_or_else(|_| Version::new(0, 0, 0)),
+            build_channel: UpdateChannel::from_version(&current_version),
+            current_version,
             host_target: UpdaterTarget::host(),
             release_api_url: FIXED_RELEASE_API_URL.to_string(),
+            releases_api_url: FIXED_RELEASES_API_URL.to_string(),
+            release_feed_url: FIXED_RELEASE_FEED_URL.to_string(),
             release_page_url: FIXED_RELEASE_PAGE_URL.to_string(),
             download_prefix: FIXED_DOWNLOAD_PREFIX.to_string(),
             data_root,
@@ -170,9 +223,12 @@ impl UpdaterConfig {
         let mut data_root = data_root;
         data_root.push("Kite");
         Ok(Self {
+            build_channel: UpdateChannel::from_version(&current_version),
             current_version,
             host_target: Some(target),
             release_api_url: format!("{base_url}/api/releases/latest"),
+            releases_api_url: format!("{base_url}/api/releases?per_page=30"),
+            release_feed_url: format!("{base_url}/releases.atom"),
             release_page_url: format!("{base_url}/releases/latest"),
             download_prefix: format!("{base_url}/releases/download/"),
             data_root,
@@ -248,15 +304,16 @@ impl ArtifactRef {
     ) -> Self {
         let release_tag = normalized_release_tag(release_tag, version);
         let sha256 = sha256.to_ascii_lowercase();
+        let channel = UpdateChannel::artifact_channel(version);
         let artifact_id = format!(
-            "kite:stable:{}:{release_tag}:sha256:{sha256}",
+            "kite:{channel}:{}:{release_tag}:sha256:{sha256}",
             target.as_str()
         );
         Self {
             artifact_id,
             release_tag,
             version: version.to_string(),
-            channel: "stable".to_string(),
+            channel: channel.to_string(),
             target: target.as_str().to_string(),
             asset_name,
             asset_url,
@@ -1040,26 +1097,37 @@ impl UpdaterCapability {
             .and_then(Value::as_str)
             .unwrap_or("auto");
         let target = UpdaterTarget::parse(target_value, self.config.host_target)?;
+        let channel = UpdateChannel::parse(
+            arguments
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or("auto"),
+            self.config.build_channel,
+        )?;
         let include_notes = arguments
             .get("include_release_notes")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let current = &self.config.current_version;
-        let (release, source) = match self.fetch_release(self.config.release_api_url.as_str()) {
-            Ok(release) => (release, "release_api"),
-            Err(_) => (
-                self.fetch_release_page_fallback(target)?,
-                "release_page_fallback",
-            ),
+        let (release, source) = match channel {
+            UpdateChannel::Stable => {
+                match self.fetch_release(self.config.release_api_url.as_str()) {
+                    Ok(release) => (release, "release_api"),
+                    Err(_) => (
+                        self.fetch_release_page_fallback(target)?,
+                        "release_page_fallback",
+                    ),
+                }
+            }
+            UpdateChannel::Preview => match self.fetch_preview_release(target) {
+                Ok(release) => (release, "release_api"),
+                Err(error) if error.kind == CoreErrorKind::External => (
+                    self.fetch_preview_release_from_feed(target)?,
+                    "release_feed_fallback",
+                ),
+                Err(error) => return Err(error),
+            },
         };
-        if release.draft || release.prerelease {
-            return Err(updater_error(
-                "updater_release_unstable",
-                CoreErrorKind::Conflict,
-                true,
-                "latest GitHub Release is not a stable release",
-            ));
-        }
         let latest = parse_release_version(&release.tag_name).map_err(|error| {
             updater_error(
                 "updater_release_version_invalid",
@@ -1068,6 +1136,16 @@ impl UpdaterCapability {
                 error,
             )
         })?;
+        if release.draft
+            || (channel == UpdateChannel::Stable && (release.prerelease || !latest.pre.is_empty()))
+        {
+            return Err(updater_error(
+                "updater_release_unstable",
+                CoreErrorKind::Conflict,
+                true,
+                "selected GitHub Release is not offered on the stable channel",
+            ));
+        }
         let reason = if latest > *current {
             "newer"
         } else if latest == *current {
@@ -1096,7 +1174,7 @@ impl UpdaterCapability {
                 "platform": platform,
                 "arch": arch,
             },
-            "channel": "stable",
+            "channel": channel.as_str(),
             "source": source,
             "latest": {
                 "version": latest.to_string(),
@@ -1147,6 +1225,160 @@ impl UpdaterCapability {
                 format!("cannot parse GitHub Release response: {error}"),
             )
         })
+    }
+
+    fn fetch_release_list(&self) -> Result<Vec<GithubRelease>, CoreError> {
+        let bytes = self.http_get_bytes(
+            self.config.releases_api_url.as_str(),
+            "application/vnd.github+json",
+            MAX_RELEASE_LIST_BYTES,
+        )?;
+        serde_json::from_slice::<Vec<GithubRelease>>(&bytes).map_err(|error| {
+            updater_error(
+                "updater_release_invalid",
+                CoreErrorKind::External,
+                true,
+                format!("cannot parse GitHub Releases response: {error}"),
+            )
+        })
+    }
+
+    fn fetch_preview_release(&self, target: UpdaterTarget) -> Result<GithubRelease, CoreError> {
+        let mut releases = self
+            .fetch_release_list()?
+            .into_iter()
+            .filter_map(|release| {
+                if release.draft {
+                    return None;
+                }
+                let version = parse_release_version(&release.tag_name).ok()?;
+                let expected = target.expected_asset(&version);
+                let matching = release
+                    .assets
+                    .iter()
+                    .filter(|asset| asset.name.eq_ignore_ascii_case(&expected))
+                    .count();
+                Some((version, matching, release))
+            })
+            .collect::<Vec<_>>();
+        releases.sort_by(|left, right| right.0.cmp(&left.0));
+        for (version, matching, release) in releases {
+            if matching > 1 {
+                let expected = target.expected_asset(&version);
+                return Err(updater_error(
+                    "updater_asset_ambiguous",
+                    CoreErrorKind::Conflict,
+                    false,
+                    format!("Release contains multiple assets matching {expected}"),
+                ));
+            }
+            if matching == 1 {
+                return Ok(release);
+            }
+        }
+        Err(updater_error(
+            "updater_asset_missing",
+            CoreErrorKind::NotFound,
+            false,
+            "no visible Kite Release contains an asset for this platform",
+        ))
+    }
+
+    fn fetch_preview_release_from_feed(
+        &self,
+        target: UpdaterTarget,
+    ) -> Result<GithubRelease, CoreError> {
+        let bytes = self.http_get_bytes(
+            self.config.release_feed_url.as_str(),
+            "application/atom+xml",
+            MAX_RELEASE_LIST_BYTES,
+        )?;
+        let feed = String::from_utf8(bytes).map_err(|error| {
+            updater_error(
+                "updater_release_invalid",
+                CoreErrorKind::External,
+                true,
+                format!("GitHub Releases feed is not UTF-8: {error}"),
+            )
+        })?;
+        let document = roxmltree::Document::parse(&feed).map_err(|error| {
+            updater_error(
+                "updater_release_invalid",
+                CoreErrorKind::External,
+                true,
+                format!("cannot parse GitHub Releases feed: {error}"),
+            )
+        })?;
+        let mut candidates = Vec::new();
+        for entry in document
+            .descendants()
+            .filter(|node| node.has_tag_name("entry"))
+        {
+            let Some(link) = entry
+                .children()
+                .find(|node| node.has_tag_name("link") && node.attribute("rel") != Some("enclosed"))
+                .and_then(|node| node.attribute("href"))
+            else {
+                continue;
+            };
+            let tag = link
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            let Ok(version) = parse_release_version(tag) else {
+                continue;
+            };
+            let published_at = entry
+                .children()
+                .find(|node| node.has_tag_name("updated") || node.has_tag_name("published"))
+                .and_then(|node| node.text())
+                .map(ToOwned::to_owned);
+            candidates.push((version, link.to_string(), published_at));
+        }
+        candidates.sort_by(|left, right| right.0.cmp(&left.0));
+        for (version, html_url, published_at) in candidates {
+            let tag = format!("v{version}");
+            let asset_name = target.expected_asset(&version);
+            let checksum_url = format!("{}{tag}/SHA256SUMS.txt", self.config.download_prefix);
+            let Ok(checksum_bytes) =
+                self.http_get_bytes(&checksum_url, "text/plain", MAX_RELEASE_BYTES)
+            else {
+                continue;
+            };
+            let Ok(checksums) = String::from_utf8(checksum_bytes) else {
+                continue;
+            };
+            let Ok(sha256) = checksum_for_asset(&checksums, &asset_name) else {
+                continue;
+            };
+            let asset_url = format!("{}{tag}/{asset_name}", self.config.download_prefix);
+            self.validate_asset_url(&asset_url, &tag, &asset_name)?;
+            let Some(size) = self.http_head_content_length(&asset_url).ok().flatten() else {
+                continue;
+            };
+            return Ok(GithubRelease {
+                tag_name: tag,
+                name: None,
+                html_url: Some(html_url),
+                body: None,
+                published_at,
+                draft: false,
+                prerelease: !version.pre.is_empty(),
+                assets: vec![GithubAsset {
+                    name: asset_name,
+                    size,
+                    digest: Some(format!("sha256:{sha256}")),
+                    browser_download_url: asset_url,
+                }],
+            });
+        }
+        Err(updater_error(
+            "updater_asset_missing",
+            CoreErrorKind::NotFound,
+            false,
+            "GitHub Releases feed has no installable asset for this platform",
+        ))
     }
 
     fn fetch_release_page_fallback(
@@ -1373,9 +1605,6 @@ impl UpdaterCapability {
             .get("channel")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if channel != "stable" {
-            return Err(CoreError::invalid_args("artifact.channel must be stable"));
-        }
         let target = UpdaterTarget::parse(
             object
                 .get("target")
@@ -1399,6 +1628,12 @@ impl UpdaterCapability {
         let version = Version::parse(version_text).map_err(|error| {
             CoreError::invalid_args(format!("artifact.version is not SemVer: {error}"))
         })?;
+        let expected_channel = UpdateChannel::artifact_channel(&version);
+        if channel != expected_channel {
+            return Err(CoreError::invalid_args(format!(
+                "artifact.channel must be {expected_channel} for version {version}"
+            )));
+        }
         if version <= self.config.current_version {
             return Err(CoreError::invalid_args(
                 "artifact.version must be newer than the current Kite version",
@@ -1482,8 +1717,8 @@ impl UpdaterCapability {
             release_bound: true,
         };
         let expected_id = format!(
-            "kite:stable:{}:{}:sha256:{}",
-            artifact.target, artifact.release_tag, artifact.sha256
+            "kite:{}:{}:{}:sha256:{}",
+            expected_channel, artifact.target, artifact.release_tag, artifact.sha256
         );
         if artifact.artifact_id != expected_id {
             return Err(CoreError::invalid_args(

@@ -93,6 +93,7 @@ final class KiteAppleEventRouter: NSObject {
 
 @MainActor
 final class KiteAppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: KiteModel?
     private weak var lastKeyWindow: NSWindow?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -147,6 +148,12 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let model {
+            let idleRestart = model.takeAutomaticIdleUpdateRestartRequest()
+            if idleRestart && model.hasVisibleApplicationWindowForTermination() {
+                return .terminateCancel
+            }
+        }
         guard KiteMindmapWindowController.confirmTermination() else {
             return .terminateCancel
         }
@@ -156,7 +163,13 @@ final class KiteAppDelegate: NSObject, NSApplicationDelegate {
         guard KiteMindmapWindowController.closeSessionsForTermination() else {
             return .terminateCancel
         }
-        return KitePreviewWindowController.prepareForTermination() ? .terminateNow : .terminateCancel
+        guard KitePreviewWindowController.prepareForTermination() else {
+            return .terminateCancel
+        }
+        if model?.beginAutomaticUpdateForTermination() == true {
+            return .terminateLater
+        }
+        return .terminateNow
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -236,6 +249,9 @@ struct KiteMacApp: App {
             }
                 .preferredColorScheme(preferredColorScheme)
                 .onAppear {
+                    if let delegate = NSApp.delegate as? KiteAppDelegate {
+                        delegate.model = model
+                    }
                     model.openExternalFolders(KiteOpenRequestRouter.shared.drainFolders())
                     model.revealExternalItems(KiteOpenRequestRouter.shared.drainRevealItems())
                     Task { @MainActor in

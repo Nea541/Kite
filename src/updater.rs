@@ -31,7 +31,7 @@ const DOWNLOAD_RETRY_DELAYS: [Duration; 4] = [
 ];
 const USER_AGENT: &str = concat!(
     "Kite/",
-    env!("CARGO_PKG_VERSION"),
+    env!("KITE_BUILD_VERSION"),
     " (+https://github.com/Nea541/Kite)"
 );
 
@@ -136,7 +136,7 @@ struct GithubAsset {
 }
 
 pub fn current_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    crate::build_info::VERSION
 }
 
 pub fn check_for_update() -> Result<UpdateInfo, String> {

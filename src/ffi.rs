@@ -1875,7 +1875,7 @@ impl KiteCore {
     }
 
     pub fn version(&self) -> String {
-        env!("CARGO_PKG_VERSION").to_string()
+        crate::build_info::VERSION.to_string()
     }
 
     pub fn capability_specs_json(&self) -> Result<String, KiteError> {

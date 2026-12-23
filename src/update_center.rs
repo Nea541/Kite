@@ -3,11 +3,13 @@
 //! This follows the useful behavior of Arke's updater model while delegating
 //! all update decisions to Kite's shared Core updater capability:
 //! - check shortly after startup and then hourly while the app stays open;
-//! - compare the compiled client version with the latest stable GitHub Release;
-//! - download and SHA-256 verify a newer release in the background when automatic
-//!   updates are enabled;
-//! - leave installation as an explicit "Install and restart" action so Kite
-//!   never interrupts a user who may have unsaved documents open.
+//! - follow the compiled build's channel (stable for releases, preview for
+//!   prerelease builds) and compare the full baked build version;
+//! - download and SHA-256 verify a newer release in the background whenever
+//!   automatic updates are enabled, including checks started from the menu;
+//! - hand a verified update to the platform helper automatically on quit, or
+//!   after an idle period with no window open, while keeping an explicit
+//!   "Install and restart" action available.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +25,7 @@ use crate::windows_capability_ui::{
 
 const AUTO_CHECK_STARTUP_DELAY: Duration = Duration::from_secs(15);
 const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const AUTO_INSTALL_IDLE_DELAY: Duration = Duration::from_secs(60);
 const PROGRESS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const OPERATION_STATUS_WAIT_MS: u64 = 1_000;
 const PRIMARY_RELEASE_PREFIX: &str = "https://github.com/Nea541/Kite/releases/";
@@ -106,6 +109,13 @@ impl Default for UpdateCenterState {
 
 impl Global for UpdateCenterState {}
 
+struct UpdateLifecycleHooks {
+    _quit: Subscription,
+    _window_closed: Subscription,
+}
+
+impl Global for UpdateLifecycleHooks {}
+
 #[derive(Clone, Default)]
 pub(crate) struct SettingsUpdateState {
     pub in_progress: bool,
@@ -184,6 +194,19 @@ pub(crate) fn init(cx: &mut App) {
     if !auto_update_runtime_allowed() {
         return;
     }
+    let quit = cx.on_app_quit(|cx| {
+        install_ready_for_quit(cx);
+        async {}
+    });
+    let window_closed = cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            schedule_idle_auto_install(cx);
+        }
+    });
+    cx.set_global(UpdateLifecycleHooks {
+        _quit: quit,
+        _window_closed: window_closed,
+    });
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(AUTO_CHECK_STARTUP_DELAY)
@@ -209,14 +232,13 @@ pub(crate) fn set_auto_update_enabled(cx: &mut App, enabled: bool) {
     if enabled && !was_enabled && scheduled && auto_update_runtime_allowed() {
         check(cx, false);
     }
+    if enabled && matches!(state(cx).phase, UpdatePhase::Ready(_)) {
+        schedule_idle_auto_install(cx);
+    }
 }
 
-fn should_auto_download(update: &UpdaterCheckUi, auto_update: bool, manual: bool) -> bool {
-    auto_update
-        && !manual
-        && update.update_available
-        && update.install_supported
-        && update.artifact.is_some()
+fn should_auto_download(update: &UpdaterCheckUi, auto_update: bool) -> bool {
+    auto_update && update.update_available && update.install_supported && update.artifact.is_some()
 }
 
 /// Check GitHub Releases without blocking the UI. Manual checks report all
@@ -249,7 +271,7 @@ fn finish_check(cx: &mut App, manual: bool, result: Result<UpdaterCheckUi, UiCap
     match result {
         Ok(update) => {
             if update.update_available {
-                let auto_download = should_auto_download(&update, auto_update_enabled(cx), manual);
+                let auto_download = should_auto_download(&update, auto_update_enabled(cx));
                 let notes = update_notes::parse_release_notes(&update.release_notes);
                 let details = UpdateDetails {
                     info: update,
@@ -454,6 +476,13 @@ fn finish_download(
         }
     }
     set_state(cx, current);
+    if auto_update_enabled(cx) && matches!(state(cx).phase, UpdatePhase::Ready(_)) {
+        if cx.windows().is_empty() {
+            install_ready(cx);
+        } else {
+            schedule_idle_auto_install(cx);
+        }
+    }
 }
 
 pub(crate) fn cancel(cx: &mut App) {
@@ -497,8 +526,70 @@ pub(crate) fn cancel(cx: &mut App) {
     }
 }
 
+/// Put a verified automatic update in place while GPUI is already quitting.
+/// The platform helper waits for this process to exit, replaces the app, and
+/// starts the new build, so the next natural start is the updated version.
+fn should_install_ready_on_quit(phase: &UpdatePhase) -> bool {
+    matches!(
+        phase,
+        UpdatePhase::Ready(details)
+            if details.verified
+                && details.artifact_path.is_some()
+                && details.info.artifact.is_some()
+    )
+}
+
+fn install_ready_for_quit(cx: &mut App) {
+    if !auto_update_enabled(cx) {
+        return;
+    }
+    let current = state(cx);
+    if !should_install_ready_on_quit(&current.phase) {
+        return;
+    }
+    let UpdatePhase::Ready(details) = current.phase else {
+        return;
+    };
+    let Some(artifact) = details.info.artifact.clone() else {
+        return;
+    };
+    let Some(artifact_path) = details.artifact_path.clone() else {
+        return;
+    };
+    let operation_slot = Arc::new(Mutex::new(None));
+    match run_updater_install(
+        artifact_path,
+        artifact,
+        details.info.latest_version.clone(),
+        operation_slot,
+    ) {
+        Ok(()) => kite_core::perf_trace::mark("updater.installed_on_quit"),
+        Err(error) => eprintln!("无法在退出时自动安装 Kite 更新：{error}"),
+    }
+}
+
+fn schedule_idle_auto_install(cx: &mut App) {
+    if !auto_update_runtime_allowed() || !matches!(state(cx).phase, UpdatePhase::Ready(_)) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(AUTO_INSTALL_IDLE_DELAY)
+            .await;
+        cx.update(|cx| {
+            if auto_update_enabled(cx)
+                && cx.windows().is_empty()
+                && matches!(state(cx).phase, UpdatePhase::Ready(_))
+            {
+                install_ready(cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Hand a verified update to the platform helper and quit so it can relaunch
-/// the new build. This is only called from an explicit install action.
+/// the new build. Called by the explicit install action and idle auto-install.
 pub(crate) fn install_ready(cx: &mut App) {
     let current = state(cx);
     let UpdatePhase::Ready(details) = current.phase else {
@@ -671,10 +762,14 @@ fn is_valid_release_url(url: &str) -> bool {
 }
 
 pub(crate) fn settings_update_state(cx: &App) -> SettingsUpdateState {
-    project_settings_state(&state(cx).phase)
+    let current = state(cx);
+    project_settings_state(
+        &current.phase,
+        auto_update_runtime_allowed() && current.auto_update,
+    )
 }
 
-fn project_settings_state(phase: &UpdatePhase) -> SettingsUpdateState {
+fn project_settings_state(phase: &UpdatePhase, auto_update: bool) -> SettingsUpdateState {
     let mut state = SettingsUpdateState::default();
     let fill_details = |state: &mut SettingsUpdateState, details: &UpdateDetails, ready: bool| {
         state.available_version = Some(details.info.latest_version.clone().into());
@@ -718,10 +813,17 @@ fn project_settings_state(phase: &UpdatePhase) -> SettingsUpdateState {
         UpdatePhase::Ready(details) => {
             fill_details(&mut state, details, true);
             state.status = Some(
-                format!(
-                    "Kite {} 已下载并完成校验，重启以更新",
-                    details.info.latest_version
-                )
+                if auto_update {
+                    format!(
+                        "Kite {} 已下载并完成校验，将在退出或空闲时自动安装",
+                        details.info.latest_version
+                    )
+                } else {
+                    format!(
+                        "Kite {} 已下载并完成校验，可安装并重启",
+                        details.info.latest_version
+                    )
+                }
                 .into(),
             );
         }
@@ -761,13 +863,14 @@ pub(crate) fn download_progress(cx: &App) -> Option<UpdateDownloadProgress> {
 }
 
 pub(crate) fn footer_status(cx: &App) -> Option<(SharedString, bool)> {
+    let quiet_download = auto_update_runtime_allowed() && state(cx).auto_update;
     match state(cx).phase {
         UpdatePhase::Checking { manual: true } => Some(("正在检查 Kite 更新…".into(), false)),
         UpdatePhase::UpToDate {
             current_version,
             manual: true,
         } => Some((format!("Kite {current_version} 已是最新版本").into(), false)),
-        UpdatePhase::Available(details) => Some((
+        UpdatePhase::Available(details) if !quiet_download => Some((
             format!(
                 "发现 Kite {} 新版本，可在设置中下载更新",
                 details.info.latest_version
@@ -776,7 +879,10 @@ pub(crate) fn footer_status(cx: &App) -> Option<(SharedString, bool)> {
             false,
         )),
         UpdatePhase::Downloading {
-            update, progress, ..
+            update,
+            progress,
+            manual: true,
+            ..
         } => {
             let percent = progress
                 .fraction()
@@ -805,9 +911,12 @@ pub(crate) fn footer_status(cx: &App) -> Option<(SharedString, bool)> {
 }
 
 pub(crate) fn sidebar_indicator(cx: &App) -> Option<(SharedString, Option<f32>)> {
+    let auto_update = auto_update_runtime_allowed() && state(cx).auto_update;
     match state(cx).phase {
-        UpdatePhase::Available(_) => Some(("更新".into(), None)),
-        UpdatePhase::Downloading { progress, .. } => Some((
+        UpdatePhase::Available(_) if !auto_update => Some(("更新".into(), None)),
+        UpdatePhase::Downloading {
+            progress, manual, ..
+        } if manual => Some((
             "下载更新".into(),
             progress.fraction().map(|fraction| fraction as f32),
         )),
@@ -949,19 +1058,10 @@ mod tests {
     #[test]
     fn auto_download_requires_enabled_installable_update_with_artifact() {
         let update = update_available(true, true);
-        assert!(should_auto_download(&update, true, false));
-        assert!(!should_auto_download(&update, false, false));
-        assert!(!should_auto_download(&update, true, true));
-        assert!(!should_auto_download(
-            &update_available(false, true),
-            true,
-            false
-        ));
-        assert!(!should_auto_download(
-            &update_available(true, false),
-            true,
-            false
-        ));
+        assert!(should_auto_download(&update, true));
+        assert!(!should_auto_download(&update, false));
+        assert!(!should_auto_download(&update_available(false, true), true));
+        assert!(!should_auto_download(&update_available(true, false), true));
     }
 
     #[test]
@@ -972,11 +1072,32 @@ mod tests {
             artifact_path: Some(PathBuf::from("Kite.zip")),
             verified: true,
         };
-        let projected = project_settings_state(&UpdatePhase::Ready(details));
+        let projected = project_settings_state(&UpdatePhase::Ready(details), true);
         assert!(projected.update_ready);
         assert_eq!(projected.available_version, Some("0.6.99".into()));
         assert_eq!(projected.current_version, Some("0.6.98".into()));
-        assert!(projected.status.unwrap().contains("重启"));
+        assert!(projected.status.unwrap().contains("自动安装"));
+    }
+
+    #[test]
+    fn verified_ready_update_is_eligible_for_automatic_quit_install() {
+        let details = UpdateDetails {
+            info: update_available(true, true),
+            notes: update_notes::parse_release_notes("## Changes\n- Automatic install"),
+            artifact_path: Some(PathBuf::from("Kite.zip")),
+            verified: true,
+        };
+        assert!(should_install_ready_on_quit(&UpdatePhase::Ready(
+            details.clone()
+        )));
+        assert!(!should_install_ready_on_quit(&UpdatePhase::Available(
+            details.clone()
+        )));
+        let mut unverified = details;
+        unverified.verified = false;
+        assert!(!should_install_ready_on_quit(&UpdatePhase::Ready(
+            unverified
+        )));
     }
 
     #[test]

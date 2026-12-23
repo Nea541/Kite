@@ -52,6 +52,8 @@
     <string>0.6.99</string>
     <key>CFBundleVersion</key>
     <string>0.6.99</string>
+    <key>KiteBuildVersion</key>
+    <string>0.6.99</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

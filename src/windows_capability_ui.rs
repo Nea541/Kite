@@ -2703,7 +2703,7 @@ impl UpdaterOperationUi {
 pub fn check_for_update() -> Result<UpdaterCheckUi, UiCapabilityError> {
     let data = invoke_read_value(CoreRequest::UpdaterCheck {
         schema_version: Some(1),
-        channel: Some("stable".into()),
+        channel: Some("auto".into()),
         target: Some("auto".into()),
         timeout_ms: Some(30_000),
         include_release_notes: Some(true),

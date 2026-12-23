@@ -1109,7 +1109,7 @@ impl SettingsWindow {
                     .pb_4()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("Kite {}", env!("CARGO_PKG_VERSION"))),
+                    .child(format!("Kite {}", env!("KITE_BUILD_VERSION"))),
             )
             .into_any_element()
     }
@@ -2986,6 +2986,7 @@ impl SettingsWindow {
     fn render_updates(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let update_in_progress = self.update_state.in_progress;
         let update_ready = self.update_state.update_ready;
+        let auto_update_enabled = self.preferences.updates_auto_update;
         let auto_update = Switch::new("updates-auto-update")
             .checked(self.preferences.updates_auto_update)
             .small()
@@ -3024,7 +3025,7 @@ impl SettingsWindow {
             self.row(
                 "updates-auto-update",
                 "自动更新",
-                Some("启动后及每小时检查 GitHub Releases，自动下载并校验新版本，完成后提示重启安装。关闭后仅在手动检查时访问更新服务。"),
+                Some("启动后及每小时检查当前发布通道，自动下载并校验新版本；下载完成后在退出或空闲时自动安装，也可随时点击安装并重启。关闭后仅在手动检查时访问更新服务。"),
                 auto_update,
                 cx,
             ),
@@ -3032,7 +3033,7 @@ impl SettingsWindow {
             self.row(
                 "updates-version",
                 "当前版本",
-                Some(env!("CARGO_PKG_VERSION")),
+                Some(env!("KITE_BUILD_VERSION")),
                 check,
                 cx,
             ),
@@ -3045,7 +3046,11 @@ impl SettingsWindow {
                 .small()
                 .primary()
                 .label(if update_ready {
-                    "安装并重启"
+                    if auto_update_enabled {
+                        "立即重启更新"
+                    } else {
+                        "安装并重启"
+                    }
                 } else {
                     "下载更新"
                 })
@@ -3053,7 +3058,13 @@ impl SettingsWindow {
                 .disabled(update_in_progress)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     if this.update_state.update_ready {
-                        this.confirm_install_update(window, cx);
+                        if this.preferences.updates_auto_update {
+                            this.main_app.update(cx, |_, cx| {
+                                update_center::install_ready(cx);
+                            });
+                        } else {
+                            this.confirm_install_update(window, cx);
+                        }
                     } else {
                         this.main_app.update(cx, |_, cx| {
                             update_center::start_download(cx, true);
@@ -3121,7 +3132,7 @@ impl SettingsWindow {
             .child(self.section(
                 "版本",
                 rows,
-                Some("自动更新开启时，Kite 会在启动后及每小时检查更新并自动下载、校验；安装和重启始终由你确认。"),
+                Some("自动更新开启时，Kite 会按当前版本通道检查、下载并校验更新，并在退出或空闲时自动安装；随时可以手动立即重启更新。"),
                 cx,
             ))
             .into_any_element()
@@ -3182,7 +3193,7 @@ impl SettingsWindow {
                                 div()
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
+                                    .child(format!("版本 {}", env!("KITE_BUILD_VERSION"))),
                             )
                             .child(
                                 div()
@@ -3223,7 +3234,7 @@ impl SettingsWindow {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("MIT License · Kite {}", env!("CARGO_PKG_VERSION"))),
+                    .child(format!("MIT License · Kite {}", env!("KITE_BUILD_VERSION"))),
             )
             .into_any_element()
     }

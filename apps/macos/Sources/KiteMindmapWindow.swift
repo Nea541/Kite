@@ -5402,6 +5402,10 @@ final class KiteMindmapWindowController: NSWindowController, NSWindowDelegate {
         Self.isTerminating || (confirmCloseDecision() && model.closeDocumentSession(discardDirty: model.hasUnsavedChanges))
     }
 
+    static var hasUnsavedChanges: Bool {
+        controllers.values.contains { $0.model.hasUnsavedChanges }
+    }
+
     static func confirmTermination() -> Bool {
         controllers.values.allSatisfy { $0.confirmCloseDecision() }
     }

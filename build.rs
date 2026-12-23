@@ -1,5 +1,20 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/kite.ico");
+    println!("cargo:rerun-if-env-changed=KITE_RELEASE_TAG");
+
+    let package_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let build_version = std::env::var("KITE_RELEASE_TAG")
+        .ok()
+        .map(|tag| tag.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| package_version.clone());
+    let build_channel = if build_version.contains('-') {
+        "preview"
+    } else {
+        "stable"
+    };
+    println!("cargo:rustc-env=KITE_BUILD_VERSION={build_version}");
+    println!("cargo:rustc-env=KITE_BUILD_CHANNEL={build_channel}");
 
     #[cfg(target_os = "windows")]
     {

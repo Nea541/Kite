@@ -17,7 +17,7 @@ Windows 与 macOS 不共享安装脚本。
 
 ## 目标
 
-- 检测 GitHub 最新稳定 Release。
+- 按当前构建通道检测 GitHub Release：稳定构建只接收稳定版，预览构建接收更高版本的 preview 或 stable。
 - 比较语义化版本。
 - 只接受 Kite 仓库的更新资产。
 - 强制校验 SHA-256。
@@ -28,8 +28,8 @@ Windows 与 macOS 不共享安装脚本。
 
 ## 非目标
 
-- 不检查预发布版本。
-- 不静默安装更新。
+- 稳定构建不隐式进入预发布通道；只有预览构建或显式 `preview` 通道会接收 preview Release。
+- 自动更新关闭时不在后台下载或静默安装；自动更新开启时按 Arke 的 quiet update 模型在退出或空闲时安装。
 - 不绕过系统权限。
 - 不支持未签名第三方更新源。
 - 当前不提供增量更新。
@@ -40,10 +40,16 @@ Windows 与 macOS 不共享安装脚本。
 启动后自动检查 / 每小时检查 / 用户选择“检查更新”
         |
         v
-自动更新开启且非手动检查时，发现可安装新版本会在后台下载并校验
+自动更新开启时，发现可安装新版本立即在后台下载并校验（手动与自动检查一致）
         |
         v
-完成后在“设置 > 更新”和侧栏提示“重启更新”，由用户确认“安装并重启”
+完成后进入“已准备好”状态；不弹窗、不打断当前窗口
+        |
+        v
+退出 Kite 时自动交给平台助手安装并重启；macOS 无可见窗口空闲 60 秒也可自动安装
+        |
+        v
+也可由用户在“设置 > 更新”或侧栏主动选择“立即重启更新”
 
 手动检查路径：
 用户选择“检查更新”
@@ -72,29 +78,31 @@ Windows 与 macOS 不共享安装脚本。
 
 ## Release 发现
 
-Kite 使用以下顺序：
+稳定通道使用以下顺序：
 
-1. 读取 `https://raw.githubusercontent.com/Nea541/Kite/main/Cargo.toml` 的包版本。
-2. 主分支版本不高于当前版本时，Kite 直接报告已是最新版本。
-3. 需要更新时读取 `https://api.github.com/repos/Nea541/Kite/releases/latest`。
-4. API 失败时读取 `https://github.com/Nea541/Kite/releases/latest` 的最终跳转地址。
-5. 页面回退路径根据跳转标签读取 `SHA256SUMS.txt`。
+1. 读取 `https://api.github.com/repos/Nea541/Kite/releases/latest`。
+2. API 失败时读取 `https://github.com/Nea541/Kite/releases/latest` 的最终跳转地址。
+3. 页面回退路径根据跳转标签读取 `SHA256SUMS.txt`。
 
-主分支版本只用于提前结束检查。
-自动更新信息必须来自 API 或 Release 页面。
-主分支版本不能替代资产 SHA-256。
-GitHub API 提供发布说明和资产摘要。
-GitHub 页面回退路径规避匿名 API 限流。
-回退路径只接受稳定版本标签。
-标签必须能解析为语义化版本。
+预览通道使用以下顺序：
+
+1. 读取 `https://api.github.com/repos/Nea541/Kite/releases?per_page=30`。
+2. 过滤草稿并按完整 SemVer 降序排列。
+3. 只选择包含当前 target 规范资产名的 Release；macOS-only Release 不阻塞 Windows 检测。
+4. 同一 Release 存在多个当前 target 资产时返回 `updater_asset_ambiguous`。
+5. API 限流或不可用时读取 `https://github.com/Nea541/Kite/releases.atom`，通过 tag 对应的 `SHA256SUMS.txt` 与资产 HEAD 大小继续验证。
+
+自动更新信息必须来自固定 Kite Release 源。主分支 `Cargo.toml` 只用于旧版错误信息的诊断提示，不能决定“已是最新”，也不能替代资产 SHA-256。GitHub API 提供发布说明和资产摘要。标签必须能解析为语义化版本。
 
 ## 版本规则
 
-当前版本来自 `CARGO_PKG_VERSION`。
-Release 标签允许带 `v` 前缀。
-只有最新版本大于当前版本时，Kite 才提供更新。
-相同版本显示“已是最新版本”。
-当前版本高于最新版本时不降级。
+- 当前版本来自构建时写入的 `KITE_BUILD_VERSION`：发布包由 `KITE_RELEASE_TAG` 得到完整 SemVer（例如 `0.6.99-preview.5`），开发构建回退到 `CARGO_PKG_VERSION`。
+- `KITE_BUILD_CHANNEL` 由预发布标识派生：`stable` 或 `preview`；`channel=auto` 使用该值。
+- Release 标签允许带 `v` 前缀。
+- 只有最新版本大于当前版本时，Kite 才提供更新。
+- 相同版本显示“已是最新版本”。
+- 当前版本高于最新版本时不降级。
+- 预览构建在 `0.6.99-preview.5` 可以收到 `0.6.99-preview.6`，并在稳定 `0.6.99` 发布后迁移到稳定版。
 
 ## 平台资产
 
@@ -182,11 +190,14 @@ AppKit 层创建 `/bin/bash` 安装助手。
 
 `settings.updates.auto_update` 默认为 `true`。自动更新只处理已打包的客户端运行上下文；开发构建、验收流程和设置 `KITE_DISABLE_AUTO_UPDATE=1` 时不联网。
 
-- 应用启动后 15 秒执行一次稳定版检查，之后每小时检查一次。
-- 只有当前版本低于最新稳定版 GitHub Release 时才下载。
-- 自动模式在后台下载并通过 Core 执行大小与 SHA-256 校验；完成后停在“已准备好，重启以更新”。
-- Kite 不静默安装、不在退出时强制替换，也不中断未保存文档；安装和重启始终需要用户确认。
-- 关闭自动更新后仅在用户选择“检查更新…”时访问更新服务。
+- 应用启动后 15 秒执行一次当前发布通道检查，之后每小时检查一次；用户手动点击“检查更新…”也走同一 Core 能力。
+- 自动更新开启时，手动或自动检查发现可安装版本都会立即在后台下载并通过 Core 执行大小与 SHA-256 校验。
+- 下载期间不弹出对话框；设置页原地显示进度，`quiet update` 模式下侧栏只在准备好后显示“重启更新”。
+- 下载完成且自动更新开启时，退出 Kite 会由平台助手自动替换并启动新版本；macOS 在没有可见窗口且没有未保存文档、空闲 60 秒时也会自动安装。
+- 有可见窗口时不强制重启；用户可随时点击“立即重启更新”。
+- 自动更新关闭时，手动检查只展示可用版本与“下载更新”按钮，下载后仍需显式确认安装。
+
+> 迁移说明：`v0.6.99-preview.5` 及更早构建在打包时尚未写入完整预发布版本，并且只读取稳定版 endpoint；这些客户端需要一次性手动安装包含本改动的构建，之后才能自动跟进后续 preview/stable 更新。
 
 ## UI 入口
 

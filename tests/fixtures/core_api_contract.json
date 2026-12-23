@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 16,
+  "schemaVersion": 17,
   "tools": [
     {
       "name": "agent_profiles_list",
@@ -2426,7 +2426,7 @@
       "name": "updater_check",
       "capability": "updater_check",
       "schemaVersion": 1,
-      "description": "Read the fixed stable Kite Release, compare SemVer, and select the exact current-platform artifact.",
+      "description": "Read the fixed Kite Release channel, compare SemVer, and select the exact current-platform artifact.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2440,9 +2440,11 @@
           "channel": {
             "type": "string",
             "enum": [
-              "stable"
+              "auto",
+              "stable",
+              "preview"
             ],
-            "default": "stable"
+            "default": "auto"
           },
           "target": {
             "type": "string",
@@ -2524,7 +2526,8 @@
               "channel": {
                 "type": "string",
                 "enum": [
-                  "stable"
+                  "stable",
+                  "preview"
                 ]
               },
               "target": {
@@ -2667,6 +2670,7 @@
                 ],
                 "enum": [
                   "stable",
+                  "preview",
                   null
                 ]
               },
@@ -2788,7 +2792,8 @@
               "channel": {
                 "type": "string",
                 "enum": [
-                  "stable"
+                  "stable",
+                  "preview"
                 ]
               },
               "target": {

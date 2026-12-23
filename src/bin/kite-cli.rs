@@ -1151,7 +1151,7 @@ fn run_updater(args: &[String], context: ExecutionContext) -> Result<(), CoreErr
         None | Some("help") | Some("--help") | Some("-h") => {
             eprintln!(
                 "usage: kite-cli updater <check|download|verify|install|status|cancel> [options]\n\
-                 \n  check [--target auto|windows-x86_64|macos-aarch64] [--timeout-ms N] [--no-notes]\n\
+                 \n  check [--channel auto|stable|preview] [--target auto|windows-x86_64|macos-aarch64] [--timeout-ms N] [--no-notes]\n\
                  \n  download (--latest | --artifact-file PATH) [--resume auto|restart] [--no-wait]\n\
                  \n  verify PATH (--artifact-file PATH | --sha256 HASH --size N --target TARGET) [--no-wait]\n\
                  \n  install PATH --artifact-file PATH --confirmed-version VERSION [--no-wait]\n\
@@ -1163,6 +1163,9 @@ fn run_updater(args: &[String], context: ExecutionContext) -> Result<(), CoreErr
         Some("check") => {
             let flags = &args[1..];
             let mut arguments = Map::new();
+            if let Some(channel) = flag_value(flags, "--channel")? {
+                arguments.insert("channel".to_string(), json!(channel));
+            }
             if let Some(target) = flag_value(flags, "--target")? {
                 arguments.insert("target".to_string(), json!(target));
             }

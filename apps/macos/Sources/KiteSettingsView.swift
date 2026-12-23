@@ -484,7 +484,7 @@ struct KiteSettingsView: View {
                 SettingsCard {
                     SettingsRow(
                         title: "自动更新",
-                        detail: "启动后及每小时检查 GitHub Releases，自动下载并校验新版本；完成后提示重启安装。关闭后仅在手动检查时访问更新服务。"
+                        detail: "启动后及每小时检查当前发布通道，自动下载并校验新版本；下载完成后在退出或空闲时自动安装，也可随时立即重启更新。关闭后仅在手动检查时访问更新服务。"
                     ) {
                         Toggle("", isOn: autoUpdateBinding)
                             .labelsHidden()
@@ -521,7 +521,9 @@ struct KiteSettingsView: View {
                         SettingsDivider()
                         SettingsRow(
                             title: model.updateReadyForInstall
-                                ? "Kite \(latestVersion) 已准备好"
+                                ? (model.preferences.autoUpdate
+                                    ? "Kite \(latestVersion) 已准备好，将在退出或空闲时自动安装"
+                                    : "Kite \(latestVersion) 已准备好")
                                 : "Kite \(latestVersion) 可用",
                             detail: "当前版本：\(KiteSettingsView.appVersion)"
                         ) {
@@ -531,7 +533,11 @@ struct KiteSettingsView: View {
                                 }
                                 .controlSize(.small)
 
-                                Button(model.updateReadyForInstall ? "安装并重启" : "下载更新") {
+                                Button(
+                                    model.updateReadyForInstall
+                                        ? (model.preferences.autoUpdate ? "立即重启更新" : "安装并重启")
+                                        : "下载更新"
+                                ) {
                                     model.installAvailableUpdate()
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -725,7 +731,9 @@ struct KiteSettingsView: View {
     }
 
     static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        Bundle.main.object(forInfoDictionaryKey: "KiteBuildVersion") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? "0.0.0"
     }
 }
 
