@@ -33,27 +33,10 @@ enum SettingsPage {
     FileHandling,
     Agent,
     Updates,
-    More,
     About,
 }
 
 impl SettingsPage {
-    fn is_more_child(self) -> bool {
-        matches!(self, Self::Appearance | Self::Layout | Self::FileHandling)
-    }
-
-    fn sidebar_selection(self) -> Self {
-        if self.is_more_child() {
-            Self::More
-        } else {
-            self
-        }
-    }
-
-    fn back_target(self) -> Option<Self> {
-        self.is_more_child().then_some(Self::More)
-    }
-
     fn title(self) -> &'static str {
         match self {
             Self::General => "通用",
@@ -62,21 +45,7 @@ impl SettingsPage {
             Self::FileHandling => "文件处理",
             Self::Agent => "Agent",
             Self::Updates => "更新",
-            Self::More => "更多",
             Self::About => "关于",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Self::General => "启动和窗口恢复",
-            Self::Appearance => "主题和明暗外观",
-            Self::Layout => "侧边栏、预览和详细信息",
-            Self::FileHandling => "默认资源管理器与工具",
-            Self::Agent => "连接、权限与默认 Agent",
-            Self::Updates => "版本、更新与诊断",
-            Self::More => "应用设置与资源",
-            Self::About => "Kite 版本信息",
         }
     }
 
@@ -88,7 +57,6 @@ impl SettingsPage {
             Self::FileHandling => IconName::Folder,
             Self::Agent => IconName::Sparkles,
             Self::Updates => IconName::RefreshCw,
-            Self::More => IconName::Ellipsis,
             Self::About => IconName::Info,
         }
     }
@@ -96,30 +64,13 @@ impl SettingsPage {
     fn tint(self) -> Hsla {
         match self {
             Self::General => rgb(0x0A84FF).into(),
-            Self::Appearance => rgb(0xAF52DE).into(),
+            Self::Appearance => rgb(0xFF9500).into(),
             Self::Layout => rgb(0x5E5CE6).into(),
             Self::FileHandling => rgb(0x30B0C7).into(),
-            Self::Agent => rgb(0xFF9500).into(),
+            Self::Agent => rgb(0xF05C2B).into(),
             Self::Updates => rgb(0x34C759).into(),
-            Self::More => rgb(0x0A84FF).into(),
-            Self::About => rgb(0x8E8E93).into(),
+            Self::About => rgb(0xAF52DE).into(),
         }
-    }
-}
-
-fn settings_sidebar_surface(cx: &App) -> Hsla {
-    if cx.theme().mode.is_dark() {
-        rgba(0x2A2B30E8).into()
-    } else {
-        rgb(0xF5F5F7).into()
-    }
-}
-
-fn settings_content_surface(cx: &App) -> Hsla {
-    if cx.theme().mode.is_dark() {
-        cx.theme().background
-    } else {
-        rgb(0xFFFFFF).into()
     }
 }
 
@@ -1121,7 +1072,6 @@ impl SettingsWindow {
                 self.render_agent(cx)
             }
             SettingsPage::Updates => self.render_updates(window, cx),
-            SettingsPage::More => self.render_more(cx),
             SettingsPage::About => self.render_about(cx),
         }
     }
@@ -1130,47 +1080,52 @@ impl SettingsWindow {
         let muted = cx.theme().muted_foreground;
         let top = v_flex()
             .w_full()
-            .pt(px(8.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .child(self.render_sidebar_item(SettingsPage::General, cx)),
-            )
-            .child(self.render_sidebar_section("工作流", &[SettingsPage::Agent], cx))
-            .child(self.render_sidebar_section("系统", &[SettingsPage::Updates], cx));
+            .pt(px(4.))
+            .pb(px(10.))
+            .child(self.render_sidebar_section(
+                "应用",
+                &[
+                    SettingsPage::General,
+                    SettingsPage::Appearance,
+                    SettingsPage::Layout,
+                ],
+                px(0.),
+                cx,
+            ))
+            .child(self.render_sidebar_section(
+                "工作流",
+                &[SettingsPage::FileHandling, SettingsPage::Agent],
+                px(16.),
+                cx,
+            ))
+            .child(self.render_sidebar_section(
+                "系统",
+                &[SettingsPage::Updates, SettingsPage::About],
+                px(16.),
+                cx,
+            ));
 
         let bottom = v_flex()
             .w_full()
-            .pb(px(12.))
-            .child(self.render_sidebar_section("其他", &[SettingsPage::More], cx))
+            .border_t_1()
+            .border_color(crate::gpui_theme::hairline(cx))
             .child(
                 div()
-                    .mx(px(16.))
-                    .my(px(8.))
-                    .h(px(1.))
-                    .bg(crate::gpui_theme::hairline(cx)),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .child(self.render_sidebar_item(SettingsPage::About, cx)),
-            )
-            .child(
-                div()
-                    .px(px(18.))
-                    .pt(px(4.))
+                    .w_full()
+                    .px(px(14.))
+                    .py(px(9.))
                     .text_size(px(10.))
-                    .text_color(muted)
+                    .text_color(muted.opacity(0.72))
                     .child(format!("Kite {}", env!("KITE_BUILD_VERSION"))),
             );
 
         v_flex()
-            .w(px(220.))
+            .w(px(218.))
             .h_full()
             .flex_shrink_0()
             .border_r_1()
-            .border_color(cx.theme().border)
-            .bg(settings_sidebar_surface(cx))
+            .border_color(crate::gpui_theme::hairline(cx))
+            .bg(crate::gpui_theme::sidebar_surface(cx))
             .child(
                 div()
                     .flex_1()
@@ -1187,6 +1142,7 @@ impl SettingsWindow {
         &mut self,
         title: &'static str,
         pages: &[SettingsPage],
+        top_padding: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rows = v_flex().w_full();
@@ -1195,13 +1151,13 @@ impl SettingsWindow {
         }
         v_flex()
             .w_full()
-            .pt(px(14.))
+            .pt(top_padding)
             .child(
                 div()
-                    .px(px(18.))
+                    .px(px(16.))
                     .pb(px(4.))
-                    .text_size(px(11.))
-                    .font_medium()
+                    .text_size(px(12.5))
+                    .font_semibold()
                     .text_color(cx.theme().muted_foreground)
                     .child(title),
             )
@@ -1210,7 +1166,7 @@ impl SettingsWindow {
     }
 
     fn render_sidebar_item(&mut self, page: SettingsPage, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.page.sidebar_selection() == page;
+        let selected = self.page == page;
         let primary = cx.theme().primary;
         let foreground = if selected {
             primary
@@ -1239,9 +1195,9 @@ impl SettingsWindow {
         .selected(selected)
         .accessibility_label(SharedString::from(page.title()))
         .w_full()
-        .h(px(34.))
+        .h(px(36.))
         .p_0()
-        .rounded(px(10.))
+        .rounded(px(18.))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.request_page_change(page, window, cx);
         }))
@@ -1252,14 +1208,20 @@ impl SettingsWindow {
                 .gap(px(10.))
                 .items_center()
                 .px(px(10.))
-                .child(Icon::new(page.icon()).size(px(16.)).text_color(icon_color))
+                .child(
+                    div()
+                        .w(px(23.))
+                        .flex()
+                        .justify_center()
+                        .child(Icon::new(page.icon()).size(px(17.)).text_color(icon_color)),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
-                        .font_medium()
+                        .text_size(px(14.5))
+                        .when(selected, |this| this.font_medium())
                         .text_color(foreground)
                         .child(page.title()),
                 ),
@@ -1267,49 +1229,36 @@ impl SettingsWindow {
         .into_any_element()
     }
 
-    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut header = h_flex().gap(px(10.)).items_center();
-        if let Some(target) = self.page.back_target() {
-            let hover = crate::gpui_theme::hover_surface(cx);
-            let active = crate::gpui_theme::active_tab_surface(cx);
-            header = header.child(
-                Button::new("settings-back")
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(cx.theme().muted)
-                            .foreground(cx.theme().foreground)
-                            .hover(hover)
-                            .active(active),
-                    )
-                    .compact()
+    fn render_header(&mut self) -> AnyElement {
+        let tint = self.page.tint();
+        h_flex()
+            .gap(px(10.))
+            .items_center()
+            .child(
+                div()
                     .size(px(30.))
-                    .p_0()
-                    .rounded(px(15.))
-                    .icon(IconName::ChevronLeft)
-                    .tooltip("返回更多")
-                    .accessibility_label("返回更多设置")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.request_page_change(target, window, cx);
-                    })),
-            );
-        }
-        header
-            .child(div().text_2xl().font_semibold().child(self.page.title()))
-            .into_any_element()
-    }
-
-    fn render_more(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let application_rows = vec![
-            self.hub_row(SettingsPage::Appearance, cx),
-            self.separator(cx),
-            self.hub_row(SettingsPage::Layout, cx),
-        ];
-        let file_rows = vec![self.hub_row(SettingsPage::FileHandling, cx)];
-        v_flex()
-            .gap(px(24.))
-            .child(self.hub_group("应用设置", application_rows, cx))
-            .child(self.hub_group("文件与工具", file_rows, cx))
-            .child(self.settings_info_box("设置修改会立即保存，并应用到所有 Kite 窗口。", cx))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(tint.opacity(0.78), 0.),
+                        linear_color_stop(tint, 1.),
+                    ))
+                    .child(
+                        Icon::new(self.page.icon())
+                            .size(px(14.))
+                            .text_color(rgb(0xFFFFFF)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_semibold()
+                    .child(self.page.title()),
+            )
             .into_any_element()
     }
 
@@ -3730,99 +3679,6 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    fn hub_group(&self, title: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
-        v_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(cx.theme().foreground)
-                    .child(title),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .overflow_hidden()
-                    .rounded(px(12.))
-                    .bg(settings_card_surface(cx))
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    fn hub_row(&mut self, page: SettingsPage, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let foreground = cx.theme().foreground;
-        let hover = crate::gpui_theme::hover_surface(cx);
-        let active = crate::gpui_theme::active_tab_surface(cx);
-        let tint = page.tint();
-        Button::new(SharedString::from(format!(
-            "settings-more-{}",
-            page.title()
-        )))
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(cx.theme().transparent)
-                .foreground(foreground)
-                .hover(hover)
-                .active(active),
-        )
-        .compact()
-        .w_full()
-        .min_h(px(64.))
-        .p_0()
-        .rounded(px(0.))
-        .accessibility_label(SharedString::from(format!("打开{}设置", page.title())))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.request_page_change(page, window, cx);
-        }))
-        .child(
-            h_flex()
-                .w_full()
-                .min_h(px(64.))
-                .gap(px(12.))
-                .items_center()
-                .px_4()
-                .py_2p5()
-                .child(
-                    div()
-                        .size(px(30.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .bg(tint)
-                        .child(
-                            Icon::new(page.icon())
-                                .size(px(16.))
-                                .text_color(rgb(0xFFFFFF)),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .text_color(foreground)
-                                .child(page.title()),
-                        )
-                        .child(div().text_xs().text_color(muted).child(page.subtitle())),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(15.))
-                        .text_color(muted),
-                ),
-        )
-        .into_any_element()
-    }
-
     fn selector_row(
         &self,
         id: &'static str,
@@ -3990,37 +3846,24 @@ impl Render for SettingsWindow {
             .then(|| self.render_agent_editor(cx));
         let content = h_flex()
             .size_full()
-            .bg(settings_content_surface(cx))
+            .bg(crate::gpui_theme::window_backdrop(cx))
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .h_full()
                     .min_w_0()
+                    .overflow_y_scrollbar()
                     .child(
                         v_flex()
                             .w_full()
-                            .px(px(30.))
-                            .pt(px(22.))
-                            .pb(px(12.))
-                            .child(self.render_header(cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_y_scrollbar()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap(px(24.))
-                                    .px(px(30.))
-                                    .pt(px(8.))
-                                    .pb(px(30.))
-                                    .child(self.render_page(window, cx)),
-                            ),
+                            .gap(px(20.))
+                            .px(px(24.))
+                            .pt(px(20.))
+                            .pb(px(24.))
+                            .child(self.render_header())
+                            .child(self.render_page(window, cx)),
                     ),
             );
         div().relative().size_full().child(content).children(editor)
