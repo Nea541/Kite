@@ -82,7 +82,7 @@ Windows 与 macOS 不共享安装脚本。
 
 1. 读取 `https://api.github.com/repos/Nea541/Kite/releases/latest`。
 2. API 失败时读取 `https://github.com/Nea541/Kite/releases/latest` 的最终跳转地址。
-3. 页面回退路径根据跳转标签读取 `SHA256SUMS.txt`。
+3. 页面回退路径根据跳转标签读取 `SHA256SUMS.txt`；检查阶段不访问下载 CDN，也不要求资产大小已知。
 
 预览通道使用以下顺序：
 
@@ -90,7 +90,7 @@ Windows 与 macOS 不共享安装脚本。
 2. 过滤草稿并按完整 SemVer 降序排列。
 3. 只选择包含当前 target 规范资产名的 Release；macOS-only Release 不阻塞 Windows 检测。
 4. 同一 Release 存在多个当前 target 资产时返回 `updater_asset_ambiguous`。
-5. API 限流或不可用时读取 `https://github.com/Nea541/Kite/releases.atom`，通过 tag 对应的 `SHA256SUMS.txt` 与资产 HEAD 大小继续验证。
+5. API 限流或不可用时读取 `https://github.com/Nea541/Kite/releases.atom`，通过 tag 对应的 `SHA256SUMS.txt` 读取 SHA-256；检查阶段不请求下载 CDN。
 
 自动更新信息必须来自固定 Kite Release 源。主分支 `Cargo.toml` 只用于旧版错误信息的诊断提示，不能决定“已是最新”，也不能替代资产 SHA-256。GitHub API 提供发布说明和资产摘要。标签必须能解析为语义化版本。
 
@@ -108,8 +108,7 @@ Windows 与 macOS 不共享安装脚本。
 
 ### Windows x64
 
-Windows 使用独立资产 `Kite.exe`。
-独立 EXE 不依赖 ZIP 解压。
+Windows 更新使用 `Kite-vX.Y.Z-windows-x64.zip`；发布同时提供独立 `Kite.exe` bootstrap 资产。
 Windows 更新目标为当前运行 EXE。
 
 ### macOS arm64
@@ -122,6 +121,7 @@ macOS 使用 `Kite-vX.Y.Z-macOS-arm64.zip`。
 
 Release API 的 `digest` 是首选 SHA-256 来源。
 页面回退路径从 `SHA256SUMS.txt` 读取 SHA-256。
+回退发布元数据中的 `size: 0` 表示“检查阶段未知”；下载响应的 `Content-Length` 提供实际大小，SHA-256 仍是强制完整性约束。
 摘要格式必须为 64 位十六进制 SHA-256。
 资产 URL 必须位于以下前缀：
 

@@ -18,6 +18,7 @@ use zip::{CompressionMethod, ZipWriter};
 struct ServerState {
     release_json: Vec<u8>,
     releases_json: Vec<u8>,
+    release_latest_status: u16,
     asset: Vec<u8>,
     asset_name: String,
     fail_release_list: bool,
@@ -44,6 +45,7 @@ impl FixtureServer {
         let state = Arc::new(Mutex::new(ServerState {
             release_json: Vec::new(),
             releases_json: Vec::new(),
+            release_latest_status: 200,
             asset,
             asset_name: "Kite-v0.6.94-windows-x64.zip".to_string(),
             fail_release_list: false,
@@ -100,6 +102,10 @@ impl FixtureServer {
         state.releases_json =
             serde_json::to_vec(&vec![release]).expect("serialize release list fixture");
         state.asset_name = asset_name.to_string();
+    }
+
+    fn set_release_latest_status(&self, status: u16) {
+        self.state.lock().unwrap().release_latest_status = status;
     }
 
     fn set_release_json(&self, release: Value) {
@@ -192,8 +198,21 @@ fn route_request(
     state: &Arc<Mutex<ServerState>>,
 ) -> std::io::Result<RouteResponse> {
     if path == "/api/releases/latest" {
-        let body = state.lock().unwrap().release_json.clone();
-        return Ok((200, "application/json", body, Vec::new()));
+        let state = state.lock().unwrap();
+        if state.release_latest_status != 200 {
+            return Ok((
+                state.release_latest_status,
+                "application/json",
+                b"{\"message\":\"rate limited\"}".to_vec(),
+                Vec::new(),
+            ));
+        }
+        return Ok((
+            200,
+            "application/json",
+            state.release_json.clone(),
+            Vec::new(),
+        ));
     }
     if path == "/api/releases?per_page=30" || path == "/api/releases" {
         let state = state.lock().unwrap();
@@ -594,6 +613,104 @@ fn updater_check_reports_up_to_date_and_rejects_ambiguous_assets() {
         )
         .expect_err("ambiguous assets must fail");
     assert_eq!(error.code, "updater_asset_ambiguous");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_stable_check_falls_back_to_release_page_and_handles_unknown_size() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    server.set_release_latest_status(403);
+
+    let root = temporary_root("stable-page-fallback");
+    let mut api = fixture_api(&server, &root);
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({ "target": "windows-x86_64" }),
+            confirmed_context("updater-stable-page-fallback"),
+        )
+        .expect("stable page fallback check");
+    assert_eq!(checked.data["source"], "release_page_fallback");
+    assert_eq!(checked.data["latest"]["version"], "0.6.94");
+    assert_eq!(checked.data["artifact"]["size"], 0);
+    assert_eq!(
+        checked.data["artifact"]["asset_name"],
+        "Kite-v0.6.94-windows-x64.zip"
+    );
+
+    let artifact = checked.data["artifact"].clone();
+    let downloaded = invoke_terminal(
+        &mut api,
+        "updater_download",
+        json!({
+            "artifact": artifact.clone(),
+            "resume_policy": "auto",
+            "wait_ms": 0,
+        }),
+        confirmed_context("updater-page-fallback-download"),
+    );
+    assert_eq!(
+        downloaded.data["operation"]["state"], "succeeded",
+        "download snapshot: {}",
+        downloaded.data
+    );
+    let artifact_path = downloaded.data["operation"]["result"]["artifact_path"]
+        .as_str()
+        .expect("artifact path")
+        .to_string();
+    assert!(fs::metadata(&artifact_path).unwrap().len() > 0);
+
+    let verified = invoke_terminal(
+        &mut api,
+        "updater_verify",
+        json!({
+            "artifact_path": artifact_path,
+            "expected": artifact,
+            "wait_ms": 0,
+        }),
+        confirmed_context("updater-page-fallback-verify"),
+    );
+    assert_eq!(verified.data["operation"]["state"], "succeeded");
+    assert_eq!(verified.data["operation"]["result"]["size_matches"], true);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn updater_stable_check_falls_back_when_api_artifact_is_unusable() {
+    let asset = zip_fixture();
+    let hash = hex_sha256(&asset);
+    let server = FixtureServer::start(asset.clone());
+    server.set_release(
+        "0.6.94",
+        "Kite-v0.6.94-windows-x64.zip",
+        &hash,
+        asset.len() as u64,
+    );
+    let mut release = serde_json::from_slice::<Value>(&server.state.lock().unwrap().release_json)
+        .expect("release json");
+    release["assets"][0]["digest"] = Value::Null;
+    server.set_release_json(release);
+
+    let root = temporary_root("stable-resolution-fallback");
+    let mut api = fixture_api(&server, &root);
+    let checked = api
+        .invoke(
+            "updater_check",
+            json!({ "target": "windows-x86_64" }),
+            confirmed_context("updater-stable-resolution-fallback"),
+        )
+        .expect("stable resolution fallback check");
+    assert_eq!(checked.data["source"], "release_page_fallback");
+    assert_eq!(checked.data["latest"]["version"], "0.6.94");
+    assert_eq!(checked.data["artifact"]["size"], 0);
     let _ = fs::remove_dir_all(root);
 }
 

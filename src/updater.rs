@@ -143,21 +143,31 @@ pub fn check_for_update() -> Result<UpdateInfo, String> {
     let current = Version::parse(current_version())
         .map_err(|error| format!("无法读取当前 Kite 版本：{error}"))?;
     let target = current_target()?;
-    check_release_update(&current, target, fetch_latest_release(), || {
-        fetch_main_manifest_version().ok()
-    })
+    check_release_update(
+        &current,
+        target,
+        fetch_api_release(),
+        fetch_redirected_release,
+        || fetch_main_manifest_version().ok(),
+    )
 }
 
 fn check_release_update(
     current: &Version,
     target: UpdateTarget,
-    release: Result<GithubRelease, String>,
+    api_release: Result<GithubRelease, String>,
+    fallback_release: impl FnOnce() -> Result<GithubRelease, String>,
     manifest_version: impl FnOnce() -> Option<Version>,
 ) -> Result<UpdateInfo, String> {
-    match release.and_then(|release| resolve_release(release, current, target)) {
+    let api_error = match api_release.and_then(|release| resolve_release(release, current, target))
+    {
+        Ok(update) => return Ok(update),
+        Err(error) => error,
+    };
+    match fallback_release().and_then(|release| resolve_release(release, current, target)) {
         Ok(update) => Ok(update),
-        Err(error) => {
-            eprintln!("Kite update lookup failed: {error}");
+        Err(fallback_error) => {
+            eprintln!("Kite update lookup failed. API: {api_error}. Fallback: {fallback_error}");
             Err(update_check_failure_message(manifest_version().as_ref()))
         }
     }
@@ -215,6 +225,7 @@ fn parse_package_version(manifest: &str) -> Result<Version, String> {
     Err("Kite 主分支 Cargo.toml 缺少 package.version".to_string())
 }
 
+#[cfg(test)]
 fn fetch_latest_release() -> Result<GithubRelease, String> {
     match fetch_api_release() {
         Ok(release) => Ok(release),
@@ -260,20 +271,7 @@ fn fetch_redirected_release() -> Result<GithubRelease, String> {
     )?;
     let checksums = String::from_utf8(bytes)
         .map_err(|error| format!("GitHub Release 校验文件不是 UTF-8：{error}"))?;
-    let mut assets = Vec::new();
-    for name in [
-        "Kite.exe".to_string(),
-        format!("Kite-{tag}-macOS-arm64.zip"),
-    ] {
-        if let Some(hash) = checksum_for(&checksums, &name) {
-            assets.push(GithubAsset {
-                name: name.clone(),
-                size: 0,
-                digest: Some(format!("sha256:{hash}")),
-                browser_download_url: format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/{name}"),
-            });
-        }
-    }
+    let assets = redirected_release_assets(tag, &checksums);
     if assets.is_empty() {
         return Err("GitHub Release 校验文件没有支持平台的更新包".to_string());
     }
@@ -287,6 +285,25 @@ fn fetch_redirected_release() -> Result<GithubRelease, String> {
         prerelease: false,
         assets,
     })
+}
+
+fn redirected_release_assets(tag: &str, checksums: &str) -> Vec<GithubAsset> {
+    let mut assets = Vec::new();
+    for name in [
+        "Kite.exe".to_string(),
+        format!("Kite-{tag}-windows-x64.zip"),
+        format!("Kite-{tag}-macOS-arm64.zip"),
+    ] {
+        if let Some(hash) = checksum_for(checksums, &name) {
+            assets.push(GithubAsset {
+                name: name.clone(),
+                size: 0,
+                digest: Some(format!("sha256:{hash}")),
+                browser_download_url: format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/{name}"),
+            });
+        }
+    }
+    assets
 }
 
 fn http_get_bytes(url: &str, accept: &str, limit: u64, context: &str) -> Result<Vec<u8>, String> {
@@ -2058,11 +2075,55 @@ semver = { version = "1" }
             &Version::new(0, 6, 84),
             UpdateTarget::WindowsX64,
             Ok(release),
+            || panic!("a published release must not need the redirected fallback"),
             || panic!("a published release must not depend on the main branch version"),
         )
         .expect("resolve published release");
 
         assert!(info.update_available);
+        assert_eq!(info.latest_version, "0.6.88");
+        assert_eq!(info.asset_name, "Kite-v0.6.88-windows-x64.zip");
+    }
+
+    #[test]
+    fn redirected_release_contains_windows_and_macos_assets() {
+        let tag = "v0.6.88";
+        let checksums = format!(
+            "aa  Kite.exe\nbb  Kite-{tag}-windows-x64.zip\ncc  Kite-{tag}-macOS-arm64.zip\n"
+        );
+        let assets = redirected_release_assets(tag, &checksums);
+        let names = assets
+            .iter()
+            .map(|asset| asset.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Kite.exe",
+                "Kite-v0.6.88-windows-x64.zip",
+                "Kite-v0.6.88-macOS-arm64.zip"
+            ]
+        );
+        assert!(assets.iter().all(|asset| asset.size == 0));
+    }
+
+    #[test]
+    fn api_artifact_failure_falls_back_to_the_redirected_release() {
+        let digest = "a".repeat(64);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&release_json("0.6.88", &digest)).unwrap();
+        value["assets"][0]["digest"] = serde_json::Value::Null;
+        let api_release: GithubRelease = serde_json::from_value(value).unwrap();
+        let fallback = parse(&release_json("0.6.88", &digest));
+        let info = check_release_update(
+            &Version::new(0, 6, 84),
+            UpdateTarget::WindowsX64,
+            Ok(api_release),
+            || Ok(fallback),
+            || panic!("redirected fallback must resolve without the main manifest"),
+        )
+        .expect("redirected release should recover from an unusable API artifact");
+
         assert_eq!(info.latest_version, "0.6.88");
         assert_eq!(info.asset_name, "Kite-v0.6.88-windows-x64.zip");
     }

@@ -432,12 +432,17 @@ impl ProgressSnapshot {
     }
 
     fn bytes(completed: u64, total: u64) -> Self {
+        let (total, indeterminate) = if total == 0 {
+            (None, true)
+        } else {
+            (Some(total), false)
+        };
         Self {
             unit: "bytes",
             completed,
-            total: Some(total),
+            total,
             current_step: "download".to_string(),
-            indeterminate: false,
+            indeterminate,
         }
     }
 }
@@ -1108,26 +1113,80 @@ impl UpdaterCapability {
             .get("include_release_notes")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let current = &self.config.current_version;
-        let (release, source) = match channel {
-            UpdateChannel::Stable => {
-                match self.fetch_release(self.config.release_api_url.as_str()) {
-                    Ok(release) => (release, "release_api"),
-                    Err(_) => (
-                        self.fetch_release_page_fallback(target)?,
-                        "release_page_fallback",
-                    ),
-                }
-            }
-            UpdateChannel::Preview => match self.fetch_preview_release(target) {
-                Ok(release) => (release, "release_api"),
-                Err(error) if error.kind == CoreErrorKind::External => (
-                    self.fetch_preview_release_from_feed(target)?,
-                    "release_feed_fallback",
-                ),
-                Err(error) => return Err(error),
-            },
+
+        let primary = match channel {
+            UpdateChannel::Stable => self
+                .fetch_release(self.config.release_api_url.as_str())
+                .and_then(|release| {
+                    self.evaluate_release(release, target, channel, include_notes, "release_api")
+                }),
+            UpdateChannel::Preview => self.fetch_preview_release(target).and_then(|release| {
+                self.evaluate_release(release, target, channel, include_notes, "release_api")
+            }),
         };
+        let primary_error = match primary {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let fallback_allowed = match channel {
+            UpdateChannel::Stable => matches!(
+                primary_error.kind,
+                CoreErrorKind::External | CoreErrorKind::Forbidden | CoreErrorKind::NotFound
+            ),
+            UpdateChannel::Preview => primary_error.kind == CoreErrorKind::External,
+        };
+        if !fallback_allowed {
+            return Err(primary_error);
+        }
+
+        let fallback = match channel {
+            UpdateChannel::Stable => self
+                .fetch_release_page_fallback(target)
+                .and_then(|release| {
+                    self.evaluate_release(
+                        release,
+                        target,
+                        channel,
+                        include_notes,
+                        "release_page_fallback",
+                    )
+                }),
+            UpdateChannel::Preview => {
+                self.fetch_preview_release_from_feed(target)
+                    .and_then(|release| {
+                        self.evaluate_release(
+                            release,
+                            target,
+                            channel,
+                            include_notes,
+                            "release_feed_fallback",
+                        )
+                    })
+            }
+        };
+        match fallback {
+            Ok(value) => Ok(value),
+            Err(fallback_error) => {
+                let details = json!({
+                    "primary_code": primary_error.code,
+                    "primary_message": primary_error.message,
+                    "fallback_code": fallback_error.code.clone(),
+                    "fallback_message": fallback_error.message.clone(),
+                });
+                Err(fallback_error.with_details(details))
+            }
+        }
+    }
+
+    fn evaluate_release(
+        &self,
+        release: GithubRelease,
+        target: UpdaterTarget,
+        channel: UpdateChannel,
+        include_notes: bool,
+        source: &str,
+    ) -> Result<Value, CoreError> {
+        let current = &self.config.current_version;
         let latest = parse_release_version(&release.tag_name).map_err(|error| {
             updater_error(
                 "updater_release_version_invalid",
@@ -1354,9 +1413,10 @@ impl UpdaterCapability {
             };
             let asset_url = format!("{}{tag}/{asset_name}", self.config.download_prefix);
             self.validate_asset_url(&asset_url, &tag, &asset_name)?;
-            let Some(size) = self.http_head_content_length(&asset_url).ok().flatten() else {
-                continue;
-            };
+            // The Releases feed does not include asset sizes. Do not touch the download CDN
+            // during an update check (Arke's feed fallback avoids the same extra dependency);
+            // the download response supplies the size and SHA-256 remains the integrity anchor.
+            let size = 0;
             return Ok(GithubRelease {
                 tag_name: tag,
                 name: None,
@@ -1424,14 +1484,10 @@ impl UpdaterCapability {
         })?;
         let sha256 = checksum_for_asset(&checksums, &asset_name)?;
         let asset_url = format!("{}{tag}/{asset_name}", self.config.download_prefix);
-        let size = self.http_head_content_length(&asset_url)?.ok_or_else(|| {
-            updater_error(
-                "updater_asset_missing",
-                CoreErrorKind::NotFound,
-                false,
-                "page fallback could not determine the selected asset size",
-            )
-        })?;
+        // Do not require a HEAD request to the download CDN while checking for an update.
+        // Release metadata and SHA256SUMS.txt are enough to report availability; the download
+        // itself supplies the authoritative byte length and is still verified by SHA-256.
+        let size = 0;
         let normalized_tag = normalized_release_tag(&tag, &version);
         Ok(GithubRelease {
             tag_name: normalized_tag,
@@ -1488,7 +1544,7 @@ impl UpdaterCapability {
                 error,
             )
         })?;
-        if asset.size == 0 || asset.size > MAX_ARTIFACT_BYTES {
+        if asset.size > MAX_ARTIFACT_BYTES {
             return Err(updater_error(
                 "updater_artifact_too_large",
                 CoreErrorKind::InvalidInput,
@@ -1678,12 +1734,12 @@ impl UpdaterCapability {
             .unwrap_or_default();
         self.validate_asset_url(asset_url, &normalized_tag, &asset_name)?;
         let size = object.get("size").and_then(Value::as_u64).unwrap_or(0);
-        if size == 0 || size > MAX_ARTIFACT_BYTES {
+        if size > MAX_ARTIFACT_BYTES {
             return Err(updater_error(
                 "updater_artifact_too_large",
                 CoreErrorKind::InvalidInput,
                 false,
-                "artifact.size must be between 1 and 268435456 bytes",
+                "artifact.size must not exceed 268435456 bytes",
             ));
         }
         let sha256 = parse_sha256(
@@ -1806,20 +1862,6 @@ impl UpdaterCapability {
         Ok(bytes)
     }
 
-    fn http_head_content_length(&self, url: &str) -> Result<Option<u64>, CoreError> {
-        for agent in self.http_agents() {
-            match agent.head(url).set("User-Agent", USER_AGENT).call() {
-                Ok(response) => {
-                    return Ok(response
-                        .header("Content-Length")
-                        .and_then(|value| value.parse::<u64>().ok()));
-                }
-                Err(_) => continue,
-            }
-        }
-        Ok(None)
-    }
-
     fn install_target_path(&self, target: UpdaterTarget) -> Result<PathBuf, CoreError> {
         if self.config.host_target != Some(target) {
             return Err(updater_error(
@@ -1932,11 +1974,14 @@ impl UpdaterCapability {
         let meta_path = directory.join(format!("{}.part.meta.json", artifact.asset_name));
 
         if existing_artifact_matches(&destination, &artifact)? {
+            let existing_size = fs::metadata(&destination)
+                .map(|metadata| metadata.len())
+                .unwrap_or(artifact.size);
             let operation = self.new_operation(
                 "updater_download",
                 trace_id,
                 Some(artifact.clone()),
-                ProgressSnapshot::bytes(artifact.size, artifact.size),
+                ProgressSnapshot::bytes(existing_size, existing_size),
                 operation_timeout_ms,
             )?;
             operation.set_partial(
@@ -1953,7 +1998,7 @@ impl UpdaterCapability {
                     "artifact_path": destination.to_string_lossy(),
                     "verified": true,
                     "reused_existing": true,
-                    "downloaded_bytes": artifact.size,
+                    "downloaded_bytes": existing_size,
                     "resumed_from_bytes": 0,
                 }),
                 PartialState {
@@ -2027,7 +2072,7 @@ impl UpdaterCapability {
         let expected_size = expected_object
             .get("size")
             .and_then(Value::as_u64)
-            .filter(|size| *size > 0 && *size <= MAX_ARTIFACT_BYTES)
+            .filter(|size| *size <= MAX_ARTIFACT_BYTES)
             .ok_or_else(|| CoreError::invalid_args("expected.size is invalid"))?;
         let expected_sha256 =
             parse_sha256(required_string(expected_object, "sha256")?).map_err(|error| {
@@ -2469,7 +2514,7 @@ fn run_download(
             )
         })?
         .len();
-    if actual_size < artifact.size {
+    if artifact.size > 0 && actual_size < artifact.size {
         return Err(last_error.unwrap_or_else(|| {
             updater_error(
                 "updater_transfer_interrupted",
@@ -2479,7 +2524,7 @@ fn run_download(
             )
         }));
     }
-    if actual_size != artifact.size {
+    if artifact.size > 0 && actual_size != artifact.size {
         let _ = remove_if_exists(&partial);
         let _ = remove_if_exists(&meta_path);
         return Err(updater_error(
@@ -2547,7 +2592,7 @@ fn run_download(
             "artifact_path": destination.to_string_lossy(),
             "verified": true,
             "reused_existing": false,
-            "downloaded_bytes": artifact.size,
+            "downloaded_bytes": actual_size,
             "resumed_from_bytes": resumed_from_bytes,
         }),
         PartialState {
@@ -2624,6 +2669,16 @@ fn download_attempt(
         }
         let etag = response.header("ETag").map(str::to_string);
         let last_modified = response.header("Last-Modified").map(str::to_string);
+        let content_length = response
+            .header("Content-Length")
+            .and_then(|value| value.parse::<u64>().ok());
+        let expected_total = if artifact.size > 0 {
+            artifact.size
+        } else {
+            content_length
+                .map(|length| start.saturating_add(length))
+                .unwrap_or(0)
+        };
         let mut file = if append {
             OpenOptions::new()
                 .append(true)
@@ -2701,10 +2756,12 @@ fn download_attempt(
                     downloaded_bytes: downloaded,
                 },
             )?;
-            operation.update_progress(
-                ProgressSnapshot::bytes(downloaded.min(artifact.size), artifact.size),
-                false,
-            )?;
+            let completed = if expected_total > 0 {
+                downloaded.min(expected_total)
+            } else {
+                downloaded
+            };
+            operation.update_progress(ProgressSnapshot::bytes(completed, expected_total), false)?;
         }
         file.flush().map_err(|error| {
             updater_error(
@@ -2722,11 +2779,13 @@ fn download_attempt(
                 format!("cannot sync Kite-owned partial: {error}"),
             )
         })?;
-        operation.update_progress(
-            ProgressSnapshot::bytes(downloaded.min(artifact.size), artifact.size),
-            true,
-        )?;
-        if downloaded < artifact.size {
+        let completed = if expected_total > 0 {
+            downloaded.min(expected_total)
+        } else {
+            downloaded
+        };
+        operation.update_progress(ProgressSnapshot::bytes(completed, expected_total), true)?;
+        if expected_total > 0 && downloaded < expected_total {
             return Err(updater_error(
                 "updater_transfer_interrupted",
                 CoreErrorKind::External,
@@ -2766,7 +2825,7 @@ fn run_verify(
             )
         })?
         .len();
-    if actual_size != expected_size {
+    if expected_size > 0 && actual_size != expected_size {
         return Err(updater_error(
             "updater_size_mismatch",
             CoreErrorKind::PreconditionFailed,
@@ -2799,8 +2858,9 @@ fn run_verify(
         "asset_name": expected_asset_name,
         "size": actual_size,
         "sha256": actual_sha256,
+        "expected_size": expected_size,
         "expected_sha256": expected_sha256,
-        "size_matches": true,
+        "size_matches": expected_size == 0 || actual_size == expected_size,
         "sha256_matches": true,
         "verified": true,
         "duration_ms": started.elapsed().as_millis() as u64,
@@ -2834,7 +2894,7 @@ fn run_install(
             )
         })?
         .len();
-    if actual_size != artifact.size {
+    if artifact.size > 0 && actual_size != artifact.size {
         return Err(updater_error(
             "updater_artifact_changed",
             CoreErrorKind::Conflict,
@@ -3398,7 +3458,7 @@ fn existing_artifact_matches(path: &Path, artifact: &ArtifactRef) -> Result<bool
             ));
         }
     };
-    if !metadata.is_file() || metadata.len() != artifact.size {
+    if !metadata.is_file() || (artifact.size > 0 && metadata.len() != artifact.size) {
         return Ok(false);
     }
     let actual = sha256_file(path).map_err(|error| {
@@ -3443,7 +3503,7 @@ fn read_matching_partial_meta(
         && meta.expected_sha256 == artifact.sha256
         && meta.downloaded_bytes == partial_size
         && partial_size > 0
-        && partial_size < artifact.size;
+        && (artifact.size == 0 || partial_size < artifact.size);
     if !matches {
         let _ = remove_if_exists(meta_path);
         let _ = remove_if_exists(partial_path);
