@@ -10,8 +10,9 @@ use crate::windows_capability_ui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -31,19 +32,26 @@ enum SettingsPage {
     FileHandling,
     Agent,
     Updates,
+    More,
     About,
 }
 
 impl SettingsPage {
-    const ALL: [Self; 7] = [
-        Self::General,
-        Self::Appearance,
-        Self::Layout,
-        Self::FileHandling,
-        Self::Agent,
-        Self::Updates,
-        Self::About,
-    ];
+    fn is_more_child(self) -> bool {
+        matches!(self, Self::Appearance | Self::Layout | Self::FileHandling)
+    }
+
+    fn sidebar_selection(self) -> Self {
+        if self.is_more_child() {
+            Self::More
+        } else {
+            self
+        }
+    }
+
+    fn back_target(self) -> Option<Self> {
+        self.is_more_child().then_some(Self::More)
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -53,6 +61,7 @@ impl SettingsPage {
             Self::FileHandling => "文件处理",
             Self::Agent => "Agent",
             Self::Updates => "更新",
+            Self::More => "更多",
             Self::About => "关于",
         }
     }
@@ -60,38 +69,83 @@ impl SettingsPage {
     fn subtitle(self) -> &'static str {
         match self {
             Self::General => "启动和窗口恢复",
-            Self::Appearance => "主题和界面外观",
+            Self::Appearance => "主题和明暗外观",
             Self::Layout => "侧边栏、预览和详细信息",
             Self::FileHandling => "默认资源管理器与工具",
             Self::Agent => "连接、权限与默认 Agent",
             Self::Updates => "版本、更新与诊断",
+            Self::More => "应用设置与资源",
             Self::About => "Kite 版本信息",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
-            Self::General => IconName::Settings,
+            Self::General => IconName::House,
             Self::Appearance => IconName::Palette,
             Self::Layout => IconName::LayoutPanelLeft,
             Self::FileHandling => IconName::Folder,
             Self::Agent => IconName::Sparkles,
             Self::Updates => IconName::RefreshCw,
+            Self::More => IconName::Ellipsis,
             Self::About => IconName::Info,
         }
     }
 
     fn tint(self) -> Hsla {
         match self {
-            Self::General => rgb(0x8e9aab).into(),
-            Self::Appearance => rgb(0xf47a32).into(),
-            Self::Layout => rgb(0x5e9cff).into(),
-            Self::FileHandling => rgb(0x45b8d8).into(),
-            Self::Agent => rgb(0xf28c4c).into(),
-            Self::Updates => rgb(0x55b978).into(),
-            Self::About => rgb(0xa675df).into(),
+            Self::General => rgb(0x0A84FF).into(),
+            Self::Appearance => rgb(0xAF52DE).into(),
+            Self::Layout => rgb(0x5E5CE6).into(),
+            Self::FileHandling => rgb(0x30B0C7).into(),
+            Self::Agent => rgb(0xFF9500).into(),
+            Self::Updates => rgb(0x34C759).into(),
+            Self::More => rgb(0x0A84FF).into(),
+            Self::About => rgb(0x8E8E93).into(),
         }
     }
+}
+
+fn settings_sidebar_surface(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        rgba(0x2A2B30E8).into()
+    } else {
+        rgb(0xF5F5F7).into()
+    }
+}
+
+fn settings_content_surface(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        cx.theme().background
+    } else {
+        rgb(0xFFFFFF).into()
+    }
+}
+
+fn settings_card_surface(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        rgba(0xFFFFFF0D).into()
+    } else {
+        rgba(0x00000008).into()
+    }
+}
+
+fn appearance_menu_item(
+    entity: WeakEntity<SettingsWindow>,
+    current: AppearancePreference,
+    preference: AppearancePreference,
+    label: &'static str,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .checked(current == preference)
+        .on_click(move |_, window, app| {
+            if let Some(entity) = entity.upgrade() {
+                entity.update(app, |this, cx| {
+                    this.preferences.appearance = preference;
+                    this.save_preferences(window, cx);
+                });
+            }
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1009,56 +1063,48 @@ impl SettingsWindow {
             SettingsPage::FileHandling => self.render_file_handling(window, cx),
             SettingsPage::Agent => self.render_agent(cx),
             SettingsPage::Updates => self.render_updates(window, cx),
+            SettingsPage::More => self.render_more(cx),
             SettingsPage::About => self.render_about(cx),
         }
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows = v_flex().gap_1();
-        for page in SettingsPage::ALL {
-            let selected = self.page == page;
-            let tint = page.tint();
-            rows = rows.child(
-                Button::new(SharedString::from(format!(
-                    "settings-page-{}",
-                    page.title()
-                )))
-                .ghost()
-                .compact()
-                .selected(selected)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.request_page_change(page, window, cx);
-                }))
-                .child(
-                    h_flex()
-                        .h(px(38.))
-                        .w_full()
-                        .gap_2p5()
-                        .items_center()
-                        .px_2()
-                        .child(
-                            div()
-                                .size(px(25.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .bg(tint.opacity(if selected { 0.24 } else { 0.13 }))
-                                .child(Icon::new(page.icon()).size_4().text_color(tint)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .font_medium()
-                                .child(page.title()),
-                        ),
-                ),
+        let muted = cx.theme().muted_foreground;
+        let top = v_flex()
+            .w_full()
+            .pt(px(8.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .child(self.render_sidebar_item(SettingsPage::General, cx)),
+            )
+            .child(self.render_sidebar_section("工作流", &[SettingsPage::Agent], cx))
+            .child(self.render_sidebar_section("系统", &[SettingsPage::Updates], cx));
+
+        let bottom = v_flex()
+            .w_full()
+            .pb(px(12.))
+            .child(self.render_sidebar_section("其他", &[SettingsPage::More], cx))
+            .child(
+                div()
+                    .mx(px(16.))
+                    .my(px(8.))
+                    .h(px(1.))
+                    .bg(crate::gpui_theme::hairline(cx)),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .child(self.render_sidebar_item(SettingsPage::About, cx)),
+            )
+            .child(
+                div()
+                    .px(px(18.))
+                    .pt(px(4.))
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .child(format!("Kite {}", env!("KITE_BUILD_VERSION"))),
             );
-        }
 
         v_flex()
             .w(px(220.))
@@ -1066,64 +1112,146 @@ impl SettingsWindow {
             .flex_shrink_0()
             .border_r_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar.opacity(0.76))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .items_center()
-                    .px_5()
-                    .pt_5()
-                    .pb_4()
-                    .child(
-                        div()
-                            .size(px(38.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(10.))
-                            .bg(cx.theme().primary.opacity(0.16))
-                            .child(
-                                Icon::new(IconName::Wind)
-                                    .size_6()
-                                    .text_color(cx.theme().primary),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .child(div().text_sm().font_semibold().child("Kite"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("设置"),
-                            ),
-                    ),
-            )
-            .child(div().px_2p5().child(rows))
-            .child(div().flex_1())
+            .bg(settings_sidebar_surface(cx))
             .child(
                 div()
-                    .px_5()
-                    .pb_4()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Kite {}", env!("KITE_BUILD_VERSION"))),
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(top),
             )
+            .child(bottom)
             .into_any_element()
     }
 
-    fn render_header(&self, cx: &App) -> AnyElement {
+    fn render_sidebar_section(
+        &mut self,
+        title: &'static str,
+        pages: &[SettingsPage],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = v_flex().w_full();
+        for page in pages {
+            rows = rows.child(div().px(px(8.)).child(self.render_sidebar_item(*page, cx)));
+        }
         v_flex()
-            .gap_1()
-            .child(div().text_2xl().font_semibold().child(self.page.title()))
+            .w_full()
+            .pt(px(14.))
             .child(
                 div()
-                    .text_sm()
+                    .px(px(18.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_medium()
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.page.subtitle()),
+                    .child(title),
             )
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_sidebar_item(&mut self, page: SettingsPage, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.page.sidebar_selection() == page;
+        let primary = cx.theme().primary;
+        let foreground = if selected {
+            primary
+        } else {
+            cx.theme().foreground
+        };
+        let icon_color = if selected {
+            primary
+        } else {
+            cx.theme().muted_foreground
+        };
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let selected_bg = cx.theme().sidebar_accent;
+        Button::new(SharedString::from(format!(
+            "settings-sidebar-{}",
+            page.title()
+        )))
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cx.theme().transparent)
+                .foreground(foreground)
+                .hover(hover)
+                .active(if selected { selected_bg } else { hover }),
+        )
+        .compact()
+        .selected(selected)
+        .accessibility_label(SharedString::from(page.title()))
+        .w_full()
+        .h(px(34.))
+        .p_0()
+        .rounded(px(10.))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.request_page_change(page, window, cx);
+        }))
+        .child(
+            h_flex()
+                .h_full()
+                .w_full()
+                .gap(px(10.))
+                .items_center()
+                .px(px(10.))
+                .child(Icon::new(page.icon()).size(px(16.)).text_color(icon_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_medium()
+                        .text_color(foreground)
+                        .child(page.title()),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut header = h_flex().gap(px(10.)).items_center();
+        if let Some(target) = self.page.back_target() {
+            let hover = crate::gpui_theme::hover_surface(cx);
+            let active = crate::gpui_theme::active_tab_surface(cx);
+            header = header.child(
+                Button::new("settings-back")
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(cx.theme().muted)
+                            .foreground(cx.theme().foreground)
+                            .hover(hover)
+                            .active(active),
+                    )
+                    .compact()
+                    .size(px(30.))
+                    .p_0()
+                    .rounded(px(15.))
+                    .icon(IconName::ChevronLeft)
+                    .tooltip("返回更多")
+                    .accessibility_label("返回更多设置")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.request_page_change(target, window, cx);
+                    })),
+            );
+        }
+        header
+            .child(div().text_2xl().font_semibold().child(self.page.title()))
+            .into_any_element()
+    }
+
+    fn render_more(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let application_rows = vec![
+            self.hub_row(SettingsPage::Appearance, cx),
+            self.separator(cx),
+            self.hub_row(SettingsPage::Layout, cx),
+        ];
+        let file_rows = vec![self.hub_row(SettingsPage::FileHandling, cx)];
+        v_flex()
+            .gap(px(24.))
+            .child(self.hub_group("应用设置", application_rows, cx))
+            .child(self.hub_group("文件与工具", file_rows, cx))
+            .child(self.settings_info_box("设置修改会立即保存，并应用到所有 Kite 窗口。", cx))
             .into_any_element()
     }
 
@@ -1169,62 +1297,87 @@ impl SettingsWindow {
     }
 
     fn render_appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let buttons = h_flex()
-            .gap_1()
-            .p_1()
-            .rounded_md()
-            .bg(cx.theme().muted.opacity(0.22))
-            .child(self.appearance_button(
-                "appearance-system",
-                "跟随系统",
-                AppearancePreference::System,
+        let selector = self.appearance_selector(cx);
+        v_flex()
+            .gap(px(20.))
+            .child(self.section(
+                "主题",
+                vec![self.selector_row("appearance-theme", "外观模式", selector, cx)],
+                Some("跟随系统会随系统外观自动切换；所有 Kite 窗口会立即应用相同外观。"),
                 cx,
             ))
-            .child(self.appearance_button(
-                "appearance-light",
-                "浅色",
-                AppearancePreference::Light,
-                cx,
-            ))
-            .child(self.appearance_button(
-                "appearance-dark",
-                "深色",
-                AppearancePreference::Dark,
-                cx,
-            ))
-            .into_any_element();
-
-        self.section(
-            "主题",
-            vec![self.row(
-                "appearance-theme",
-                "外观",
-                Some("选择 Kite 窗口使用的明暗外观。"),
-                buttons,
-                cx,
-            )],
-            Some("Kite 的所有窗口会立即应用相同外观。"),
-            cx,
-        )
+            .child(self.settings_info_box("外观设置会立即保存，无需重启 Kite。", cx))
+            .into_any_element()
     }
 
-    fn appearance_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        preference: AppearancePreference,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        Button::new(id)
-            .ghost()
+    fn appearance_selector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.preferences.appearance;
+        let label = Self::appearance_label(current);
+        let primary = cx.theme().primary;
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let active = crate::gpui_theme::active_tab_surface(cx);
+        let entity = cx.weak_entity();
+        Button::new("appearance-selector")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(cx.theme().transparent)
+                    .foreground(primary)
+                    .hover(hover)
+                    .active(active),
+            )
             .compact()
-            .label(label)
-            .selected(self.preferences.appearance == preference)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.preferences.appearance = preference;
-                this.save_preferences(window, cx);
-            }))
+            .h(px(28.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .tooltip("选择外观模式")
+            .accessibility_label("外观模式")
+            .child(
+                h_flex()
+                    .gap(px(5.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(primary)
+                            .child(label),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .size(px(13.))
+                            .text_color(primary),
+                    ),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                menu.min_w(px(180.))
+                    .item(appearance_menu_item(
+                        entity.clone(),
+                        current,
+                        AppearancePreference::System,
+                        "跟随系统",
+                    ))
+                    .item(appearance_menu_item(
+                        entity.clone(),
+                        current,
+                        AppearancePreference::Light,
+                        "浅色",
+                    ))
+                    .item(appearance_menu_item(
+                        entity.clone(),
+                        current,
+                        AppearancePreference::Dark,
+                        "深色",
+                    ))
+            })
             .into_any_element()
+    }
+
+    fn appearance_label(preference: AppearancePreference) -> &'static str {
+        match preference {
+            AppearancePreference::System => "跟随系统",
+            AppearancePreference::Light => "浅色",
+            AppearancePreference::Dark => "深色",
+        }
     }
 
     fn render_layout(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3406,12 +3559,12 @@ impl SettingsWindow {
         cx: &App,
     ) -> AnyElement {
         v_flex()
-            .gap_2p5()
+            .gap(px(8.))
             .child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.theme().foreground)
                     .child(title),
             )
             .child(
@@ -3419,19 +3572,165 @@ impl SettingsWindow {
                     .w_full()
                     .overflow_hidden()
                     .rounded(px(12.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().title_bar.opacity(0.86))
+                    .bg(settings_card_surface(cx))
                     .children(rows),
             )
             .when_some(footer, |this, footer| {
                 this.child(
                     div()
+                        .px(px(2.))
                         .text_xs()
+                        .line_height(relative(1.45))
                         .text_color(cx.theme().muted_foreground)
                         .child(footer),
                 )
             })
+            .into_any_element()
+    }
+
+    fn hub_group(&self, title: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+        v_flex()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child(title),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .bg(settings_card_surface(cx))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn hub_row(&mut self, page: SettingsPage, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let foreground = cx.theme().foreground;
+        let hover = crate::gpui_theme::hover_surface(cx);
+        let active = crate::gpui_theme::active_tab_surface(cx);
+        let tint = page.tint();
+        Button::new(SharedString::from(format!(
+            "settings-more-{}",
+            page.title()
+        )))
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cx.theme().transparent)
+                .foreground(foreground)
+                .hover(hover)
+                .active(active),
+        )
+        .compact()
+        .w_full()
+        .min_h(px(64.))
+        .p_0()
+        .rounded(px(0.))
+        .accessibility_label(SharedString::from(format!("打开{}设置", page.title())))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.request_page_change(page, window, cx);
+        }))
+        .child(
+            h_flex()
+                .w_full()
+                .min_h(px(64.))
+                .gap(px(12.))
+                .items_center()
+                .px_4()
+                .py_2p5()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .bg(tint)
+                        .child(
+                            Icon::new(page.icon())
+                                .size(px(16.))
+                                .text_color(rgb(0xFFFFFF)),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(foreground)
+                                .child(page.title()),
+                        )
+                        .child(div().text_xs().text_color(muted).child(page.subtitle())),
+                )
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(15.))
+                        .text_color(muted),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn selector_row(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        control: AnyElement,
+        cx: &App,
+    ) -> AnyElement {
+        h_flex()
+            .id(id)
+            .w_full()
+            .min_h(px(48.))
+            .justify_between()
+            .gap(px(16.))
+            .items_center()
+            .px_4()
+            .py_2()
+            .child(div().flex_1().text_sm().font_medium().child(title))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(control),
+            )
+            .into_any_element()
+    }
+
+    fn settings_info_box(&self, text: &'static str, cx: &App) -> AnyElement {
+        h_flex()
+            .w_full()
+            .gap(px(10.))
+            .items_start()
+            .rounded(px(10.))
+            .bg(settings_card_surface(cx))
+            .px_4()
+            .py_3()
+            .child(
+                Icon::new(IconName::Info)
+                    .size(px(14.))
+                    .mt(px(1.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .line_height(relative(1.45))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text),
+            )
             .into_any_element()
     }
 
@@ -3473,11 +3772,11 @@ impl SettingsWindow {
         h_flex()
             .id(id)
             .w_full()
-            .min_h(px(58.))
-            .gap_6()
+            .min_h(px(56.))
+            .gap(px(16.))
             .items_center()
             .px_4()
-            .py_3()
+            .py(px(11.))
             .child(
                 v_flex()
                     .flex_1()
@@ -3508,11 +3807,11 @@ impl SettingsWindow {
         h_flex()
             .id(SharedString::from(id))
             .w_full()
-            .min_h(px(58.))
-            .gap_6()
+            .min_h(px(56.))
+            .gap(px(16.))
             .items_center()
             .px_4()
-            .py_3()
+            .py(px(11.))
             .child(
                 v_flex()
                     .flex_1()
@@ -3534,9 +3833,9 @@ impl SettingsWindow {
 
     fn separator(&self, cx: &App) -> AnyElement {
         div()
-            .ml(px(16.))
+            .mx(px(16.))
             .h(px(1.))
-            .bg(cx.theme().border)
+            .bg(crate::gpui_theme::hairline(cx))
             .into_any_element()
     }
 }
@@ -3549,7 +3848,7 @@ impl Render for SettingsWindow {
             .then(|| self.render_agent_editor(cx));
         let content = h_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(settings_content_surface(cx))
             .text_color(cx.theme().foreground)
             .child(self.render_sidebar(cx))
             .child(
@@ -3560,12 +3859,9 @@ impl Render for SettingsWindow {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_6()
                             .px(px(30.))
-                            .pt(px(26.))
-                            .pb(px(20.))
-                            .border_b_1()
-                            .border_color(cx.theme().border)
+                            .pt(px(22.))
+                            .pb(px(12.))
                             .child(self.render_header(cx)),
                     )
                     .child(
@@ -3577,9 +3873,9 @@ impl Render for SettingsWindow {
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .gap_6()
+                                    .gap(px(24.))
                                     .px(px(30.))
-                                    .pt(px(22.))
+                                    .pt(px(8.))
                                     .pb(px(30.))
                                     .child(self.render_page(window, cx)),
                             ),
@@ -3643,8 +3939,8 @@ fn open_settings_window_at(
             title: Some("Kite 设置".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(size(px(760.), px(560.)), cx)),
-        window_min_size: Some(size(px(680.), px(500.))),
+        window_bounds: Some(WindowBounds::centered(size(px(960.), px(650.)), cx)),
+        window_min_size: Some(size(px(760.), px(560.))),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {

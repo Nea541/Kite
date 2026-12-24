@@ -203,16 +203,22 @@ pub(crate) fn hairline(cx: &App) -> Hsla {
     }
 }
 
-pub(crate) fn selected_row_bg(cx: &App) -> Hsla {
-    if is_dark(cx) {
-        rgba(0xFFFFFF2E).into()
+pub(crate) fn selected_row_bg(cx: &App, focused: bool) -> Hsla {
+    if focused {
+        cx.theme().primary
+    } else if is_dark(cx) {
+        rgba(0xFFFFFF1F).into()
     } else {
-        rgba(0x74747ABF).into()
+        rgba(0x00000014).into()
     }
 }
 
-pub(crate) fn selected_row_fg() -> Hsla {
-    rgba(0xFFFFFFFF).into()
+pub(crate) fn selected_row_fg(cx: &App, focused: bool) -> Hsla {
+    if focused {
+        rgba(0xFFFFFFFF).into()
+    } else {
+        cx.theme().foreground
+    }
 }
 
 pub(crate) fn sidebar_selection_bg(cx: &App) -> Hsla {

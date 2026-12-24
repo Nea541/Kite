@@ -60,6 +60,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarHandle, ScrollbarMode};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode,
     h_flex, v_flex,
@@ -173,9 +174,9 @@ struct PathSegment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StorageSummary {
-    drive_letter: Option<SharedString>,
     free_bytes: Option<u64>,
     total_bytes: Option<u64>,
+    read_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,7 +196,15 @@ impl StorageSummary {
         Some((free_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0) as f32)
     }
 
+    fn used_percent(&self) -> Option<f32> {
+        self.free_percent()
+            .map(|free| (100.0 - free).clamp(0.0, 100.0))
+    }
+
     fn pressure(&self) -> StoragePressure {
+        if self.read_only {
+            return StoragePressure::Normal;
+        }
         match self.free_percent() {
             Some(percent) if percent < 5.0 => StoragePressure::Critical,
             Some(percent) if percent < 10.0 => StoragePressure::Low,
@@ -204,6 +213,11 @@ impl StorageSummary {
     }
 
     fn capacity_label(&self) -> Option<SharedString> {
+        if self.read_only {
+            return self
+                .total_bytes
+                .map(|total| format!("只读 · {}", format_size_label(total)).into());
+        }
         storage_capacity_label(self.free_bytes, self.total_bytes)
     }
 }
@@ -1171,6 +1185,7 @@ pub struct KiteApp {
     view_mode: ViewMode,
     show_path_bar: bool,
     show_sidebar: bool,
+    appearance_preference: AppearancePreference,
     embedded_in_window_shell: bool,
     address_editing: bool,
     search_visible: bool,
@@ -1335,6 +1350,7 @@ impl KiteApp {
         self.favorites = ui_preferences::load_favorites();
         let preferences = ui_preferences::load_ui_preferences();
         self.show_sidebar = preferences.sidebar_visible;
+        self.appearance_preference = preferences.appearance;
         self.show_preview = preferences.preview_visible;
         self.show_column_details = preferences.column_details_visible;
         self.show_date_column = preferences.date_column_visible;
@@ -1582,6 +1598,7 @@ impl KiteApp {
             view_mode,
             show_path_bar,
             show_sidebar: ui_preferences.sidebar_visible,
+            appearance_preference: ui_preferences.appearance,
             embedded_in_window_shell: false,
             address_editing: false,
             search_visible: false,
@@ -6954,23 +6971,24 @@ impl KiteApp {
         self.create_start_menu_shortcut(&CreateStartMenuShortcut, window, cx);
     }
 
-    fn toggle_theme(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = if cx.theme().mode.is_dark() {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        let appearance = if mode.is_dark() {
-            AppearancePreference::Dark
-        } else {
-            AppearancePreference::Light
-        };
+    fn set_appearance_preference(
+        &mut self,
+        appearance: AppearancePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(error) = ui_preferences::update_ui_preferences(move |preferences| {
             preferences.appearance = appearance;
         }) {
             self.notice = None;
             self.error = Some(error.into());
         }
+        self.appearance_preference = appearance;
+        let mode = match appearance {
+            AppearancePreference::System => ThemeMode::from(window.appearance()),
+            AppearancePreference::Light => ThemeMode::Light,
+            AppearancePreference::Dark => ThemeMode::Dark,
+        };
         crate::gpui_theme::apply_theme(mode, Some(window), cx);
         cx.notify();
     }
@@ -7014,7 +7032,8 @@ impl KiteApp {
         let icon_color = if active { fg } else { muted };
 
         let main_content: AnyElement = if let Some(storage) = storage {
-            let free_percent = storage.free_percent();
+            let read_only = storage.read_only;
+            let used_percent = storage.used_percent();
             let pressure = storage.pressure();
             let normal_color: Hsla = if cx.theme().mode.is_dark() {
                 rgba(0xFFFFFF73).into()
@@ -7026,52 +7045,37 @@ impl KiteApp {
                 StoragePressure::Low => cx.theme().warning,
                 StoragePressure::Normal => normal_color,
             };
-            let detail_color = match pressure {
-                StoragePressure::Normal => muted,
-                StoragePressure::Low | StoragePressure::Critical => progress_color,
+            let detail_color = if read_only {
+                muted
+            } else {
+                match pressure {
+                    StoragePressure::Normal => muted,
+                    StoragePressure::Low | StoragePressure::Critical => progress_color,
+                }
             };
-            let badge_background = muted.opacity(0.14);
-            let badge_foreground = if active { fg } else { muted };
             let progress_id = format!("{row_id}-capacity");
-            let accessibility_label = free_percent
-                .map(|percent| format!("{label} 可用空间 {percent:.0}%"))
-                .unwrap_or_else(|| format!("{label} 容量未知"));
+            let accessibility_label = if read_only {
+                format!("{label} 只读")
+            } else {
+                used_percent
+                    .map(|percent| format!("{label} 已用空间 {percent:.0}%"))
+                    .unwrap_or_else(|| format!("{label} 容量未知"))
+            };
 
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_1()
-                        .when_some(storage.drive_letter, |this, drive_letter| {
-                            this.child(
-                                div()
-                                    .h(px(17.))
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
-                                    .bg(badge_background)
-                                    .text_size(px(10.))
-                                    .font_medium()
-                                    .text_color(badge_foreground)
-                                    .child(drive_letter),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .child(label),
-                        ),
+                    h_flex().w_full().min_w_0().items_center().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_medium()
+                            .child(label),
+                    ),
                 )
                 .when_some(detail, |this, detail| {
                     this.child(
@@ -7080,7 +7084,7 @@ impl KiteApp {
                             .min_w_0()
                             .items_center()
                             .gap_1()
-                            .when(pressure != StoragePressure::Normal, |this| {
+                            .when(!read_only && pressure != StoragePressure::Normal, |this| {
                                 this.child(
                                     Icon::new(IconName::TriangleAlert)
                                         .size(px(11.))
@@ -7098,7 +7102,7 @@ impl KiteApp {
                             ),
                     )
                 })
-                .when_some(free_percent, |this, percent| {
+                .when_some(used_percent.filter(|_| !read_only), |this, percent| {
                     this.child(
                         Progress::new(progress_id)
                             .value(percent)
@@ -7195,6 +7199,7 @@ impl KiteApp {
         let hover = crate::gpui_theme::hover_surface(cx);
         let active_bg = crate::gpui_theme::sidebar_selection_bg(cx);
         let clicked = device.clone();
+        let portable_tooltip = SharedString::from(format!("{} · MTP", device.name));
         let path = PathBuf::from(&device.shell_path);
         let context_target = ContextMenuTarget::entry(
             path.clone(),
@@ -7224,14 +7229,14 @@ impl KiteApp {
             .when(active, |this| this.bg(active_bg))
             .when(!active, |this| this.hover(move |style| style.bg(hover)))
             .child(Icon::new(IconName::Usb).size(px(16.)).text_color(muted))
-            .child(div().flex_1().min_w_0().truncate().child(device.name))
             .child(
                 div()
-                    .flex_shrink_0()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("MTP"),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(device.name.clone()),
             )
+            .tooltip(move |window, cx| Tooltip::new(portable_tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_portable_device(clicked.clone(), window, cx);
             }))
@@ -7262,8 +7267,8 @@ impl KiteApp {
                 .px(px(8.))
                 .pt(px(if first { 4. } else { 14. }))
                 .pb(px(4.))
-                .text_size(px(11.))
-                .font_medium()
+                .text_size(px(11.5))
+                .font_normal()
                 .text_color(section_color)
                 .child(label)
         };
@@ -7289,17 +7294,8 @@ impl KiteApp {
             ));
         }
 
-        content = content.child(section_header("收藏", false));
-        if self.favorites.is_empty() {
-            content = content.child(
-                div()
-                    .px(px(8.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(section_color.opacity(0.72))
-                    .child("暂无收藏"),
-            );
-        } else {
+        if !self.favorites.is_empty() {
+            content = content.child(section_header("收藏", false));
             for favorite in self.favorites.clone() {
                 let active = favorite.is_directory
                     && same_path(Path::new(&favorite.path), &self.current_dir);
@@ -7361,16 +7357,18 @@ impl KiteApp {
             content = content.child(self.portable_device_item(device, cx));
         }
 
-        let theme_icon = if cx.theme().mode.is_dark() {
-            IconName::Sun
-        } else {
-            IconName::Moon
+        let current_appearance = self.appearance_preference;
+        let theme_icon = match current_appearance {
+            AppearancePreference::System => IconName::Monitor,
+            AppearancePreference::Light => IconName::Sun,
+            AppearancePreference::Dark => IconName::Moon,
         };
-        let theme_tooltip = if cx.theme().mode.is_dark() {
-            "切换到浅色主题"
-        } else {
-            "切换到深色主题"
+        let theme_tooltip = match current_appearance {
+            AppearancePreference::System => "外观：跟随系统",
+            AppearancePreference::Light => "外观：浅色",
+            AppearancePreference::Dark => "外观：深色",
         };
+        let theme_entity = cx.weak_entity();
         let update_indicator = update_center::sidebar_indicator(cx).map(|(label, fraction)| {
             h_flex()
                 .gap(px(4.))
@@ -7469,7 +7467,64 @@ impl KiteApp {
                             .compact()
                             .icon(theme_icon)
                             .tooltip(theme_tooltip)
-                            .on_click(cx.listener(Self::toggle_theme)),
+                            .accessibility_label(theme_tooltip)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                let system_entity = theme_entity.clone();
+                                let light_entity = theme_entity.clone();
+                                let dark_entity = theme_entity.clone();
+                                menu.min_w(px(180.))
+                                    .item(
+                                        PopupMenuItem::new("跟随系统")
+                                            .checked(
+                                                current_appearance == AppearancePreference::System,
+                                            )
+                                            .on_click(move |_, window, app| {
+                                                if let Some(entity) = system_entity.upgrade() {
+                                                    entity.update(app, |this, cx| {
+                                                        this.set_appearance_preference(
+                                                            AppearancePreference::System,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("浅色")
+                                            .checked(
+                                                current_appearance == AppearancePreference::Light,
+                                            )
+                                            .on_click(move |_, window, app| {
+                                                if let Some(entity) = light_entity.upgrade() {
+                                                    entity.update(app, |this, cx| {
+                                                        this.set_appearance_preference(
+                                                            AppearancePreference::Light,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("深色")
+                                            .checked(
+                                                current_appearance == AppearancePreference::Dark,
+                                            )
+                                            .on_click(move |_, window, app| {
+                                                if let Some(entity) = dark_entity.upgrade() {
+                                                    entity.update(app, |this, cx| {
+                                                        this.set_appearance_preference(
+                                                            AppearancePreference::Dark,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    )
+                            }),
                     ),
             )
             .into_any_element()
@@ -7640,32 +7695,33 @@ impl KiteApp {
     fn right_pane_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let foreground = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let primary = cx.theme().primary;
         let preview_active = self.right_pane_mode == RightPaneMode::Preview;
         let agent_active = self.right_pane_mode == RightPaneMode::Agent;
+        let thumb = crate::gpui_theme::glass_surface(cx, true);
         h_flex()
-            .h(px(27.))
-            .gap(px(3.))
+            .h(px(28.))
+            .w(px(116.))
+            .gap(px(2.))
             .p(px(2.))
             .items_center()
             .rounded(px(8.))
-            .bg(foreground.opacity(0.045))
+            .bg(cx.theme().muted.opacity(0.72))
             .child(
                 Button::new("right-pane-preview-tab")
                     .ghost()
                     .compact()
-                    .w(px(43.))
-                    .h(px(23.))
+                    .flex_1()
+                    .h(px(24.))
                     .p_0()
                     .rounded(px(6.))
                     .toggled(preview_active)
-                    .when(preview_active, |this| this.bg(primary.opacity(0.14)))
+                    .when(preview_active, |this| this.bg(thumb).shadow_xs())
                     .accessibility_label("预览")
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .font_semibold()
-                            .text_color(if preview_active { primary } else { muted })
+                            .text_size(px(11.5))
+                            .font_medium()
+                            .text_color(if preview_active { foreground } else { muted })
                             .child("预览"),
                     )
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -7676,18 +7732,18 @@ impl KiteApp {
                 Button::new("right-pane-agent-tab")
                     .ghost()
                     .compact()
-                    .w(px(43.))
-                    .h(px(23.))
+                    .flex_1()
+                    .h(px(24.))
                     .p_0()
                     .rounded(px(6.))
                     .toggled(agent_active)
-                    .when(agent_active, |this| this.bg(primary.opacity(0.14)))
+                    .when(agent_active, |this| this.bg(thumb).shadow_xs())
                     .accessibility_label("Agent")
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .font_semibold()
-                            .text_color(if agent_active { primary } else { muted })
+                            .text_size(px(11.5))
+                            .font_medium()
+                            .text_color(if agent_active { foreground } else { muted })
                             .child("Agent"),
                     )
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -9248,7 +9304,7 @@ impl KiteApp {
         range: Range<usize>,
         details_visible: bool,
         layout: ColumnLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(pane) = self.column_panes.get(column) else {
@@ -9269,8 +9325,14 @@ impl KiteApp {
             .map(|entry| entry.path.clone())
             .collect::<Vec<_>>();
         let accent = cx.theme().accent;
-        let selected_bg = crate::gpui_theme::selected_row_bg(cx);
-        let selected_fg = crate::gpui_theme::selected_row_fg();
+        let selection_focused = window.is_window_active();
+        let selected_bg = crate::gpui_theme::selected_row_bg(cx, selection_focused);
+        let selected_fg = crate::gpui_theme::selected_row_fg(cx, selection_focused);
+        let selected_metadata = if selection_focused {
+            rgba(0xFFFFFFD1).into()
+        } else {
+            cx.theme().muted_foreground
+        };
         let hover = crate::gpui_theme::hover_surface(cx);
         let muted = cx.theme().muted_foreground;
         let action_context = self.focus_handle.clone();
@@ -9316,11 +9378,7 @@ impl KiteApp {
                 ColumnDisplayRow::Entry(entry) => entry.clone(),
             };
             let selected = pane.is_selected(&entry.path);
-            let metadata_color = if selected {
-                selected_fg.opacity(0.82)
-            } else {
-                muted
-            };
+            let metadata_color = if selected { selected_metadata } else { muted };
             let modified_label = column_modified_label(&entry);
             let kind_label = entry.type_label();
             let size_label = column_size_label(&entry);
@@ -9340,7 +9398,9 @@ impl KiteApp {
                 (None, Some(_)) => true,
                 _ => false,
             };
-            let icon_tint = if entry.is_dir() {
+            let icon_tint = if selected && selection_focused {
+                rgba(0xFFFFFFFF).into()
+            } else if entry.is_dir() {
                 crate::gpui_theme::folder_icon_color(cx)
             } else {
                 icon_color(&entry, cx)
@@ -9398,7 +9458,7 @@ impl KiteApp {
                 .items_center()
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .rounded(px(9.))
+                .rounded(px(6.))
                 .when(selected, |this| this.bg(selected_bg))
                 .when(!selected, |this| this.hover(move |style| style.bg(hover)))
                 .child(name_cell);
@@ -11219,24 +11279,30 @@ fn volume_quick_links(volumes: &[StorageVolume]) -> (Vec<QuickLink>, Vec<QuickLi
     let mut drives = Vec::new();
 
     for volume in volumes {
+        let drive_letter = drive_letter_label(&volume.path);
         let name = volume
             .volume_name
             .as_deref()
             .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned)
             .or_else(|| {
                 volume
                     .kind
                     .is_removable()
                     .then_some(volume.device_name.as_deref())
                     .flatten()
+                    .map(ToOwned::to_owned)
             })
-            .unwrap_or(match volume.kind {
-                VolumeKind::Usb => "USB 设备",
-                VolumeKind::Removable => "可移动磁盘",
-                VolumeKind::Fixed => "本地磁盘",
-                VolumeKind::Optical => "光驱",
-                VolumeKind::Network => "网络驱动器",
-                VolumeKind::Other => "磁盘",
+            .unwrap_or_else(|| match volume.kind {
+                VolumeKind::Usb => "USB 设备".to_string(),
+                VolumeKind::Removable => "可移动磁盘".to_string(),
+                VolumeKind::Fixed => match drive_letter.as_deref() {
+                    Some(letter) => format!("本地磁盘 ({letter})"),
+                    None => "本地磁盘".to_string(),
+                },
+                VolumeKind::Optical => "光驱".to_string(),
+                VolumeKind::Network => "网络驱动器".to_string(),
+                VolumeKind::Other => "磁盘".to_string(),
             });
         let icon = match volume.kind {
             VolumeKind::Usb => IconName::Usb,
@@ -11245,9 +11311,9 @@ fn volume_quick_links(volumes: &[StorageVolume]) -> (Vec<QuickLink>, Vec<QuickLi
             _ => IconName::HardDrive,
         };
         let storage = StorageSummary {
-            drive_letter: drive_letter_label(&volume.path),
             free_bytes: volume.free_bytes,
             total_bytes: volume.total_bytes,
+            read_only: matches!(volume.kind, VolumeKind::Optical),
         };
         let link = QuickLink {
             label: name.into(),
@@ -12958,9 +13024,9 @@ mod storage_summary_tests {
 
     fn summary(free_bytes: u64, total_bytes: u64) -> StorageSummary {
         StorageSummary {
-            drive_letter: None,
             free_bytes: Some(free_bytes),
             total_bytes: Some(total_bytes),
+            read_only: false,
         }
     }
 
@@ -12995,6 +13061,24 @@ mod storage_summary_tests {
         assert_eq!(summary(9, 100).pressure(), StoragePressure::Low);
         assert_eq!(summary(5, 100).pressure(), StoragePressure::Low);
         assert_eq!(summary(4, 100).pressure(), StoragePressure::Critical);
+    }
+
+    #[test]
+    fn used_percent_tracks_consumed_space() {
+        assert_eq!(summary(100, 100).used_percent(), Some(0.0));
+        assert_eq!(summary(12, 100).used_percent(), Some(88.0));
+        assert_eq!(summary(0, 100).used_percent(), Some(100.0));
+    }
+
+    #[test]
+    fn read_only_media_has_no_pressure_or_free_space_alert() {
+        let optical = StorageSummary {
+            free_bytes: Some(0),
+            total_bytes: Some(2 * 1024 * 1024),
+            read_only: true,
+        };
+        assert_eq!(optical.pressure(), StoragePressure::Normal);
+        assert_eq!(optical.capacity_label().as_deref(), Some("只读 · 2.0 MB"));
     }
 
     #[test]
